@@ -220,9 +220,9 @@ impl BoardCanvas {
                     Some((tr, _)) => (None, (tr.since_fold(now) / 160.0).clamp(0.0, 1.0) as f32),
                     None => (None, 1.0),
                 };
-                let el = at(div().id(ElementId::Name(format!("rail-place-{}", tk.id).into())));
+                let key = ElementId::Name(format!("rail-place-{}", tk.id).into());
                 let el = match fold {
-                    Some(e) => el.child(ticket::chip(
+                    Some(e) => at(div().id(key)).child(ticket::chip(
                         tk,
                         ChipLook {
                             fold: e,
@@ -233,9 +233,20 @@ impl BoardCanvas {
                         window,
                         cx,
                     )),
+                    // The pill it folded to, in the middle of its slot; where
+                    // it went when the pointer rests on it.
                     None => {
                         let to = rail_name(to).unwrap_or_default();
-                        el.child(ticket::place(ticket::place_text(tk, &to), place_opacity, zoom, &t))
+                        let pill = slot.drawn();
+                        div()
+                            .id(key)
+                            .absolute()
+                            .left(fu(pill.x as f32))
+                            .top(fu(pill.y as f32))
+                            .w(fu(pill.w as f32))
+                            .h(fu(pill.h as f32))
+                            .tooltip(native_tooltip(ticket::place_text(tk, &to).into()))
+                            .child(ticket::place(tk.label(), place_opacity, zoom, &t))
                     }
                 };
                 let id = tk.id.clone();
@@ -269,7 +280,7 @@ impl BoardCanvas {
                 faded: tk.status == TicketStatus::Waiting && !order::needs_met(&tickets, tk),
                 ring: self.rails.ring(&tk.id, now),
                 fold,
-                lifted: false,
+                ..ChipLook::default()
             };
             if look.ring.is_some() {
                 window.request_animation_frame();
@@ -1005,15 +1016,15 @@ mod tests {
     #[test]
     fn rail_047_arrows_go_down_or_bend_across() {
         let a = Point { x: 76.0, y: 108.0 };
-        let b = Point { x: 76.0, y: 132.0 };
+        let b = Point { x: 76.0, y: 148.0 };
         assert_eq!(arrow_line(&[a, b]), vec![a, b]);
-        let end = Point { x: 212.0, y: 132.0 };
-        let bent = arrow_line(&[a, Point { x: 76.0, y: 120.0 }, Point { x: 212.0, y: 120.0 }, end]);
+        let end = Point { x: 204.0, y: 148.0 };
+        let bent = arrow_line(&[a, Point { x: 76.0, y: 128.0 }, Point { x: 204.0, y: 128.0 }, end]);
         assert_eq!((bent.first(), bent.last()), (Some(&a), Some(&end)));
-        // Down 12 before going across, the bends rounded.
+        // Down to the middle of the gap before going across, the bends rounded.
         assert!(
             bent.iter()
-                .any(|p| (p.y - 120.0).abs() < 1e-9 && p.x > 80.0 && p.x < 208.0)
+                .any(|p| (p.y - 128.0).abs() < 1e-9 && p.x > 80.0 && p.x < 200.0)
         );
         assert!(bent.len() > 4);
     }
@@ -1051,9 +1062,9 @@ mod tests {
             })
             .collect();
         let tickets = Tickets::new(&made);
-        // Twelve loners: 12 rows at 200 wide, 6 at 286, 4 at 420.
-        assert_eq!(drawn_height_at(&rail, &tickets, 200.0), 116.0 + 68.0 * 12.0);
-        assert_eq!(drawn_height_at(&rail, &tickets, 286.0), 116.0 + 68.0 * 6.0);
-        assert_eq!(drawn_height_at(&rail, &tickets, 420.0), 470.0);
+        // Twelve loners: 12 rows at 200 wide, 6 at 286, 4 at 426.
+        assert_eq!(drawn_height_at(&rail, &tickets, 200.0), 100.0 + 84.0 * 12.0);
+        assert_eq!(drawn_height_at(&rail, &tickets, 286.0), 100.0 + 84.0 * 6.0);
+        assert_eq!(drawn_height_at(&rail, &tickets, 426.0), 470.0);
     }
 }

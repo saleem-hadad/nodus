@@ -97,8 +97,9 @@ impl BoardCanvas {
         let p = self.to_flow(at);
         let in_archive = self.in_dock(p);
         let in_section = self.in_section(p);
+        let on_server = self.on_server(cx);
         let me = cx.entity().downgrade();
-        let items = vec![
+        let mut items = vec![
             disabled(
                 item(&me, "New session here", Icon::Plus, move |c, cx| {
                     c.create_session_centred(p, SessionKind::Claude, cx);
@@ -153,6 +154,18 @@ impl BoardCanvas {
                 }),
                 in_archive || self.read_only(),
             ),
+        ];
+        // TICKET-035: a ticket made here, loose, through its card; not on
+        // a server's board, which has no rails (RAIL-136).
+        if !on_server {
+            items.push(disabled(
+                item(&me, "New ticket here…", Icon::Ticket, move |c, cx| {
+                    c.new_ticket_here(p, cx);
+                }),
+                in_archive || self.read_only(),
+            ));
+        }
+        items.extend([
             MenuItem::Separator,
             item(
                 &me,
@@ -166,7 +179,7 @@ impl BoardCanvas {
             item(&me, "Show everything", Icon::Maximize, |c, cx| {
                 c.fit_nodes(None, 0.12, 2.0, 320.0, cx);
             }),
-        ];
+        ]);
         self.open_menu(at, items, cx);
     }
 
@@ -210,6 +223,15 @@ impl BoardCanvas {
             // RAIL-030: a rail's menu; a read-only board's has none.
             NodeKind::Rail { index } => {
                 let items = self.rail_menu(&board.rails[*index], &me);
+                if items.is_empty() {
+                    return;
+                }
+                items
+            }
+            // TICKET-031: a loose ticket's menu is a ticket's (TICKET-022).
+            NodeKind::Ticket { index } => {
+                self.rails.hover = None;
+                let items = self.ticket_menu(&board.tickets[*index], &me);
                 if items.is_empty() {
                     return;
                 }

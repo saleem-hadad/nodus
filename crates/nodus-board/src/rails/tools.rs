@@ -12,7 +12,7 @@ use nodus_store::BoardState;
 use serde_json::{Map, Value, json};
 
 use super::NewTicket;
-use super::order::{Tickets, takes_a_place};
+use super::order::Tickets;
 use super::outputs::outputs_of;
 use crate::BoardError;
 use crate::board::Board;
@@ -266,7 +266,9 @@ impl Board {
         let Some((project_id, ticket)) = self.ticket_of_session(session_id) else {
             return Err(NOT_ON_A_TICKET.into());
         };
-        if ticket.latest_session() != Some(session_id) || !takes_a_place(&ticket) {
+        // TICKET-037: a loose ticket's ▶ session reports as a rail's does.
+        let at_work = self.read_board(&project_id, |_, board| super::loose::at_work(board, &ticket));
+        if ticket.latest_session() != Some(session_id) || !at_work {
             return Err(NOT_ON_A_TICKET.into());
         }
         let summary = slice_utf16(text(args, "summary").unwrap_or_default(), 0, BoardTicket::SUMMARY_MAX);

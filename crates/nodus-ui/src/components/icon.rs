@@ -70,6 +70,7 @@ pub enum Icon {
     TrainTrack,
     /// Lucide `file-text`: a doc (spec 24).
     FileText,
+    Ticket,
 }
 
 impl Icon {
@@ -131,6 +132,7 @@ impl Icon {
         Self::GitFork,
         Self::TrainTrack,
         Self::FileText,
+        Self::Ticket,
     ];
 
     pub fn name(self) -> &'static str {
@@ -192,6 +194,7 @@ impl Icon {
             Self::GitFork => "git-fork",
             Self::TrainTrack => "train-track",
             Self::FileText => "file-text",
+            Self::Ticket => "ticket",
         }
     }
 
@@ -334,6 +337,8 @@ impl Icon {
             }
             Self::FileText => {
                 r#"<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>"#
+            Self::Ticket => {
+                r#"<path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/>"#
             }
         }
     }

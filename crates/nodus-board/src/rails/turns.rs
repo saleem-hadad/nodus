@@ -6,7 +6,7 @@
 
 use nodus_domain::js::{slice_utf16, trim};
 use nodus_domain::{
-    BoardRail, BoardTicket, CreateSessionOptions, PauseWhy, RailEventKind, RailPause, SessionCard, TicketReport,
+    BoardRail, BoardTicket, CreateSessionOptions, PauseWhy, RailEventKind, RailPause, Rect, SessionCard, TicketReport,
     TicketStatus, TicketWorktree, Worktree,
 };
 
@@ -22,21 +22,28 @@ use crate::{BoardError, Launcher};
 
 /// RAIL-061, RAIL-068: what a ticket starts with: itself, its rail, its
 /// first prompt (with `checkout`'s sentences), and the spot beside its rail
-/// as it's drawn, clear of the rest, for a new session.
+/// as it's drawn, clear of the rest, for a new session. A loose ticket run
+/// where it is (TICKET-036) has no rail, and its session goes beside it.
 fn ticket_start(
     board: &BoardState,
     ticket_id: &str,
     checkout: Checkout<'_>,
-) -> Option<(BoardTicket, BoardRail, String, Point)> {
+) -> Option<(BoardTicket, Option<BoardRail>, String, Point)> {
     let ticket = board.tickets.get(ticket_id)?.clone();
-    let rail = board.rails.get(&ticket.rail)?.clone();
+    let rail = board.rails.get(&ticket.rail).cloned();
+    if rail.is_none() && !ticket.is_loose() {
+        return None;
+    }
     let earlier = text::earlier_rail(&ticket)
         .and_then(|id| board.rails.get(id))
         .map(|r| r.name.clone())
         .or_else(|| ticket.copied_from.as_ref().and(ticket.source.title.clone()));
     let needs: Vec<&BoardTicket> = ticket.needs.iter().filter_map(|n| board.tickets.get(n)).collect();
-    let prompt = text::first_prompt(&ticket, &rail, earlier.as_deref(), &needs, checkout);
-    let at = beside_rail(board, &rail);
+    let prompt = text::first_prompt(&ticket, rail.as_ref(), earlier.as_deref(), &needs, checkout);
+    let at = match (&rail, diagram::loose_rect(&ticket)) {
+        (Some(rail), _) => beside_rail(board, rail),
+        (None, chip) => beside(board, chip?),
+    };
     Some((ticket, rail, prompt, at))
 }
 
@@ -44,15 +51,15 @@ fn ticket_start(
 /// clear of the rest (RAIL-060, RAIL-068, RAIL-121).
 pub(super) fn beside_rail(board: &BoardState, rail: &BoardRail) -> Point {
     let tickets = Tickets::new(board.tickets.values());
+    beside(board, diagram::drawn_rect(rail, &tickets))
+}
+
+/// Where a new session goes beside `anchor`: the nearest free spot for a
+/// card, clear of the board's things and rails and of the dock.
+fn beside(board: &BoardState, anchor: Rect) -> Point {
     let mut around = obstacles(board, None);
     around.extend(super::rail_rects(board).into_iter().map(|(_, r)| r));
-    find_spot_beside(
-        diagram::drawn_rect(rail, &tickets),
-        card_size(None),
-        &around,
-        Some(dock_rect(board.archive)),
-        GAP,
-    )
+    find_spot_beside(anchor, card_size(None), &around, Some(dock_rect(board.archive)), GAP)
 }
 
 impl Board {
@@ -93,7 +100,8 @@ impl Board {
     /// drawn, in the ticket's worktree (whose branch started from `start`)
     /// or the project's folder, on the ticket's first prompt. Its node says
     /// it works for the rail on the ticket before its process starts. One
-    /// that can't start leaves the ticket needing the user.
+    /// that can't start leaves the ticket needing the user. TICKET-036: a
+    /// loose ticket's goes beside it, on the board, working for no rail.
     pub async fn start_ticket(
         &self,
         project_id: &str,
@@ -128,7 +136,7 @@ impl Board {
         });
         let made = self
             .create_session_as(project_id, session_id, &opts, None, launcher, &|board, node| {
-                node.set_rail(Some(&rail.id));
+                node.set_rail(rail.as_ref().map(|r| r.id.as_str()));
                 node.set_ticket(Some(ticket_id));
                 // RAIL-074, RAIL-075: in the ticket's worktree.
                 node.set_worktree(worktree.as_ref());
@@ -157,6 +165,7 @@ impl Board {
         let now_in = self.store.update(|state| {
             let board = state.board_mut(project_id);
             let (_, rail, prompt, _) = ticket_start(board, ticket_id, Checkout::OneSession)?;
+            let rail = rail?;
             let session_id = rail.session_id.clone().filter(|s| {
                 board
                     .nodes
@@ -180,7 +189,7 @@ impl Board {
         let found = self.read_board(project_id, |_, board| {
             ticket_start(board, ticket_id, Checkout::OneSession)
         });
-        let Some((_, rail, prompt, at)) = found else {
+        let Some((_, Some(rail), prompt, at)) = found else {
             return Err(BoardError::Invalid(super::TICKET_GONE.into()));
         };
         let opts = CreateSessionOptions {

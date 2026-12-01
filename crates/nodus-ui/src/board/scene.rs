@@ -76,6 +76,11 @@ pub enum NodeKind {
     Rail {
         index: usize,
     },
+    /// Index into the board's tickets, for one loose on the board, on no
+    /// rail (TICKET-030): its chip.
+    Ticket {
+        index: usize,
+    },
 }
 
 /// One node as React Flow held it.
@@ -141,6 +146,10 @@ impl FlowNode {
             NodeKind::Rail { index } => Some(index),
             _ => None,
         }
+    }
+
+    pub fn is_ticket(&self) -> bool {
+        matches!(self.kind, NodeKind::Ticket { .. })
     }
 }
 
@@ -604,6 +613,30 @@ pub fn build_nodes(input: BuildInput<'_>) -> Vec<FlowNode> {
             clip: None,
         });
     }
+    // TICKET-030: loose tickets' chips, with the cards, views and docs.
+    for (index, ticket) in board.tickets.iter().enumerate() {
+        let Some(chip) = diagram::loose_rect(ticket) else {
+            continue;
+        };
+        let p = prev_by_id.get(ticket.id.as_str());
+        let held_here = p.is_some_and(|p| p.dragging || busy.contains(&ticket.id));
+        out.push(FlowNode {
+            id: ticket.id.clone(),
+            kind: NodeKind::Ticket { index },
+            position: match p {
+                Some(p) if held_here => p.position,
+                _ => Point { x: chip.x, y: chip.y },
+            },
+            size: Size { w: chip.w, h: chip.h },
+            hidden: false,
+            z: 0,
+            draggable: true,
+            selectable: true,
+            selected: selected_of(&ticket.id),
+            dragging: dragging_of(&ticket.id),
+            clip: None,
+        });
+    }
     // SHAPE-001: shapes, oldest first, over the views and under the notes;
     // stickers with the notes, so one stuck on a card shows over it.
     for (index, shape) in board.shapes.iter().enumerate() {
@@ -930,6 +963,35 @@ mod tests {
         });
         let d = get(&nodes, "d");
         assert_eq!((d.size, d.z), (Size { w: 214.0, h: 160.0 }, 0));
+    }
+
+    #[test]
+    fn ticket_030_a_loose_ticket_is_its_chip_on_the_board() {
+        let mut b = board(vec![card("a", 500.0, 0.0, false, 0.0)]);
+        let ticket = |id: &str, rail: &str, at: Option<(f64, f64)>| -> nodus_domain::BoardTicket {
+            let mut t = serde_json::json!({
+                "id": id, "number": 41, "title": "Export", "brief": "Export it.",
+                "source": { "kind": "you" }, "rail": rail, "status": "waiting", "since": 0, "createdAt": 0,
+            });
+            if let Some((x, y)) = at {
+                t["x"] = x.into();
+                t["y"] = y.into();
+            }
+            serde_json::from_value(t).unwrap()
+        };
+        b.tickets = vec![ticket("on", "code", None), ticket("t", "", Some((900.0, 40.0)))];
+        let stack = closed_stack(&b);
+        let nodes = build(&b, &[], &stack, &mut HashMap::new(), 0.0);
+        assert!(nodes.iter().all(|n| n.id != "on"), "a rail draws its own tickets");
+        let t = get(&nodes, "t");
+        assert_eq!(t.kind, NodeKind::Ticket { index: 1 });
+        assert_eq!(t.position, Point { x: 900.0, y: 40.0 });
+        assert_eq!(t.size, Size { w: 124.0, h: 44.0 });
+        assert_eq!(t.z, 0);
+        assert!(t.draggable && t.selectable && t.is_ticket());
+        // Not in frames or groups, and links don't hold it, for now.
+        assert!(!crate::board::frames::groupable(t));
+        assert!(!crate::board::shapes::attachable(t));
     }
 
     #[test]

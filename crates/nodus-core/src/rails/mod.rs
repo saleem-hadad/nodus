@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use nodus_board::geometry::Point;
 use nodus_board::rails::{NOT_ON_SERVERS, NewTicket, RAIL_GONE, RailPatch, TicketPatch};
-use nodus_domain::{BoardRail, BoardTicket, SessionStatus, Transfer};
+use nodus_domain::{BoardRail, BoardTicket, SessionCard, SessionStatus, Transfer};
 use serde_json::Value;
 
 use crate::error::OnChannel;
@@ -102,14 +102,19 @@ pub(crate) async fn follow_rails(core: Weak<Inner>) {
 }
 
 impl Inner {
-    /// The local, unarchived projects whose boards have rails.
+    /// The local, unarchived projects whose boards have rails, or tickets
+    /// (a loose one may be working where it is, TICKET-037).
     fn boards_with_rails(&self) -> Vec<String> {
         self.store.read(|state| {
             state
                 .projects
                 .iter()
                 .filter(|p| p.archived != Some(true) && state.project_server(&p.id).is_none())
-                .filter(|p| state.board(&p.id).is_some_and(|b| !b.rails.is_empty()))
+                .filter(|p| {
+                    state
+                        .board(&p.id)
+                        .is_some_and(|b| !b.rails.is_empty() || !b.tickets.is_empty())
+                })
                 .map(|p| p.id.clone())
                 .collect()
         })
@@ -167,8 +172,9 @@ impl Inner {
     }
 
     /// RAIL-053, RAIL-062, RAIL-064: a session working on a ticket changed
-    /// status. Its board's next step reads it, in order. RAIL-090: a rail's
-    /// session with no ticket (its brain, or its one session between
+    /// status: a rail's, or the one a loose ticket's ▶ started on the board
+    /// (TICKET-037). Its board's next step reads it, in order. RAIL-090: a
+    /// rail's session with no ticket (its brain, or its one session between
     /// tickets) whose turn stopped at the usage limit pauses the rails.
     pub(crate) fn rail_status(self: &Arc<Self>, session_id: &str, status: SessionStatus, live: bool) {
         if self.hosted().is_some() {
@@ -177,9 +183,7 @@ impl Inner {
         let found = self.store.read(|state| {
             let project_id = state.project_id_for_session(session_id)?;
             let node = state.board(project_id)?.nodes.get(session_id)?;
-            node.rail()
-                .is_some()
-                .then(|| (project_id.to_owned(), node.ticket().is_some()))
+            (node.rail().is_some() || node.ticket().is_some()).then(|| (project_id.to_owned(), node.ticket().is_some()))
         });
         let Some((project_id, on_ticket)) = found else {
             return;
@@ -364,6 +368,44 @@ impl RailsApi<'_> {
         Ok(ticket)
     }
 
+    /// `rails:add-loose-ticket` (TICKET-035): a ticket made on the board,
+    /// on no rail, loose with its chip's top-left at `at`. It doesn't run
+    /// until its ▶ starts it, or it's dropped on a rail.
+    pub async fn add_loose_ticket(
+        &self,
+        project_id: &str,
+        at: Point,
+        ticket: &NewTicket,
+    ) -> CommandResult<BoardTicket> {
+        const CHANNEL: &str = "rails:add-loose-ticket";
+        self.local(CHANNEL, project_id)?;
+        self.nodus
+            .on_core(async {
+                self.nodus
+                    .inner
+                    .board
+                    .add_loose_ticket(project_id, at, ticket)
+                    .on(CHANNEL)
+            })
+            .await
+    }
+
+    /// `rails:start-here` (TICKET-036): a loose ticket's ▶: a Claude session
+    /// on it beside it, as a fresh rail starts one, in a worktree of its own
+    /// when the rail would give one. The session started; one that can't
+    /// start leaves the ticket needing the user, and fails with why.
+    pub async fn start_here(&self, project_id: &str, ticket_id: &str) -> CommandResult<SessionCard> {
+        const CHANNEL: &str = "rails:start-here";
+        self.local(CHANNEL, project_id)?;
+        let card = self
+            .nodus
+            .on_core(self.nodus.start_here(project_id, ticket_id))
+            .await
+            .on(CHANNEL)?;
+        self.changed(project_id);
+        Ok(card)
+    }
+
     /// `rails:draft-ticket` (TICKET-011): Claude's draft of a ticket from the
     /// user's sentence, a quick headless `claude -p` in the project's folder
     /// once the login shell's environment is in, as an action's draft. A
@@ -515,6 +557,29 @@ impl RailsApi<'_> {
                     .inner
                     .board
                     .move_ticket(project_id, ticket_id, rail_id)
+                    .on(CHANNEL)
+            })
+            .await?;
+        self.changed(project_id);
+        Ok(ticket)
+    }
+
+    /// `rails:ticket-to-board` (TICKET-030): a ticket dragged off its rail
+    /// and let go over open board, loose there with its chip's top-left at
+    /// `at`; or a loose one moved there. A working one is refused
+    /// (TICKET-028). It waits for the step under way, so a ticket isn't
+    /// started on the rail it's leaving.
+    pub async fn ticket_to_board(&self, project_id: &str, ticket_id: &str, at: Point) -> CommandResult<BoardTicket> {
+        const CHANNEL: &str = "rails:ticket-to-board";
+        self.local(CHANNEL, project_id)?;
+        let ticket = self
+            .nodus
+            .on_core(async {
+                let _step = self.nodus.inner.rails.step.lock().await;
+                self.nodus
+                    .inner
+                    .board
+                    .ticket_to_board(project_id, ticket_id, at)
                     .on(CHANNEL)
             })
             .await?;

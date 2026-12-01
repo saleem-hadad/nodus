@@ -55,14 +55,18 @@ pub fn earlier_rail(ticket: &BoardTicket) -> Option<&str> {
     }
 }
 
-/// The first line of a ticket's prompts (RAIL-061, RAIL-137).
-fn lead(ticket: &BoardTicket, rail: &BoardRail) -> String {
-    format!(
-        "[Nodus] Ticket {} on the rail “{}”: {}",
-        ticket.label(),
-        rail.name,
-        ticket.title
-    )
+/// The first line of a ticket's prompts (RAIL-061, RAIL-137); a loose
+/// one's, on no rail, says none (TICKET-036).
+fn lead(ticket: &BoardTicket, rail: Option<&BoardRail>) -> String {
+    match rail {
+        Some(rail) => format!(
+            "[Nodus] Ticket {} on the rail “{}”: {}",
+            ticket.label(),
+            rail.name,
+            ticket.title
+        ),
+        None => format!("[Nodus] Ticket {}: {}", ticket.label(), ticket.title),
+    }
 }
 
 /// Where a ticket's worktree branch starts, for its first prompt.
@@ -77,10 +81,11 @@ pub enum Checkout<'a> {
 }
 
 /// RAIL-061: a ticket's first prompt. `earlier_rail` names the rail it was
-/// last done on, and `needs` are what it waits for, as tickets.
+/// last done on, and `needs` are what it waits for, as tickets. A loose
+/// ticket run where it is (TICKET-036) has no `rail`, so no rail's job.
 pub fn first_prompt(
     ticket: &BoardTicket,
-    rail: &BoardRail,
+    rail: Option<&BoardRail>,
     earlier_rail: Option<&str>,
     needs: &[&BoardTicket],
     checkout: Checkout<'_>,
@@ -93,7 +98,7 @@ pub fn first_prompt(
         }
         sections.push(checks);
     }
-    if let Some(job) = rail.job.as_deref().map(trim).filter(|j| !j.is_empty()) {
+    if let Some(job) = rail.and_then(|r| r.job.as_deref()).map(trim).filter(|j| !j.is_empty()) {
         sections.push(format!("On this rail: {job}"));
     }
     let mut earlier = Vec::new();
@@ -148,7 +153,11 @@ fn clause(text: &str) -> &str {
 
 /// RAIL-137: a dropped session's step, for a session without finish_ticket.
 pub fn step_prompt(ticket: &BoardTicket, rail: &BoardRail, step: &str) -> String {
-    join_sections(vec![lead(ticket, rail), trim(step).to_owned(), STEP_END.to_owned()])
+    join_sections(vec![
+        lead(ticket, Some(rail)),
+        trim(step).to_owned(),
+        STEP_END.to_owned(),
+    ])
 }
 
 /// RAIL-081: a first failed try's second go, with the brain's note when it
@@ -333,7 +342,7 @@ mod tests {
         };
         let prompt = first_prompt(
             &t,
-            &code(),
+            Some(&code()),
             Some("Plan"),
             &[&need],
             Checkout::Worktree { start: "origin/main" },
@@ -354,7 +363,7 @@ mod tests {
         t.results.prs = vec!["https://github.com/a/b/pull/93".into()];
         let prompt = first_prompt(
             &t,
-            &code(),
+            Some(&code()),
             Some("Plan"),
             &[],
             Checkout::Worktree {
@@ -375,7 +384,7 @@ mod tests {
             links: Vec::new(),
             ..t41()
         };
-        let prompt = first_prompt(&t, &rail("code"), None, &[], Checkout::Folder);
+        let prompt = first_prompt(&t, Some(&rail("code")), None, &[], Checkout::Folder);
         assert_eq!(
             prompt,
             format!(
@@ -383,9 +392,39 @@ mod tests {
             )
         );
         // RAIL-068: a rail's one session takes them in turn.
-        let prompt = first_prompt(&t, &rail("code"), None, &[], Checkout::OneSession);
+        let prompt = first_prompt(&t, Some(&rail("code")), None, &[], Checkout::OneSession);
         assert!(prompt.contains(&format!("\n\n{ONE_SESSION}\n\n{FINISH_RULES}")));
         assert!(!prompt.contains("Work only on this ticket."));
+    }
+
+    #[test]
+    fn ticket_036_a_loose_tickets_first_prompt_names_no_rail() {
+        let mut t = BoardTicket {
+            rail: String::new(),
+            links: Vec::new(),
+            ..t41()
+        };
+        t.worktree = Some(TicketWorktree {
+            path: "/r/.claude/worktrees/nodus-12345678".into(),
+            branch: "nodus/t-41-csv-export".into(),
+            base: "main".into(),
+        });
+        let prompt = first_prompt(&t, None, None, &[], Checkout::Worktree { start: "origin/main" });
+        assert_eq!(
+            prompt,
+            format!(
+                "[Nodus] Ticket T-41: CSV export\n\n\
+                 Add a CSV export to the orders page.\n\n\
+                 Done when:\n- the export test passes\n- cargo clippy is clean\n\n\
+                 You’re in a worktree of your own, on the branch nodus/t-41-csv-export, which starts from origin/main. Work only on this ticket. When it’s done, commit, push the branch, and open a pull request with gh pr create --base main.\n\n\
+                 {FINISH_RULES}"
+            )
+        );
+        t.worktree = None;
+        assert!(
+            first_prompt(&t, None, None, &[], Checkout::Folder)
+                .ends_with(&format!("\n\nWork only on this ticket.\n\n{FINISH_RULES}"))
+        );
     }
 
     #[test]

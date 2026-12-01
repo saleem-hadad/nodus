@@ -2206,6 +2206,121 @@ async fn rails_take_tickets_from_claude_and_finish_them_when_it_reports() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_loose_tickets_play_runs_it_where_it_is_and_its_report_finishes_it() {
+    use nodus_core::domain::TicketStatus;
+    let world = World::new().await;
+    let nodus = world.start().await;
+    let project = plain_project(&world, &nodus, "shop").await;
+    let mut events = Events::new(&nodus);
+    let rails = nodus.rails();
+
+    // TICKET-035: made on the board with no rail, it waits; nothing starts it.
+    let ticket = rails
+        .add_loose_ticket(
+            &project.id,
+            nodus_board::geometry::Point { x: 600.0, y: 80.0 },
+            &new_ticket(
+                "Add search",
+                "Add a search box to the orders page.",
+                &["the search test passes"],
+                &[],
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(ticket.is_loose());
+    assert_eq!((ticket.x, ticket.y), (Some(600.0), Some(80.0)));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let waiting = ticket_now(&nodus, &project.id, &ticket.id).await.unwrap();
+    assert_eq!((waiting.status, waiting.sessions.len()), (TicketStatus::Waiting, 0));
+
+    // TICKET-036: ▶ starts a session on it beside it, on the board, in auto
+    // mode, on the prompt a fresh rail gives (RAIL-061), naming no rail.
+    let card = rails.start_here(&project.id, &ticket.id).await.unwrap();
+    let session = card.node.session_id.clone();
+    let working = ticket_now(&nodus, &project.id, &ticket.id).await.unwrap();
+    assert_eq!(
+        (working.status, working.tries, working.sessions.clone()),
+        (TicketStatus::Working, 1, vec![session.clone()])
+    );
+    events.printed(&session, "stand-in ready").await;
+    let argv = &world.argvs(&session)[0];
+    assert!(has_pair(argv, "--permission-mode", "auto"), "{argv:?}");
+    assert_eq!(
+        argv[argv.len() - 1],
+        "[Nodus] Ticket T-1: Add search\n\n\
+         Add a search box to the orders page.\n\n\
+         Done when:\n- the search test passes\n\n\
+         Work only on this ticket.\n\n\
+         Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each check went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them."
+    );
+    let board = nodus.board().load(&project.id).await.unwrap();
+    let node = &board.cards.iter().find(|c| c.node.session_id == session).unwrap().node;
+    assert_eq!((node.rail(), node.ticket()), (None, Some(ticket.id.clone())));
+    assert!(!node.off_board());
+    assert_eq!(node.title.as_deref(), Some("T-1 Add search"));
+    let again = rails.start_here(&project.id, &ticket.id).await.unwrap_err();
+    assert_eq!(again.message(), "It’s working already.");
+
+    // RAIL-080, RAIL-081: a turn that ends with no report gets one more go
+    // in the same session, as on a rail.
+    turn(&world, &mut events, &session, "Stop", json!({})).await;
+    events
+        .printed(
+            &session,
+            "[Nodus] T-1 isn’t finished: you ended your turn without calling finish_ticket. Have one more go",
+        )
+        .await;
+    let second = ticket_until(&nodus, &project.id, &ticket.id, |t| t.tries == 2).await;
+    assert_eq!(second.status, TicketStatus::Working);
+
+    // RAIL-133, RAIL-064, TICKET-037: its session has finish_ticket; its
+    // report, then its turn's end, make the ticket done where it is.
+    let (port, token) = hook_target(&world.env_of(&session));
+    let list = mcp(
+        port,
+        &token,
+        &session,
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+    )
+    .await;
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.last(), Some(&"finish_ticket"));
+    hook(port, &token, &session, "UserPromptSubmit", &json!({ "prompt": "go" })).await;
+    let finished = tool(
+        port,
+        &token,
+        &session,
+        "finish_ticket",
+        json!({
+            "done": true,
+            "summary": "Added the search box and its test.",
+            "checks": [{ "check": "the search test passes", "passed": true }]
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(finished, json!({ "ok": true, "ticket": "T-1" }));
+    hook(port, &token, &session, "Stop", &json!({})).await;
+    events.status(&session, SessionStatus::Done, true).await;
+    let done = ticket_until(&nodus, &project.id, &ticket.id, |t| t.status == TicketStatus::Done).await;
+    assert!(done.is_loose() && done.passed.is_empty());
+    assert_eq!(
+        done.results.summary.as_deref(),
+        Some("Added the search box and its test.")
+    );
+    let again = rails.start_here(&project.id, &ticket.id).await.unwrap_err();
+    assert_eq!(again.message(), "It’s done.");
+
+    world.stop(nodus).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rails_with_a_brain_wait_for_it_and_hear_from_it() {
     use nodus_core::domain::{RailMode, RailProcessor, TicketStatus};
     let world = World::new().await;

@@ -83,6 +83,9 @@ pub trait RailTools: Send + Sync {
     fn tickets_added(&self, project_id: &str);
     fn brain_tool<'a>(&'a self, brain: &'a str, tool: &'a str, args: &'a Value)
     -> BoxFuture<'a, Result<Value, String>>;
+    /// RAIL-151: a rail `create_rail` made gets its brain, as `Give it a
+    /// brain` gives one (RAIL-120); why it couldn't start, when it can't.
+    fn give_brain<'a>(&'a self, project_id: &'a str, rail_id: &'a str) -> BoxFuture<'a, Result<(), String>>;
 }
 
 /// What the doc tools ask of nodus-core, which follows docs' files on disk
@@ -924,5 +927,39 @@ impl BoardToolHandlers for StoreHandlers {
             .update(|state| frames::create(state.board_mut(project_id), self_id, args, now))?;
         self.board_changed(project_id);
         Ok(made)
+    }
+
+    /// RAIL-151, RAIL-136: a rail made as New › Rail makes one, with its
+    /// arrows. Asked for a brain, it gets one as `Give it a brain` gives it
+    /// (RAIL-120); one that can't start leaves it simple, and says why.
+    fn create_rail<'a>(
+        &'a self,
+        project_id: &'a str,
+        self_id: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            if self.on_server {
+                return Err(nodus_board::rails::NOT_ON_SERVERS.into());
+            }
+            let made = self.board.create_rail_from(project_id, self_id, args)?;
+            let mut answer = made.answer;
+            if made.brain {
+                let started = match &self.rails {
+                    Some(rails) => rails.give_brain(project_id, &made.rail_id).await,
+                    None => Err("Couldn’t start its brain: rails don’t run here".into()),
+                };
+                match started {
+                    Ok(()) => answer["mode"] = json!("brain"),
+                    Err(why) => {
+                        let why = why.trim_end_matches('.');
+                        answer["brain"] = json!(format!(
+                            "{why}. It’s a simple rail; the user can give it a brain from its menu."
+                        ));
+                    }
+                }
+            }
+            Ok(answer)
+        })
     }
 }

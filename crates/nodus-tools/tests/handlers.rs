@@ -2534,6 +2534,381 @@ fn put_rail(f: &Fixture, id: &str, name: &str, at: f64) {
     });
 }
 
+/// What the core's side of the rails was asked: the rails to give a brain,
+/// by id. Giving one fails with `fail` when it's set.
+#[derive(Default)]
+struct FakeRails {
+    brains: Mutex<Vec<String>>,
+    fail: Option<String>,
+}
+
+impl nodus_tools::RailTools for FakeRails {
+    fn tickets_added(&self, _project_id: &str) {}
+    fn brain_tool<'a>(
+        &'a self,
+        _brain: &'a str,
+        tool: &'a str,
+        _args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move { Err(format!("{tool} isn’t faked here")) })
+    }
+    fn give_brain<'a>(&'a self, _project_id: &'a str, rail_id: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        self.brains.lock().unwrap().push(rail_id.to_owned());
+        let fail = self.fail.clone();
+        Box::pin(async move { fail.map_or(Ok(()), Err) })
+    }
+}
+
+impl Fixture {
+    /// The handlers on this fixture's store and board, with `rails` as the
+    /// core's side of the rails.
+    fn handlers_with_rails(&self, rails: Arc<FakeRails>) -> StoreHandlers {
+        StoreHandlers::new(StoreHandlersConfig {
+            store: Arc::clone(&self.store),
+            board: Arc::clone(&self.board),
+            sessions: Arc::clone(&self.sessions) as Arc<dyn BoardSessions>,
+            events: Arc::clone(&self.events) as Arc<dyn EventSink>,
+            projects: Arc::new(Adder(Arc::clone(&self.store))),
+            coordinators: None,
+            rails: Some(rails as Arc<dyn nodus_tools::RailTools>),
+            docs: None,
+            views: Arc::new(NoViews),
+            clock: Arc::new(|| NOW),
+            home: Some(self.home.path().to_owned()),
+            on_server: false,
+            pictures: Vec::new(),
+        })
+    }
+
+    /// p1's links, oldest first.
+    fn links(&self) -> Vec<BoardLink> {
+        self.store
+            .read(|s| s.board("p1").unwrap().links.values().cloned().collect())
+    }
+}
+
+/// The id create_rail answered with.
+fn rail_id(made: &Value) -> String {
+    made["id"].as_str().unwrap().to_owned()
+}
+
+/// RAIL-151: create_rail makes a rail as New › Rail does, with the name,
+/// job, processor and pace it's given and an arrow to a rail already
+/// there, and answers the rail as list_rails gives it.
+#[tokio::test]
+async fn create_rail_makes_a_rail_with_its_job_and_an_arrow_to_a_rail_there() {
+    let f = Fixture::new();
+    put_rail(&f, "release", "Release", 1.0);
+    let job = "Review the pull request, fix what you find, and approve it.";
+    let made = f
+        .handlers
+        .create_rail(
+            "p1",
+            "s1",
+            &json!({
+                "name": " Review ",
+                "job": format!(" {job} "),
+                "processor": "session",
+                "pace": 1,
+                "after": [{ "rail": "release", "transfer": "copy" }]
+            }),
+        )
+        .await
+        .unwrap();
+    let id = rail_id(&made);
+    assert_eq!(
+        made,
+        json!({ "id": id, "name": "Review", "mode": "simple", "pace": 1, "processor": "session", "job": job,
+                "after": [{ "rail": "Release", "transfer": "copy" }] })
+    );
+    let rail = f.board.rail("p1", &id).unwrap();
+    assert_eq!((rail.w, rail.h, rail.created_at), (286.0, 470.0, NOW));
+    assert_eq!(rail.brain_id, None);
+    // Its arrow runs from it to Release, drawn by the session.
+    let links = f.links();
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        (links[0].from.node.as_deref(), links[0].to.node.as_deref()),
+        (Some(id.as_str()), Some("release"))
+    );
+    assert_eq!(links[0].transfer, Some(nodus_domain::Transfer::Copy));
+    assert_eq!((links[0].by.as_deref(), links[0].created_at), (Some("s1"), NOW));
+    assert_eq!(f.events.take(), changed("p1"));
+    // list_rails lists it as it answered, with no tickets yet.
+    let listed = f.handlers.list_rails("p1").unwrap();
+    let mut review = listed["rails"][1].clone();
+    assert_eq!(review["tickets"], json!([]));
+    review.as_object_mut().unwrap().remove("tickets");
+    assert_eq!(review, made);
+}
+
+/// RAIL-151: given only a name, it's New › Rail's rail (simple, 2 at a
+/// time, a fresh session for each ticket), beside the caller's card, and
+/// an arrow given no transfer moves (RAIL-101).
+#[tokio::test]
+async fn create_rail_defaults_to_new_rails_rail_beside_the_callers_card() {
+    let f = Fixture::new();
+    let made = f
+        .handlers
+        .create_rail("p1", "s1", &json!({ "name": "Code" }))
+        .await
+        .unwrap();
+    let code = rail_id(&made);
+    assert_eq!(
+        made,
+        json!({ "id": code, "name": "Code", "mode": "simple", "pace": 2, "processor": "fresh", "after": [] })
+    );
+    let rail = f.board.rail("p1", &code).unwrap();
+    assert_eq!((rail.job.as_deref(), rail.paused.as_ref()), (None, None));
+    let card = f.card_rect("s1");
+    assert_eq!((rail.x, rail.y), (card.x + card.w + GAP, card.y), "beside its card");
+
+    // The next one, its arrow named by a lone name, goes clear of it.
+    let next = f
+        .handlers
+        .create_rail(
+            "p1",
+            "s1",
+            &json!({ "name": "Review", "after": ["code"], "brain": false }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(next["after"], json!([{ "rail": "Code", "transfer": "move" }]));
+    let review = f.board.rail("p1", &rail_id(&next)).unwrap();
+    assert!(!intersects(rail.rect(), review.rect(), 0.0), "{review:?}");
+    assert_eq!(f.links()[0].transfer, Some(nodus_domain::Transfer::Move));
+    // A transfer may be named as its chip says it, and a rail named twice
+    // gets one arrow.
+    let ship = f
+        .handlers
+        .create_rail(
+            "p1",
+            "s1",
+            &json!({ "name": "Ship", "after": [{ "rail": "Review", "transfer": "copies" }, "review"] }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ship["after"], json!([{ "rail": "Review", "transfer": "copy" }]));
+    assert_eq!(f.links().len(), 2);
+}
+
+/// RAIL-151, RAIL-120: asked for a brain, the core gives it one as Give it
+/// a brain does; one that can't start leaves it simple, and says why.
+#[tokio::test]
+async fn create_rail_gives_it_a_brain_when_asked() {
+    let f = Fixture::new();
+    let rails = Arc::new(FakeRails::default());
+    let handlers = f.handlers_with_rails(Arc::clone(&rails));
+    let made = handlers
+        .create_rail("p1", "s1", &json!({ "name": "Review", "brain": true }))
+        .await
+        .unwrap();
+    assert_eq!(made["mode"], "brain");
+    assert!(made.get("brain").is_none());
+    assert_eq!(*rails.brains.lock().unwrap(), [rail_id(&made)]);
+    // Not asked, it has none.
+    handlers
+        .create_rail("p1", "s1", &json!({ "name": "Code" }))
+        .await
+        .unwrap();
+    assert_eq!(rails.brains.lock().unwrap().len(), 1);
+    // One that can't start.
+    let failing = Arc::new(FakeRails {
+        fail: Some("Couldn’t start its brain: claude isn’t installed.".into()),
+        ..FakeRails::default()
+    });
+    let made = f
+        .handlers_with_rails(failing)
+        .create_rail("p1", "s1", &json!({ "name": "Plan", "brain": true }))
+        .await
+        .unwrap();
+    assert_eq!(made["mode"], "simple");
+    assert_eq!(
+        made["brain"],
+        "Couldn’t start its brain: claude isn’t installed. It’s a simple rail; the user can give it a brain from its menu."
+    );
+    assert!(f.board.rail("p1", &rail_id(&made)).is_some(), "the rail stays");
+}
+
+/// RAIL-151: a name another rail on the board has (case and spaces at the
+/// ends aside) is refused, as are arrows to rails that aren't there; and
+/// nothing is made.
+#[tokio::test]
+async fn create_rail_refuses_a_name_in_use_and_arrows_to_rails_not_there() {
+    let f = Fixture::new();
+    assert_eq!(
+        err(f
+            .handlers
+            .create_rail("p1", "s1", &json!({ "name": "Code", "after": ["Ship"] }))
+            .await),
+        "after[0]: there’s no rail called “Ship”. This board has no other rails yet, so leave after out."
+    );
+    put_rail(&f, "code", "Code", 1.0);
+    put_rail(&f, "review", "Review", 2.0);
+    for name in ["Review", "  review ", "REVIEW"] {
+        assert_eq!(
+            err(f.handlers.create_rail("p1", "s1", &json!({ "name": name })).await),
+            "There’s a rail called “Review” on this board already. Give this one another name, or use that one."
+        );
+    }
+    assert_eq!(
+        err(f
+            .handlers
+            .create_rail(
+                "p1",
+                "s1",
+                &json!({ "name": "Release", "after": [{ "rail": "code" }, { "rail": "Ship", "transfer": "move" }] }),
+            )
+            .await),
+        "after[1]: there’s no rail called “Ship”. Its rails: Code, Review."
+    );
+    assert_eq!(f.board.rails_and_tickets("p1").0.len(), 2);
+    assert!(f.links().is_empty());
+    assert!(f.events.take().is_empty());
+}
+
+/// RAIL-151: what it can't take is refused, saying why, and nothing is
+/// made; a full board, and a server's, make none.
+#[tokio::test]
+async fn create_rail_says_what_is_wrong_with_what_it_was_given() {
+    let f = Fixture::new();
+    put_rail(&f, "code", "Code", 1.0);
+    let pace = "The pace is a whole number from 1 to 8";
+    let after = "after must be a list of the rails its arrows lead to, each a rail’s name from list_rails or {\"rail\": …, \"transfer\": \"move\" or \"copy\"}";
+    let at = "at must be {\"x\": …, \"y\": …} in board coordinates as list_board gives them, or a frame’s id from list_board";
+    for (args, said) in [
+        (
+            json!({}),
+            "name is required: a word or two for what the rail does, such as Review",
+        ),
+        (
+            json!({ "name": "  " }),
+            "name is required: a word or two for what the rail does, such as Review",
+        ),
+        (json!({ "name": 5 }), "name must be a string"),
+        (
+            json!({ "name": "x".repeat(61) }),
+            "name is too long: at most 60 characters",
+        ),
+        (
+            json!({ "name": "R", "job": 5 }),
+            "job must be a string: what the rail does with each ticket",
+        ),
+        (
+            json!({ "name": "R", "job": "x".repeat(2001) }),
+            "job is too long: at most 2000 characters",
+        ),
+        (
+            json!({ "name": "R", "processor": "many" }),
+            "processor must be fresh (a fresh session for each ticket), session (one session takes them in turn) or none (no session: tickets pass straight on)",
+        ),
+        (json!({ "name": "R", "pace": 0 }), pace),
+        (json!({ "name": "R", "pace": 2.5 }), pace),
+        (json!({ "name": "R", "pace": 9 }), pace),
+        (json!({ "name": "R", "pace": "2" }), pace),
+        (json!({ "name": "R", "brain": "yes" }), "brain must be true or false"),
+        (json!({ "name": "R", "after": "Code" }), after),
+        (json!({ "name": "R", "after": [5] }), after),
+        (
+            json!({ "name": "R", "after": [{ "transfer": "move" }] }),
+            "after[0]: rail is required: a rail’s name from list_rails",
+        ),
+        (
+            json!({ "name": "R", "after": [{ "rail": "Code", "transfer": "send" }] }),
+            "after[0]: transfer must be move or copy",
+        ),
+        (json!({ "name": "R", "at": { "x": 1 } }), at),
+        (json!({ "name": "R", "at": 5 }), at),
+        (
+            json!({ "name": "R", "at": "code" }),
+            "at: “code” isn’t a frame; at takes a frame’s id from list_board, or {\"x\": …, \"y\": …}",
+        ),
+        (
+            json!({ "name": "R", "at": "f9" }),
+            "at: there’s no frame with the id “f9” on this board; list_board lists the frames",
+        ),
+    ] {
+        assert_eq!(err(f.handlers.create_rail("p1", "s1", &args).await), said, "{args}");
+    }
+    assert_eq!(f.board.rails_and_tickets("p1").0.len(), 1);
+
+    // RAIL-001: a board keeps at most 50 rails.
+    f.store.update(|s| {
+        for i in 1..50 {
+            let rail = nodus_domain::BoardRail::new(&format!("r{i}"), &format!("Rail {i}"), 0.0, 0.0, 2.0);
+            s.board_mut("p1").rails.insert(rail.id.clone(), rail);
+        }
+    });
+    assert_eq!(
+        err(f.handlers.create_rail("p1", "s1", &json!({ "name": "One more" })).await),
+        "A board holds at most 50 rails"
+    );
+
+    // RAIL-136: rails aren't on server boards yet.
+    let server = Fixture::on_a_server();
+    assert_eq!(
+        err(server
+            .handlers
+            .create_rail("p1", "s1", &json!({ "name": "Code" }))
+            .await),
+        "Rails aren’t on server boards yet"
+    );
+}
+
+/// RAIL-151: at puts it in the nearest free spot to a point, as New rail
+/// here does (RAIL-012), or inside a frame, in its first free slot, the
+/// frame growing to hold it (FRAME-024).
+#[tokio::test]
+async fn create_rail_goes_near_a_point_or_inside_a_frame() {
+    let f = Fixture::new();
+    let near = f
+        .handlers
+        .create_rail("p1", "s1", &json!({ "name": "Code", "at": { "x": 4000.4, "y": 3000 } }))
+        .await
+        .unwrap();
+    let code = f.board.rail("p1", &rail_id(&near)).unwrap();
+    assert_eq!((code.x, code.y), (4000.0, 3000.0));
+    // A point taken goes to the nearest free spot instead.
+    let moved = f
+        .handlers
+        .create_rail("p1", "s1", &json!({ "name": "Review", "at": { "x": 4000, "y": 3000 } }))
+        .await
+        .unwrap();
+    let review = f.board.rail("p1", &rail_id(&moved)).unwrap();
+    assert!(!intersects(code.rect(), review.rect(), 0.0), "{review:?}");
+
+    let framed = f
+        .handlers
+        .create_frame(
+            "p1",
+            "s1",
+            &json!({ "name": "Idea", "at": { "x": -3000, "y": 2000 }, "w": 300, "h": 200 }),
+        )
+        .unwrap();
+    let id = framed["frame_id"].as_str().unwrap().to_owned();
+    let made = f
+        .handlers
+        .create_rail("p1", "s1", &json!({ "name": "Idea", "at": id }))
+        .await
+        .unwrap();
+    let rail = f.board.rail("p1", &rail_id(&made)).unwrap();
+    assert_eq!((rail.x, rail.y), (-3000.0 + 24.0, 2000.0 + 44.0));
+    let grown = frame(&f, &id).unwrap();
+    assert_eq!(
+        (grown.x, grown.y, grown.w, grown.h),
+        (-3000.0, 2000.0, Some(334.0), Some(538.0))
+    );
+    // The next goes under it, and the frame grows again.
+    let next = f
+        .handlers
+        .create_rail("p1", "s1", &json!({ "name": "Idea review", "at": id }))
+        .await
+        .unwrap();
+    let under = f.board.rail("p1", &rail_id(&next)).unwrap();
+    assert_eq!((under.x, under.y), (rail.x, rail.y + 470.0 + GAP));
+    assert_eq!(frame(&f, &id).unwrap().h, Some(44.0 + 470.0 + GAP + 470.0 + 24.0));
+}
+
 /// RAIL-131, RAIL-132: add_tickets puts tickets on a rail, needing ones on
 /// the board and earlier ones in the call; list_rails lists them.
 #[tokio::test]

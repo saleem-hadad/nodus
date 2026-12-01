@@ -14,6 +14,7 @@
 
 mod arrows;
 pub mod brain;
+mod create_rail;
 pub mod diagram;
 pub mod order;
 pub mod outputs;
@@ -33,6 +34,7 @@ use serde::Deserialize;
 use serde_json::Map;
 
 pub use arrows::RailMessage;
+pub use create_rail::MadeRail;
 pub use order::Tickets;
 pub use tools::NOT_ON_A_TICKET;
 
@@ -107,6 +109,40 @@ pub fn new_rail_name(board: &BoardState) -> String {
         .map(|n| format!("{} {n}", BoardRail::NAME))
         .find(|name| !taken(name))
         .expect("a free name")
+}
+
+/// RAIL-001: a board keeps at most 50 rails.
+fn room_for_a_rail(board: &BoardState) -> Result<(), BoardError> {
+    if board.rails.values().count() >= BoardRail::MAX {
+        return Err(BoardError::Invalid(format!(
+            "A board holds at most {} rails",
+            BoardRail::MAX
+        )));
+    }
+    Ok(())
+}
+
+/// RAIL-012: what a new rail keeps clear of besides the dock: the board's
+/// things (its rails among them), frames and goals.
+fn rail_obstacles(board: &BoardState) -> Vec<Rect> {
+    let mut around = obstacles(board, None);
+    around.extend(crate::frames::board_frames(board).into_iter().map(|(_, r)| r));
+    around.extend(board.goals.values().map(nodus_domain::BoardGoal::rect));
+    around
+}
+
+/// RAIL-002: a new rail called `name` on the board, its top-left corner at
+/// `spot`, rounded.
+fn put_rail(board: &mut BoardState, name: &str, spot: Point, now: f64) -> BoardRail {
+    let rail = BoardRail::new(
+        &uuid::Uuid::new_v4().to_string(),
+        name,
+        js::round(spot.x),
+        js::round(spot.y),
+        now,
+    );
+    board.rails.insert(rail.id.clone(), rail.clone());
+    rail
 }
 
 /// RAIL-001: a rail's name as it's kept: trimmed, up to 60, `Rail` when empty.
@@ -454,15 +490,8 @@ impl Board {
         let now = self.now();
         let rail = self.store.update(|state| {
             let board = state.board_mut(project_id);
-            if board.rails.values().count() >= BoardRail::MAX {
-                return Err(BoardError::Invalid(format!(
-                    "A board holds at most {} rails",
-                    BoardRail::MAX
-                )));
-            }
-            let mut around = obstacles(board, None);
-            around.extend(crate::frames::board_frames(board).into_iter().map(|(_, r)| r));
-            around.extend(board.goals.values().map(nodus_domain::BoardGoal::rect));
+            room_for_a_rail(board)?;
+            let around = rail_obstacles(board);
             let dock = dock_rect(board.archive);
             let preferred = match (at, middle) {
                 (Some(at), _) => at,
@@ -496,15 +525,8 @@ impl Board {
                 Some(dock),
                 SIZE,
             );
-            let rail = BoardRail::new(
-                &uuid::Uuid::new_v4().to_string(),
-                &new_rail_name(board),
-                js::round(spot.x),
-                js::round(spot.y),
-                now,
-            );
-            board.rails.insert(rail.id.clone(), rail.clone());
-            Ok(rail)
+            let name = new_rail_name(board);
+            Ok::<_, BoardError>(put_rail(board, &name, spot, now))
         })?;
         self.rails_changed(project_id);
         Ok(rail)

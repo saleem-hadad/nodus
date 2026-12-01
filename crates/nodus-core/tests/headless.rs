@@ -1524,6 +1524,113 @@ async fn a_coordinator_starts_with_its_playbook_and_hears_from_its_members() {
 }
 
 // ---------------------------------------------------------------------------
+// Sessions that sessions start (04 TOOL-117).
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_starts_a_helper_beside_it_and_helpers_start_only_a_few() {
+    let world = World::new().await;
+    let nodus = world.start().await;
+    let repo = world.repo("helpers").await;
+    let project = nodus
+        .projects()
+        .add(Some(repo.to_string_lossy().into_owned()))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut events = Events::new(&nodus);
+    let caller = nodus
+        .sessions()
+        .create(
+            &project.id,
+            &CreateSessionOptions {
+                auto_mode: Some(true),
+                model: Some("sonnet".into()),
+                ..CreateSessionOptions::default()
+            },
+        )
+        .await
+        .unwrap()
+        .node
+        .session_id;
+    events.printed(&caller, "stand-in ready").await;
+
+    // Its tool, allowed like the other board tools.
+    let argv = &world.argvs(&caller)[0];
+    assert!(argv.contains(&"mcp__nodus__create_session".to_owned()), "{argv:?}");
+
+    // The helper runs the prompt in the caller's mode, on its model, through
+    // the same launch as every session, as an ordinary card.
+    let (port, token) = hook_target(&world.env_of(&caller));
+    let made = tool(
+        port,
+        &token,
+        &caller,
+        "create_session",
+        json!({ "prompt": "Run the tests and fix what fails.", "title": "Tests" }),
+    )
+    .await
+    .unwrap();
+    let helper = made["session_id"].as_str().unwrap().to_owned();
+    events.printed(&helper, "stand-in ready").await;
+    let argv = &world.argvs(&helper)[0];
+    assert_eq!(argv[argv.len() - 1], "Run the tests and fix what fails.");
+    assert!(has_pair(argv, "--permission-mode", "auto"), "{argv:?}");
+    assert!(has_pair(argv, "--model", "sonnet"), "{argv:?}");
+    assert!(
+        arg_after(argv, "--append-system-prompt").is_none(),
+        "no coordinator, no note"
+    );
+    let board = nodus.board().load(&project.id).await.unwrap();
+    let card = board.cards.iter().find(|x| x.node.session_id == helper).unwrap();
+    assert_eq!(card.node.started_by().as_deref(), Some(caller.as_str()));
+    assert_eq!(card.node.title.as_deref(), Some("Tests"));
+    assert!(!card.node.inside() && card.node.expanded.is_none());
+
+    // The helper starts two, and those start none.
+    let (helper_port, helper_token) = hook_target(&world.env_of(&helper));
+    let mut theirs = Vec::new();
+    for prompt in ["Check the docs.", "Check the site."] {
+        let made = tool(
+            helper_port,
+            &helper_token,
+            &helper,
+            "create_session",
+            json!({ "prompt": prompt }),
+        )
+        .await
+        .unwrap();
+        theirs.push(made["session_id"].as_str().unwrap().to_owned());
+    }
+    let refused = tool(
+        helper_port,
+        &helper_token,
+        &helper,
+        "create_session",
+        json!({ "prompt": "More." }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.starts_with("You were started by another session, so you can start at most 2"),
+        "{refused}"
+    );
+    events.printed(&theirs[0], "stand-in ready").await;
+    let (port, token) = hook_target(&world.env_of(&theirs[0]));
+    let refused = tool(
+        port,
+        &token,
+        &theirs[0],
+        "create_session",
+        json!({ "prompt": "Deeper." }),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("so you can’t start sessions"), "{refused}");
+
+    world.stop(nodus).await;
+}
+
+// ---------------------------------------------------------------------------
 // Rails (spec 23).
 
 /// A ticket as the board has it now.

@@ -229,6 +229,36 @@ impl nodus_tools::CoordinatorTools for CoreCoordinatorTools {
     }
 }
 
+/// TOOL-117: `create_session`, on the path the coordinator's sessions start
+/// on (COORD-033).
+impl nodus_tools::SessionStarter for CoreCoordinatorTools {
+    fn start_session<'a>(
+        &'a self,
+        project_id: &'a str,
+        by: &'a str,
+        args: &'a Value,
+    ) -> nodus_tools::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move { self.nodus()?.start_from_session(project_id, by, args).await })
+    }
+}
+
+impl Nodus {
+    /// TOOL-117: a session that the session `by` starts on its board, once
+    /// the login-shell environment is ready, as `start_session` starts the
+    /// coordinator's (COORD-033).
+    async fn start_from_session(&self, project_id: &str, by: &str, args: &Value) -> Result<Value, String> {
+        self.on_core(async {
+            self.env().await;
+            let launcher = CoreLauncher(Arc::downgrade(&self.inner));
+            self.inner
+                .board
+                .start_from_session(project_id, by, args, &launcher)
+                .await
+        })
+        .await
+    }
+}
+
 /// `window.api.coordinator`.
 pub struct CoordinatorApi<'a> {
     pub(crate) nodus: &'a Nodus,

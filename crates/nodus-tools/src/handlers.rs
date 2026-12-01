@@ -76,6 +76,21 @@ pub trait CoordinatorTools: Send + Sync {
     ) -> BoxFuture<'a, Result<Value, String>>;
 }
 
+/// What `create_session` asks of nodus-core (TOOL-117): a session that the
+/// session `by` starts on its board, as the coordinator's sessions start
+/// (COORD-033), with the core's launcher. It answers what the tool answers.
+pub trait SessionStarter: Send + Sync {
+    fn start_session<'a>(
+        &'a self,
+        project_id: &'a str,
+        by: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, String>>;
+}
+
+/// TOOL-117: what `create_session` answers where nothing starts sessions.
+pub const NO_SESSIONS_STARTED: &str = "Sessions can’t start other sessions here";
+
 /// What the rail tools ask of nodus-core (RAIL-053): a step of the board's
 /// rails once tickets were put on one, so they start at once; and a rail's
 /// brain's tools (RAIL-134), which step it too, and deliver a retry.
@@ -112,6 +127,7 @@ pub struct StoreHandlers {
     projects: Arc<dyn ProjectAdder>,
     views: Arc<dyn ViewTools>,
     coordinators: Option<Arc<dyn CoordinatorTools>>,
+    starter: Option<Arc<dyn SessionStarter>>,
     rails: Option<Arc<dyn RailTools>>,
     docs: Option<Arc<dyn DocTools>>,
     clock: Clock,
@@ -131,6 +147,9 @@ pub struct StoreHandlersConfig {
     /// The coordinator's tools' work (spec 22); none where there are no
     /// coordinators.
     pub coordinators: Option<Arc<dyn CoordinatorTools>>,
+    /// What starts the sessions sessions start (TOOL-117); none where
+    /// nothing does.
+    pub starter: Option<Arc<dyn SessionStarter>>,
     /// What steps a board's rails (spec 23); none where nothing does.
     pub rails: Option<Arc<dyn RailTools>>,
     /// What follows docs' files (spec 24); none where nothing does.
@@ -159,6 +178,7 @@ impl StoreHandlers {
             projects: config.projects,
             views: config.views,
             coordinators: config.coordinators,
+            starter: config.starter,
             rails: config.rails,
             docs: config.docs,
             clock: config.clock,
@@ -960,6 +980,25 @@ impl BoardToolHandlers for StoreHandlers {
                 }
             }
             Ok(answer)
+        })
+    }
+
+    /// TOOL-117: another Claude session, started by this one, beside its
+    /// card. Not on a Nodus server, whose sessions its members start.
+    fn create_session<'a>(
+        &'a self,
+        project_id: &'a str,
+        self_id: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            match &self.starter {
+                Some(starter) if !self.on_server => starter
+                    .start_session(project_id, self_id, args)
+                    .await
+                    .map_err(ToolError::from),
+                _ => Err(NO_SESSIONS_STARTED.into()),
+            }
         })
     }
 }

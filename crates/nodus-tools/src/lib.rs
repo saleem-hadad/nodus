@@ -35,8 +35,8 @@ mod schema;
 mod server;
 
 pub use handlers::{
-    CoordinatorTools, DocTools, ProjectAdder, RailTools, SERVER_PROJECTS, StoreHandlers, StoreHandlersConfig,
-    ViewTools, expand_home, find_project, is_absolute,
+    CoordinatorTools, DocTools, NO_SESSIONS_STARTED, ProjectAdder, RailTools, SERVER_PROJECTS, SessionStarter,
+    StoreHandlers, StoreHandlersConfig, ViewTools, expand_home, find_project, is_absolute,
 };
 pub use look::Look;
 pub use schema::{

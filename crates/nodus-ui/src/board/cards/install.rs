@@ -220,6 +220,22 @@ impl CardActions for CanvasActions {
     fn show_coordinator(&self, cx: &mut App) {
         self.0.show_coordinator(cx);
     }
+    fn show_starter(&self, session_id: &str, cx: &mut App) {
+        self.0.show_starter(session_id, cx);
+    }
+}
+
+/// TOOL-117: the titles of the sessions that started cards on the board.
+fn starters(board: &nodus_domain::BoardSnapshot) -> Rc<std::collections::HashMap<String, String>> {
+    let by: std::collections::HashSet<String> = board.cards.iter().filter_map(|x| x.node.started_by()).collect();
+    Rc::new(
+        board
+            .cards
+            .iter()
+            .filter(|x| by.contains(&x.node.session_id))
+            .map(|x| (x.node.session_id.clone(), super::present::title(x)))
+            .collect(),
+    )
 }
 
 /// The board's coordinator and its members, from the whole board (inside
@@ -265,10 +281,11 @@ pub fn env(board: &BoardCx, zoom: f32, window: &Window, cx: &mut App) -> Rc<Boar
         let url = &s.servers.iter().find(|server| server.id == server_id)?.url;
         Some(server_host(url))
     });
-    let coordinator = state
+    let snapshot = state
         .and_then(|s| s.board.as_ref())
-        .filter(|b| b.project.id == board.project_id.as_ref())
-        .and_then(coordination);
+        .filter(|b| b.project.id == board.project_id.as_ref());
+    let coordinator = snapshot.and_then(coordination);
+    let starters = snapshot.map(starters).unwrap_or_default();
     let chat = state.is_none_or(|s| crate::chat::shows_chat(&s.nodus, &board.project_id, SessionKind::Claude));
     let viewport = window.viewport_size();
     Rc::new(BoardEnv {
@@ -296,6 +313,7 @@ pub fn env(board: &BoardCx, zoom: f32, window: &Window, cx: &mut App) -> Rc<Boar
         platform: Platform::CURRENT,
         actions: Rc::new(CanvasActions(board.actions.clone())),
         coordinator,
+        starters,
         terminals: Some(Rc::new(CardHost {
             terminals: card_terminals(&board.project_id, zoom, cx),
             project_id: board.project_id.to_string(),

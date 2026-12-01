@@ -954,6 +954,17 @@ fn footer(
             foot = foot.child(super::coordinator::member_mark(env, c, m, cx));
         }
     }
+    // TOOL-117: the session that started it, unless the coordinator's mark
+    // says so (COORD-053).
+    if let Some(by) = card.node.started_by().filter(|_| !card.node.archived) {
+        let said = env
+            .coordinator
+            .as_ref()
+            .is_some_and(|c| c.id == by && c.member(&id).is_some());
+        if !said {
+            foot = foot.child(starter_mark(env, &id, by, cx));
+        }
+    }
     // CARD-041, CARD-042
     foot = foot.child(
         item()
@@ -961,6 +972,35 @@ fn footer(
             .child(words(time_ago(updated_at(card), env.now_ms), t.text_tertiary)),
     );
     foot.into_any_element()
+}
+
+/// TOOL-117: whom a card was started by, as COORD-053's mark says it: its
+/// tooltip names the session, and a press moves the board to its card.
+fn starter_mark(env: &Rc<BoardEnv>, id: &str, by: String, cx: &mut App) -> AnyElement {
+    let z = env.z();
+    let t = theme::tokens(cx);
+    let tip = env.starters.get(&by).map_or_else(
+        || "Started by another session".to_owned(),
+        |title| format!("Started by “{title}”"),
+    );
+    let actions = env.actions.clone();
+    div()
+        .id(anim::key(id, "started-by"))
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(z.px(18.))
+        .px(z.px(3.))
+        .mx(z.px(-3.))
+        .rounded(z.px(5.))
+        .hover(|d| d.bg(t.bg_hover))
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            cx.stop_propagation();
+            actions.show_starter(&by, cx);
+        })
+        .tooltip(native_tooltip(tip.into()))
+        .child(card_icon(CardIcon::CornerDownRight, z.f(11.), 2.2, t.text_tertiary))
+        .into_any_element()
 }
 
 /// CARD-060: how many of the files the card's session changed have

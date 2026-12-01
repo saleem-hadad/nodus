@@ -211,6 +211,7 @@ impl Fixture {
             events: Arc::clone(&events) as Arc<dyn EventSink>,
             projects: Arc::new(Adder(Arc::clone(&store))),
             coordinators: None,
+            starter: None,
             rails: None,
             docs: Some(Arc::clone(&docs) as Arc<dyn DocTools>),
             views: Arc::new(NoViews),
@@ -2526,6 +2527,138 @@ async fn lists_rails_and_leaves_their_sessions_out() {
     assert!(f.handlers.list_board("p2", "d1").unwrap().get("rails").is_none());
 }
 
+/// The core's side of create_session (TOOL-117): the board starts the
+/// session, with a launcher that only records what it started.
+#[derive(Default)]
+struct FakeLaunches(Mutex<Vec<String>>);
+
+impl nodus_board::Launcher for FakeLaunches {
+    fn start_new(&self, start: nodus_board::StartNew) -> BoardFuture<'_, Result<(), String>> {
+        let prompt = start.initial_prompt.unwrap_or_default();
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{}:{prompt}", start.node.session_id));
+        Box::pin(async { Ok(()) })
+    }
+    fn resume_with_prompt(&self, _resume: nodus_board::Resume) -> BoardFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn type_prompt(&self, _session_id: &str, _text: &str) {}
+}
+
+struct FakeStarter {
+    board: Arc<Board>,
+    launches: FakeLaunches,
+}
+
+impl nodus_tools::SessionStarter for FakeStarter {
+    fn start_session<'a>(
+        &'a self,
+        project_id: &'a str,
+        by: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            self.board
+                .start_from_session(project_id, by, args, &self.launches)
+                .await
+        })
+    }
+}
+
+impl Fixture {
+    /// The handlers on this fixture's store and board, with `starter` as
+    /// the core's side of create_session.
+    fn handlers_with_starter(&self, starter: Option<Arc<FakeStarter>>, on_server: bool) -> StoreHandlers {
+        StoreHandlers::new(StoreHandlersConfig {
+            store: Arc::clone(&self.store),
+            board: Arc::clone(&self.board),
+            sessions: Arc::clone(&self.sessions) as Arc<dyn BoardSessions>,
+            events: Arc::clone(&self.events) as Arc<dyn EventSink>,
+            projects: Arc::new(Adder(Arc::clone(&self.store))),
+            coordinators: None,
+            starter: starter.map(|s| s as Arc<dyn nodus_tools::SessionStarter>),
+            rails: None,
+            docs: None,
+            views: Arc::new(NoViews),
+            clock: Arc::new(|| NOW),
+            home: Some(self.home.path().to_owned()),
+            on_server,
+            pictures: Vec::new(),
+        })
+    }
+}
+
+/// TOOL-117: create_session starts a session beside the caller's card that
+/// says who started it, and one started that way starts only a few more.
+#[tokio::test]
+async fn create_session_starts_a_session_beside_the_caller_that_says_who_started_it() {
+    let f = Fixture::new();
+    let starter = Arc::new(FakeStarter {
+        board: Arc::clone(&f.board),
+        launches: FakeLaunches::default(),
+    });
+    let handlers = f.handlers_with_starter(Some(Arc::clone(&starter)), false);
+    let made = handlers
+        .create_session("p1", "s1", &json!({ "prompt": "Check the build.", "title": "Build" }))
+        .await
+        .unwrap();
+    let id = made["session_id"].as_str().unwrap().to_owned();
+    let node = f.node("p1", &id).unwrap();
+    assert_eq!(node.started_by().as_deref(), Some("s1"));
+    assert_eq!(node.title.as_deref(), Some("Build"));
+    assert!(
+        node.x > 2000.0 || node.y != 0.0,
+        "beside s1, not on it: {}, {}",
+        node.x,
+        node.y
+    );
+    assert_eq!(*starter.launches.0.lock().unwrap(), [format!("{id}:Check the build.")]);
+    // Its errors are Claude's to read.
+    let err = handlers
+        .create_session("p1", "s1", &json!({ "title": "X" }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.0,
+        "prompt is required: the new session’s first message, its whole brief"
+    );
+    // The started session may start two, and then no more.
+    for _ in 0..nodus_board::started::STARTS_MAX {
+        handlers
+            .create_session("p1", &id, &json!({ "prompt": "Go." }))
+            .await
+            .unwrap();
+    }
+    let err = handlers
+        .create_session("p1", &id, &json!({ "prompt": "Go." }))
+        .await
+        .unwrap_err();
+    assert!(
+        err.0
+            .starts_with("You were started by another session, so you can start at most 2"),
+        "{}",
+        err.0
+    );
+
+    // Not on a Nodus server, and not where nothing starts sessions.
+    for handlers in [
+        f.handlers_with_starter(Some(Arc::clone(&starter)), true),
+        f.handlers_with_starter(None, false),
+    ] {
+        let err = handlers
+            .create_session("p1", "s1", &json!({ "prompt": "Go." }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, nodus_tools::NO_SESSIONS_STARTED);
+    }
+    assert_eq!(
+        starter.launches.0.lock().unwrap().len(),
+        1 + nodus_board::started::STARTS_MAX
+    );
+}
+
 /// A rail on p1, named after its id, made at `at`.
 fn put_rail(f: &Fixture, id: &str, name: &str, at: f64) {
     let rail = nodus_domain::BoardRail::new(id, name, 0.0, 1000.0, at);
@@ -2570,6 +2703,7 @@ impl Fixture {
             events: Arc::clone(&self.events) as Arc<dyn EventSink>,
             projects: Arc::new(Adder(Arc::clone(&self.store))),
             coordinators: None,
+            starter: None,
             rails: Some(rails as Arc<dyn nodus_tools::RailTools>),
             docs: None,
             views: Arc::new(NoViews),

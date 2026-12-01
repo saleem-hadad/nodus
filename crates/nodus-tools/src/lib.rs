@@ -18,8 +18,9 @@
 //! # Wiring
 //!
 //! nodus-core builds a [`StoreHandlers`] on the store and the board, with a
-//! [`ProjectAdder`] (its `projects.add`) and [`ViewTools`] (nodus-views'
-//! `Views`), and an [`McpServer`] with the app's version. How to write a
+//! [`ProjectAdder`] (its `projects.add`), [`ViewTools`] (nodus-views'
+//! `Views`) and [`DocTools`] (the docs' files it follows, spec 24), and an
+//! [`McpServer`] with the app's version. How to write a
 //! view's page isn't in the tools: it's nodus-views' `nodus:views` skill,
 //! which every Claude process with the tools loads (VIEW-159). The session
 //! host client hands the server each relayed request and sends back what it
@@ -33,13 +34,13 @@ mod schema;
 mod server;
 
 pub use handlers::{
-    CoordinatorTools, ProjectAdder, RailTools, SERVER_PROJECTS, StoreHandlers, StoreHandlersConfig, ViewTools,
-    expand_home, find_project, is_absolute,
+    CoordinatorTools, DocTools, ProjectAdder, RailTools, SERVER_PROJECTS, StoreHandlers, StoreHandlersConfig,
+    ViewTools, expand_home, find_project, is_absolute,
 };
 pub use look::Look;
 pub use schema::{
     BOARD_MCP_CONFIG, BOARD_SERVER, BOARD_TOOL_RULES, BRAIN_TOOL_NAMES, CHAT_TOOL_NAMES, COMMON_TOOL_NAMES,
-    COORDINATOR_TOOL_NAMES, INSTRUCTIONS, PROTOCOL_VERSION, RAIL_TOOL_NAMES, SESSION_TOOL_NAMES, TICKET_TOOL_NAMES,
-    VIEW_TOOL_NAMES,
+    COORDINATOR_TOOL_NAMES, DOC_TOOL_NAMES, INSTRUCTIONS, PROTOCOL_VERSION, RAIL_TOOL_NAMES, SESSION_TOOL_NAMES,
+    TICKET_TOOL_NAMES, VIEW_TOOL_NAMES,
 };
 pub use server::{BoardToolHandlers, BoxFuture, McpRelay, McpServer, ToolError};

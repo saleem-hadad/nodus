@@ -51,11 +51,13 @@ pub(crate) struct TurnError {
 }
 
 /// A status change of a session working on a ticket, for its board's next
-/// step, in the order they came.
+/// step, in the order they came, with the ticket its turn worked on then
+/// (RAIL-068).
 #[derive(Debug, Clone)]
 struct Signal {
     project_id: String,
     session_id: String,
+    ticket: String,
     status: SessionStatus,
     live: bool,
 }
@@ -173,9 +175,10 @@ impl Inner {
 
     /// RAIL-053, RAIL-062, RAIL-064: a session working on a ticket changed
     /// status: a rail's, or the one a loose ticket's ▶ started on the board
-    /// (TICKET-037). Its board's next step reads it, in order. RAIL-090: a
-    /// rail's session with no ticket (its brain, or its one session between
-    /// tickets) whose turn stopped at the usage limit pauses the rails.
+    /// (TICKET-037). Its board's next step reads it, in order, for the
+    /// ticket it works on now (RAIL-068). RAIL-090: a rail's session with no
+    /// ticket (its brain, or its one session between tickets) whose turn
+    /// stopped at the usage limit pauses the rails.
     pub(crate) fn rail_status(self: &Arc<Self>, session_id: &str, status: SessionStatus, live: bool) {
         if self.hosted().is_some() {
             return;
@@ -183,12 +186,12 @@ impl Inner {
         let found = self.store.read(|state| {
             let project_id = state.project_id_for_session(session_id)?;
             let node = state.board(project_id)?.nodes.get(session_id)?;
-            (node.rail().is_some() || node.ticket().is_some()).then(|| (project_id.to_owned(), node.ticket().is_some()))
+            (node.rail().is_some() || node.ticket().is_some()).then(|| (project_id.to_owned(), node.ticket()))
         });
-        let Some((project_id, on_ticket)) = found else {
+        let Some((project_id, ticket)) = found else {
             return;
         };
-        if !on_ticket {
+        let Some(ticket) = ticket else {
             let limited = status == SessionStatus::Done
                 && self
                     .take_failure(session_id)
@@ -197,13 +200,44 @@ impl Inner {
                 self.limit_reached(None);
             }
             return;
-        }
+        };
         lock(&self.rails.signals).push(Signal {
             project_id: project_id.clone(),
             session_id: session_id.to_owned(),
+            ticket,
             status,
             live,
         });
+        self.poke_rails(&project_id);
+    }
+
+    /// RAIL-068: a session working for a rail started a turn on a prompt
+    /// of its own, `live` or replayed from a welcome. A ticket's prompt
+    /// makes the turn that ticket's (`Board::turn_started`). A live one the
+    /// Stop hook handed over (16 QUEUE-006) came with no `done` before it,
+    /// so the turn it follows is read as ended then, for the ticket that
+    /// turn worked on (RAIL-064).
+    pub(crate) fn rail_turn_started(self: &Arc<Self>, session_id: &str, payload: &Value, live: bool) {
+        if self.hosted().is_some() {
+            return;
+        }
+        let prompt = payload.get("prompt").and_then(Value::as_str).unwrap_or_default();
+        let Some((project_id, before)) = self.board.turn_started(session_id, prompt) else {
+            return;
+        };
+        let handed_over = payload.get("nodusQueued").and_then(Value::as_bool) == Some(true);
+        if live
+            && handed_over
+            && let Some(ticket) = before
+        {
+            lock(&self.rails.signals).push(Signal {
+                project_id: project_id.clone(),
+                session_id: session_id.to_owned(),
+                ticket,
+                status: SessionStatus::Done,
+                live: true,
+            });
+        }
         self.poke_rails(&project_id);
     }
 

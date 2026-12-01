@@ -61,6 +61,8 @@ struct Change {
     doc_id: String,
     abs: PathBuf,
     file: DocFile,
+    /// Who made it when that's known already; else it's worked out.
+    by: Option<String>,
 }
 
 impl DocFiles {
@@ -128,6 +130,7 @@ impl DocFiles {
                                 doc_id: doc.id.clone(),
                                 abs,
                                 file,
+                                by: None,
                             });
                         }
                     }
@@ -164,6 +167,34 @@ impl DocFiles {
     /// case an event was missed.
     pub(crate) fn refresh(&self, project_id: &str) {
         self.check(project_id, None);
+    }
+
+    /// DOC-130, DOC-053: a doc's file that session `by` just wrote with its
+    /// board tools, read at once and told of as that session's change, as
+    /// its own edits would be. Read before the folder's events are gathered,
+    /// it isn't told of again as the editor's.
+    pub(crate) fn written_by(&self, project_id: &str, doc_id: &str, by: &str) {
+        let change = {
+            let mut projects = lock(&self.projects);
+            let Some(project) = projects.get_mut(project_id) else {
+                return;
+            };
+            let abs = match project.docs.get(doc_id) {
+                Some(known) => project.folder.join(&known.path),
+                None => return,
+            };
+            let file = project.docs.get_mut(doc_id).and_then(|known| take(known, &abs));
+            // Its folder may be new.
+            self.watch(project_id, project);
+            file.map(|file| Change {
+                project_id: project_id.to_owned(),
+                doc_id: doc_id.to_owned(),
+                abs,
+                file,
+                by: Some(by.to_owned()),
+            })
+        };
+        self.tell(change.into_iter().collect());
     }
 
     /// DOC-052: the editor's text written into the file in place, keeping
@@ -203,6 +234,7 @@ impl DocFiles {
                     doc_id: doc.id.clone(),
                     abs,
                     file: disk,
+                    by: None,
                 };
                 (DocSave::Changed, change)
             } else {
@@ -221,6 +253,7 @@ impl DocFiles {
                     doc_id: doc.id.clone(),
                     abs,
                     file: file.clone(),
+                    by: None,
                 };
                 (DocSave::Saved { mtime: file.mtime }, change)
             }
@@ -258,6 +291,7 @@ impl DocFiles {
                         doc_id: id.clone(),
                         abs,
                         file,
+                        by: None,
                     });
                 }
             }
@@ -289,7 +323,10 @@ impl DocFiles {
     /// DOC-053: `ev:doc-file` for each change, saying who made it.
     fn tell(&self, changes: Vec<Change>) {
         for change in changes {
-            let by = (self.who)(&change.project_id, &change.abs).unwrap_or_else(|| DOC_BY_EDITOR.to_owned());
+            let by = change
+                .by
+                .or_else(|| (self.who)(&change.project_id, &change.abs))
+                .unwrap_or_else(|| DOC_BY_EDITOR.to_owned());
             self.events.emit(Event::DocFile {
                 project_id: change.project_id,
                 doc_id: change.doc_id,
@@ -330,6 +367,11 @@ fn reread(known: &mut Known, abs: &Path) -> Option<DocFile> {
     if looks_same {
         return None;
     }
+    take(known, abs)
+}
+
+/// The file read again, and given back when what it holds changed.
+fn take(known: &mut Known, abs: &Path) -> Option<DocFile> {
     let (file, size) = read_file(abs);
     let changed = file.text != known.file.text
         || file.exists != known.file.exists
@@ -610,10 +652,25 @@ mod tests {
         fs::write(folder.join("plan.md"), "1. a\n2. b\n3. c\n").unwrap();
         files.refresh("p1");
         assert_eq!(told.lock().unwrap().len(), 2);
+        // DOC-130: a file a session wrote with create_doc is theirs, told
+        // once, and a reload after that finds nothing new.
+        fs::write(folder.join("plan.md"), "# Plan\n").unwrap();
+        files.written_by("p1", "d1", "s2");
+        files.written_by("p1", "d1", "s2");
+        files.refresh("p1");
+        let events = told.lock().unwrap().clone();
+        assert!(
+            matches!(&events[2..], [Event::DocFile { by, file, .. }] if by == "s2" && file.text == "# Plan\n"),
+            "{events:?}"
+        );
+        files.written_by("p1", "nope", "s2");
+        files.written_by("p9", "d1", "s2");
+        assert_eq!(told.lock().unwrap().len(), 3);
         // A doc taken off the board is let go.
         files.follow("p1", &folder, &[]);
         fs::write(folder.join("plan.md"), "changed").unwrap();
         files.refresh("p1");
-        assert_eq!(told.lock().unwrap().len(), 2);
+        files.written_by("p1", "d1", "s2");
+        assert_eq!(told.lock().unwrap().len(), 3);
     }
 }

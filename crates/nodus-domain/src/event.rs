@@ -121,6 +121,10 @@ pub enum Event {
         file: crate::doc::DocFile,
         by: String,
     },
+    /// `ev:doc-shown`: a session's `create_doc` or `open_doc` found the
+    /// file's card on the board already, so the board moves to it and
+    /// flashes it (DOC-130, DOC-132).
+    DocShown { project_id: String, doc_id: String },
 }
 
 /// `Partial<CaptureContext>`: the parts of the context that arrived late.
@@ -256,6 +260,13 @@ mod tests {
                     state: ServerState::ProtocolMismatch,
                 },
                 r#"{"ev":"server-status","p":{"serverId":"srv1","state":"protocol-mismatch"}}"#,
+            ),
+            (
+                Event::DocShown {
+                    project_id: "p1".into(),
+                    doc_id: "d1".into(),
+                },
+                r#"{"ev":"doc-shown","p":{"projectId":"p1","docId":"d1"}}"#,
             ),
             (
                 Event::View {

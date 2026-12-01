@@ -4,13 +4,13 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use nodus_domain::{BoardDoc, is_markdown, js};
+use nodus_domain::{BoardDoc, Rect, is_markdown, js};
 use nodus_store::BoardState;
 use serde::Deserialize;
 use serde_json::Map;
 
-use crate::geometry::{Point, Size, dock_rect, find_free_spot};
-use crate::notes::obstacles;
+use crate::geometry::{GAP, Point, Size, card_size, dock_rect, find_free_spot, find_spot_beside};
+use crate::notes::{active_cards, obstacles, rightmost_card};
 use crate::{Board, BoardError};
 
 /// DOC-031: the bounds of an open doc's text, once resized.
@@ -23,6 +23,9 @@ const DOC_SIZE: Size = Size {
     w: BoardDoc::W,
     h: BoardDoc::H,
 };
+
+/// DOC-006, DOC-135: what every doc command and tool says on a server's board.
+pub const NOT_ON_SERVERS: &str = "Docs aren’t on server boards yet";
 
 /// Why a doc couldn't be put up or changed, in the words the window shows.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -130,23 +133,7 @@ pub fn doc_path(folder: &Path, given: &str) -> Result<String, DocError> {
     let outside = || DocError::Outside(given.to_owned());
     let as_given = Path::new(given);
     let relative = if as_given.is_absolute() {
-        let real_folder = std::fs::canonicalize(folder).ok();
-        lexical_absolute(as_given)
-            .and_then(|p| {
-                p.strip_prefix(folder)
-                    .ok()
-                    .map(Path::to_path_buf)
-                    .or_else(|| {
-                        real_folder
-                            .as_deref()
-                            .and_then(|f| p.strip_prefix(f).ok())
-                            .map(Path::to_path_buf)
-                    })
-                    .or_else(|| {
-                        resolved(&p).and_then(|r| r.strip_prefix(real_folder.as_deref()?).ok().map(Path::to_path_buf))
-                    })
-            })
-            .ok_or_else(outside)?
+        inside(folder, as_given).ok_or_else(outside)?
     } else {
         lexical(as_given).ok_or_else(outside)?
     };
@@ -171,6 +158,42 @@ pub fn doc_path(folder: &Path, given: &str) -> Result<String, DocError> {
         return Err(outside());
     }
     Ok(path)
+}
+
+/// An absolute path's place in `dir`, relative to it: as written, or with
+/// either's symbolic links resolved. None for one outside it.
+fn inside(dir: &Path, abs: &Path) -> Option<PathBuf> {
+    let real_dir = std::fs::canonicalize(dir).ok();
+    let p = lexical_absolute(abs)?;
+    p.strip_prefix(dir)
+        .ok()
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            real_dir
+                .as_deref()
+                .and_then(|d| p.strip_prefix(d).ok())
+                .map(Path::to_path_buf)
+        })
+        .or_else(|| resolved(&p).and_then(|r| r.strip_prefix(real_dir.as_deref()?).ok().map(Path::to_path_buf)))
+}
+
+/// DOC-005 for a session's board tools: as [`doc_path`], but an absolute
+/// path inside the session's own `worktree` (SESS-217) is taken as its
+/// path relative to that, so a session in a worktree writes and opens docs
+/// in the user's checkout.
+pub fn session_doc_path(folder: &Path, worktree: Option<&Path>, given: &str) -> Result<String, DocError> {
+    let as_given = Path::new(js::trim(given));
+    if let Some(worktree) = worktree
+        && as_given.is_absolute()
+        && let Some(relative) = inside(worktree, as_given).filter(|r| !r.as_os_str().is_empty())
+    {
+        let parts: Vec<String> = relative
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        return doc_path(folder, &parts.join("/"));
+    }
+    doc_path(folder, given)
 }
 
 /// An absolute path with `.` and `..` worked out.
@@ -208,6 +231,53 @@ pub fn place_doc(board: &BoardState, at: Point) -> Point {
         x: js::round(spot.x),
         y: js::round(spot.y),
     }
+}
+
+/// DOC-133: where a session's doc goes: under the newest doc it put up,
+/// else beside its card, else right of the rightmost card, else right of
+/// the dock (NOTE-006 (3)…(5)); each moved to the nearest free spot. A
+/// session without a card here (a run, a brain, an inside session, a
+/// rail's session) puts its docs beside the rightmost card.
+pub fn session_doc_spot(board: &BoardState, from: &str) -> Point {
+    let obstacles = obstacles(board, None);
+    let dock = dock_rect(board.archive);
+    // The newest; on a tie, the first put up.
+    let last = board
+        .docs
+        .values()
+        .filter(|d| d.from.as_deref() == Some(from))
+        .fold(None, |a: Option<&BoardDoc>, b| match a {
+            Some(a) if a.created_at >= b.created_at => Some(a),
+            _ => Some(b),
+        });
+    if let Some(last) = last {
+        let under = Point {
+            x: last.x,
+            y: last.y + BoardDoc::H + GAP,
+        };
+        return find_free_spot(under, &obstacles, Some(dock), DOC_SIZE);
+    }
+    if let Some(card) = active_cards(board).find(|n| n.session_id == from) {
+        let size = card_size(Some(card));
+        let anchor = Rect {
+            x: card.x,
+            y: card.y,
+            w: size.w,
+            h: size.h,
+        };
+        return find_spot_beside(anchor, DOC_SIZE, &obstacles, Some(dock), GAP);
+    }
+    let preferred = match rightmost_card(board) {
+        Some(card) => Point {
+            x: card.x + card_size(Some(card)).w + GAP,
+            y: card.y,
+        },
+        None => Point {
+            x: dock.x + dock.w + 80.0,
+            y: dock.y,
+        },
+    };
+    find_free_spot(preferred, &obstacles, Some(dock), DOC_SIZE)
 }
 
 /// Puts a file's card on a board in hand (DOC-001, DOC-005), or finds the
@@ -307,6 +377,34 @@ impl Board {
             .update(|state| put_doc(state.board_mut(project_id), &path, at, from, now))?)
     }
 
+    /// DOC-005 for a session's board tools: `given` as the board keeps
+    /// docs' paths, an absolute path in the session's own worktree taken as
+    /// the same path in the user's checkout.
+    pub fn session_doc_path(&self, project_id: &str, session_id: &str, given: &str) -> Result<String, BoardError> {
+        let folder = self.doc_folder(project_id)?;
+        let worktree = self.store.read(|state| {
+            state
+                .board(project_id)
+                .and_then(|b| b.nodes.get(session_id))
+                .and_then(nodus_domain::BoardNode::worktree)
+                .map(|w| PathBuf::from(w.path))
+        });
+        Ok(session_doc_path(&folder, worktree.as_deref(), given)?)
+    }
+
+    /// DOC-130, DOC-132: puts the card of the file at `path` (as
+    /// [`Board::session_doc_path`] gives it) up for session `from`, where
+    /// DOC-133 says, or gives the card the file has.
+    pub fn put_session_doc(&self, project_id: &str, path: &str, from: &str) -> Result<PutDoc, BoardError> {
+        self.project(project_id)?;
+        let now = self.now();
+        Ok(self.store.update(|state| {
+            let board = state.board_mut(project_id);
+            let at = session_doc_spot(board, from);
+            put_doc(board, path, at, Some(from), now)
+        })?)
+    }
+
     /// `docs:change` (DOC-004).
     pub fn change_doc(&self, project_id: &str, id: &str, patch: &DocPatch) -> Result<BoardDoc, BoardError> {
         self.project(project_id)?;
@@ -401,7 +499,7 @@ mod tests {
         assert_eq!(board.docs.values().count(), 1);
         // The next goes clear of the first.
         let second = put_doc(&mut board, "docs/b.md", at(1000.0, 600.0), Some("s1"), 6.0).unwrap();
-        assert!(!nodus_domain::Rect::eq(&second.doc.rect(), &first.doc.rect()));
+        assert!(!Rect::eq(&second.doc.rect(), &first.doc.rect()));
         assert!(!crate::geometry::intersects(second.doc.rect(), first.doc.rect(), 0.0));
         assert_eq!(second.doc.from.as_deref(), Some("s1"));
     }
@@ -513,6 +611,95 @@ mod tests {
         assert_eq!(gone.len(), 1);
         assert!(board.links.values().next().is_none());
         assert_eq!(board.groups.values().next().unwrap().members, [b, c]);
+    }
+
+    #[test]
+    fn doc_005_a_sessions_worktree_path_is_taken_as_the_users_checkouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("repo");
+        // Claude Code's worktrees sit inside the checkout (SESS-217).
+        let worktree = folder.join(".claude/worktrees/w1");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let in_worktree = worktree.join("docs/work/billing/spec.md");
+        assert_eq!(
+            session_doc_path(&folder, Some(&worktree), in_worktree.to_str().unwrap()).unwrap(),
+            "docs/work/billing/spec.md"
+        );
+        assert_eq!(
+            session_doc_path(&folder, None, in_worktree.to_str().unwrap()).unwrap(),
+            ".claude/worktrees/w1/docs/work/billing/spec.md",
+            "without its worktree it's a path in the folder like any other"
+        );
+        assert_eq!(
+            session_doc_path(&folder, Some(&worktree), "docs/plan.md").unwrap(),
+            "docs/plan.md"
+        );
+        let abs = folder.join("CLAUDE.md");
+        assert_eq!(
+            session_doc_path(&folder, Some(&worktree), abs.to_str().unwrap()).unwrap(),
+            "CLAUDE.md"
+        );
+        assert_eq!(
+            session_doc_path(&folder, Some(&worktree), worktree.join("a.txt").to_str().unwrap()),
+            Err(DocError::NotMarkdown("a.txt".into()))
+        );
+    }
+
+    fn card(id: &str, x: f64, y: f64) -> nodus_domain::BoardNode {
+        serde_json::from_value(
+            serde_json::json!({ "sessionId": id, "x": x, "y": y, "archived": false, "createdAt": 1 }),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn doc_133_a_sessions_docs_go_beside_its_card_then_one_under_another() {
+        let mut board = BoardState::default();
+        board.nodes.insert("s1".into(), card("s1", 2000.0, 2000.0));
+        board.nodes.insert("s2".into(), card("s2", 4000.0, 2000.0));
+        let card_rect = crate::shapes::item_rect(&board, "s1").unwrap();
+        let first = session_doc_spot(&board, "s1");
+        assert_eq!(
+            (first.x, first.y),
+            (card_rect.x + card_rect.w + GAP, card_rect.y),
+            "beside its card, lined up with it"
+        );
+        put_doc(&mut board, "docs/intent.md", first, Some("s1"), 1.0).unwrap();
+        // Another session's doc doesn't count as this one's.
+        let theirs = session_doc_spot(&board, "s2");
+        put_doc(&mut board, "other.md", theirs, Some("s2"), 2.0).unwrap();
+        let second = session_doc_spot(&board, "s1");
+        assert_eq!((second.x, second.y), (first.x, first.y + BoardDoc::H + GAP));
+        let spec = put_doc(&mut board, "docs/spec.md", second, Some("s1"), 3.0)
+            .unwrap()
+            .doc;
+        assert_eq!((spec.x, spec.y), (second.x, second.y), "where it was put");
+        let third = session_doc_spot(&board, "s1");
+        assert_eq!(
+            (third.x, third.y),
+            (spec.x, spec.y + BoardDoc::H + GAP),
+            "under the newest"
+        );
+    }
+
+    #[test]
+    fn doc_133_a_session_without_a_card_puts_its_docs_beside_the_rightmost_card() {
+        let mut board = BoardState::default();
+        let dock = dock_rect(board.archive);
+        let empty = session_doc_spot(&board, "run");
+        assert_eq!(
+            (empty.x, empty.y),
+            (dock.x + dock.w + 80.0, dock.y),
+            "right of the dock"
+        );
+        board.nodes.insert("s1".into(), card("s1", 2000.0, 2000.0));
+        board.nodes.insert("s2".into(), card("s2", 3000.0, 2400.0));
+        let mut run = card("run", 0.0, 0.0);
+        run.run_of = Some("a1".into());
+        board.nodes.insert("run".into(), run);
+        let s2 = crate::shapes::item_rect(&board, "s2").unwrap();
+        let spot = session_doc_spot(&board, "run");
+        assert_eq!((spot.x, spot.y), (s2.x + s2.w + GAP, s2.y));
     }
 
     #[test]

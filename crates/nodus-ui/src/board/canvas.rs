@@ -347,6 +347,7 @@ impl BoardCanvas {
                 StateEvent::Toast(message) => this.show_toast(message.clone(), cx),
                 StateEvent::SettingsChanged => {}
                 StateEvent::ShowNode(id) => this.show_node(id, cx),
+                StateEvent::JumpToNode(id) => this.jump_to_node(id, cx),
                 StateEvent::Fork(from) => this.fork_session(from, cx),
             }),
         ];

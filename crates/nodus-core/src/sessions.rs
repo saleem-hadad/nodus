@@ -443,8 +443,19 @@ impl SessionsApi<'_> {
     /// A server session is busy as its card last was (QUEUE-013), and its
     /// server queues the text.
     pub async fn deliver(&self, project_id: &str, session_id: &str, text: &str) -> CommandResult<Delivery> {
+        if self.busy(session_id) {
+            self.enqueue(session_id, text).await?;
+            return Ok(Delivery::Queued);
+        }
+        self.send(project_id, session_id, text).await?;
+        Ok(Delivery::Sent)
+    }
+
+    /// Whether [`SessionsApi::deliver`] queues for a session: a running one
+    /// that works or waits on the user, or a server's whose card last did.
+    pub(crate) fn busy(&self, session_id: &str) -> bool {
         let inner = &self.nodus.inner;
-        let busy = match self.nodus.route_session(session_id) {
+        match self.nodus.route_session(session_id) {
             Some(_) => inner.remotes.busy(session_id),
             None => {
                 inner.host.is_live(session_id)
@@ -453,13 +464,7 @@ impl SessionsApi<'_> {
                         SessionStatus::Working | SessionStatus::Waiting
                     )
             }
-        };
-        if busy {
-            self.enqueue(session_id, text).await?;
-            return Ok(Delivery::Queued);
         }
-        self.send(project_id, session_id, text).await?;
-        Ok(Delivery::Sent)
     }
 
     /// Where the chat view reads a session from (CHAT-001): its transcript

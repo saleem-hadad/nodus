@@ -66,6 +66,7 @@ pub enum What {
     Link,
     Note,
     View,
+    Doc,
 }
 
 /// Where something is in its moment.
@@ -168,7 +169,7 @@ fn draw_ms(what: What, text: &str) -> f64 {
         ) => 680.0,
         What::Shape(ShapeKind::Text) => (40.0 * text.chars().count() as f64).clamp(260.0, 720.0),
         What::Shape(ShapeKind::Image) => 480.0,
-        What::Link | What::Note | What::View => 520.0,
+        What::Link | What::Note | What::View | What::Doc => 520.0,
     }
 }
 
@@ -457,9 +458,22 @@ impl Moments {
                 _ => {}
             }
         }
-        // DOC-026: a doc pops in. One a session puts up is put down as a
-        // note is, with the tools that put it up (Part 4).
-        pops.extend(board.docs.iter().filter(|d| is_new(&d.id)).map(|d| d.id.clone()));
+        // DOC-026: a doc a session put up is put down as a note is; any
+        // other pops in.
+        for d in board.docs.iter().filter(|d| is_new(&d.id)) {
+            match &d.from {
+                Some(from) if fresh(d.created_at) => add(
+                    from,
+                    New {
+                        id: d.id.clone(),
+                        what: What::Doc,
+                        created_at: d.created_at,
+                        text: String::new(),
+                    },
+                ),
+                _ => pops.push(d.id.clone()),
+            }
+        }
         for c in board
             .cards
             .iter()
@@ -902,6 +916,26 @@ mod tests {
         m.tick(done);
         assert!(!m.active());
         assert_eq!(m.arrival("one", done), None);
+    }
+
+    #[test]
+    fn doc_026_a_sessions_doc_is_put_down_and_the_users_pops() {
+        let doc = |id: &str, from: Option<&str>| -> nodus_domain::BoardDoc {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "path": format!("{id}.md"), "x": 0, "y": 0, "from": from, "createdAt": 1000,
+            }))
+            .unwrap()
+        };
+        let mut m = Moments::default();
+        let now = Instant::now();
+        m.observe(&board(vec![]), now, 1000.0, false, &|_| None);
+        let mut next = board(vec![]);
+        next.docs = vec![doc("spec", Some("s")), doc("dropped", None)];
+        m.observe(&next, now, 1002.0, false, &|_| None);
+        assert_eq!(m.drawings.len(), 1);
+        assert_eq!(m.drawings[0].steps[0].what, What::Doc);
+        assert_eq!(m.arrival("spec", now), Some(Arrival::Waiting));
+        assert_eq!(m.arrival("dropped", now), Some(Arrival::Pop(0.0)));
     }
 
     #[test]

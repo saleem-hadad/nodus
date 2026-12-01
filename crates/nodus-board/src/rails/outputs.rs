@@ -23,29 +23,15 @@ pub const MAX_MOVES: usize = 20;
 /// RAIL-103: why one that has moved on that often needs the user.
 pub const GONE_ROUND: &str = "It has gone round the rails 20 times";
 
-/// RAIL-101: each link from a rail to another rail has a transfer: `move`
-/// for the only one, unless it was made `copy`; `copy` for every one when a
-/// rail has two or more. Any other link has none.
+/// RAIL-101: each link from a rail to another rail has a transfer: the one
+/// it was given, or `move` for a new one, however many a rail has. Any
+/// other link has none.
 pub fn settle_transfers(board: &mut BoardState) {
     let rails = &board.rails;
     let is_rail = |id: Option<&str>| id.is_some_and(|id| rails.contains_key(id));
-    let mut after: HashMap<String, usize> = HashMap::new();
-    for l in board.links.values() {
-        if is_rail(l.from.node.as_deref()) && is_rail(l.to.node.as_deref()) {
-            *after.entry(l.from.node.clone().unwrap_or_default()).or_default() += 1;
-        }
-    }
     for l in board.links.values_mut() {
-        let from = l.from.node.as_deref();
-        l.transfer = if is_rail(from) && is_rail(l.to.node.as_deref()) {
-            if after.get(from.unwrap_or_default()).copied().unwrap_or(0) > 1 {
-                Some(Transfer::Copy)
-            } else {
-                Some(l.transfer.unwrap_or(Transfer::Move))
-            }
-        } else {
-            None
-        };
+        l.transfer = (is_rail(l.from.node.as_deref()) && is_rail(l.to.node.as_deref()))
+            .then(|| l.transfer.unwrap_or(Transfer::Move));
     }
 }
 
@@ -71,6 +57,54 @@ pub fn outputs_of<'a>(links: impl IntoIterator<Item = &'a BoardLink>, rail_id: &
         .filter(|l| l.from.node.as_deref() == Some(rail_id))
         .collect();
     out.sort_by(|a, b| a.created_at.total_cmp(&b.created_at));
+    out
+}
+
+/// RAIL-100, RAIL-148: the links that act for a ticket done on a rail: the
+/// rail's outputs, oldest first, less those to rails its session left out
+/// of `send_to` (every one when it's empty). Links to anything but a rail
+/// act whatever it picked, and with no `send_to` every link acts.
+pub fn routed<'a>(
+    links: impl IntoIterator<Item = &'a BoardLink>,
+    rail_id: &str,
+    send_to: Option<&[String]>,
+    is_rail: impl Fn(&str) -> bool,
+) -> Vec<&'a BoardLink> {
+    let mut out = outputs_of(links, rail_id);
+    if let Some(picked) = send_to {
+        out.retain(|l| match l.to.node.as_deref() {
+            Some(to) if is_rail(to) => picked.iter().any(|p| p == to),
+            _ => true,
+        });
+    }
+    out
+}
+
+/// RAIL-149: the link a ticket done on a rail moves along, from those that
+/// act for it (`routed`): its one link to a rail that's `move`. With two
+/// or more, none moves it and each copies, so it stays done on its rail: a
+/// ticket can't be in two places.
+pub fn moves_along<'a>(acting: &[&'a BoardLink], is_rail: impl Fn(&str) -> bool) -> Option<&'a BoardLink> {
+    let mut moves = acting.iter().copied().filter(|l| {
+        l.to.node.as_deref().is_some_and(&is_rail) && l.transfer.unwrap_or(Transfer::Move) == Transfer::Move
+    });
+    match (moves.next(), moves.next()) {
+        (Some(one), None) => Some(one),
+        _ => None,
+    }
+}
+
+/// RAIL-148: the rails a rail's arrows lead to, each once, in the order of
+/// its oldest arrow to each.
+pub fn rails_after<'a>(board: &'a BoardState, rail_id: &str) -> Vec<&'a BoardRail> {
+    let mut out: Vec<&BoardRail> = Vec::new();
+    for l in outputs_of(board.links.values(), rail_id) {
+        if let Some(to) = l.to.node.as_deref().and_then(|to| board.rails.get(to))
+            && !out.iter().any(|r| r.id == to.id)
+        {
+            out.push(to);
+        }
+    }
     out
 }
 
@@ -417,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn rail_101_one_arrow_moves_and_two_copy() {
+    fn rail_101_an_arrow_keeps_its_transfer_however_many_there_are() {
         let mut board = board_with_rails(&["code", "review", "docs"]);
         board.links.insert("l1".into(), link("l1", "code", "review", 1.0));
         board.links.insert("note".into(), link("note", "code", "n1", 2.0));
@@ -430,8 +464,20 @@ mod tests {
         settle_transfers(&mut board);
         assert_eq!(transfer(&board, "l1"), Some(Transfer::Copy));
         board.links.get_mut("l1").unwrap().transfer = Some(Transfer::Move);
-        // A second arrow to a rail makes both copy.
+        // A second arrow to a rail moves too, and the first stays `move`.
         board.links.insert("l2".into(), link("l2", "code", "docs", 3.0));
+        settle_transfers(&mut board);
+        assert_eq!(
+            (transfer(&board, "l1"), transfer(&board, "l2")),
+            (Some(Transfer::Move), Some(Transfer::Move))
+        );
+        // Either can be a copy beside the other, and both can.
+        for both in [Transfer::Copy, Transfer::Move, Transfer::Copy] {
+            board.links.get_mut("l2").unwrap().transfer = Some(both);
+            settle_transfers(&mut board);
+            assert_eq!(transfer(&board, "l2"), Some(both));
+        }
+        board.links.get_mut("l1").unwrap().transfer = Some(Transfer::Copy);
         settle_transfers(&mut board);
         assert_eq!(
             (transfer(&board, "l1"), transfer(&board, "l2")),
@@ -460,6 +506,61 @@ mod tests {
     }
 
     #[test]
+    fn rail_148_send_to_leaves_out_the_rails_it_didnt_pick() {
+        let mut board = board_with_rails(&["code", "review", "docs"]);
+        board.links.insert("l1".into(), link("l1", "code", "review", 1.0));
+        board.links.insert("note".into(), link("note", "code", "n1", 2.0));
+        board.links.insert("l2".into(), link("l2", "code", "docs", 3.0));
+        board.links.insert("again".into(), link("again", "code", "review", 4.0));
+        let is_rail = |id: &str| board.rails.contains_key(id);
+        let acting = |send_to: Option<&[String]>| -> Vec<String> {
+            routed(board.links.values(), "code", send_to, is_rail)
+                .iter()
+                .map(|l| l.id.clone())
+                .collect()
+        };
+        assert_eq!(acting(None), ["l1", "note", "l2", "again"]);
+        assert_eq!(acting(Some(&["docs".to_owned()])), ["note", "l2"]);
+        assert_eq!(acting(Some(&[])), ["note"], "the note's arrow acts whatever was picked");
+        let after: Vec<&str> = rails_after(&board, "code").iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(after, ["review", "docs"], "each once, by its oldest arrow");
+        assert!(rails_after(&board, "docs").is_empty());
+    }
+
+    #[test]
+    fn rail_149_a_ticket_moves_along_its_one_acting_move_arrow() {
+        let mut board = board_with_rails(&["router", "fixer", "building"]);
+        let mut add = |id: &str, to: &str, transfer: Option<Transfer>, at: f64| {
+            let mut l = link(id, "router", to, at);
+            l.transfer = transfer;
+            board.links.insert(id.into(), l);
+        };
+        add("fix", "fixer", Some(Transfer::Move), 1.0);
+        add("card", "c1", None, 2.0);
+        add("build", "building", Some(Transfer::Move), 3.0);
+        let is_rail = |id: &str| board.rails.contains_key(id);
+        let mover = |send_to: Option<&[String]>| {
+            let acting = routed(board.links.values(), "router", send_to, is_rail);
+            moves_along(&acting, is_rail).map(|l| l.id.clone())
+        };
+        assert_eq!(mover(None), None, "two that move: each copies");
+        assert_eq!(mover(Some(&["building".to_owned()])).as_deref(), Some("build"));
+        assert_eq!(mover(Some(&[])), None);
+        board.links.get_mut("fix").unwrap().transfer = Some(Transfer::Copy);
+        let is_rail = |id: &str| board.rails.contains_key(id);
+        let acting = routed(board.links.values(), "router", None, is_rail);
+        assert_eq!(
+            moves_along(&acting, is_rail).map(|l| l.id.as_str()),
+            Some("build"),
+            "one moves beside a copy"
+        );
+        board.links.get_mut("build").unwrap().transfer = Some(Transfer::Copy);
+        let is_rail = |id: &str| board.rails.contains_key(id);
+        let acting = routed(board.links.values(), "router", None, is_rail);
+        assert_eq!(moves_along(&acting, is_rail), None);
+    }
+
+    #[test]
     fn rail_065_a_done_ticket_keeps_its_report_and_pull_requests() {
         let mut t = ticket("t", 41, "code");
         t.status = TicketStatus::Working;
@@ -472,6 +573,7 @@ mod tests {
             summary: " Built the export. ".into(),
             checks: Vec::new(),
             prs: vec!["https://github.com/a/b/pull/93".into()],
+            send_to: None,
         });
         ticket_done(
             &mut t,
@@ -517,6 +619,7 @@ mod tests {
             summary: "Built it.".into(),
             checks: Vec::new(),
             prs: Vec::new(),
+            send_to: None,
         });
         board.tickets.insert("t".into(), t);
         assert_eq!(move_ticket(&mut board, "t", "review", 99.0), Some(Moved::On));

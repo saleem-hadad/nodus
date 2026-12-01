@@ -56,23 +56,18 @@ impl Nodus {
     }
 
     /// RAIL-126, RAIL-134 `retry_ticket`: a failed try's second go, with
-    /// the brain's note, delivered into its session; waits for the step
-    /// under way, as `Retry` does (RAIL-084).
+    /// the brain's note, handed over to its session (RAIL-068); waits for
+    /// the step under way, as `Retry` does (RAIL-084).
     async fn brain_retry(&self, brain: &str, args: &Value) -> Result<Value, String> {
         let _step = self.inner.rails.step.lock().await;
         let board = &self.inner.board;
         let project_id = board.brain_rail(brain).map(|(p, _)| p);
         let (answer, retry) = board.brain_retry_from(brain, args)?;
         if let (Some(project_id), Some(retry)) = (project_id, retry)
-            && let Err(err) = self
-                .sessions()
-                .deliver(&project_id, &retry.session_id, &retry.prompt)
-                .await
+            && let Err(err) = self.hand_over(&project_id, &retry).await
         {
             let why = format!("Couldn’t start its session: {}", err.message());
-            if let Some((_, ticket)) = board.ticket_of_session(&retry.session_id) {
-                board.ticket_needs_you(&project_id, &ticket.id, &why);
-            }
+            board.ticket_needs_you(&project_id, &retry.ticket_id, &why);
             return Err(why);
         }
         Ok(answer)

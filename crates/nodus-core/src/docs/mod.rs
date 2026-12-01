@@ -3,11 +3,12 @@
 //! board yet (DOC-006).
 
 mod files;
+mod tools;
 
 use std::path::Path;
 use std::sync::{Arc, Weak};
 
-use nodus_board::docs::{DocCard, DocPatch, PutDoc};
+use nodus_board::docs::{DocCard, DocPatch, NOT_ON_SERVERS, PutDoc};
 use nodus_board::geometry::Point;
 use nodus_domain::{BoardDoc, DocFile, SessionStatus};
 
@@ -16,9 +17,8 @@ use crate::nodus::Inner;
 use crate::{CommandError, CommandResult, Nodus};
 
 pub(crate) use files::DocFiles;
+pub(crate) use tools::CoreDocTools;
 
-/// DOC-006.
-const NOT_ON_SERVERS: &str = "Docs aren’t on server boards yet";
 /// DOC-004.
 const GONE: &str = "That doc is gone";
 

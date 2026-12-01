@@ -56,13 +56,14 @@ struct NodeMoment {
 }
 
 impl NodeMoment {
-    /// The node's box, moved for its moment: a pop (MOTION-010), a note or
-    /// view Claude put down (MOTION-023), a card raised (MOTION-013).
+    /// The node's box, moved for its moment: a pop (MOTION-010), a note,
+    /// view or doc Claude put down (MOTION-023, DOC-026), a card raised
+    /// (MOTION-013).
     fn apply<E: Styled>(self, el: E, kind: &NodeKind, z: f32) -> E {
         let (mut ty, mut scale, mut turn, mut opacity) = (self.lift, 1.0, 0.0, 1.0);
         match (self.arrival, kind) {
             (Some(Arrival::Pop(p)), _) => (scale, opacity) = moments::pop_at(p),
-            (Some(Arrival::Drawing(p)), NodeKind::Note { .. } | NodeKind::View { .. }) => {
+            (Some(Arrival::Drawing(p)), NodeKind::Note { .. } | NodeKind::View { .. } | NodeKind::Doc { .. }) => {
                 let (down, placed) = (motion::ease_out(p), motion::ease_spring(p));
                 ty += -14.0 * (1.0 - down);
                 scale = 1.08 - 0.08 * placed;
@@ -547,7 +548,9 @@ impl BoardCanvas {
                     cx,
                 )
             }
-            NodeKind::Rail { index } => self.render_rail(snapshot, *index, drawn.w, drawn.h, z, window, cx),
+            NodeKind::Rail { index } => {
+                self.render_rail(snapshot, *index, drawn.w, drawn.h, z, node.selected, window, cx)
+            }
             NodeKind::Ticket { index } => {
                 self.render_loose_ticket(&snapshot.tickets[*index], node.selected, node.dragging, z, window, cx)
             }

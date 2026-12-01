@@ -12,7 +12,8 @@ use nodus_domain::{
 
 use nodus_store::BoardState;
 
-use super::order::{Tickets, WAITING_FOR_YOU};
+use super::order::{Tickets, WAITING_FOR_YOU, takes_a_place};
+use super::outputs::rails_after;
 use super::text::{self, Checkout, TryFailure};
 use super::{Retry, diagram};
 use crate::board::Board;
@@ -39,7 +40,9 @@ fn ticket_start(
         .map(|r| r.name.clone())
         .or_else(|| ticket.copied_from.as_ref().and(ticket.source.title.clone()));
     let needs: Vec<&BoardTicket> = ticket.needs.iter().filter_map(|n| board.tickets.get(n)).collect();
-    let prompt = text::first_prompt(&ticket, rail.as_ref(), earlier.as_deref(), &needs, checkout);
+    let after_rails = rail.as_ref().map(|r| rails_after(board, &r.id)).unwrap_or_default();
+    let after: Vec<&str> = after_rails.iter().map(|r| r.name.as_str()).collect();
+    let prompt = text::first_prompt(&ticket, rail.as_ref(), earlier.as_deref(), &needs, &after, checkout);
     let at = match (&rail, diagram::loose_rect(&ticket)) {
         (Some(rail), _) => beside_rail(board, rail),
         (None, chip) => beside(board, chip?),
@@ -150,12 +153,14 @@ impl Board {
 
     /// RAIL-068: a claimed ticket on a `session` rail, in the rail's one
     /// session, which takes its tickets in turn. While that session is on
-    /// the board, its node works on this ticket from now, and what to
-    /// deliver into it comes back for the core (16 QUEUE-013). Otherwise a
-    /// new one starts, kept in the rail's `sessionId`: in auto mode, named
-    /// after the rail, beside it though it isn't drawn, in the project's
-    /// folder (or the worktree SESS-217 gives it), on the ticket's prompt.
-    /// One that can't start leaves the ticket needing the user.
+    /// the board, the ticket is handed to it: what to deliver into it comes
+    /// back for the core (16 QUEUE-013), and its node works on the ticket
+    /// once the core says (`hand_ticket_to`, or the turn its prompt starts,
+    /// `turn_started`). Otherwise a new one starts, kept in the rail's
+    /// `sessionId`: in auto mode, named after the rail, beside it though it
+    /// isn't drawn, in the project's folder (or the worktree SESS-217 gives
+    /// it), on the ticket's prompt. One that can't start leaves the ticket
+    /// needing the user.
     pub async fn start_in_one_session(
         &self,
         project_id: &str,
@@ -172,15 +177,16 @@ impl Board {
                     .get(s)
                     .is_some_and(|n| !n.archived && n.rail().as_deref() == Some(rail.id.as_str()))
             })?;
-            if let Some(node) = board.nodes.get_mut(&session_id) {
-                node.set_ticket(Some(ticket_id));
-            }
             if let Some(t) = board.tickets.get_mut(ticket_id)
                 && t.latest_session() != Some(session_id.as_str())
             {
                 t.sessions.push(session_id.clone());
             }
-            Some(Retry { session_id, prompt })
+            Some(Retry {
+                ticket_id: ticket_id.to_owned(),
+                session_id,
+                prompt,
+            })
         });
         if let Some(delivery) = now_in {
             self.rails_changed(project_id);
@@ -241,6 +247,53 @@ impl Board {
                 Err(err)
             }
         }
+    }
+
+    /// RAIL-068: a session working for a rail works on a ticket from now:
+    /// one handed to it between turns, or the one its turn started on.
+    pub fn hand_ticket_to(&self, project_id: &str, session_id: &str, ticket_id: &str) {
+        let changed = self.store.update(|state| {
+            let Some(node) = state.board_mut(project_id).nodes.get_mut(session_id) else {
+                return false;
+            };
+            if node.rail().is_none() || node.ticket().as_deref() == Some(ticket_id) {
+                return false;
+            }
+            node.set_ticket(Some(ticket_id));
+            true
+        });
+        if changed {
+            self.rails_changed(project_id);
+        }
+    }
+
+    /// RAIL-068: a session working for a rail starts a turn on `prompt`.
+    /// When that's the prompt of another ticket than the one it works on
+    /// (`text::prompt_ticket`), the turn is that ticket's: the session works
+    /// on it from now, if it was handed to it (it's on the session's rail,
+    /// takes a place, and this is its latest session). The project and the
+    /// ticket the session worked on before; None for a prompt of no other
+    /// ticket.
+    pub fn turn_started(&self, session_id: &str, prompt: &str) -> Option<(String, Option<String>)> {
+        let number = text::prompt_ticket(prompt)?;
+        let (project_id, before, handed) = self.store.read(|state| {
+            let project_id = state.project_id_for_session(session_id)?;
+            let board = state.board(project_id)?;
+            let node = board.nodes.get(session_id)?;
+            let rail = node.rail()?;
+            let before = node.ticket();
+            let ticket = board.tickets.values().find(|t| t.number == number)?;
+            if before.as_deref() == Some(ticket.id.as_str()) {
+                return None;
+            }
+            let handed = (ticket.rail == rail && ticket.latest_session() == Some(session_id) && takes_a_place(ticket))
+                .then(|| ticket.id.clone());
+            Some((project_id.to_owned(), before, handed))
+        })?;
+        if let Some(ticket_id) = handed {
+            self.hand_ticket_to(&project_id, session_id, &ticket_id);
+        }
+        Some((project_id, before))
     }
 
     /// RAIL-082: a ticket needing the user, with why (up to 300 units). Its
@@ -328,7 +381,11 @@ impl Board {
             t.tries = 2;
             t.report = None;
             t.reason = None;
-            Some(Retry { session_id, prompt })
+            Some(Retry {
+                ticket_id: ticket_id.to_owned(),
+                session_id,
+                prompt,
+            })
         });
         if retry.is_some() {
             self.rails_changed(project_id);

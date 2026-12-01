@@ -248,6 +248,11 @@ pub struct TicketReport {
     /// Its pull requests' URLs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prs: Vec<String>,
+    /// The rails it goes on to, by id, when its session picked them
+    /// (`send_to`, RAIL-148): only the arrows to these act, and none when
+    /// it's empty. None, every arrow acts.
+    #[serde(default, rename = "sendTo", skip_serializing_if = "Option::is_none")]
+    pub send_to: Option<Vec<String>>,
 }
 
 /// What a ticket has come to so far, kept as it moves (TICKET-001).

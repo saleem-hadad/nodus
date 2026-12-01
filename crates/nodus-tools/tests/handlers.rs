@@ -16,8 +16,8 @@ use nodus_domain::{
 };
 use nodus_store::Store;
 use nodus_tools::{
-    BoardToolHandlers, BoxFuture, McpServer, ProjectAdder, StoreHandlers, StoreHandlersConfig, ToolError, ViewTools,
-    expand_home, find_project, is_absolute,
+    BoardToolHandlers, BoxFuture, DocTools, McpServer, ProjectAdder, StoreHandlers, StoreHandlersConfig, ToolError,
+    ViewTools, expand_home, find_project, is_absolute,
 };
 use nodus_transcripts::Transcripts;
 use serde_json::{Value, json};
@@ -101,6 +101,45 @@ impl ViewTools for NoViews {
     }
 }
 
+/// What follows docs' files in the core, for these tests: what it was
+/// asked, and each doc's face read from its file now.
+struct FakeDocs {
+    board: Arc<Board>,
+    log: Mutex<Vec<String>>,
+}
+
+impl DocTools for FakeDocs {
+    fn follow(&self, project_id: &str) {
+        self.log.lock().unwrap().push(format!("follow:{project_id}"));
+    }
+    fn written(&self, project_id: &str, doc_id: &str, by: &str) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("written:{project_id}:{doc_id}:{by}"));
+    }
+    fn faces(&self, project_id: &str) -> HashMap<String, nodus_domain::DocFace> {
+        let folder = self.board.doc_folder(project_id).unwrap();
+        self.board
+            .docs(project_id)
+            .into_iter()
+            .map(|doc| {
+                let file = match std::fs::read_to_string(folder.join(&doc.path)) {
+                    Ok(text) => nodus_domain::DocFile {
+                        text,
+                        mtime: 1.0,
+                        exists: true,
+                        ..Default::default()
+                    },
+                    Err(_) => nodus_domain::DocFile::missing(),
+                };
+                let face = nodus_domain::DocFace::read(&doc.path, &file);
+                (doc.id, face)
+            })
+            .collect()
+    }
+}
+
 fn project(id: &str, name: &str, repo: &str) -> Project {
     serde_json::from_value(json!({ "id": id, "name": name, "repoPath": repo, "color": "blue", "createdAt": 1 }))
         .unwrap()
@@ -118,6 +157,7 @@ struct Fixture {
     transcripts: Arc<Transcripts>,
     sessions: Arc<FakeSessions>,
     events: Arc<RecordingSink>,
+    docs: Arc<FakeDocs>,
     handlers: StoreHandlers,
     repo: String,
 }
@@ -160,6 +200,10 @@ impl Fixture {
             )
             .with_clock(Arc::new(|| NOW)),
         );
+        let docs = Arc::new(FakeDocs {
+            board: Arc::clone(&board),
+            log: Mutex::default(),
+        });
         let handlers = StoreHandlers::new(StoreHandlersConfig {
             store: Arc::clone(&store),
             board: Arc::clone(&board),
@@ -168,6 +212,7 @@ impl Fixture {
             projects: Arc::new(Adder(Arc::clone(&store))),
             coordinators: None,
             rails: None,
+            docs: Some(Arc::clone(&docs) as Arc<dyn DocTools>),
             views: Arc::new(NoViews),
             clock: Arc::new(|| NOW),
             home: Some(home.path().to_owned()),
@@ -182,6 +227,7 @@ impl Fixture {
             transcripts,
             sessions,
             events,
+            docs,
             handlers,
             repo,
         }
@@ -2209,6 +2255,108 @@ async fn finish_ticket_keeps_the_report_of_a_ticket_session() {
     assert!(report.done);
     assert_eq!(report.prs, vec!["https://github.com/o/shop/pull/93"]);
     assert_eq!(report.checks.len(), 1);
+    assert_eq!(report.send_to, None, "left out, every arrow acts");
+}
+
+/// RAIL-148: finish_ticket's send_to names rails its ticket's rail leads
+/// to, kept on the report as their ids; any other rail is refused, naming
+/// the ones it can send to.
+#[tokio::test]
+async fn finish_ticket_sends_a_ticket_only_to_rails_its_rail_leads_to() {
+    let f = Fixture::new();
+    put_rail(&f, "router", "Router", 1.0);
+    put_rail(&f, "fixer", "Fixer", 2.0);
+    put_rail(&f, "building", "Building", 3.0);
+    put_rail(&f, "release", "Release", 4.0);
+    let arrow = |id: &str, from: &str, to: &str, at: f64| BoardLink {
+        id: id.into(),
+        from: LinkEnd::on(from),
+        to: LinkEnd::on(to),
+        color: InkColor::Graphite,
+        label: String::new(),
+        by: None,
+        transfer: None,
+        created_at: at,
+        style: Default::default(),
+        extra: Default::default(),
+    };
+    f.board.save_links(
+        "p1",
+        &[
+            arrow("to-fixer", "router", "fixer", 1.0),
+            arrow("to-building", "router", "building", 2.0),
+            arrow("on", "building", "release", 3.0),
+        ],
+    );
+    let ticket = f
+        .board
+        .add_ticket(
+            "p1",
+            "router",
+            &nodus_board::rails::NewTicket::from_you("Fix the footer"),
+        )
+        .unwrap();
+    let mut worker = node("worker", 0.0);
+    worker.set_rail(Some("router"));
+    worker.set_ticket(Some(&ticket.id));
+    f.add("p1", worker);
+    f.store.update(|s| {
+        let t = s.board_mut("p1").tickets.get_mut(&ticket.id).unwrap();
+        t.status = nodus_domain::TicketStatus::Working;
+        t.sessions = vec!["worker".into()];
+    });
+    let finish = |send_to: Value| {
+        f.handlers.finish_ticket(
+            "worker",
+            &json!({ "done": true, "summary": "It’s a fix.", "send_to": send_to }),
+        )
+    };
+    let sent_to = || f.board.ticket("p1", &ticket.id).unwrap().report.unwrap().send_to;
+    // By name (case aside) or id, each once, in the order given.
+    assert_eq!(
+        finish(json!(["fixer", "building", "Fixer"])).unwrap(),
+        json!({ "ok": true, "ticket": "T-1" })
+    );
+    assert_eq!(sent_to(), Some(vec!["fixer".to_owned(), "building".to_owned()]));
+    finish(json!(["Building"])).unwrap();
+    assert_eq!(sent_to(), Some(vec!["building".to_owned()]));
+    // None of them: it stays done on Router.
+    finish(json!([])).unwrap();
+    assert_eq!(sent_to(), Some(Vec::new()));
+    // A rail Router has no arrow to, on the board or not, is refused.
+    for asked in ["Release", "Router", "Ship"] {
+        assert_eq!(
+            err(finish(json!(["Fixer", asked]))),
+            format!("There’s no arrow from “Router” to “{asked}”. It can send to: Fixer, Building.")
+        );
+    }
+    assert_eq!(
+        err(finish(json!(3))),
+        "send_to lists rails by name, as list_rails gives them in after"
+    );
+    assert_eq!(
+        err(finish(json!([3]))),
+        "send_to lists rails by name, as list_rails gives them in after"
+    );
+    assert_eq!(
+        sent_to(),
+        Some(Vec::new()),
+        "a refused call leaves the last report as it was"
+    );
+    // A lone name is a list of one; null is left out.
+    finish(json!("Fixer")).unwrap();
+    assert_eq!(sent_to(), Some(vec!["fixer".to_owned()]));
+    finish(Value::Null).unwrap();
+    assert_eq!(sent_to(), None);
+    // A rail with no arrows to other rails can send it nowhere.
+    f.board
+        .remove_links("p1", &["to-fixer".to_owned(), "to-building".to_owned()]);
+    assert_eq!(
+        err(finish(json!(["Fixer"]))),
+        "There’s no arrow from “Router” to “Fixer”. It sends to no other rail, so leave send_to out."
+    );
+    finish(json!([])).unwrap();
+    assert_eq!(sent_to(), Some(Vec::new()));
 }
 
 /// RAIL-136: a server's board has no rails yet.
@@ -2222,4 +2370,379 @@ async fn a_server_lists_no_rails_and_adds_no_tickets() {
         err(f.handlers.add_tickets("p1", "s1", &args)),
         "Rails aren’t on server boards yet"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Docs (spec 24, part 4)
+
+impl Fixture {
+    fn doc(&self, project_id: &str, id: &str) -> Option<nodus_domain::BoardDoc> {
+        self.board.doc(project_id, id)
+    }
+
+    /// What the core was asked to do with docs' files, since last asked.
+    fn docs_log(&self) -> Vec<String> {
+        std::mem::take(&mut *self.docs.log.lock().unwrap())
+    }
+
+    /// Where a card is drawn on p1.
+    fn card_rect(&self, id: &str) -> Rect {
+        self.store
+            .read(|s| nodus_board::shapes::item_rect(s.board("p1").unwrap(), id))
+            .unwrap()
+    }
+
+    fn in_repo(&self, path: &str) -> std::path::PathBuf {
+        Path::new(&self.repo).join(path)
+    }
+}
+
+/// DOC-130, DOC-131, DOC-133: create_doc writes the file, making its
+/// folders, and puts its card beside the caller's; the next goes under it.
+#[tokio::test]
+async fn create_doc_writes_the_file_and_puts_its_card_beside_the_callers() {
+    let f = Fixture::new();
+    let made = f
+        .handlers
+        .create_doc(
+            "p1",
+            "s1",
+            &json!({ "path": " docs/work/billing/spec.md ", "markdown": "# Billing spec\n\nWhat it does." }),
+        )
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(f.in_repo("docs/work/billing/spec.md")).unwrap(),
+        "# Billing spec\n\nWhat it does.\n",
+        "with a final newline added"
+    );
+    let id = made["doc_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        made,
+        json!({ "doc_id": id, "path": "docs/work/billing/spec.md", "card": "new" })
+    );
+    let doc = f.doc("p1", &id).unwrap();
+    let card = f.card_rect("s1");
+    assert_eq!((doc.x, doc.y), (card.x + card.w + GAP, card.y), "beside its card");
+    assert_eq!((doc.from.as_deref(), doc.created_at), (Some("s1"), NOW));
+    assert_eq!(f.docs_log(), ["follow:p1"]);
+    assert_eq!(
+        f.events.take(),
+        [Event::BoardChanged {
+            project_id: "p1".into()
+        }]
+    );
+
+    // The next goes under it, its text written as given.
+    let plan = f
+        .handlers
+        .create_doc(
+            "p1",
+            "s1",
+            &json!({ "path": "docs/work/billing/plan.md", "markdown": "# Plan\n\n1. One\n" }),
+        )
+        .unwrap();
+    let plan = f.doc("p1", plan["doc_id"].as_str().unwrap()).unwrap();
+    assert_eq!((plan.x, plan.y), (doc.x, doc.y + nodus_domain::BoardDoc::H + GAP));
+    assert_eq!(
+        std::fs::read_to_string(f.in_repo("docs/work/billing/plan.md")).unwrap(),
+        "# Plan\n\n1. One\n"
+    );
+}
+
+/// DOC-130: a file that's there is written only with replace: true; a file
+/// whose card is on the board already gets no other, the board moves to its
+/// card, and the change is the session's (DOC-053).
+#[tokio::test]
+async fn create_doc_replaces_only_when_asked_and_shows_the_card_the_file_has() {
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.in_repo("docs")).unwrap();
+    std::fs::write(f.in_repo("docs/intent.md"), "# Saved searches\n").unwrap();
+    let args = json!({ "path": "docs/intent.md", "markdown": "# Something else" });
+    assert_eq!(
+        err(f.handlers.create_doc("p1", "s1", &args)),
+        "docs/intent.md already exists. Pass replace: true to write it anew, or use open_doc to put it on the board as it is"
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.in_repo("docs/intent.md")).unwrap(),
+        "# Saved searches\n"
+    );
+    assert!(f.board.docs("p1").is_empty());
+
+    let first = f
+        .handlers
+        .open_doc("p1", "s1", &json!({ "path": "docs/intent.md" }))
+        .unwrap();
+    assert_eq!(first["card"], "new");
+    let id = first["doc_id"].as_str().unwrap().to_owned();
+    let at = f.doc("p1", &id).map(|d| (d.x, d.y));
+    f.docs_log();
+    f.events.take();
+
+    let args =
+        json!({ "path": "docs/intent.md", "markdown": "# Saved searches\n\n## Desired outcome", "replace": true });
+    let again = f.handlers.create_doc("p1", "s1", &args).unwrap();
+    assert_eq!(
+        again,
+        json!({ "doc_id": id, "path": "docs/intent.md", "card": "existing" })
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.in_repo("docs/intent.md")).unwrap(),
+        "# Saved searches\n\n## Desired outcome\n"
+    );
+    assert_eq!(f.board.docs("p1").len(), 1);
+    assert_eq!(f.doc("p1", &id).map(|d| (d.x, d.y)), at, "its card stays where it was");
+    assert_eq!(f.docs_log(), [format!("written:p1:{id}:s1")]);
+    assert_eq!(
+        f.events.take(),
+        [Event::DocShown {
+            project_id: "p1".into(),
+            doc_id: id
+        }]
+    );
+}
+
+/// DOC-130, DOC-131, DOC-005: what create_doc says when it can't.
+#[tokio::test]
+async fn create_doc_says_what_is_wrong_and_writes_nothing() {
+    let f = Fixture::new();
+    let create = |args: Value| err(f.handlers.create_doc("p1", "s1", &args));
+    let needs_path = "path is required: a markdown file in this project, such as docs/work/billing/spec.md";
+    assert_eq!(create(json!({ "markdown": "# A" })), needs_path);
+    assert_eq!(create(json!({ "path": "  ", "markdown": "# A" })), needs_path);
+    assert_eq!(create(json!({ "path": 5, "markdown": "# A" })), needs_path);
+    assert_eq!(
+        create(json!({ "path": "docs/a.txt", "markdown": "# A" })),
+        "docs/a.txt isn’t a markdown file (.md)"
+    );
+    assert_eq!(
+        create(json!({ "path": "../elsewhere.md", "markdown": "# A" })),
+        "../elsewhere.md is outside this project"
+    );
+    assert_eq!(create(json!({ "path": "docs/a.md" })), "markdown is required");
+    assert_eq!(
+        create(json!({ "path": "docs/a.md", "markdown": ["# A"] })),
+        "markdown is required"
+    );
+    let long = "a".repeat(1_000_001);
+    assert_eq!(
+        create(json!({ "path": "docs/a.md", "markdown": long })),
+        "markdown is too long: at most 1,000,000 characters"
+    );
+    // A file where a folder should be.
+    std::fs::write(f.in_repo("notes"), "").unwrap();
+    let blocked = create(json!({ "path": "notes/a.md", "markdown": "# A" }));
+    assert!(blocked.starts_with("Couldn’t write notes/a.md: "), "{blocked}");
+    assert!(!f.in_repo("docs").exists());
+    assert!(f.board.docs("p1").is_empty());
+    assert!(f.events.take().is_empty());
+}
+
+/// DOC-001: a board keeps 200 docs; a file that would be the 201st isn't
+/// written.
+#[tokio::test]
+async fn create_doc_writes_nothing_on_a_full_board() {
+    let f = Fixture::new();
+    f.store.update(|s| {
+        let board = s.board_mut("p1");
+        for i in 0..200 {
+            let at = nodus_board::geometry::Point { x: 0.0, y: 0.0 };
+            nodus_board::docs::put_doc(board, &format!("d{i}.md"), at, None, 1.0).unwrap();
+        }
+    });
+    let args = json!({ "path": "docs/new.md", "markdown": "# New" });
+    assert_eq!(
+        err(f.handlers.create_doc("p1", "s1", &args)),
+        "This board already has 200 docs"
+    );
+    assert!(!f.in_repo("docs/new.md").exists());
+    // One already on the board is still written.
+    let args = json!({ "path": "d7.md", "markdown": "# Seven" });
+    assert_eq!(f.handlers.create_doc("p1", "s1", &args).unwrap()["card"], "existing");
+    assert_eq!(std::fs::read_to_string(f.in_repo("d7.md")).unwrap(), "# Seven\n");
+    assert_eq!(
+        err(f.handlers.open_doc("p1", "s1", &json!({ "path": "docs/new.md" }))),
+        "There’s no file docs/new.md in this project"
+    );
+    std::fs::create_dir_all(f.in_repo("docs")).unwrap();
+    std::fs::write(f.in_repo("docs/new.md"), "# New\n").unwrap();
+    assert_eq!(
+        err(f.handlers.open_doc("p1", "s1", &json!({ "path": "docs/new.md" }))),
+        "This board already has 200 docs"
+    );
+}
+
+/// DOC-132: open_doc puts an existing file up beside the caller's card, or
+/// shows the card it has, and never writes it.
+#[tokio::test]
+async fn open_doc_puts_a_file_up_or_shows_its_card() {
+    let f = Fixture::new();
+    let open = |path: Value| f.handlers.open_doc("p1", "s1", &json!({ "path": path }));
+    assert_eq!(err(f.handlers.open_doc("p1", "s1", &json!({}))), "path is required");
+    assert_eq!(
+        err(open(json!("CLAUDE.md"))),
+        "There’s no file CLAUDE.md in this project"
+    );
+    std::fs::create_dir(f.in_repo("CLAUDE.md")).unwrap();
+    assert_eq!(
+        err(open(json!("CLAUDE.md"))),
+        "There’s no file CLAUDE.md in this project",
+        "a folder isn't a file"
+    );
+    std::fs::write(f.in_repo("README.md"), "# Shop\n\nSells things.\n").unwrap();
+    let opened = open(json!(f.in_repo("README.md").to_string_lossy())).unwrap();
+    let id = opened["doc_id"].as_str().unwrap().to_owned();
+    assert_eq!(opened, json!({ "doc_id": id, "path": "README.md", "card": "new" }));
+    let doc = f.doc("p1", &id).unwrap();
+    assert_eq!(doc.from.as_deref(), Some("s1"));
+    let card = f.card_rect("s1");
+    assert_eq!((doc.x, doc.y), (card.x + card.w + GAP, card.y));
+    assert_eq!(f.docs_log(), ["follow:p1"]);
+    f.events.take();
+    let again = open(json!("README.md")).unwrap();
+    assert_eq!(again["card"], "existing");
+    assert!(f.docs_log().is_empty(), "nothing was written");
+    assert_eq!(
+        f.events.take(),
+        [Event::DocShown {
+            project_id: "p1".into(),
+            doc_id: id
+        }]
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.in_repo("README.md")).unwrap(),
+        "# Shop\n\nSells things.\n"
+    );
+}
+
+/// DOC-005: a session in a worktree writes and opens docs in the user's
+/// checkout, from paths in its worktree.
+#[tokio::test]
+async fn a_session_in_a_worktree_writes_docs_in_the_users_checkout() {
+    let f = Fixture::new();
+    let worktree = f.in_repo(".claude/worktrees/nodus-s2");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let mut s2 = node("s2", 0.0);
+    s2.set_worktree(Some(&nodus_domain::Worktree {
+        path: worktree.to_string_lossy().into_owned(),
+        branch: "worktree-nodus-s2".into(),
+    }));
+    f.add("p1", s2);
+    let in_worktree = worktree.join("docs/spec.md");
+    let made = f
+        .handlers
+        .create_doc(
+            "p1",
+            "s2",
+            &json!({ "path": in_worktree.to_string_lossy(), "markdown": "# Spec" }),
+        )
+        .unwrap();
+    assert_eq!(made["path"], "docs/spec.md");
+    assert!(f.in_repo("docs/spec.md").is_file());
+    assert!(!in_worktree.exists());
+    let opened = f
+        .handlers
+        .open_doc("p1", "s2", &json!({ "path": in_worktree.to_string_lossy() }))
+        .unwrap();
+    assert_eq!(
+        (opened["path"].as_str(), opened["card"].as_str()),
+        (Some("docs/spec.md"), Some("existing"))
+    );
+}
+
+/// DOC-134: list_board lists docs with their titles, roles, boxes and
+/// comments, links name them, update_drawing moves them, and
+/// erase_from_board leaves them.
+#[tokio::test]
+async fn list_board_lists_docs_and_the_drawing_tools_take_them() {
+    let f = Fixture::new();
+    let made = f
+        .handlers
+        .create_doc(
+            "p1",
+            "s1",
+            &json!({ "path": "docs/work/search/intent.md", "markdown": "# Saved searches\n\n## Desired outcome\n" }),
+        )
+        .unwrap();
+    let intent = made["doc_id"].as_str().unwrap().to_owned();
+    std::fs::write(f.in_repo("plan.md"), "# Search plan\n\n1. Store\n2. List\n").unwrap();
+    f.handlers.open_doc("p2", "d1", &json!({ "path": "plan.md" })).unwrap();
+    // A doc's comments (part 3), as the board keeps them.
+    f.store.update(|s| {
+        let doc = s.board_mut("p1").docs.get_mut(&intent).unwrap();
+        doc.extra
+            .insert("comments".into(), json!([{ "id": "c1" }, { "id": "c2" }]));
+    });
+    let drawn = f
+        .handlers
+        .draw_on_board("p1", "s1", &json!({ "links": [{ "from": "self", "to": intent }] }))
+        .unwrap();
+    assert_eq!(ids(&drawn["links"]).len(), 1);
+
+    let doc = f.doc("p1", &intent).unwrap();
+    let listed = f.handlers.list_board("p1", "s1").unwrap();
+    assert_eq!(
+        listed["docs"],
+        json!([{
+            "id": intent, "path": "docs/work/search/intent.md", "title": "Saved searches", "role": "intent",
+            "x": doc.x, "y": doc.y, "w": 214.0, "h": 160.0, "comments": 2, "yours": true
+        }])
+    );
+    assert_eq!(
+        listed["links"][0]["to"],
+        json!({ "id": intent, "kind": "doc", "name": "Saved searches" })
+    );
+    assert_eq!(listed["linked_to_this_session"], json!(["→ doc “Saved searches”"]));
+    // Someone else's isn't theirs.
+    let other = f.handlers.list_board("p2", "s9").unwrap();
+    assert_eq!(other["docs"][0]["title"], "Search plan");
+    assert_eq!(other["docs"][0]["role"], "plan");
+    assert_eq!(other["docs"][0]["comments"], 0);
+    assert!(other["docs"][0].get("yours").is_none());
+    // A board without docs lists none.
+    f.store.update(|s| s.board_mut("p2").docs.retain(|_| false));
+    assert!(f.handlers.list_board("p2", "d1").unwrap().get("docs").is_none());
+
+    // update_drawing only moves a doc.
+    assert_eq!(
+        err(f
+            .handlers
+            .update_drawing("p1", "s1", &json!({ "items": [{ "id": intent, "text": "x" }] }))),
+        format!("items[0]: “{intent}” is a doc, which update_drawing only moves, so it takes x and y but not text")
+    );
+    f.handlers
+        .update_drawing(
+            "p1",
+            "s1",
+            &json!({ "items": [{ "id": intent, "x": 100.4, "y": -50.6 }] }),
+        )
+        .unwrap();
+    let moved = f.doc("p1", &intent).unwrap();
+    assert_eq!((moved.x, moved.y), (100.0, -51.0));
+    let erased = f
+        .handlers
+        .erase_from_board("p1", "s1", &json!({ "ids": [intent] }))
+        .unwrap();
+    assert_eq!(
+        erased["skipped"],
+        json!([{ "id": intent, "reason": "it is a doc; only shapes, links and ink can be erased" }])
+    );
+    assert!(f.doc("p1", &intent).is_some());
+}
+
+/// DOC-135: docs aren't on a server's board yet.
+#[tokio::test]
+async fn a_server_puts_up_no_docs() {
+    let f = Fixture::on_a_server();
+    let args = json!({ "path": "docs/spec.md", "markdown": "# Spec" });
+    assert_eq!(
+        err(f.handlers.create_doc("p1", "s1", &args)),
+        "Docs aren’t on server boards yet"
+    );
+    std::fs::write(f.in_repo("README.md"), "# Shop\n").unwrap();
+    assert_eq!(
+        err(f.handlers.open_doc("p1", "s1", &json!({ "path": "README.md" }))),
+        "Docs aren’t on server boards yet"
+    );
+    assert!(!f.in_repo("docs").exists());
+    assert!(f.handlers.list_board("p1", "s1").unwrap().get("docs").is_none());
 }

@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 
 use super::NewTicket;
 use super::order::Tickets;
-use super::outputs::outputs_of;
+use super::outputs::{outputs_of, rails_after};
 use crate::BoardError;
 use crate::board::Board;
 
@@ -21,6 +21,9 @@ use crate::board::Board;
 const MAX_AT_ONCE: usize = 50;
 /// RAIL-133: what `finish_ticket` says to a session that isn't on a ticket.
 pub const NOT_ON_A_TICKET: &str = "finish_ticket is only for a session working on a ticket";
+/// RAIL-148: what `finish_ticket` says to a `send_to` that isn't a list of
+/// names.
+pub const SEND_TO_NAMES: &str = "send_to lists rails by name, as list_rails gives them in after";
 
 /// A text field of a tool's arguments, trimmed; None when it isn't a string.
 pub(super) fn text<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -37,11 +40,19 @@ pub(super) fn strings(args: &Value, key: &str) -> Vec<String> {
 
 /// `"Code, Review or Release"`.
 fn either(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
-    }
+    super::text::joined(names, "or")
+}
+
+/// A rail by its id or its name, case and spaces at the ends aside.
+fn rail_named<'a>(rails: &[&'a BoardRail], asked: &str) -> Option<&'a BoardRail> {
+    rails
+        .iter()
+        .find(|r| r.id == asked)
+        .or_else(|| {
+            let lower = asked.to_lowercase();
+            rails.iter().find(|r| trim(&r.name).to_lowercase() == lower)
+        })
+        .copied()
 }
 
 /// RAIL-132: the rail a call names, by its id or its name (case and spaces
@@ -52,18 +63,50 @@ fn find_rail<'a>(rails: &[&'a BoardRail], asked: Option<&str>) -> Result<&'a Boa
         return Err("This board has no rails yet. The user can add one from New › New rail.".into());
     }
     match asked.filter(|a| !a.is_empty()) {
-        Some(asked) => rails
-            .iter()
-            .find(|r| r.id == asked)
-            .or_else(|| {
-                let lower = asked.to_lowercase();
-                rails.iter().find(|r| trim(&r.name).to_lowercase() == lower)
-            })
-            .copied()
+        Some(asked) => rail_named(rails, asked)
             .ok_or_else(|| format!("There’s no rail called “{asked}”. Its rails: {}.", names.join(", "))),
         None if rails.len() == 1 => Ok(rails[0]),
         None => Err(format!("Say which rail: {}", either(&names))),
     }
+}
+
+/// RAIL-148: `finish_ticket`'s `send_to`: None when it's left out (or
+/// null), else the names in it, a lone name taken as a list of one.
+fn send_to_names(args: &Value) -> Result<Option<Vec<String>>, String> {
+    match args.get("send_to") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(one)) => Ok(Some(vec![one.clone()])),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|i| i.as_str().map(str::to_owned).ok_or_else(|| SEND_TO_NAMES.to_owned()))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some),
+        Some(_) => Err(SEND_TO_NAMES.into()),
+    }
+}
+
+/// RAIL-148: the rails `send_to` names, by id or name, as their ids, each
+/// once. Each must be one of the rails `rail`'s arrows lead to (`after`).
+fn picked_rails(rail: &str, after: &[&BoardRail], asked: &[String]) -> Result<Vec<String>, String> {
+    let mut ids: Vec<String> = Vec::new();
+    for name in asked {
+        let name = trim(name);
+        let Some(to) = rail_named(after, name) else {
+            let names: Vec<&str> = after.iter().map(|r| r.name.as_str()).collect();
+            return Err(if names.is_empty() {
+                format!("There’s no arrow from “{rail}” to “{name}”. It sends to no other rail, so leave send_to out.")
+            } else {
+                format!(
+                    "There’s no arrow from “{rail}” to “{name}”. It can send to: {}.",
+                    names.join(", ")
+                )
+            });
+        };
+        if !ids.contains(&to.id) {
+            ids.push(to.id.clone());
+        }
+    }
+    Ok(ids)
 }
 
 /// The board's rails, oldest first.
@@ -261,7 +304,8 @@ impl Board {
 
     /// RAIL-063, RAIL-133 `finish_ticket`: the session's report on the
     /// ticket it works on, kept until its turn ends. Links that aren't pull
-    /// requests are left out.
+    /// requests are left out. `send_to` picks which of its rail's arrows to
+    /// other rails act (RAIL-148).
     pub fn finish_ticket_from(&self, session_id: &str, args: &Value) -> Result<Value, String> {
         let Some((project_id, ticket)) = self.ticket_of_session(session_id) else {
             return Err(NOT_ON_A_TICKET.into());
@@ -275,6 +319,13 @@ impl Board {
         if summary.is_empty() {
             return Err("Say what you did in summary".into());
         }
+        let send_to = match send_to_names(args)? {
+            Some(asked) => Some(self.read_board(&project_id, |_, board| {
+                let name = board.rails.get(&ticket.rail).map_or("this rail", |r| r.name.as_str());
+                picked_rails(name, &rails_after(board, &ticket.rail), &asked)
+            })?),
+            None => None,
+        };
         let mut prs: Vec<String> = Vec::new();
         for url in strings(args, "pull_requests") {
             let url = trim(&url).to_owned();
@@ -302,6 +353,7 @@ impl Board {
             summary,
             checks,
             prs,
+            send_to,
         };
         self.set_ticket_report(&project_id, &ticket.id, report);
         Ok(json!({ "ok": true, "ticket": label(ticket.number) }))

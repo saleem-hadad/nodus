@@ -498,10 +498,9 @@ impl BoardCanvas {
         } else {
             self.selection_rect = false;
         }
-        // RAIL-020: a rail isn't selected; a click on its lane is one on the pane.
+        // RAIL-020: a click on a rail only selects it.
         if let NodeKind::Rail { .. } = node.kind {
             self.close_menu(cx);
-            self.clear_selection(cx);
             return;
         }
         // DOC-024: a click on a doc's card opens it; on an open doc's title
@@ -973,10 +972,13 @@ impl BoardCanvas {
                 _ => None,
             }
         } else if lights {
-            self.rail_at(Point {
-                x: node.position.x + node.size.w / 2.0,
-                y: node.position.y + node.size.h / 2.0,
-            })
+            self.rail_at(
+                Point {
+                    x: node.position.x + node.size.w / 2.0,
+                    y: node.position.y + node.size.h / 2.0,
+                },
+                &drag.items,
+            )
         } else {
             None
         };
@@ -1129,7 +1131,9 @@ impl BoardCanvas {
                 x: n.position.x + n.size.w / 2.0,
                 y: n.position.y + n.size.h / 2.0,
             };
-            let Some(rail) = self.rail_at(centre) else { continue };
+            let Some(rail) = self.rail_at(centre, &drag.items) else {
+                continue;
+            };
             if js::trim(&board.notes[i].text).is_empty() {
                 blank_on_rail.push(n.id.clone());
                 continue;
@@ -1153,7 +1157,9 @@ impl BoardCanvas {
                 x: n.position.x + n.size.w / 2.0,
                 y: n.position.y + n.size.h / 2.0,
             };
-            let Some(rail) = self.rail_at(centre) else { continue };
+            let Some(rail) = self.rail_at(centre, &drag.items) else {
+                continue;
+            };
             if take.is_none() && n.id == lead && nodus_board::rails::takes_card(&board, &n.id) {
                 let card = &board.cards[n.card_index().unwrap_or(0)];
                 let back = self.drag_start.get(&n.id).copied().unwrap_or(Point {
@@ -1599,12 +1605,14 @@ impl BoardCanvas {
         let shape_sel = self.selected_shapes();
         let doc_sel = self.selected_docs();
         let ticket_sel = self.selected_tickets();
+        let rail_sel = self.selected_ids(|k| matches!(k, NodeKind::Rail { .. }));
         let any = !sel.is_empty()
             || !note_sel.is_empty()
             || !view_sel.is_empty()
             || !shape_sel.is_empty()
             || !doc_sel.is_empty()
-            || !ticket_sel.is_empty();
+            || !ticket_sel.is_empty()
+            || !rail_sel.is_empty();
         let plain = !m.platform && !m.control && !m.alt;
         match key.as_str() {
             // BOARD-160.
@@ -1661,24 +1669,31 @@ impl BoardCanvas {
                 if !any {
                     return false;
                 }
-                // BOARD-121: the rest waits for the notes' answer, if they ask.
+                // BOARD-121: the rest waits for the notes' answer, if they ask,
+                // then for the rails' (RAIL-032).
                 self.delete_notes_then(
                     &note_sel,
                     move |c, cx| {
-                        // SHAPE-020.
-                        if !shape_sel.is_empty() {
-                            c.delete_shapes(&shape_sel, cx);
-                        }
-                        c.archive_cards(&sel, cx);
-                        c.delete_views(&view_sel, cx);
-                        // DOC-027: the cards go; their files stay.
-                        if !doc_sel.is_empty() {
-                            c.state.update(cx, |s, cx| s.remove_docs(doc_sel, cx));
-                        }
-                        // TICKET-031: as `Delete ticket` takes them.
-                        if !ticket_sel.is_empty() {
-                            c.delete_tickets(&ticket_sel, cx);
-                        }
+                        c.delete_rails_then(
+                            &rail_sel,
+                            move |c, cx| {
+                                // SHAPE-020.
+                                if !shape_sel.is_empty() {
+                                    c.delete_shapes(&shape_sel, cx);
+                                }
+                                c.archive_cards(&sel, cx);
+                                c.delete_views(&view_sel, cx);
+                                // DOC-027: the cards go; their files stay.
+                                if !doc_sel.is_empty() {
+                                    c.state.update(cx, |s, cx| s.remove_docs(doc_sel, cx));
+                                }
+                                // TICKET-031: as `Delete ticket` takes them.
+                                if !ticket_sel.is_empty() {
+                                    c.delete_tickets(&ticket_sel, cx);
+                                }
+                            },
+                            cx,
+                        );
                     },
                     cx,
                 );

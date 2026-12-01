@@ -109,6 +109,14 @@ pub trait BoardToolHandlers: Send + Sync {
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move { Err(nodus_board::rails::brain::only_for_brain(tool).into()) })
     }
+    /// DOC-130: `create_doc`.
+    fn create_doc(&self, _project_id: &str, _self_id: &str, _args: &Value) -> Result<Value, ToolError> {
+        Err(nodus_board::docs::NOT_ON_SERVERS.into())
+    }
+    /// DOC-132: `open_doc`.
+    fn open_doc(&self, _project_id: &str, _self_id: &str, _args: &Value) -> Result<Value, ToolError> {
+        Err(nodus_board::docs::NOT_ON_SERVERS.into())
+    }
     /// Every project, saying which one `own` is.
     fn list_projects(&self, own: &str) -> Result<Value, ToolError>;
     /// Adds a folder as a project, making the folder if it isn't there.
@@ -204,6 +212,12 @@ impl<H: BoardToolHandlers + ?Sized> BoardToolHandlers for Arc<H> {
         args: &'a Value,
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
         (**self).brain_tool(self_id, tool, args)
+    }
+    fn create_doc(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        (**self).create_doc(project_id, self_id, args)
+    }
+    fn open_doc(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        (**self).open_doc(project_id, self_id, args)
     }
     fn list_projects(&self, own: &str) -> Result<Value, ToolError> {
         (**self).list_projects(own)
@@ -478,6 +492,9 @@ impl<H: BoardToolHandlers> McpServer<H> {
             // RAIL-131, RAIL-132: rails on this session's own board.
             "list_rails" => handlers.list_rails(&project_id),
             "add_tickets" => handlers.add_tickets(&project_id, session_id, args),
+            // DOC-130, DOC-132: docs on this session's own board.
+            "create_doc" => handlers.create_doc(&project_id, session_id, args),
+            "open_doc" => handlers.open_doc(&project_id, session_id, args),
             // RAIL-133
             "finish_ticket" => {
                 if !handlers.is_ticket_session(session_id) {

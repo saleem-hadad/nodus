@@ -80,6 +80,12 @@ impl BoardDoc {
         }
     }
 
+    /// How many comment threads it has (DOC-110, DOC-134), as `comments`
+    /// holds them.
+    pub fn comment_count(&self) -> usize {
+        self.extra.get("comments").and_then(Value::as_array).map_or(0, Vec::len)
+    }
+
     /// DOC-030: it's open in place.
     pub fn is_open(&self) -> bool {
         self.expanded == Some(true)

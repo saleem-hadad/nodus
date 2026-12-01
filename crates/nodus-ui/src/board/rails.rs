@@ -254,6 +254,26 @@ pub fn delete_question(name: &str, tickets: usize) -> (String, String) {
     (format!("Delete “{name}”?"), message)
 }
 
+/// RAIL-032: what ⌫ asks for the rails selected, each a name and its
+/// tickets: one rail as `Delete rail…` does, several once for them all.
+pub fn delete_rails_question(rails: &[(String, usize)]) -> Option<(String, String)> {
+    match rails {
+        [] => None,
+        [(name, tickets)] => Some(delete_question(name, *tickets)),
+        _ => {
+            let message = match rails.iter().map(|(_, n)| n).sum::<usize>() {
+                0 => "They have no tickets.".to_owned(),
+                1 => "Their 1 ticket goes with them. Sessions still working on them stop and go to the archive."
+                    .to_owned(),
+                n => format!(
+                    "Their {n} tickets go with them. Sessions still working on them stop and go to the archive."
+                ),
+            };
+            Some((format!("Delete {} rails?", rails.len()), message))
+        }
+    }
+}
+
 /// RAIL-023: what the pace button says.
 pub fn pace_label(rail: &BoardRail) -> String {
     match rail.processor {
@@ -344,13 +364,14 @@ impl BoardCanvas {
         self.board.as_ref()?.tickets.iter().find(|t| t.id == id)
     }
 
-    /// The rail whose drawn box holds a board point, top first.
-    pub(crate) fn rail_at(&self, p: Point) -> Option<String> {
+    /// The rail whose drawn box holds a board point, top first: not one of
+    /// the things dragged, so what moves along with a rail never drops on it.
+    pub(crate) fn rail_at(&self, p: Point, dragged: &[(String, Point)]) -> Option<String> {
         super::scene::paint_order(&self.nodes)
             .into_iter()
             .rev()
             .map(|i| &self.nodes[i])
-            .filter(|n| matches!(n.kind, NodeKind::Rail { .. }))
+            .filter(|n| matches!(n.kind, NodeKind::Rail { .. }) && !dragged.iter().any(|(id, _)| id == &n.id))
             .find(|n| super::layout::contains_point(n.rect(), p))
             .map(|n| n.id.clone())
     }
@@ -915,24 +936,50 @@ impl BoardCanvas {
 
     /// RAIL-032: `Delete rail…`, asked first.
     fn delete_rail(&mut self, id: &str, cx: &mut Context<'_, Self>) {
-        let Some(rail) = self.rail(id).cloned() else { return };
-        let count = self
-            .board
-            .as_ref()
-            .map_or(0, |b| b.tickets.iter().filter(|t| t.rail == rail.id).count());
-        let (title, message) = delete_question(&rail.name, count);
+        self.delete_rails_then(&[id.to_owned()], |_, _| {}, cx);
+    }
+
+    /// RAIL-032: deletes these rails, asked first, then does `then`. A
+    /// cancel keeps them and skips `then` too, as BOARD-121's notes do, so
+    /// one ⌫ asks one question at a time. A read-only board's rails stay.
+    pub(crate) fn delete_rails_then(
+        &mut self,
+        ids: &[String],
+        then: impl FnOnce(&mut Self, &mut Context<'_, Self>) + 'static,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let rails: Vec<(String, String, usize)> = match &self.board {
+            Some(b) if !b.offline => b
+                .rails
+                .iter()
+                .filter(|r| ids.contains(&r.id))
+                .map(|r| {
+                    let tickets = b.tickets.iter().filter(|t| t.rail == r.id).count();
+                    (r.id.clone(), r.name.clone(), tickets)
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let asked: Vec<(String, usize)> = rails.iter().map(|(_, name, n)| (name.clone(), *n)).collect();
+        let Some((title, message)) = delete_rails_question(&asked) else {
+            then(self, cx);
+            return;
+        };
         let ask = self.confirm(title, message, "Delete", true, cx);
-        let id = id.to_owned();
         cx.spawn(async move |this, cx| {
-            if ask.await.unwrap_or(false) {
-                let _ = this.update(cx, |c, cx| {
+            if !ask.await.unwrap_or(false) {
+                return;
+            }
+            let _ = this.update(cx, |c, cx| {
+                for (id, ..) in rails {
                     c.rails_do(
                         cx,
                         move |n, p| async move { n.rails().remove(&p, &id).await },
                         |_, _, _| {},
                     );
-                });
-            }
+                }
+                then(c, cx);
+            });
         })
         .detach();
     }
@@ -1601,10 +1648,10 @@ impl BoardCanvas {
         );
     }
 
-    /// RAIL-102: whether an arrow's chip can be switched: `copies` can't be
-    /// while its rail has other arrows to rails.
-    pub(crate) fn transfer_switchable(board: &BoardSnapshot, link: &nodus_domain::BoardLink) -> bool {
-        rails_after(board, link) <= 1
+    /// RAIL-102, RAIL-149: whether an arrow's chip says when it moves: a
+    /// `moves` one while its rail has other arrows to rails.
+    pub(crate) fn moves_alone(board: &BoardSnapshot, link: &nodus_domain::BoardLink) -> bool {
+        transfer_of(board, link) == Some(Transfer::Move) && rails_after(board, link) > 1
     }
 }
 
@@ -1679,6 +1726,33 @@ mod tests {
     }
 
     #[test]
+    fn rail_032_asks_once_for_the_rails_selected() {
+        let rails = |r: &[(&str, usize)]| r.iter().map(|(n, t)| ((*n).to_owned(), *t)).collect::<Vec<_>>();
+        assert_eq!(delete_rails_question(&[]), None);
+        assert_eq!(
+            delete_rails_question(&rails(&[("Code", 2)])),
+            Some(delete_question("Code", 2))
+        );
+        assert_eq!(
+            delete_rails_question(&rails(&[("Code", 0), ("Review", 0)])),
+            Some(("Delete 2 rails?".to_owned(), "They have no tickets.".to_owned()))
+        );
+        assert_eq!(
+            delete_rails_question(&rails(&[("Code", 1), ("Review", 0)])).map(|q| q.1),
+            Some(
+                "Their 1 ticket goes with them. Sessions still working on them stop and go to the archive.".to_owned()
+            )
+        );
+        assert_eq!(
+            delete_rails_question(&rails(&[("Code", 2), ("Review", 3), ("Release", 0)])),
+            Some((
+                "Delete 3 rails?".to_owned(),
+                "Their 5 tickets go with them. Sessions still working on them stop and go to the archive.".to_owned()
+            ))
+        );
+    }
+
+    #[test]
     fn rail_023_says_its_pace() {
         let mut rail = BoardRail::new("r", "Code", 0.0, 0.0, 0.0);
         assert_eq!(pace_label(&rail), "2 at a time");
@@ -1722,10 +1796,16 @@ mod tests {
             None,
             "a new arrow's chip waits for the core to settle it"
         );
-        assert!(BoardCanvas::transfer_switchable(&board, &board.links[0]));
-        // A second arrow after `a`: `copies` can't be switched back.
+        assert!(
+            !BoardCanvas::moves_alone(&board, &board.links[0]),
+            "its rail's only arrow"
+        );
+        // RAIL-149: a second arrow after `a` leaves both as they are, and
+        // only the `moves` one says when it moves.
         board.links.push(link("ac", "a", "c", Some("copy")));
-        assert!(!BoardCanvas::transfer_switchable(&board, &board.links[0]));
+        assert_eq!(transfer_of(&board, &board.links[0]), Some(Transfer::Move));
+        assert!(BoardCanvas::moves_alone(&board, &board.links[0]));
+        assert!(!BoardCanvas::moves_alone(&board, &board.links[3]));
     }
 
     #[test]

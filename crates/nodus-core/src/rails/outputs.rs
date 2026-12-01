@@ -1,9 +1,10 @@
 //! What a rail's arrows do with a ticket done on it (RAIL-100…RAIL-107): the
 //! board moves or copies it to the next rail and adds its line to a sticky
-//! note (`Board::send_along`); the core delivers the messages to linked
-//! Claude cards (16 QUEUE-013: typed in when idle, resumed when stopped,
-//! queued while it works), then steps the board, so a moved ticket's next
-//! rail starts it at once.
+//! note (`Board::send_along`), along only the arrows to the rails its
+//! session picked with `send_to` when it picked any (RAIL-148); the core
+//! delivers the messages to linked Claude cards (16 QUEUE-013: typed in when
+//! idle, resumed when stopped, queued while it works), then steps the board,
+//! so a moved ticket's next rail starts it at once.
 
 use crate::Nodus;
 

@@ -8,9 +8,12 @@ use std::sync::Arc;
 
 use nodus_board::archive::{archive_node, drop_node, is_empty};
 use nodus_board::cards::session_list_items;
+use nodus_board::docs::{DocCard, DocError, NOT_ON_SERVERS, PutDoc};
 use nodus_board::notes::{self, AwayAuthor, NotePatch};
 use nodus_board::{Board, BoardSessions, Clock, Effects, to_card};
-use nodus_domain::{CreatedBy, Event, EventSink, Project, SessionCard, SessionKind, SessionStatus, js};
+use nodus_domain::{
+    BoardDoc, CreatedBy, DocFace, Event, EventSink, Project, SessionCard, SessionKind, SessionStatus, js,
+};
 use nodus_store::{BoardState, Store};
 use serde_json::{Value, json};
 
@@ -81,6 +84,22 @@ pub trait RailTools: Send + Sync {
     -> BoxFuture<'a, Result<Value, String>>;
 }
 
+/// What the doc tools ask of nodus-core, which follows docs' files on disk
+/// (DOC-050, DOC-053): to follow a new card's file, to read a file a session
+/// just wrote and tell the window it was that session's change, and what
+/// each doc's file says, for list_board (DOC-134).
+pub trait DocTools: Send + Sync {
+    /// The board's docs changed: their files are followed as it has them.
+    fn follow(&self, project_id: &str);
+    /// A doc's file was just written by session `by` (DOC-130).
+    fn written(&self, project_id: &str, doc_id: &str, by: &str);
+    /// Each doc's face as its file was last read, by doc id.
+    fn faces(&self, project_id: &str) -> HashMap<String, DocFace>;
+}
+
+/// DOC-131: the longest markdown `create_doc` writes, in UTF-16 units.
+const MAX_MARKDOWN: usize = 1_000_000;
+
 pub struct StoreHandlers {
     store: Arc<Store>,
     board: Arc<Board>,
@@ -90,6 +109,7 @@ pub struct StoreHandlers {
     views: Arc<dyn ViewTools>,
     coordinators: Option<Arc<dyn CoordinatorTools>>,
     rails: Option<Arc<dyn RailTools>>,
+    docs: Option<Arc<dyn DocTools>>,
     clock: Clock,
     home: Option<PathBuf>,
     on_server: bool,
@@ -109,6 +129,8 @@ pub struct StoreHandlersConfig {
     pub coordinators: Option<Arc<dyn CoordinatorTools>>,
     /// What steps a board's rails (spec 23); none where nothing does.
     pub rails: Option<Arc<dyn RailTools>>,
+    /// What follows docs' files (spec 24); none where nothing does.
+    pub docs: Option<Arc<dyn DocTools>>,
     /// `Date.now()`, for when a session is archived.
     pub clock: Clock,
     /// `os.homedir()`, for a project path that starts with `~`.
@@ -134,6 +156,7 @@ impl StoreHandlers {
             views: config.views,
             coordinators: config.coordinators,
             rails: config.rails,
+            docs: config.docs,
             clock: config.clock,
             home: config.home,
             on_server: config.on_server,
@@ -243,6 +266,55 @@ impl StoreHandlers {
         self.events.emit(Event::BoardChanged {
             project_id: project_id.to_owned(),
         });
+    }
+
+    /// DOC-005 as a session's doc tools take it: the path as the board keeps
+    /// it, and where the file is.
+    fn session_doc_path(&self, project_id: &str, self_id: &str, given: &str) -> Result<(String, PathBuf), ToolError> {
+        let path = self
+            .board
+            .session_doc_path(project_id, self_id, given)
+            .map_err(ToolError::of)?;
+        let folder = self.board.doc_folder(project_id).map_err(ToolError::of)?;
+        let abs = folder.join(&path);
+        Ok((path, abs))
+    }
+
+    /// DOC-130, DOC-132: tells of a session's doc. A new card's file is
+    /// followed and the board drawn again; a card that was there is shown
+    /// and flashed, and its file, when the session just wrote it, read as
+    /// that session's change (DOC-053).
+    fn doc_put(&self, project_id: &str, self_id: &str, put: &PutDoc, wrote: bool) -> Value {
+        match put.card {
+            DocCard::New => {
+                if let Some(docs) = &self.docs {
+                    docs.follow(project_id);
+                }
+                self.board_changed(project_id);
+            }
+            DocCard::Existing => {
+                if let Some(docs) = self.docs.as_ref().filter(|_| wrote) {
+                    docs.written(project_id, &put.doc.id, self_id);
+                }
+                self.events.emit(Event::DocShown {
+                    project_id: project_id.to_owned(),
+                    doc_id: put.doc.id.clone(),
+                });
+            }
+        }
+        json!({ "doc_id": put.doc.id, "path": put.doc.path, "card": put.card.as_str() })
+    }
+}
+
+/// Why a file couldn't be written, in a few words.
+fn why(err: &io::Error) -> String {
+    match err.kind() {
+        io::ErrorKind::PermissionDenied => "permission denied".into(),
+        io::ErrorKind::ReadOnlyFilesystem => "the disk is read-only".into(),
+        io::ErrorKind::StorageFull => "the disk is full".into(),
+        io::ErrorKind::IsADirectory => "it’s a folder".into(),
+        io::ErrorKind::NotADirectory => "part of its path is a file, not a folder".into(),
+        _ => err.to_string(),
     }
 }
 
@@ -363,6 +435,69 @@ impl BoardToolHandlers for StoreHandlers {
     /// RAIL-133
     fn finish_ticket(&self, self_id: &str, args: &Value) -> Result<Value, ToolError> {
         Ok(self.board.finish_ticket_from(self_id, args)?)
+    }
+
+    /// DOC-130, DOC-131: writes the file, not committed, then puts its card
+    /// up beside the caller's, or shows the card it has.
+    fn create_doc(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        if self.on_server {
+            return Err(NOT_ON_SERVERS.into());
+        }
+        let Some(given) = trimmed(args.get("path")) else {
+            return Err("path is required: a markdown file in this project, such as docs/work/billing/spec.md".into());
+        };
+        let (path, abs) = self.session_doc_path(project_id, self_id, given)?;
+        let Some(markdown) = args.get("markdown").and_then(Value::as_str) else {
+            return Err("markdown is required".into());
+        };
+        if js::utf16_len(markdown) > MAX_MARKDOWN {
+            return Err("markdown is too long: at most 1,000,000 characters".into());
+        }
+        if abs.exists() && args.get("replace") != Some(&Value::Bool(true)) {
+            return Err(format!(
+                "{path} already exists. Pass replace: true to write it anew, or use open_doc to put it on the board as it is"
+            )
+            .into());
+        }
+        // Nothing is written for a card that couldn't go up.
+        let docs = self.board.docs(project_id);
+        if docs.len() >= BoardDoc::MAX && !docs.iter().any(|d| d.path == path) {
+            return Err(DocError::TooMany.to_string().into());
+        }
+        let text = if markdown.ends_with('\n') {
+            markdown.to_owned()
+        } else {
+            format!("{markdown}\n")
+        };
+        abs.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&abs, text))
+            .map_err(|err| ToolError(format!("Couldn’t write {path}: {}", why(&err))))?;
+        let put = self
+            .board
+            .put_session_doc(project_id, &path, self_id)
+            .map_err(ToolError::of)?;
+        Ok(self.doc_put(project_id, self_id, &put, true))
+    }
+
+    /// DOC-132: an existing file's card, beside the caller's, or the card
+    /// it has.
+    fn open_doc(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        if self.on_server {
+            return Err(NOT_ON_SERVERS.into());
+        }
+        let Some(given) = trimmed(args.get("path")) else {
+            return Err("path is required".into());
+        };
+        let (path, abs) = self.session_doc_path(project_id, self_id, given)?;
+        if !abs.is_file() {
+            return Err(format!("There’s no file {path} in this project").into());
+        }
+        let put = self
+            .board
+            .put_session_doc(project_id, &path, self_id)
+            .map_err(ToolError::of)?;
+        Ok(self.doc_put(project_id, self_id, &put, false))
     }
 
     fn is_rail_brain(&self, session_id: &str) -> bool {
@@ -690,8 +825,13 @@ impl BoardToolHandlers for StoreHandlers {
     /// TOOL-102
     fn list_board(&self, project_id: &str, self_id: &str) -> Result<Value, ToolError> {
         let project = self.project(project_id)?;
-        // Read before the state is held: titles come from the transcripts.
+        // Read before the state is held: titles come from the transcripts,
+        // and docs' from their files (DOC-134).
         let disk = self.board.scan_board(&project);
+        let docs = match &self.docs {
+            Some(docs) if !self.on_server => docs.faces(project_id),
+            _ => HashMap::new(),
+        };
         Ok(self.store.read(|state| {
             let empty = BoardState::default();
             let board = state.board(project_id).unwrap_or(&empty);
@@ -699,7 +839,7 @@ impl BoardToolHandlers for StoreHandlers {
                 .map(|n| to_card(n, disk.get(&n.session_id), self.sessions.as_ref()))
                 .collect();
             let items = session_list_items(&cards, &[], None, false);
-            drawing::list_board(board, self_id, &items)
+            drawing::list_board(board, self_id, &items, &docs)
         }))
     }
 

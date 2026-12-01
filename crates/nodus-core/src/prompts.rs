@@ -57,9 +57,13 @@ impl SessionInput for PromptInput {
             .and_then(Value::as_str)
             .is_some_and(|id| !id.is_empty());
         // RAIL-085: how the session's own turn failed, kept before the
-        // status machine ends the turn.
+        // status machine ends the turn. RAIL-068: a prompt starts a turn,
+        // whose ticket a rail's session works on before its status says so.
         if !agent && let Some(core) = self.core.upgrade() {
             core.turn_hook(event, session_id, payload);
+            if event == "UserPromptSubmit" {
+                core.rail_turn_started(session_id, payload, at.is_none());
+            }
         }
         self.status.receive_hook(event, session_id, payload, at);
         // A live prompt to the session itself: not one replayed from a

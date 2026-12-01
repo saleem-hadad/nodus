@@ -7,9 +7,10 @@ mod common;
 
 use common::*;
 use nodus_board::geometry::{Point, dock_rect, intersects};
-use nodus_board::rails::{MUST_COPY, NewTicket, RailPatch, TicketPatch};
+use nodus_board::rails::{NewTicket, RailPatch, TicketPatch};
 use nodus_domain::{
-    BoardRail, BoardTicket, InkColor, LinkEnd, PauseWhy, Rect, SessionStatus, TicketSourceKind, TicketStatus, Transfer,
+    BoardRail, BoardTicket, InkColor, LinkEnd, PauseWhy, Rect, SessionStatus, TicketReport, TicketSourceKind,
+    TicketStatus, Transfer,
 };
 use serde_json::{Map, json};
 
@@ -413,13 +414,30 @@ async fn rail_101_a_link_from_a_rail_to_a_rail_moves_or_copies() {
     f.board.save_links("p", &[link("l1", &code.id, &review.id)]);
     assert_eq!(transfer("l1"), Some(Transfer::Copy));
     f.board.set_transfer("p", "l1", Transfer::Move).unwrap();
-    // A second rail after Code: both copy, and can't be switched back.
+    // RAIL-149: a second rail after Code moves too, and the first is left
+    // as it was; either switches, whatever the other is.
     f.board.save_links("p", &[link("l2", &code.id, &docs.id)]);
     assert_eq!(
         (transfer("l1"), transfer("l2")),
-        (Some(Transfer::Copy), Some(Transfer::Copy))
+        (Some(Transfer::Move), Some(Transfer::Move))
     );
-    assert_eq!(err(f.board.set_transfer("p", "l1", Transfer::Move)), MUST_COPY);
+    f.board.set_transfer("p", "l2", Transfer::Copy).unwrap();
+    assert_eq!(
+        (transfer("l1"), transfer("l2")),
+        (Some(Transfer::Move), Some(Transfer::Copy))
+    );
+    f.board.set_transfer("p", "l1", Transfer::Copy).unwrap();
+    f.board.set_transfer("p", "l2", Transfer::Move).unwrap();
+    assert_eq!(
+        (transfer("l1"), transfer("l2")),
+        (Some(Transfer::Copy), Some(Transfer::Move))
+    );
+    f.board.set_transfer("p", "l1", Transfer::Move).unwrap();
+    assert_eq!(
+        (transfer("l1"), transfer("l2")),
+        (Some(Transfer::Move), Some(Transfer::Move))
+    );
+    f.board.set_transfer("p", "l1", Transfer::Copy).unwrap();
     f.board.remove_links("p", &["l2".into()]);
     assert_eq!(transfer("l1"), Some(Transfer::Copy), "the rest stay as they are");
     assert_eq!(
@@ -452,7 +470,7 @@ async fn rail_101_the_window_hears_when_settling_changes_a_transfer() {
     l1.transfer = Some(Transfer::Move);
     f.board.save_links("p", &[l1]);
     assert!(!changed(&f));
-    // A second arrow after Code turns the first into `copy`.
+    // A second arrow after Code settles to `move` too.
     f.board.save_links("p", &[link("l2", &code.id, &docs.id)]);
     assert!(changed(&f));
     // Taking one away leaves the other as it is: nothing to hear.
@@ -463,6 +481,239 @@ async fn rail_101_the_window_hears_when_settling_changes_a_transfer() {
     changed(&f);
     f.board.save_links("p", &[link("l3", &code.id, A)]);
     assert!(!changed(&f));
+}
+
+/// RAIL-148: a Router rail with arrows to Fixer and Building, with these
+/// transfers, a Claude card and a sticky note.
+fn router_board(f: &Fixture, to_fixer: Transfer, to_building: Transfer) -> (BoardRail, BoardRail, BoardRail) {
+    let router = rail(f);
+    let fixer = rail(f);
+    let building = rail(f);
+    f.put(node(A, json!({ "createdByApp": true })));
+    f.store.update(|s| {
+        let note = serde_json::from_value(
+            json!({ "id": "log", "text": "Routed", "color": "yellow", "x": 0, "y": 900, "createdAt": 1 }),
+        )
+        .unwrap();
+        s.board_mut("p").notes.insert("log".into(), note);
+    });
+    f.board.save_links(
+        "p",
+        &[
+            link("to-fixer", &router.id, &fixer.id),
+            link("to-building", &router.id, &building.id),
+            link("to-card", &router.id, A),
+            link("to-note", &router.id, "log"),
+        ],
+    );
+    assert_eq!(transfers(f), (Some(Transfer::Move), Some(Transfer::Move)));
+    f.board.set_transfer("p", "to-fixer", to_fixer).unwrap();
+    f.board.set_transfer("p", "to-building", to_building).unwrap();
+    (router, fixer, building)
+}
+
+/// The Router board's arrows to Fixer and Building, as they're kept.
+fn transfers(f: &Fixture) -> (Option<Transfer>, Option<Transfer>) {
+    f.store.read(|s| {
+        let links = &s.board("p").unwrap().links;
+        let transfer = |id: &str| links.get(id).and_then(|l| l.transfer);
+        (transfer("to-fixer"), transfer("to-building"))
+    })
+}
+
+/// A ticket on a rail, done there as its session reported, with `send_to`.
+fn finished(f: &Fixture, rail_id: &str, send_to: Option<Vec<String>>) -> BoardTicket {
+    let t = add(f, rail_id, "Fix the footer");
+    let report = TicketReport {
+        at: NOW,
+        done: true,
+        summary: "Fixed it.".into(),
+        checks: Vec::new(),
+        prs: Vec::new(),
+        send_to,
+    };
+    assert!(f.board.set_ticket_report("p", &t.id, report));
+    f.board.ticket_finished("p", &t.id).unwrap()
+}
+
+/// The tickets on a rail, as (number, copied from).
+fn on_rail(f: &Fixture, rail_id: &str) -> Vec<(u32, Option<String>)> {
+    let (_, tickets) = f.board.rails_and_tickets("p");
+    tickets
+        .into_iter()
+        .filter(|t| t.rail == rail_id)
+        .map(|t| (t.number, t.copied_from))
+        .collect()
+}
+
+fn note_text(f: &Fixture) -> String {
+    f.store
+        .read(|s| s.board("p").unwrap().notes.get("log").unwrap().text.clone())
+}
+
+#[tokio::test]
+async fn rail_148_send_to_one_of_two_copy_arrows_copies_only_there() {
+    let f = Fixture::new();
+    let (router, fixer, building) = router_board(&f, Transfer::Copy, Transfer::Copy);
+    let t = finished(&f, &router.id, Some(vec![building.id.clone()]));
+    let messages = f.board.send_along("p", &t.id);
+    assert_eq!(on_rail(&f, &building.id), [(2, Some(t.id.clone()))]);
+    assert!(on_rail(&f, &fixer.id).is_empty(), "Fixer gets nothing");
+    // RAIL-104: the original stays done on Router.
+    let original = f.board.ticket("p", &t.id).unwrap();
+    assert_eq!(
+        (original.rail.as_str(), original.status),
+        (router.id.as_str(), TicketStatus::Done)
+    );
+    // RAIL-105, RAIL-106: the card and the note hear of it as ever.
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].session_id, A);
+    assert_eq!(note_text(&f), "Routed\n• Fix the footer");
+}
+
+#[tokio::test]
+async fn rail_148_send_to_none_keeps_it_done_but_cards_and_notes_still_hear() {
+    let f = Fixture::new();
+    let (router, fixer, building) = router_board(&f, Transfer::Move, Transfer::Move);
+    let t = finished(&f, &router.id, Some(Vec::new()));
+    let messages = f.board.send_along("p", &t.id);
+    assert!(on_rail(&f, &fixer.id).is_empty() && on_rail(&f, &building.id).is_empty());
+    assert_eq!(on_rail(&f, &router.id), [(1, None)]);
+    let kept = f.board.ticket("p", &t.id).unwrap();
+    assert_eq!(kept.status, TicketStatus::Done);
+    assert_eq!(messages.iter().map(|m| m.session_id.as_str()).collect::<Vec<_>>(), [A]);
+    assert_eq!(note_text(&f), "Routed\n• Fix the footer");
+    // A rail whose only arrow moves keeps it too: Fixer's "not a real bug".
+    f.board.save_links("p", &[link("fixed", &fixer.id, &building.id)]);
+    let not_a_bug = finished(&f, &fixer.id, Some(Vec::new()));
+    f.board.send_along("p", &not_a_bug.id);
+    let kept = f.board.ticket("p", &not_a_bug.id).unwrap();
+    assert_eq!(
+        (kept.rail.as_str(), kept.status),
+        (fixer.id.as_str(), TicketStatus::Done)
+    );
+    assert!(on_rail(&f, &building.id).is_empty());
+    // Picked, it moves on as the arrow says.
+    let a_bug = finished(&f, &fixer.id, Some(vec![building.id.clone()]));
+    f.board.send_along("p", &a_bug.id);
+    let moved = f.board.ticket("p", &a_bug.id).unwrap();
+    assert_eq!(
+        (moved.rail.as_str(), moved.status),
+        (building.id.as_str(), TicketStatus::Waiting)
+    );
+}
+
+#[tokio::test]
+async fn rail_148_without_send_to_every_arrow_acts() {
+    // RAIL-149: two that move act as two that copy.
+    for both in [Transfer::Copy, Transfer::Move] {
+        let f = Fixture::new();
+        let (router, fixer, building) = router_board(&f, both, both);
+        let t = finished(&f, &router.id, None);
+        let messages = f.board.send_along("p", &t.id);
+        // Copies to both, in the order of the arrows, with the next numbers.
+        assert_eq!(on_rail(&f, &fixer.id), [(2, Some(t.id.clone()))], "{both:?}");
+        assert_eq!(on_rail(&f, &building.id), [(3, Some(t.id.clone()))], "{both:?}");
+        // RAIL-104: the original stays done on Router.
+        let original = f.board.ticket("p", &t.id).unwrap();
+        assert_eq!(
+            (original.rail.as_str(), original.status),
+            (router.id.as_str(), TicketStatus::Done),
+            "{both:?}"
+        );
+        assert_eq!(messages.len(), 1);
+        assert_eq!(note_text(&f), "Routed\n• Fix the footer");
+    }
+}
+
+#[tokio::test]
+async fn rail_149_send_to_one_of_two_move_arrows_moves_it_there() {
+    let f = Fixture::new();
+    let (router, fixer, building) = router_board(&f, Transfer::Move, Transfer::Move);
+    let t = finished(&f, &router.id, Some(vec![building.id.clone()]));
+    let messages = f.board.send_along("p", &t.id);
+    let moved = f.board.ticket("p", &t.id).unwrap();
+    assert_eq!(
+        (moved.rail.as_str(), moved.status),
+        (building.id.as_str(), TicketStatus::Waiting)
+    );
+    assert_eq!(moved.passed, std::slice::from_ref(&router.id));
+    assert_eq!(on_rail(&f, &building.id), [(1, None)], "the ticket itself, no copy");
+    assert!(on_rail(&f, &router.id).is_empty(), "Router no longer holds it");
+    assert!(on_rail(&f, &fixer.id).is_empty(), "Fixer gets nothing");
+    // RAIL-105, RAIL-106: the card and the note hear of it as ever.
+    assert_eq!(messages.iter().map(|m| m.session_id.as_str()).collect::<Vec<_>>(), [A]);
+    assert_eq!(note_text(&f), "Routed\n• Fix the footer");
+}
+
+#[tokio::test]
+async fn rail_149_one_move_and_one_copy_both_acting_copy_then_move() {
+    // The arrow that moves is the older one, so it would act first.
+    let f = Fixture::new();
+    let (router, fixer, building) = router_board(&f, Transfer::Move, Transfer::Copy);
+    let t = finished(&f, &router.id, None);
+    f.board.send_along("p", &t.id);
+    let moved = f.board.ticket("p", &t.id).unwrap();
+    assert_eq!(
+        (moved.rail.as_str(), moved.status),
+        (fixer.id.as_str(), TicketStatus::Waiting)
+    );
+    assert!(on_rail(&f, &router.id).is_empty());
+    // RAIL-104: the copy is of the original done on Router.
+    assert_eq!(on_rail(&f, &building.id), [(2, Some(t.id.clone()))]);
+    let (_, tickets) = f.board.rails_and_tickets("p");
+    let copy = tickets.iter().find(|c| c.number == 2).unwrap();
+    assert_eq!(
+        (copy.source.kind, copy.source.id.as_deref()),
+        (TicketSourceKind::Rail, Some(router.id.as_str()))
+    );
+    assert_eq!(copy.results.summary.as_deref(), Some("Fixed it."));
+    assert_eq!(copy.status, TicketStatus::Waiting);
+    // Routed to the one that copies alone, it copies there and stays done.
+    let f = Fixture::new();
+    let (router, fixer, building) = router_board(&f, Transfer::Move, Transfer::Copy);
+    let t = finished(&f, &router.id, Some(vec![building.id.clone()]));
+    f.board.send_along("p", &t.id);
+    assert_eq!(on_rail(&f, &building.id), [(2, Some(t.id.clone()))]);
+    assert!(on_rail(&f, &fixer.id).is_empty());
+    assert_eq!(f.board.ticket("p", &t.id).unwrap().status, TicketStatus::Done);
+}
+
+#[tokio::test]
+async fn rail_149_a_board_saved_with_two_copy_arrows_keeps_them() {
+    let f = Fixture::new();
+    let router = rail(&f);
+    let fixer = rail(&f);
+    let building = rail(&f);
+    // As an earlier version settled them: both `copy`.
+    f.store.update(|s| {
+        let board = s.board_mut("p");
+        for (id, to) in [("to-fixer", &fixer.id), ("to-building", &building.id)] {
+            let mut l = link(id, &router.id, to);
+            l.transfer = Some(Transfer::Copy);
+            l.created_at = 1.0;
+            board.links.insert(id.into(), l);
+        }
+    });
+    f.store.flush();
+    let copies = (Some(Transfer::Copy), Some(Transfer::Copy));
+    let read = nodus_store::Store::open(f._data.path()).unwrap();
+    let saved = read.read(|s| {
+        let links = &s.board("p").unwrap().links;
+        let transfer = |id: &str| links.get(id).and_then(|l| l.transfer);
+        (transfer("to-fixer"), transfer("to-building"))
+    });
+    assert_eq!(saved, copies);
+    drop(read);
+    // Loaded by the window and saved back as it has them, or with no
+    // transfer, or with another arrow added, they stay.
+    let loaded = f.board.load("p").unwrap().links;
+    f.board.save_links("p", &loaded);
+    assert_eq!(transfers(&f), copies);
+    f.board.save_links("p", &[link("to-fixer", &router.id, &fixer.id)]);
+    assert_eq!(transfers(&f), copies);
+    f.board.save_links("p", &[link("fixed", &fixer.id, &building.id)]);
+    assert_eq!(transfers(&f), copies);
 }
 
 #[tokio::test]
@@ -577,7 +828,7 @@ async fn ticket_027_a_rails_one_session_lets_go_of_a_ticket_dragged_away() {
 }
 
 /// A rail's diagram and what it starts now, as the board has them.
-fn on_rail(f: &Fixture, rail_id: &str) -> (nodus_board::rails::diagram::Layout, Vec<String>) {
+fn laid_out(f: &Fixture, rail_id: &str) -> (nodus_board::rails::diagram::Layout, Vec<String>) {
     let (rails, tickets) = f.board.rails_and_tickets("p");
     let rail = rails.iter().find(|r| r.id == rail_id).unwrap();
     let all = nodus_board::rails::Tickets::new(&tickets);
@@ -611,7 +862,7 @@ async fn ticket_030_a_ticket_dropped_on_open_board_leaves_the_rails() {
         t.reason = Some("Checks failed: the sync test".into());
         t.sessions = vec![A.into()];
     });
-    let (before, _) = on_rail(&f, &code.id);
+    let (before, _) = laid_out(&f, &code.id);
     assert_eq!(before.arrows.len(), 1, "a → b");
     f.events.take();
 
@@ -632,7 +883,7 @@ async fn ticket_030_a_ticket_dropped_on_open_board_leaves_the_rails() {
             .contains(&nodus_domain::Event::BoardChanged { project_id: "p".into() })
     );
     // The rail drops it cleanly: no slot, no arrow to it, nothing to start.
-    let (after, starts) = on_rail(&f, &code.id);
+    let (after, starts) = laid_out(&f, &code.id);
     assert!(after.slot(&a.id).is_none());
     assert!(after.arrows.is_empty());
     assert!(!starts.contains(&a.id));
@@ -651,7 +902,7 @@ async fn ticket_030_a_ticket_dropped_on_open_board_leaves_the_rails() {
 
     // RAIL-048: one done there leaves its place behind; a waiting one doesn't.
     f.board.ticket_to_board("p", &done.id, at).unwrap();
-    let (after, _) = on_rail(&f, &code.id);
+    let (after, _) = laid_out(&f, &code.id);
     assert_eq!(after.slot(&done.id).and_then(|s| s.moved_to.as_deref()), Some(""));
 
     // Its idle session is stopped, as on a move to another rail; it keeps
@@ -714,12 +965,12 @@ async fn ticket_034_a_loose_ticket_dropped_on_a_rail_is_back_on_the_rails() {
             .take()
             .contains(&nodus_domain::Event::BoardChanged { project_id: "p".into() })
     );
-    let (layout, starts) = on_rail(&f, &review.id);
+    let (layout, starts) = laid_out(&f, &review.id);
     let order: Vec<&str> = layout.slots.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(order, [queued.id.as_str(), a.id.as_str()]);
     assert_eq!(starts, [queued.id.clone(), a.id.clone()]);
     // Back on a rail, it holds up what needs it again (RAIL-050).
-    let (_, code_starts) = on_rail(&f, &code.id);
+    let (_, code_starts) = laid_out(&f, &code.id);
     assert!(!code_starts.contains(&b.id));
 
     // Back onto the rail it came from, too: drawn there again, with its arrow.
@@ -727,7 +978,7 @@ async fn ticket_034_a_loose_ticket_dropped_on_a_rail_is_back_on_the_rails() {
         .ticket_to_board("p", &a.id, Point { x: 900.0, y: 40.0 })
         .unwrap();
     f.board.move_ticket("p", &a.id, &code.id).unwrap();
-    let (layout, _) = on_rail(&f, &code.id);
+    let (layout, _) = laid_out(&f, &code.id);
     assert!(layout.slot(&a.id).is_some());
     assert_eq!(layout.arrows.len(), 1);
 }
@@ -869,6 +1120,52 @@ async fn rail_084_retry_and_mark_done() {
         Some(t.id.clone()),
         "RAIL-066: its node stays"
     );
+}
+
+#[tokio::test]
+async fn rail_068_a_rails_session_works_on_a_ticket_from_the_turn_its_prompt_starts() {
+    let f = Fixture::new();
+    let r = rail(&f);
+    let one = add(&f, &r.id, "Merge it");
+    let two = add(&f, &r.id, "Cut the release");
+    f.put(node(A, json!({ "rail": r.id, "ticket": one.id, "createdByApp": true })));
+    f.store.update(|s| {
+        let board = s.board_mut("p");
+        for id in [&one.id, &two.id] {
+            let t = board.tickets.get_mut(id).unwrap();
+            t.status = TicketStatus::Working;
+            t.sessions = vec![A.into()];
+        }
+    });
+    let works_on = |f: &Fixture| f.node(A).unwrap().ticket();
+    // A prompt of no ticket, or of the one it works on, changes nothing.
+    assert_eq!(f.board.turn_started(A, "go"), None);
+    let retry = "[Nodus] T-1 isn’t finished: you said it isn’t done: x. Have one more go";
+    assert_eq!(f.board.turn_started(A, retry), None);
+    // T-2's prompt: the turn is T-2's, after T-1's.
+    let prompt = "[Nodus] Ticket T-2 on the rail “Rail”: Cut the release\n\nCut the release";
+    assert_eq!(
+        f.board.turn_started(A, prompt),
+        Some(("p".to_owned(), Some(one.id.clone())))
+    );
+    assert_eq!(works_on(&f), Some(two.id.clone()));
+    // A ticket that no longer takes a place isn't taken up again.
+    f.store
+        .update(|s| s.board_mut("p").tickets.get_mut(&one.id).unwrap().status = TicketStatus::Done);
+    let again = "[Nodus] The user asked you to try T-1 again. Check each “done when” again, then call finish_ticket.";
+    assert_eq!(
+        f.board.turn_started(A, again),
+        Some(("p".to_owned(), Some(two.id.clone())))
+    );
+    assert_eq!(works_on(&f), Some(two.id.clone()));
+    // Handed over between turns, it's the ticket at once; a session that
+    // doesn't work for a rail takes none.
+    f.board.hand_ticket_to("p", A, &one.id);
+    assert_eq!(works_on(&f), Some(one.id.clone()));
+    f.put(node(B, json!({ "createdByApp": true })));
+    f.board.hand_ticket_to("p", B, &two.id);
+    assert_eq!(f.board.turn_started(B, prompt), None);
+    assert_eq!(f.node(B).unwrap().ticket(), None);
 }
 
 /// A rail with a brain: `B`, a session on the board working for it.
@@ -1260,7 +1557,7 @@ async fn ticket_035_a_ticket_made_on_the_board_sits_loose_where_it_was_made() {
             .contains(&nodus_domain::Event::BoardChanged { project_id: "p".into() })
     );
     // TICKET-032: nothing starts it on its own.
-    let (layout, starts) = on_rail(&f, &code.id);
+    let (layout, starts) = laid_out(&f, &code.id);
     assert!(layout.slot(&t.id).is_none() && !starts.contains(&t.id));
     // A title and a brief, and needs on the board, as any ticket's.
     let at = Point { x: 0.0, y: 0.0 };

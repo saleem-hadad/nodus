@@ -19,6 +19,7 @@ use super::layout::{
     find_spot_beside, is_expanded, is_terminal, layout_frame, new_section_corner, note_obstacles, pad_sheet_spot,
     section_at, section_views, spot_for_new_session, spot_in_section, spot_right_of_archive, stack_top, view_obstacles,
 };
+use super::scene::FlowNode;
 use crate::terminal::actions::PreviewFind;
 
 /// A view can start a session at most this often.
@@ -781,7 +782,7 @@ impl BoardCanvas {
             .nodes
             .iter()
             .filter(|n| super::frames::groupable(n) && !ids.contains(&n.id))
-            .map(super::scene::FlowNode::rect)
+            .map(FlowNode::rect)
             .collect();
         let mut zones = vec![self.dock()];
         zones.extend(self.groups().into_iter().map(|g| g.frame));
@@ -808,7 +809,7 @@ impl BoardCanvas {
             .nodes
             .iter()
             .filter(|n| super::frames::groupable(n))
-            .map(super::scene::FlowNode::rect)
+            .map(FlowNode::rect)
             .collect();
         obstacles.push(self.dock());
         obstacles.extend(self.groups().into_iter().map(|g| g.frame));
@@ -1515,12 +1516,28 @@ impl BoardCanvas {
         }
         self.select_cards(&[session_id.to_owned()], cx);
         let size = card_size(&card);
+        self.fly_and_flash(session_id, card.node.x + size.w / 2.0, card.node.y + size.h / 2.0, cx);
+    }
+
+    /// DOC-130, DOC-132: a node on the board a session asked for again
+    /// (a doc's card), centred, selected and flashed as BOARD-036's jump
+    /// shows a card. One that isn't drawn does nothing.
+    pub(crate) fn jump_to_node(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        let Some(rect) = self.node(id).filter(|n| !n.hidden).map(FlowNode::rect) else {
+            return;
+        };
+        self.select_things(&[id.to_owned()], cx);
+        self.fly_and_flash(id, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, cx);
+    }
+
+    /// BOARD-036: the board flies to centre on (`x`, `y`), then the node
+    /// flashes, twice over 800ms (drawn by the node, spec 10).
+    fn fly_and_flash(&mut self, id: &str, x: f64, y: f64, cx: &mut Context<'_, Self>) {
         let zoom = self.viewport.zoom.max(0.8);
         let (w, h) = self.canvas_size();
-        let to = super::viewport::centred_on(card.node.x + size.w / 2.0, card.node.y + size.h / 2.0, zoom, w, h);
+        let to = super::viewport::centred_on(x, y, zoom, w, h);
         self.fly_to(to, 320.0, cx);
-        // Then the card flashes, twice over 800ms (drawn by the card, spec 10).
-        let id = session_id.to_owned();
+        let id = id.to_owned();
         let landing = crate::theme::motion::duration(cx, Duration::from_millis(320));
         self.flash_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(landing).await;

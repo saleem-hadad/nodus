@@ -3,10 +3,11 @@
 //! (RAIL-022, RAIL-023), its tickets drawn as a diagram with the arrows
 //! between them and the places of those that moved on (RAIL-040…RAIL-048),
 //! the add row (TICKET-010), the footer with its progress (RAIL-025), what an
-//! empty one says (RAIL-026), its ports (RAIL-024) and its hot style while a
-//! note is dragged over it (RAIL-034). Inside the lane, lengths are board
-//! units ([`fu`]). The ticket's card, which floats over the board in screen
-//! pixels, is here too (TICKET-020).
+//! empty one says (RAIL-026), its ports (RAIL-024), its ring while it's
+//! selected (RAIL-020) and its hot style while a note is dragged over it
+//! (RAIL-034). Inside the lane, lengths are board units ([`fu`]). The
+//! ticket's card, which floats over the board in screen pixels, is here too
+//! (TICKET-020).
 
 use std::time::Instant;
 
@@ -35,6 +36,8 @@ use crate::theme::{self, fonts, motion, tokens::Tokens};
 
 /// RAIL-021: the lane's corners.
 const RADIUS: f32 = 16.0;
+/// RAIL-020: the ring round a selected rail.
+const RING: f32 = 2.0;
 /// RAIL-024: a port's size and edge.
 const PORT: f32 = 10.0;
 const PORT_EDGE: f32 = 1.5;
@@ -112,6 +115,7 @@ impl BoardCanvas {
         w: f64,
         h: f64,
         zoom: f32,
+        selected: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
@@ -585,11 +589,26 @@ impl BoardCanvas {
             })
             .collect();
 
+        // RAIL-020: selected, an accent ring just outside the lane, as round.
+        // (A spread shadow would show through the lane's translucent fill.)
+        let ring = selected.then(|| {
+            div()
+                .absolute()
+                .top(fu(-RING))
+                .left(fu(-RING))
+                .right(fu(-RING))
+                .bottom(fu(-RING))
+                .rounded(fu(RADIUS + RING))
+                .border(fu(RING))
+                .border_color(t.accent)
+        });
+
         div()
             .relative()
             .size_full()
             .font_family(fonts::UI)
             .child(lane)
+            .children(ring)
             .child(arrows_layer)
             .children(chips)
             .child(header)

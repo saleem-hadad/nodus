@@ -530,9 +530,9 @@ impl Board {
 
     /// RAIL-126, RAIL-134 `retry_ticket`: a ticket on the brain's rail that
     /// needs the user after its first failed try gets its second, told why
-    /// the first failed and what the brain says; the core delivers it into
-    /// its session. One whose session isn't on the board waits to start
-    /// again, on its second try.
+    /// the first failed and what the brain says; the core hands it over to
+    /// its session (RAIL-068). One whose session isn't on the board waits
+    /// to start again, on its second try.
     pub fn brain_retry_from(&self, brain: &str, args: &Value) -> Result<(Value, Option<Retry>), String> {
         let (project_id, rail) = self.brain_for(brain, "retry_ticket")?;
         let asked = arg(args, "ticket").unwrap_or_default();
@@ -563,10 +563,15 @@ impl Board {
                 Some(session_id) => {
                     t.status = TicketStatus::Working;
                     t.tries = 2;
-                    if let Some(node) = board.nodes.get_mut(&session_id) {
-                        node.set_ticket(Some(&ticket.id));
-                    }
-                    Ok((answer, Some(Retry { session_id, prompt })))
+                    let ticket_id = ticket.id.clone();
+                    Ok((
+                        answer,
+                        Some(Retry {
+                            ticket_id,
+                            session_id,
+                            prompt,
+                        }),
+                    ))
                 }
                 None => {
                     t.status = TicketStatus::Waiting;

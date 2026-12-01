@@ -61,9 +61,10 @@ pub const NEEDS_TITLE_AND_BRIEF: &str = "Give it a title and a brief";
 pub const SAY_THE_STEP: &str = "Say what it should do next";
 /// RAIL-134: what a pace can be.
 pub const PACE_RANGE: &str = "The pace is a whole number from 1 to 8";
-/// RAIL-102: why `copies` can't be switched while there are other rails after.
-pub const MUST_COPY: &str =
-    "A ticket can’t be in two places: with more than one rail after this one, every arrow copies.";
+/// RAIL-102, RAIL-149: what a `moves` chip says while its rail leads to
+/// other rails.
+pub const MOVES_ALONE: &str =
+    "Moves when a ticket goes only this way. Sent along more than one arrow that moves, it’s copied.";
 /// TICKET-028: why a working ticket can't be dragged to another rail.
 pub const STILL_WORKING: &str = "It’s working. Wait for it, or use Mark done.";
 /// TICKET-032: why a loose ticket can't be retried or marked done.
@@ -222,10 +223,11 @@ pub struct TicketPatch {
 }
 
 /// What `Retry` asks of the core (RAIL-084): the message to deliver into
-/// the ticket's session. None when the ticket is waiting again instead, to
-/// start as any other.
+/// the ticket's session, which the core hands the ticket over to (RAIL-068).
+/// None when the ticket is waiting again instead, to start as any other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Retry {
+    pub ticket_id: String,
     pub session_id: String,
     pub prompt: String,
 }
@@ -871,9 +873,10 @@ impl Board {
     }
 
     /// RAIL-084 `Retry` and `Retry with a note…`: a ticket that needs the
-    /// user works again in its latest session, on one try. One whose
-    /// session isn't on the board (it couldn't start, or was archived or
-    /// removed) waits again instead, to start as any other.
+    /// user works again in its latest session, on one try, which the core
+    /// hands it over to (RAIL-068). One whose session isn't on the board
+    /// (it couldn't start, or was archived or removed) waits again instead,
+    /// to start as any other.
     pub fn retry_ticket(
         &self,
         project_id: &str,
@@ -908,10 +911,11 @@ impl Board {
                     t.tries = 1;
                     // RAIL-064: the try is judged by its own report.
                     t.report = None;
-                    if let Some(node) = board.nodes.get_mut(&session_id) {
-                        node.set_ticket(Some(ticket_id));
-                    }
-                    Ok(Some(Retry { session_id, prompt }))
+                    Ok(Some(Retry {
+                        ticket_id: ticket_id.to_owned(),
+                        session_id,
+                        prompt,
+                    }))
                 }
                 None => {
                     t.status = TicketStatus::Waiting;
@@ -1070,8 +1074,8 @@ impl Board {
     }
 
     /// RAIL-102 `rails:set-transfer`: whether an arrow from a rail to a rail
-    /// moves its tickets or copies them. With other rails after the same
-    /// rail, every one copies.
+    /// moves its tickets or copies them, however many other rails its rail
+    /// leads to (RAIL-149 settles it when a ticket is sent).
     pub fn set_transfer(&self, project_id: &str, link_id: &str, transfer: Transfer) -> Result<(), BoardError> {
         self.store.update(|state| {
             let board = state.board_mut(project_id);
@@ -1083,15 +1087,6 @@ impl Board {
                 return Err(BoardError::Invalid(
                     "Only an arrow from a rail to another rail moves or copies".into(),
                 ));
-            }
-            let from = link.from.node.clone();
-            let others = board
-                .links
-                .values()
-                .filter(|l| l.id != link_id && l.from.node == from && is_rail(l.to.node.as_deref()))
-                .count();
-            if transfer == Transfer::Move && others > 0 {
-                return Err(BoardError::Invalid(MUST_COPY.into()));
             }
             if let Some(link) = board.links.get_mut(link_id) {
                 link.transfer = Some(transfer);

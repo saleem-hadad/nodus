@@ -12,15 +12,15 @@ use std::sync::Arc;
 use nodus_board::BoardError;
 use nodus_board::rails::order::{self, Tickets};
 use nodus_board::rails::text::{self, TryFailure};
-use nodus_board::rails::{brain_on_board, loose};
+use nodus_board::rails::{Retry, brain_on_board, loose};
 use nodus_domain::{
     BoardRail, BoardTicket, PauseWhy, RailMode, RailProcessor, SessionCard, SessionStatus, TicketReport, TicketWorktree,
 };
 
 use super::limits::RATE_LIMIT;
 use super::{Signal, TurnError};
-use crate::Nodus;
 use crate::wiring::CoreLauncher;
+use crate::{CommandResult, Delivery, Nodus};
 
 /// RAIL-083: the errors that say the account itself stopped working: the
 /// ticket needs the user at once, and isn't retried.
@@ -105,22 +105,24 @@ impl Nodus {
         self.send_brain_reports(project_id).await;
     }
 
-    /// The ticket a session works on now: while it's that ticket's latest
-    /// session, and the ticket takes a place on its rail (working, or its
-    /// session waiting for the user mid-turn), or, loose, its ▶ started
-    /// that session and it's mid-try (TICKET-037).
-    fn working_ticket(&self, project_id: &str, session_id: &str) -> Option<BoardTicket> {
-        let (project, ticket) = self.inner.board.ticket_of_session(session_id)?;
+    /// The ticket a session's turn worked on (RAIL-068), while the session
+    /// still works on it: it's the ticket's latest session, and the ticket
+    /// takes a place on its rail (working, or its session waiting for the
+    /// user mid-turn), or, loose, its ▶ started that session and it's
+    /// mid-try (TICKET-037).
+    fn working_ticket(&self, project_id: &str, session_id: &str, ticket_id: &str) -> Option<BoardTicket> {
+        let ticket = self.inner.board.ticket(project_id, ticket_id)?;
         let at_work = self
             .inner
             .store
             .read(|state| state.board(project_id).is_some_and(|b| loose::at_work(b, &ticket)));
-        (project == project_id && ticket.latest_session() == Some(session_id) && at_work).then_some(ticket)
+        (ticket.latest_session() == Some(session_id) && at_work).then_some(ticket)
     }
 
-    /// RAIL-062, RAIL-064: what a ticket's session did.
+    /// RAIL-062, RAIL-064: what a ticket's session did, for the ticket its
+    /// turn worked on then.
     async fn on_signal(&self, project_id: &str, signal: &Signal) {
-        let Some(ticket) = self.working_ticket(project_id, &signal.session_id) else {
+        let Some(ticket) = self.working_ticket(project_id, &signal.session_id, &signal.ticket) else {
             return;
         };
         let board = &self.inner.board;
@@ -155,6 +157,7 @@ impl Nodus {
                         summary: board.last_words(session_id).unwrap_or_default(),
                         checks: Vec::new(),
                         prs: Vec::new(),
+                        send_to: None,
                     };
                     board.set_ticket_report(project_id, &ticket.id, report);
                 }
@@ -193,11 +196,7 @@ impl Nodus {
             return;
         }
         if let Some(retry) = board.retry_after_failure(project_id, &ticket.id, failure) {
-            if let Err(err) = self
-                .sessions()
-                .deliver(project_id, &retry.session_id, &retry.prompt)
-                .await
-            {
+            if let Err(err) = self.hand_over(project_id, &retry).await {
                 let why = format!("Couldn’t start its session: {}", err.message());
                 board.ticket_needs_you(project_id, &ticket.id, &why);
             }
@@ -282,9 +281,9 @@ impl Nodus {
 
     /// RAIL-068: a ready ticket on a `session` rail, worked in the rail's
     /// one session, which takes them in turn (one at a time, whatever the
-    /// pace): delivered into it (16 QUEUE-013), or a new one started on it
-    /// when the rail has none on the board. It's `working` first, so it
-    /// never starts twice.
+    /// pace): handed over to it, or a new one started on it when the rail
+    /// has none on the board. It's `working` first, so it never starts
+    /// twice.
     async fn start_in_one_session(&self, project_id: &str, ticket: &BoardTicket) {
         let board = &self.inner.board;
         let Some(ticket) = board.claim_ticket(project_id, &ticket.id) else {
@@ -298,11 +297,7 @@ impl Nodus {
         let launcher = CoreLauncher(Arc::downgrade(&self.inner));
         match board.start_in_one_session(project_id, &ticket.id, &launcher).await {
             Ok(Some(next)) => {
-                if let Err(err) = self
-                    .sessions()
-                    .deliver(project_id, &next.session_id, &next.prompt)
-                    .await
-                {
+                if let Err(err) = self.hand_over(project_id, &next).await {
                     let why = format!("Couldn’t start its session: {}", err.message());
                     board.ticket_needs_you(project_id, &ticket.id, &why);
                 }
@@ -373,6 +368,21 @@ impl Nodus {
         let _step = self.inner.rails.step.lock().await;
         let ticket = self.inner.board.claim_here(project_id, ticket_id)?;
         self.work_fresh(project_id, &ticket).await.map_err(BoardError::Invalid)
+    }
+
+    /// RAIL-068: a ticket's prompt (its first, or a retry's) delivered into
+    /// its session (16 QUEUE-013). A session between turns works on the
+    /// ticket from now. One mid-turn has it queued, and works on it once
+    /// the turn it starts begins (`Inner::rail_turn_started`), so the turn
+    /// under way keeps reporting on its own ticket.
+    pub(super) async fn hand_over(&self, project_id: &str, retry: &Retry) -> CommandResult<Delivery> {
+        let sessions = self.sessions();
+        if !sessions.busy(&retry.session_id) {
+            self.inner
+                .board
+                .hand_ticket_to(project_id, &retry.session_id, &retry.ticket_id);
+        }
+        sessions.deliver(project_id, &retry.session_id, &retry.prompt).await
     }
 
     /// RAIL-137: a dropped session's step, delivered into it when its
@@ -455,10 +465,7 @@ impl Nodus {
         let _step = self.inner.rails.step.lock().await;
         let retry = self.inner.board.retry_ticket(project_id, ticket_id, note)?;
         if let Some(retry) = retry
-            && let Err(err) = self
-                .sessions()
-                .deliver(project_id, &retry.session_id, &retry.prompt)
-                .await
+            && let Err(err) = self.hand_over(project_id, &retry).await
         {
             let why = format!("Couldn’t start its session: {}", err.message());
             self.inner.board.ticket_needs_you(project_id, ticket_id, &why);
@@ -514,6 +521,7 @@ mod tests {
                 })
                 .collect(),
             prs: Vec::new(),
+            send_to: None,
         }
     }
 

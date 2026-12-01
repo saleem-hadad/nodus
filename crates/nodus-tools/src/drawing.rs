@@ -25,8 +25,8 @@ use nodus_board::shapes::{
     holds, item_rect, new_id, place_drawing, remove_links, remove_shapes, save_links, save_shapes,
 };
 use nodus_domain::{
-    BoardLink, BoardShape, CreatedBy, INK_BY, InkColor, InkKind, InkStroke, LinkEnd, LinkHead, LinkLabel, LinkRoute,
-    LinkStyle, Rect, ShapeEdge, ShapeFill, ShapeKind, ShapeStyle, TextSize, js,
+    BoardLink, BoardShape, CreatedBy, DocFace, INK_BY, InkColor, InkKind, InkStroke, LinkEnd, LinkHead, LinkLabel,
+    LinkRoute, LinkStyle, Rect, ShapeEdge, ShapeFill, ShapeKind, ShapeStyle, TextSize, js,
 };
 use nodus_store::BoardState;
 use serde_json::{Map, Value, json};
@@ -323,11 +323,36 @@ fn board_end(board: &BoardState, self_id: &str, name: &str, at: &str) -> Result<
 // ---------------------------------------------------------------------------
 // list_board
 
+/// What names the things on the board that aren't named in it: the cards'
+/// titles as list_sessions has them, and the docs' titles, read from their
+/// files (DOC-011).
+struct Names<'a> {
+    cards: HashMap<&'a str, &'a SessionListItem>,
+    docs: &'a HashMap<String, DocFace>,
+}
+
+impl Names<'_> {
+    /// A doc's title, or its file's name before its file is read.
+    fn doc_title(&self, id: &str, path: &str) -> String {
+        self.docs
+            .get(id)
+            .map_or_else(|| nodus_domain::file_stem(path), |face| face.title.clone())
+    }
+
+    /// A doc's role, from its file or else its path (DOC-010).
+    fn doc_role(&self, id: &str, path: &str) -> nodus_domain::DocRole {
+        self.docs
+            .get(id)
+            .map_or_else(|| nodus_domain::doc::role(path, ""), |face| face.role)
+    }
+}
+
 /// Calls a thing on the board by what it is and what it says: a card by its
-/// title, a note by its first line, a view by its title, a shape by its words.
-fn name_of(board: &BoardState, id: &str, cards: &HashMap<&str, &SessionListItem>) -> (&'static str, String) {
+/// title, a note by its first line, a view or a doc by its title, a shape by
+/// its words.
+fn name_of(board: &BoardState, id: &str, names: &Names<'_>) -> (&'static str, String) {
     if board.nodes.contains_key(id) {
-        let title = cards.get(id).map_or("New session", |c| c.title.as_str());
+        let title = names.cards.get(id).map_or("New session", |c| c.title.as_str());
         return ("card", title.to_owned());
     }
     if let Some(note) = board.notes.get(id) {
@@ -350,6 +375,10 @@ fn name_of(board: &BoardState, id: &str, cards: &HashMap<&str, &SessionListItem>
     if let Some(rail) = board.rails.get(id) {
         return ("rail", rail.name.clone());
     }
+    // DOC-134
+    if let Some(doc) = board.docs.get(id) {
+        return ("doc", names.doc_title(id, &doc.path));
+    }
     let shape = board.shapes.get(id);
     let words = shape.map(|s| js::trim(&s.text)).filter(|t| !t.is_empty());
     match (shape, words) {
@@ -367,10 +396,10 @@ fn clip(text: &str, max: usize) -> String {
     format!("{}…", js::trim_end(&js::slice_utf16(text, 0, max)))
 }
 
-fn describe_end(board: &BoardState, end: &LinkEnd, cards: &HashMap<&str, &SessionListItem>) -> Value {
+fn describe_end(board: &BoardState, end: &LinkEnd, names: &Names<'_>) -> Value {
     match end.node.as_deref() {
         Some(id) => {
-            let (kind, name) = name_of(board, id, cards);
+            let (kind, name) = name_of(board, id, names);
             json!({ "id": id, "kind": kind, "name": name })
         }
         None => json!({ "x": js::round(end.x), "y": js::round(end.y) }),
@@ -379,7 +408,7 @@ fn describe_end(board: &BoardState, end: &LinkEnd, cards: &HashMap<&str, &Sessio
 
 /// One line on a link to or from the calling session's card: `→ card “Fix
 /// cart rounding” (label: blocks)` for one it starts, `←` for one it ends.
-fn link_line(board: &BoardState, link: &BoardLink, self_id: &str, cards: &HashMap<&str, &SessionListItem>) -> String {
+fn link_line(board: &BoardState, link: &BoardLink, self_id: &str, names: &Names<'_>) -> String {
     let (arrow, other) = if link.from.node.as_deref() == Some(self_id) {
         ("→", &link.to)
     } else {
@@ -387,7 +416,7 @@ fn link_line(board: &BoardState, link: &BoardLink, self_id: &str, cards: &HashMa
     };
     let what = match other.node.as_deref() {
         Some(id) => {
-            let (kind, name) = name_of(board, id, cards);
+            let (kind, name) = name_of(board, id, names);
             format!("{kind} “{name}”")
         }
         None => format!("a loose end at ({}, {})", js::round(other.x), js::round(other.y)),
@@ -407,9 +436,18 @@ fn drawn(board: &BoardState, link: &BoardLink) -> bool {
 
 /// Everything drawn on the board, with each thing's box, and what the
 /// calling session's card is linked to and from, in words (TOOL-102).
-/// `cards` are the board's active cards as `list_sessions` would list them.
-pub(crate) fn list_board(board: &BoardState, self_id: &str, cards: &[SessionListItem]) -> Value {
-    let by_id: HashMap<&str, &SessionListItem> = cards.iter().map(|c| (c.id.as_str(), c)).collect();
+/// `cards` are the board's active cards as `list_sessions` would list them,
+/// and `docs` what the docs' files say, by doc id (DOC-134).
+pub(crate) fn list_board(
+    board: &BoardState,
+    self_id: &str,
+    cards: &[SessionListItem],
+    docs: &HashMap<String, DocFace>,
+) -> Value {
+    let names = Names {
+        cards: cards.iter().map(|c| (c.id.as_str(), c)).collect(),
+        docs,
+    };
     let card_items: Vec<Value> = cards
         .iter()
         .filter_map(|c| {
@@ -491,8 +529,8 @@ pub(crate) fn list_board(board: &BoardState, self_id: &str, cards: &[SessionList
         .map(|l| {
             let mut item = json!({
                 "id": l.id,
-                "from": describe_end(board, &l.from, &by_id),
-                "to": describe_end(board, &l.to, &by_id),
+                "from": describe_end(board, &l.from, &names),
+                "to": describe_end(board, &l.to, &names),
             });
             // TOOL-115: the first label, and all of them when there are more.
             let labels = l.labels();
@@ -524,7 +562,7 @@ pub(crate) fn list_board(board: &BoardState, self_id: &str, cards: &[SessionList
     let mine: Vec<String> = links
         .iter()
         .filter(|l| l.touches(self_id))
-        .map(|l| link_line(board, l, self_id, &by_id))
+        .map(|l| link_line(board, l, self_id, &names))
         .collect();
 
     let mut listed = json!({
@@ -547,6 +585,31 @@ pub(crate) fn list_board(board: &BoardState, self_id: &str, cards: &[SessionList
         .collect();
     if !rail_items.is_empty() {
         listed["rails"] = Value::Array(rail_items);
+    }
+    // DOC-134: docs, oldest first, when there are any, each with its box as
+    // drawn and how many comment threads it has.
+    let mut doc_list: Vec<_> = board.docs.values().collect();
+    oldest_first(&mut doc_list, |d| d.created_at);
+    let doc_items: Vec<Value> = doc_list
+        .into_iter()
+        .filter_map(|d| {
+            let rect = item_rect(board, &d.id)?;
+            let mut item = json!({
+                "id": d.id,
+                "path": d.path,
+                "title": names.doc_title(&d.id, &d.path),
+                "role": names.doc_role(&d.id, &d.path),
+            });
+            put_box(&mut item, rect);
+            item["comments"] = json!(d.comment_count());
+            if d.from.as_deref() == Some(self_id) {
+                item["yours"] = Value::Bool(true);
+            }
+            Some(item)
+        })
+        .collect();
+    if !doc_items.is_empty() {
+        listed["docs"] = Value::Array(doc_items);
     }
     // FRAME-040, GROUP-040: frames and groups, when there are any.
     let frame_items: Vec<Value> = nodus_board::frames::board_frames(board)
@@ -572,7 +635,7 @@ pub(crate) fn list_board(board: &BoardState, self_id: &str, cards: &[SessionList
         listed["ink"] = Value::Array(
             ink[skipped..]
                 .iter()
-                .map(|s| list_stroke(board, s, self_id, &things, &by_id))
+                .map(|s| list_stroke(board, s, self_id, &things, &names))
                 .collect(),
         );
         if skipped > 0 {
@@ -582,10 +645,10 @@ pub(crate) fn list_board(board: &BoardState, self_id: &str, cards: &[SessionList
     listed
 }
 
-/// The cards, notes, views and shapes listed, by id and box, for what ink
-/// points at or goes around.
+/// The cards, notes, views, shapes and docs listed, by id and box, for what
+/// ink points at or goes around.
 fn drawn_things(listed: &Value) -> Vec<(String, Rect)> {
-    ["cards", "notes", "views", "shapes"]
+    ["cards", "notes", "views", "shapes", "docs"]
         .iter()
         .filter_map(|key| listed[*key].as_array())
         .flatten()
@@ -612,7 +675,7 @@ fn list_stroke(
     stroke: &InkStroke,
     self_id: &str,
     things: &[(String, Rect)],
-    cards: &HashMap<&str, &SessionListItem>,
+    names: &Names<'_>,
 ) -> Value {
     let b = stroke_box(stroke, &fallback_width);
     let r = Rect {
@@ -624,7 +687,7 @@ fn list_stroke(
     let mut item = json!({ "id": stroke.id, "kind": stroke.kind, "color": stroke.color });
     put_box(&mut item, r);
     let name = |id: &str| {
-        let (kind, name) = name_of(board, id, cards);
+        let (kind, name) = name_of(board, id, names);
         json!({ "id": id, "kind": kind, "name": name })
     };
     match stroke.kind {
@@ -1217,7 +1280,7 @@ fn plan_mark(
 /// What an item in update_drawing changes.
 enum Change {
     Shape(BoardShape),
-    /// A card, note or view, moved.
+    /// A card, note, view or doc, moved.
     Move {
         what: Moved,
         id: String,
@@ -1231,9 +1294,10 @@ enum Moved {
     Card,
     Note,
     View,
+    Doc,
 }
 
-/// What a card, note or view can't be given in update_drawing, which only moves it.
+/// What a card, note, view or doc can't be given in update_drawing, which only moves it.
 fn only_moves(item: &Value, what: &str, id: &str, elsewhere: &str, at: &str) -> Result<(), String> {
     match ["w", "h", "text", "color", "kind", "fill", "edge", "text_size", "bold"]
         .iter()
@@ -1332,6 +1396,9 @@ fn plan_item(board: &BoardState, item: &Value, index: usize, pending: &[BoardSha
         Some((Moved::Note, "a note", "; update_note changes its text and colour"))
     } else if board.views.contains_key(id) {
         Some((Moved::View, "a view", "; update_view changes its size and title"))
+    } else if board.docs.contains_key(id) {
+        // DOC-134
+        Some((Moved::Doc, "a doc", ""))
     } else {
         None
     };
@@ -1484,6 +1551,13 @@ pub(crate) fn update(board: &mut BoardState, self_id: &str, args: &Value, now: f
                     view.y = y.map_or(view.y, js::round);
                 }
             }
+            // As docs:change does (DOC-004).
+            Moved::Doc => {
+                if let Some(doc) = board.docs.get_mut(&id) {
+                    doc.x = x.map_or(doc.x, js::round);
+                    doc.y = y.map_or(doc.y, js::round);
+                }
+            }
         }
     }
     save_links(board, &links, now);
@@ -1535,6 +1609,8 @@ pub(crate) fn erase(board: &mut BoardState, args: &Value) -> Result<Value, Strin
             "it is a note; only shapes, links and ink can be erased"
         } else if board.views.contains_key(id) {
             "it is a view; only shapes, links and ink can be erased"
+        } else if board.docs.contains_key(id) {
+            "it is a doc; only shapes, links and ink can be erased"
         } else {
             "not on the board"
         };

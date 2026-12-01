@@ -33,6 +33,9 @@ const HOVER_MS: u64 = 500;
 const LEAVE_MS: u64 = 120;
 /// RAIL-048: the ring round a ticket's chip a place's click pans to.
 pub const RING_MS: f64 = 1000.0;
+/// RAIL-025: how often the board is drawn again while a ticket works, so the
+/// rails' time left follows the clock.
+const TIME_LEFT_EVERY: Duration = Duration::from_secs(60);
 
 /// TICKET-010: the add field open on a rail.
 pub(crate) struct AddField {
@@ -178,6 +181,8 @@ pub(crate) struct RailsUi {
     /// TICKET-028: the hint under a working ticket that was dragged.
     pub held_hint: Option<super::ticket_drag::HeldHint>,
     pub hint_timer: Option<Task<()>>,
+    /// RAIL-025: draws the board again while a ticket works.
+    time_left_tick: Option<Task<()>>,
 }
 
 impl RailsUi {
@@ -397,6 +402,31 @@ impl BoardCanvas {
                 ))
             })
             .collect()
+    }
+
+    /// RAIL-025: while a ticket on a rail works, the board is drawn again
+    /// about once a minute, so the rails' time left follows the clock.
+    pub(crate) fn keep_time_left_ticking(&mut self, cx: &mut Context<'_, Self>) {
+        let working = self.board.as_ref().is_some_and(|b| {
+            b.tickets
+                .iter()
+                .any(|t| !t.rail.is_empty() && t.status == TicketStatus::Working)
+        });
+        if !working {
+            self.rails.time_left_tick = None;
+            return;
+        }
+        if self.rails.time_left_tick.is_some() {
+            return;
+        }
+        self.rails.time_left_tick = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TIME_LEFT_EVERY).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     /// RAIL-024: whether a board point is on a rail's port, which draws a

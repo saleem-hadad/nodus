@@ -504,6 +504,7 @@ impl BoardCanvas {
             self.settle_frames(cx);
             self.join_taken_over_runs(cx);
             self.keep_tiles_ticking(cx);
+            self.keep_time_left_ticking(cx);
             if let Some((id, asked)) = self.show_when_there.take()
                 && asked.elapsed() < Duration::from_secs(10)
             {

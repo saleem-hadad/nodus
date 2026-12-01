@@ -23,6 +23,8 @@ pub struct Estimate {
     pub typical: Option<f64>,
     /// `typical` is from the board's other rails: this one has none yet.
     pub from_other_rails: bool,
+    /// How many work times `typical` is taken from (up to `RECENT`).
+    pub based_on: usize,
     /// The tickets it counts, by id, in the rail's order.
     pub counted: Vec<String>,
     /// The tickets it leaves out, by id, in the rail's order: they need the
@@ -48,8 +50,9 @@ fn median(mut times: Vec<f64>) -> Option<f64> {
     })
 }
 
-/// The median of the last `RECENT` work times on the rails `on` picks.
-fn typical(tickets: &Tickets<'_>, on: impl Fn(&str) -> bool) -> Option<f64> {
+/// The median of the last `RECENT` work times on the rails `on` picks, and
+/// how many it's taken from.
+fn typical(tickets: &Tickets<'_>, on: impl Fn(&str) -> bool) -> Option<(f64, usize)> {
     let mut took: Vec<(f64, f64)> = tickets
         .all()
         .iter()
@@ -58,7 +61,8 @@ fn typical(tickets: &Tickets<'_>, on: impl Fn(&str) -> bool) -> Option<f64> {
         .map(|w| (w.at, w.ms.max(0.0)))
         .collect();
     took.sort_by(|a, b| b.0.total_cmp(&a.0));
-    median(took.into_iter().take(RECENT).map(|(_, ms)| ms).collect())
+    let based_on = took.len().min(RECENT);
+    median(took.into_iter().take(RECENT).map(|(_, ms)| ms).collect()).map(|ms| (ms, based_on))
 }
 
 /// The tickets on the rail a ticket still waits for there.
@@ -84,6 +88,7 @@ pub fn time_left(tickets: &Tickets<'_>, rail: &BoardRail, now: f64) -> Estimate 
         left: None,
         typical: None,
         from_other_rails: false,
+        based_on: 0,
         counted: Vec::new(),
         needs_you: Vec::new(),
         at_limit: Vec::new(),
@@ -122,10 +127,14 @@ pub fn time_left(tickets: &Tickets<'_>, rail: &BoardRail, now: f64) -> Estimate 
     let counted: Vec<&BoardTicket> = on.into_iter().filter(|t| !out.contains(t.id.as_str())).collect();
     estimate.counted = counted.iter().map(|t| t.id.clone()).collect();
 
-    estimate.typical = typical(tickets, |r| r == rail.id);
-    if estimate.typical.is_none() {
-        estimate.typical = typical(tickets, |r| r != rail.id);
-        estimate.from_other_rails = estimate.typical.is_some();
+    let mut from = typical(tickets, |r| r == rail.id);
+    if from.is_none() {
+        from = typical(tickets, |r| r != rail.id);
+        estimate.from_other_rails = from.is_some();
+    }
+    if let Some((ms, n)) = from {
+        estimate.typical = Some(ms);
+        estimate.based_on = n;
     }
     // RAIL-068: a rail's one session takes its tickets one at a time.
     let pace = match rail.processor {
@@ -187,6 +196,63 @@ fn lay_out(tickets: &Tickets<'_>, counted: &[&BoardTicket], pace: usize, typical
         }
     }
     ends.into_values().fold(0.0, f64::max)
+}
+
+/// RAIL-025: the footer's part for the time left, ` · about 1h 20m left`;
+/// None with no estimate or nothing left.
+pub fn footer_part(estimate: &Estimate) -> Option<String> {
+    let left = estimate.left.filter(|ms| *ms > 0.0 && !estimate.counted.is_empty())?;
+    Some(format!(" · about {} left", roughly(left)))
+}
+
+/// RAIL-025: a time said roughly: to the minute under 10 (`5 min`), to 5
+/// under an hour (`40 min`), to 10 under 3 hours (`1h 20m`), to the hour
+/// under 2 days (`3h`), else in days (`3 days`).
+pub fn roughly(ms: f64) -> String {
+    let min = ms / 60_000.0;
+    let to = |step: f64| ((min / step).round() * step) as u64;
+    if min < 9.5 {
+        format!("{} min", to(1.0).max(1))
+    } else if min < 57.5 {
+        format!("{} min", to(5.0))
+    } else if min < 175.0 {
+        match to(10.0) {
+            m if m % 60 == 0 => format!("{}h", m / 60),
+            m => format!("{}h {}m", m / 60, m % 60),
+        }
+    } else if min < 47.5 * 60.0 {
+        format!("{}h", to(60.0) / 60)
+    } else {
+        format!("{} days", to(24.0 * 60.0) / (24 * 60))
+    }
+}
+
+/// RAIL-025: the time left's tooltip: what it's based on, and the tickets
+/// that need the user it leaves out (and those waiting for them). Said
+/// only while the rail isn't paused, so none are stopped at the limit.
+pub fn footer_tooltip(estimate: &Estimate) -> String {
+    let n = estimate.based_on;
+    let tickets = if n == 1 {
+        "the last ticket".to_owned()
+    } else {
+        format!("the last {n} tickets")
+    };
+    let where_ = if estimate.from_other_rails {
+        "on this board"
+    } else {
+        "here"
+    };
+    let mut out = format!("Based on {tickets} {where_}");
+    let (need, held) = (estimate.needs_you.len(), estimate.held.len());
+    if need > 0 {
+        let verb = if need == 1 { "needs" } else { "need" };
+        out.push_str(&format!("\nLeaves out {need} that {verb} you"));
+        if held > 0 {
+            let them = if need == 1 { "it" } else { "them" };
+            out.push_str(&format!(" and {held} waiting for {them}"));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -368,5 +434,66 @@ mod tests {
         let review = estimate(&rail("review"), &all);
         assert_eq!((review.typical, review.from_other_rails), (Some(65.0 * MIN), true));
         assert_eq!(review.counted, ["m"]);
+        assert_eq!((review.based_on, estimate(&rail("code"), &all).based_on), (10, 10));
+    }
+
+    #[test]
+    fn rail_025_the_time_left_is_said_roughly() {
+        let said = |minutes: f64| roughly(minutes * MIN);
+        assert_eq!(said(0.2), "1 min");
+        assert_eq!(said(4.6), "5 min");
+        assert_eq!(said(9.4), "9 min");
+        assert_eq!(said(9.6), "10 min");
+        assert_eq!(said(38.0), "40 min");
+        assert_eq!(said(57.0), "55 min");
+        assert_eq!(said(58.0), "1h");
+        assert_eq!(said(78.0), "1h 20m");
+        assert_eq!(said(150.0), "2h 30m");
+        assert_eq!(said(174.0), "2h 50m");
+        assert_eq!(said(176.0), "3h");
+        assert_eq!(said(200.0), "3h");
+        assert_eq!(said(47.0 * 60.0), "47h");
+        assert_eq!(said(48.0 * 60.0), "2 days");
+        assert_eq!(said(80.0 * 60.0), "3 days");
+    }
+
+    #[test]
+    fn rail_025_the_footer_says_the_time_left_and_what_its_based_on() {
+        let mut all = history();
+        all.extend([ticket("a", 1, "code"), needing("b", 2, &["a"])]);
+        let e = estimate(&rail("code"), &all);
+        assert_eq!(footer_part(&e).as_deref(), Some(" · about 2h left"));
+        assert_eq!(footer_tooltip(&e), "Based on the last 3 tickets here");
+        // No history: nothing new.
+        let fresh = estimate(&rail("code"), &[ticket("a", 1, "code")]);
+        assert_eq!(footer_part(&fresh), None);
+        // Nothing left: nothing new; a `none` rail has nothing left.
+        assert_eq!(footer_part(&estimate(&rail("code"), &history())), None);
+        let none = BoardRail {
+            processor: RailProcessor::None,
+            ..rail("code")
+        };
+        assert_eq!(footer_part(&estimate(&none, &all)), None);
+        // From the board's other rails, from one ticket.
+        let mut other = vec![done("h", 9, "code", 30.0, 1.0), ticket("r", 1, "review")];
+        let e = estimate(&rail("review"), &other);
+        assert_eq!(footer_part(&e).as_deref(), Some(" · about 30 min left"));
+        assert_eq!(footer_tooltip(&e), "Based on the last ticket on this board");
+        // Those that need you, and those waiting for them, are said.
+        let mut failed = ticket("f", 2, "review");
+        failed.status = TicketStatus::NeedsYou;
+        other.extend([failed.clone(), needing("after", 3, &["f"])]);
+        other[3].rail = "review".into();
+        let e = estimate(&rail("review"), &other);
+        assert_eq!(
+            footer_tooltip(&e),
+            "Based on the last ticket on this board\nLeaves out 1 that needs you and 1 waiting for it"
+        );
+        failed.id = "f2".into();
+        other.push(failed);
+        assert_eq!(
+            footer_tooltip(&estimate(&rail("review"), &other)),
+            "Based on the last ticket on this board\nLeaves out 2 that need you and 1 waiting for them"
+        );
     }
 }

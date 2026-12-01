@@ -293,19 +293,38 @@ pub fn footer_text(counts: &FooterCounts, moves_on: bool) -> String {
     out
 }
 
-/// RAIL-025: the footer's line in the ways it may be said, longest first,
-/// each as (the counts, the `need you` part drawn in the waiting colour):
+/// RAIL-025: one way the footer's line may be said: the counts, the time
+/// left (RAIL-055) and the `need you` part, drawn in the waiting colour.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FooterLine {
+    pub counts: String,
+    pub left: String,
+    pub need: String,
+}
+
+impl FooterLine {
+    pub fn text(&self) -> String {
+        format!("{}{}{}", self.counts, self.left, self.need)
+    }
+}
+
+/// RAIL-025: the footer's line in the ways it may be said, longest first:
 /// all of it; then without the waiting count; then without the running
-/// one; then `3 of 10`; then the `need you` part alone. The window draws
-/// the first that fits the lane, so `need you` is the last to go.
-pub fn footer_lines(counts: &FooterCounts, moves_on: bool) -> Vec<(String, String)> {
+/// one; then `3 of 10`; then without the time left (`left`, ` · about 1h
+/// left`, when there's one); then the `need you` part alone. The window
+/// draws the first that fits the lane, so `need you` is the last to go and
+/// the time left the one before.
+pub fn footer_lines(counts: &FooterCounts, moves_on: bool, left: Option<&str>) -> Vec<FooterLine> {
     let need = if counts.need_you > 0 {
         footer_need_you(counts.need_you)
     } else {
         String::new()
     };
     if counts.total == 0 {
-        return vec![("No tickets yet".to_owned(), String::new())];
+        return vec![FooterLine {
+            counts: "No tickets yet".to_owned(),
+            ..FooterLine::default()
+        }];
     }
     let without = |running: bool, waiting: bool| FooterCounts {
         running: if running { counts.running } else { 0 },
@@ -313,16 +332,29 @@ pub fn footer_lines(counts: &FooterCounts, moves_on: bool) -> Vec<(String, Strin
         need_you: 0,
         ..*counts
     };
-    let mut out: Vec<(String, String)> = Vec::new();
+    let mut said: Vec<String> = Vec::new();
     for (running, waiting) in [(true, true), (true, false), (false, false)] {
-        let line = (footer_text(&without(running, waiting), moves_on), need.clone());
-        if !out.contains(&line) {
-            out.push(line);
+        let line = footer_text(&without(running, waiting), moves_on);
+        if !said.contains(&line) {
+            said.push(line);
         }
     }
-    out.push((format!("{} of {}", counts.finished, counts.total), need.clone()));
+    let short = format!("{} of {}", counts.finished, counts.total);
+    said.push(short.clone());
+    let line = |counts: &str, left: &str| FooterLine {
+        counts: counts.to_owned(),
+        left: left.to_owned(),
+        need: need.clone(),
+    };
+    let mut out: Vec<FooterLine> = said.iter().map(|c| line(c, left.unwrap_or_default())).collect();
+    if left.is_some() {
+        out.push(line(&short, ""));
+    }
     if !need.is_empty() {
-        out.push((String::new(), need.trim_start_matches(" · ").to_owned()));
+        out.push(FooterLine {
+            need: need.trim_start_matches(" · ").to_owned(),
+            ..FooterLine::default()
+        });
     }
     out
 }
@@ -629,8 +661,8 @@ mod tests {
             waiting: 4,
             need_you: 1,
         };
-        let lines = footer_lines(&counts, true);
-        let joined: Vec<String> = lines.iter().map(|(a, b)| format!("{a}{b}")).collect();
+        let lines = footer_lines(&counts, true, None);
+        let joined: Vec<String> = lines.iter().map(FooterLine::text).collect();
         assert_eq!(
             joined,
             [
@@ -641,18 +673,25 @@ mod tests {
                 "1 needs you",
             ]
         );
-        assert!(lines.iter().all(|(_, need)| need.ends_with("1 needs you")));
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.need.ends_with("1 needs you") && l.left.is_empty())
+        );
         // With nobody needed, the counts alone, each said once.
         let calm = FooterCounts {
             need_you: 0,
             running: 0,
             ..counts
         };
-        let lines: Vec<String> = footer_lines(&calm, false).into_iter().map(|(a, _)| a).collect();
+        let lines: Vec<String> = footer_lines(&calm, false, None).iter().map(FooterLine::text).collect();
         assert_eq!(lines, ["3 of 10 done · 4 waiting", "3 of 10 done", "3 of 10"]);
         assert_eq!(
-            footer_lines(&FooterCounts::default(), false),
-            [("No tickets yet".to_owned(), String::new())]
+            footer_lines(&FooterCounts::default(), false, Some(" · about 1h left")),
+            [FooterLine {
+                counts: "No tickets yet".to_owned(),
+                ..FooterLine::default()
+            }]
         );
         let limit = RailPause {
             why: PauseWhy::Limit,
@@ -662,6 +701,46 @@ mod tests {
         assert_eq!(paused.len(), 2);
         assert!(paused[0].starts_with("Paused at the usage limit · goes on at "));
         assert!(paused[1].starts_with("Paused · goes on at "));
+    }
+
+    #[test]
+    fn rail_025_the_time_left_goes_after_the_other_counts_and_before_need_you() {
+        let counts = FooterCounts {
+            total: 10,
+            finished: 3,
+            running: 2,
+            waiting: 4,
+            need_you: 1,
+        };
+        let lines = footer_lines(&counts, false, Some(" · about 1h 20m left"));
+        let joined: Vec<String> = lines.iter().map(FooterLine::text).collect();
+        assert_eq!(
+            joined,
+            [
+                "3 of 10 done · 2 running · 4 waiting · about 1h 20m left · 1 needs you",
+                "3 of 10 done · 2 running · about 1h 20m left · 1 needs you",
+                "3 of 10 done · about 1h 20m left · 1 needs you",
+                "3 of 10 · about 1h 20m left · 1 needs you",
+                "3 of 10 · 1 needs you",
+                "1 needs you",
+            ]
+        );
+        assert_eq!(lines[0].left, " · about 1h 20m left");
+        let calm = FooterCounts { need_you: 0, ..counts };
+        let lines: Vec<String> = footer_lines(&calm, false, Some(" · about 5 min left"))
+            .iter()
+            .map(FooterLine::text)
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "3 of 10 done · 2 running · 4 waiting · about 5 min left",
+                "3 of 10 done · 2 running · about 5 min left",
+                "3 of 10 done · about 5 min left",
+                "3 of 10 · about 5 min left",
+                "3 of 10",
+            ]
+        );
     }
 
     #[test]

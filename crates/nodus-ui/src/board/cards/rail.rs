@@ -20,8 +20,9 @@ use gpui::{
 use lyon::tessellation::{LineCap, LineJoin, StrokeOptions};
 use nodus_board::geometry::Point;
 use nodus_board::rails::diagram::{self, CHIP_H, CHIP_W, HEADER_H, INSET};
+use nodus_board::rails::estimate;
 use nodus_board::rails::order::{self, Tickets};
-use nodus_board::rails::outputs::{self, FooterCounts};
+use nodus_board::rails::outputs::{self, FooterCounts, FooterLine};
 use nodus_board::routes;
 use nodus_domain::{BoardRail, BoardSnapshot, InkColor, RailMode, TicketStatus};
 
@@ -530,15 +531,14 @@ impl BoardCanvas {
         });
 
         let measure = ticket::measurer(window, FOOTER_SIZE, FontWeight::NORMAL, true);
-        let footer = footer(
-            rail,
-            counts,
-            moves_on,
-            w - 2.0 * INSET,
-            &measure,
-            crate::parity::now_ms(cx),
-            &t,
-        );
+        let now_ms = crate::parity::now_ms(cx);
+        // RAIL-025: the time left, and its tooltip, while it isn't paused.
+        let left = rail
+            .paused
+            .is_none()
+            .then(|| estimate::time_left(&tickets, rail, now_ms))
+            .and_then(|e| Some((estimate::footer_part(&e)?, estimate::footer_tooltip(&e))));
+        let footer = footer(rail, counts, moves_on, left, w - 2.0 * INSET, &measure, now_ms, &t);
 
         // RAIL-024: the ports, where links meet it and mid-side.
         let ends: Vec<(Point, Rgba)> = self
@@ -894,12 +894,14 @@ impl BoardCanvas {
 }
 
 /// RAIL-025: the progress bar and the line under it, said the longest way
-/// that fits the lane (`room` wide), so `need you` is the last to go.
+/// that fits the lane (`room` wide), so `need you` is the last to go; with
+/// the time left (its part and tooltip) when there's one.
 #[allow(clippy::too_many_arguments)]
 fn footer(
     rail: &BoardRail,
     counts: FooterCounts,
     moves_on: bool,
+    left: Option<(String, String)>,
     room: f64,
     measure: &dyn Fn(&str) -> f64,
     now_ms: f64,
@@ -950,15 +952,22 @@ fn footer(
             line.child(cut(text)).tooltip(native_tooltip(counts_text.into()))
         }
         None => {
-            let said = outputs::footer_lines(&counts, moves_on);
-            let pick = said
-                .iter()
-                .position(|(base, need)| fits(&format!("{base}{need}")))
-                .unwrap_or(said.len() - 1);
-            let (base, need) = said.into_iter().nth(pick).unwrap_or_default();
+            let (part, tip) = left.unzip();
+            let said = outputs::footer_lines(&counts, moves_on, part.as_deref());
+            let pick = said.iter().position(|l| fits(&l.text())).unwrap_or(said.len() - 1);
+            let FooterLine { counts, left, need } = said.into_iter().nth(pick).unwrap_or_default();
             // Cut where even the shortest doesn't fit, keeping the part in
             // the waiting colour.
-            line.when(!base.is_empty(), |d| d.child(cut(base)))
+            line.when(!counts.is_empty(), |d| d.child(cut(counts)))
+                .when(!left.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .id(ElementId::Name(format!("rail-left-{id}").into()))
+                            .flex_none()
+                            .child(left)
+                            .tooltip(native_tooltip(tip.unwrap_or_default().into())),
+                    )
+                })
                 .when(!need.is_empty(), |d| {
                     d.child(div().flex_none().text_color(t.status_waiting).child(need))
                 })

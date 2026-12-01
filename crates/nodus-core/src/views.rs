@@ -2,6 +2,7 @@
 //! their brains (`views:*` in `src/main/ipc.ts`), and the pages their frames
 //! load (`nodus-view://`).
 
+use nodus_board::rails::NOT_ON_SERVERS;
 use nodus_domain::{
     BoardView, CommandResult as CommandRunResult, CreateViewOptions, CreatedBy, ViewPatch, ViewReport, ViewSchedule,
 };
@@ -11,6 +12,9 @@ use serde_json::Value;
 
 use crate::error::OnChannel;
 use crate::{CommandResult, Nodus};
+
+/// A page's ticket requests the core answers (VIEW-165).
+const TICKET_METHODS: [&str; 4] = ["tickets", "syncTickets", "addTickets", "removeTickets"];
 
 /// `window.api.views`.
 pub struct ViewsApi<'a> {
@@ -92,6 +96,10 @@ impl ViewsApi<'_> {
     /// A server view's calls go only to its server (SRV-163).
     pub async fn call(&self, project_id: &str, view_id: &str, method: &str, args: &Value) -> CommandResult<Value> {
         if let Some(route) = self.nodus.route_project(project_id) {
+            // VIEW-165, RAIL-136: a server's board holds no tickets yet.
+            if TICKET_METHODS.contains(&method) {
+                return Err(crate::CommandError::new("views:call", NOT_ON_SERVERS));
+            }
             return route
                 .call(Request::ViewsCall {
                     project_id: project_id.to_owned(),

@@ -58,6 +58,9 @@
 //!                                                   ("down" | "drag" | "up" | "move")
 //! {"cmd":"native-copy"}                             ⌘C as AppKit routes it in an active app:
 //!                                                   "gpui" | "responder" | "app" took it
+//! {"cmd":"os-pointer","x":500,"y":300,"down":true}   stands in for the OS's pointer and button
+//!                                                   (VIEW-170's page drags read them); without
+//!                                                   x, y it's the OS's again
 //! {"cmd":"hit","x":500,"y":300}                     the native view a click there reaches
 //! {"cmd":"responder"}                               the class of the window's first responder
 //! {"cmd":"quit"}
@@ -796,6 +799,28 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
             Ok(Value::String(with_window(cx, move |window, _| {
                 crate::views::hit_class(window, x, y)
             })?))
+        }
+        "os-pointer" => {
+            let place = command
+                .get("x")
+                .is_some()
+                .then(|| crate::board::ticket_drag::DriverPointer {
+                    x: num(command, "x"),
+                    y: num(command, "y"),
+                    down: command.get("down") == Some(&Value::Bool(true)),
+                });
+            cx.update(|cx| {
+                match place {
+                    Some(p) => cx.set_global(p),
+                    None if cx.has_global::<crate::board::ticket_drag::DriverPointer>() => {
+                        cx.remove_global::<crate::board::ticket_drag::DriverPointer>();
+                    }
+                    None => {}
+                }
+                // A page's drag reads it at the board's next frame.
+                cx.refresh_windows();
+            });
+            Ok(Value::Null)
         }
         "quit" => {
             cx.update(|cx| cx.quit());

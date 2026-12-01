@@ -37,7 +37,10 @@ pub fn at_work(board: &BoardState, ticket: &BoardTicket) -> bool {
 /// TICKET-036: why a ticket can't be started where it is, if it can't: one
 /// on a rail is its rail's to run, and one working or done is left be.
 pub fn why_not_here(board: &BoardState, ticket: &BoardTicket) -> Option<&'static str> {
-    if !ticket.is_loose() {
+    if ticket.held_by().is_some() {
+        // TICKET-053: a held ticket has no ▶.
+        Some(super::IN_A_VIEW)
+    } else if !ticket.is_loose() {
         Some(ON_A_RAIL)
     } else if ticket.status == TicketStatus::Done {
         Some(DONE_ALREADY)

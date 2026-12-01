@@ -57,6 +57,11 @@ objc2-core-graphics = { workspace = true, features = ["CGBitmapContext", "CGColo
 objc2-core-text = { workspace = true, features = ["CTFont", "CTFontDescriptor", "CTFontTraits", "CTLine", "CTStringAttributes", "objc2-core-graphics"] }
 raw-window-handle.workspace = true
 
+# A ticket a view's page hands to the board follows the OS's pointer (spec 04 VIEW-170).
+[target.'cfg(windows)'.dependencies]
+raw-window-handle.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 

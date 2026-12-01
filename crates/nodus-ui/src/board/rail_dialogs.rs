@@ -771,7 +771,8 @@ fn need_menu(
     let mut others: Vec<&BoardTicket> = board
         .tickets
         .iter()
-        .filter(|o| Some(o.id.as_str()) != own && !have.contains(&o.id))
+        // TICKET-052: one with no number yet can't be needed.
+        .filter(|o| Some(o.id.as_str()) != own && !have.contains(&o.id) && o.number > 0)
         .collect();
     others.sort_by_key(|o| (o.rail != rail, o.number));
     others

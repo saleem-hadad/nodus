@@ -127,8 +127,9 @@ impl Views {
         // VIEW-155, VIEW-157
         let auto = self.writer_runs_in_auto_mode(project_id, self_id);
         let start_sessions = args.get("start_sessions") == Some(&Value::Bool(true));
-        // Only `false` itself takes the panel away.
+        // Only `false` itself takes the panel away, or the tray (VIEW-166).
         let background = (args.get("background") == Some(&Value::Bool(false))).then_some(false);
+        let ticket_tray = (args.get("ticket_tray") == Some(&Value::Bool(false))).then_some(false);
         if start_sessions && !auto {
             return Err(ViewError::new(STARTS_SESSIONS_REFUSED));
         }
@@ -168,6 +169,7 @@ impl Views {
             allowed_runs: None,
             denied_runs: None,
             background,
+            ticket_tray,
             extra: Map::new(),
         };
         if let Some(html) = &html {
@@ -239,6 +241,7 @@ impl Views {
         let description = args.get("description").map(|d| clip(Some(d), MAX_DESCRIPTION_CHARS));
         let start_sessions = args.get("start_sessions").and_then(Value::as_bool);
         let background = args.get("background").and_then(Value::as_bool);
+        let ticket_tray = args.get("ticket_tray").and_then(Value::as_bool);
         // VIEW-156, VIEW-157: its own brain runs in the view's mode, so it may
         // turn starting sessions on when the user asks it to.
         let auto = self.writer_runs_in_auto_mode(project_id, self_id);
@@ -286,6 +289,13 @@ impl Views {
             if let Some(b) = background {
                 v.background = (!b).then_some(false);
             }
+            // VIEW-166: and one whose tickets the page draws, or no longer
+            // does, with the new boot.
+            let retrayed = ticket_tray.is_some_and(|t| t != v.has_ticket_tray()) && v.version > 0;
+            if let Some(t) = ticket_tray {
+                v.ticket_tray = (!t).then_some(false);
+            }
+            let restyled = restyled || retrayed;
             if html.is_some() || restyled {
                 v.version += 1;
             }
@@ -396,6 +406,7 @@ impl Views {
         }
         out["start_sessions"] = Value::Bool(view.starts_sessions == Some(true));
         out["background"] = Value::Bool(view.has_background());
+        out["ticket_tray"] = Value::Bool(view.has_ticket_tray());
         out["errors"] = Value::Array(
             errors
                 .iter()

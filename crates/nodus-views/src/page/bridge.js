@@ -2,7 +2,10 @@
 (function () {
   var boot = __BOOT__;
   var seq = 0, pending = {}, listeners = {};
-  var current = { data: boot.data, state: boot.state, results: boot.results || {} };
+  var current = { data: boot.data, state: boot.state, results: boot.results || {}, tickets: boot.tickets || [] };
+  // A ticket the page handed to the board lifted: the click that comes with
+  // letting it go isn't the page's (VIEW-170).
+  var drags = 0, lifted = false;
   // A view without the board's panel: its ground is the board (theme.css).
   if (boot.background === false) document.documentElement.classList.add('nodus-bare');
   function post(msg) { msg.nodus = 1; parent.postMessage(msg, '*'); }
@@ -40,18 +43,21 @@
     if (m.event === 'data') { current.data = m.payload; nodus.data = m.payload; }
     else if (m.event === 'state') { current.state = m.payload; nodus.state = m.payload; }
     else if (m.event === 'result' && m.payload) { current.results[m.payload.name] = m.payload; }
+    else if (m.event === 'tickets') { current.tickets = m.payload; }
+    else if (m.event === 'ticketlift' && drags > 0) { lifted = true; }
     if (m.event) emit(m.event, m.payload);
   });
   var nodus = {
     viewId: boot.viewId,
     title: boot.title,
     canStartSessions: Boolean(boot.startsSessions),
+    ticketTray: boot.ticketTray !== false,
     data: current.data,
     state: current.state,
     results: current.results,
     on: function (event, fn) {
       (listeners[event] = listeners[event] || []).push(fn);
-      if (event === 'data' || event === 'state') {
+      if (event === 'data' || event === 'state' || event === 'tickets') {
         whenReady(function () {
           if (current[event] !== undefined && (listeners[event] || []).indexOf(fn) >= 0) {
             try { fn(current[event]); } catch (err) { report(err); }
@@ -79,12 +85,33 @@
       return call('startSession', { prompt: prompt, title: options && options.title });
     },
     openUrl: function (url) { return call('openUrl', { url: url }); },
-    submit: function (answers) { return call('submit', { answers: answers }); }
+    submit: function (answers) { return call('submit', { answers: answers }); },
+    tickets: {
+      list: function () { return call('tickets'); },
+      sync: function (items) { return call('syncTickets', { items: items }); },
+      add: function (items) { return call('addTickets', { items: items }); },
+      remove: function (refs) { return call('removeTickets', { refs: Array.isArray(refs) ? refs : [refs] }); },
+      drag: function (ref, event) {
+        var args = { ref: ref };
+        if (event) { args.x = event.clientX; args.y = event.clientY; }
+        drags++;
+        function settled() { if (--drags === 0) lifted = false; }
+        var answer = call('dragTicket', args);
+        answer.then(settled, settled);
+        return answer;
+      }
+    }
   };
   window.nodus = nodus;
   window.addEventListener('error', function (e) { report(e.error || e.message); });
   window.addEventListener('unhandledrejection', function (e) { report(e.reason); });
   window.addEventListener('load', function () { post({ loaded: true }); });
+  document.addEventListener('click', function (e) {
+    if (!lifted) return;
+    lifted = false;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
   // Links open in the browser. The frame itself never leaves the view.
   document.addEventListener('click', function (e) {
     var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;

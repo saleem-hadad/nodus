@@ -1,20 +1,26 @@
 //! A view's parts (`ViewNode.tsx`, `views.css`): the status dot, refresh
 //! (VIEW-129), the approvals strip (VIEW-135), the empty state (VIEW-137,
-//! VIEW-138), the error line (VIEW-139) and the view's buttons, all in flow
-//! units.
+//! VIEW-138), the error line (VIEW-139), the view's buttons and the tray of
+//! tickets it holds (VIEW-168), all in flow units.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Rgba,
-    StatefulInteractiveElement, Styled, Window, div, relative,
+    AnyElement, App, CursorStyle, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Rgba, ScrollEvent, StatefulInteractiveElement, Styled, Window, div,
+    linear_color_stop, linear_gradient, px, relative,
 };
-use nodus_domain::{BoardView, SessionStatus, ViewCommand};
+use nodus_board::rails::diagram::{CHIP_H, CHIP_W};
+use nodus_board::rails::held;
+use nodus_domain::{BoardSnapshot, BoardTicket, BoardView, Rect, SessionStatus, ViewCommand};
 
 use super::card::{CardUi, shadows, tip_over_page};
 use super::icons::{ViewIcon, view_icon};
+use crate::board::canvas::BoardCanvas;
+use crate::board::cards::ticket::{self, ChipLook};
 use crate::board::nodes::BoardCx;
+use crate::board::ticket_drag::GHOST;
 use crate::board::units::fu;
 use crate::components::tooltip::TooltipPress;
 use crate::theme::{self, Tokens, fonts};
@@ -518,4 +524,197 @@ fn build(ui: &Entity<CardUi>, project_id: &str, view_id: &str, cx: &mut App) {
             }
         },
     );
+}
+
+// ---- the tray (VIEW-168) ---------------------------------------------------------------
+
+/// VIEW-168: the tray's height; its chips' inset from the panel's left, the
+/// gap between them, and how far under the tray's top they sit (its
+/// hairline, then 10); the fade at an edge with chips past it.
+pub const TRAY_H: f64 = 64.0;
+const TRAY_LEFT: f64 = 12.0;
+const TRAY_GAP: f64 = 8.0;
+const TRAY_TOP: f64 = 11.0;
+const TRAY_FADE: f32 = 16.0;
+
+/// VIEW-168: the `i`th chip's left along the row, before it's scrolled.
+pub fn tray_x(i: usize) -> f64 {
+    TRAY_LEFT + i as f64 * (CHIP_W + TRAY_GAP)
+}
+
+/// VIEW-168: how far a row of `n` chips scrolls sideways in a panel `w` wide.
+pub fn tray_room(n: usize, w: f64) -> f64 {
+    match n {
+        0 => 0.0,
+        n => (tray_x(n - 1) + CHIP_W + TRAY_LEFT - w).max(0.0),
+    }
+}
+
+impl BoardCanvas {
+    /// VIEW-168: the tickets a view's tray shows: those it holds, in its
+    /// order, unless its page draws them.
+    pub(crate) fn tray_tickets<'a>(board: &'a BoardSnapshot, view: &BoardView) -> Vec<&'a BoardTicket> {
+        if !view.has_ticket_tray() {
+            return Vec::new();
+        }
+        held::held(&board.tickets, &view.id)
+    }
+
+    /// How far a view's tray has scrolled, within what it can.
+    fn tray_scrolled(&self, view_id: &str, n: usize, w: f64) -> f64 {
+        let at = self.rails.tray_scroll.get(view_id).copied().unwrap_or(0.0);
+        at.clamp(0.0, tray_room(n, w))
+    }
+
+    /// VIEW-168: a held ticket's chip in its view's tray, in board units:
+    /// the tray is the bottom of the view's panel.
+    pub(crate) fn tray_chip(&self, view_id: &str, ticket_id: &str) -> Option<Rect> {
+        let board = self.board.as_ref()?;
+        let view = board.views.iter().find(|v| v.id == view_id)?;
+        let held = Self::tray_tickets(board, view);
+        let i = held.iter().position(|t| t.id == ticket_id)?;
+        let node = self.node(view_id)?;
+        let scroll = self.tray_scrolled(view_id, held.len(), node.size.w);
+        Some(Rect {
+            x: node.position.x + tray_x(i) - scroll,
+            y: node.position.y + node.size.h - TRAY_H + TRAY_TOP,
+            w: CHIP_W,
+            h: CHIP_H,
+        })
+    }
+
+    /// VIEW-168: the tray at the bottom of a view's panel, `w` wide: a
+    /// hairline, then the tickets it holds as chips in a row that scrolls
+    /// sideways, faded at an edge with chips past it. Its chips have the
+    /// board's pointer: their card, click, menu and lift are a rail's
+    /// chips' (TICKET-020…TICKET-026). None while it holds none.
+    pub(crate) fn render_ticket_tray(
+        &mut self,
+        board: &BoardSnapshot,
+        view: &BoardView,
+        w: f64,
+        z: f32,
+        window: &mut Window,
+        cx: &mut gpui::Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        let held: Vec<BoardTicket> = Self::tray_tickets(board, view).into_iter().cloned().collect();
+        if held.is_empty() {
+            return None;
+        }
+        let t = theme::tokens(cx);
+        let now = Instant::now();
+        let n = held.len();
+        let scroll = self.tray_scrolled(&view.id, n, w);
+        let room = tray_room(n, w);
+        let mut chips: Vec<AnyElement> = Vec::new();
+        for (i, tk) in held.iter().enumerate() {
+            // TICKET-026: a lifted chip's place shows it faintly, also while
+            // it glides back.
+            let ghost = self.lifted_ticket() == Some(tk.id.as_str()) || self.settling(&tk.id, now) == Some(true);
+            let look = ChipLook {
+                ring: self.rails.ring(&tk.id, now),
+                ..ChipLook::default()
+            };
+            if look.ring.is_some() {
+                window.request_animation_frame();
+            }
+            let (press, menu, hover) = (tk.id.clone(), tk.id.clone(), tk.id.clone());
+            chips.push(
+                div()
+                    .id(ElementId::Name(format!("tray-ticket-{}", tk.id).into()))
+                    .absolute()
+                    .left(fu((tray_x(i) - scroll) as f32))
+                    .top(fu(TRAY_TOP as f32))
+                    .w(fu(CHIP_W as f32))
+                    .h(fu(CHIP_H as f32))
+                    .cursor(CursorStyle::PointingHand)
+                    .child(ticket::chip(tk, look, z, &t, window, cx).when(ghost, |d| d.opacity(GHOST)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.press_ticket(&press, e, window, cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_ticket_menu(&menu, e.position, cx);
+                        }),
+                    )
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.ticket_hover(&hover, *hovered, cx)))
+                    .into_any_element(),
+            );
+        }
+        let clear = Rgba {
+            a: 0.0,
+            ..t.bg_elevated
+        };
+        let fade = |left: bool| {
+            div()
+                .absolute()
+                .top(fu(1.))
+                .bottom_0()
+                .w(fu(TRAY_FADE))
+                .map(|d| if left { d.left_0() } else { d.right_0() })
+                .bg(linear_gradient(
+                    if left { 90. } else { 270. },
+                    linear_color_stop(t.bg_elevated, 0.),
+                    linear_color_stop(clear, 1.),
+                ))
+        };
+        let view_id = view.id.clone();
+        Some(
+            div()
+                .id(ElementId::Name(format!("view-tray-{}", view.id).into()))
+                .relative()
+                .flex_none()
+                .w_full()
+                .h(fu(TRAY_H as f32))
+                .overflow_hidden()
+                .child(div().absolute().left_0().top_0().w_full().h(fu(1.)).bg(t.separator))
+                .children(chips)
+                .when(scroll > 0.5, |d| d.child(fade(true)))
+                .when(scroll < room - 0.5, |d| d.child(fade(false)))
+                // A press on the tray never selects the view (VIEW-142).
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| this.tray_wheel(&view_id, n, w, e, cx)))
+                .into_any_element(),
+        )
+    }
+
+    /// VIEW-168: a wheel over the tray scrolls its row sideways, a vertical
+    /// one too; one the row can't use pans the board (VIEW-041).
+    fn tray_wheel(&mut self, view_id: &str, n: usize, w: f64, e: &ScrollEvent, cx: &mut gpui::Context<'_, Self>) {
+        let d = e.delta.pixel_delta(px(16.));
+        let (dx, dy) = (f64::from(f32::from(d.x)), f64::from(f32::from(d.y)));
+        let along = if dx.abs() >= dy.abs() { dx } else { dy };
+        let was = self.tray_scrolled(view_id, n, w);
+        let next = (was - along / self.viewport.zoom.max(0.01)).clamp(0.0, tray_room(n, w));
+        if (next - was).abs() < 0.01 {
+            return;
+        }
+        cx.stop_propagation();
+        self.rails.tray_scroll.insert(view_id.to_owned(), next);
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_168_the_tray_lays_its_chips_out_in_a_row_that_scrolls() {
+        // 12 in from the panel's left, 8 apart.
+        assert_eq!((tray_x(0), tray_x(1), tray_x(2)), (12.0, 144.0, 276.0));
+        // Three chips fit a 480-wide panel; five scroll by what's past it,
+        // with 12 to spare at the right.
+        assert_eq!(tray_room(0, 480.0), 0.0);
+        assert_eq!(tray_room(3, 480.0), 0.0);
+        assert_eq!(tray_room(5, 480.0), 540.0 + CHIP_W + 12.0 - 480.0);
+        // The tray is the panel's bottom 64; its chips sit 10 under its hairline.
+        assert_eq!(TRAY_H - TRAY_TOP - CHIP_H, 9.0);
+    }
 }

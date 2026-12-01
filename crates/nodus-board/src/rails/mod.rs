@@ -10,12 +10,14 @@
 //! where each ticket is drawn, [`outputs`] what a finished ticket does,
 //! [`text`] and [`brain`] what sessions are told. The [`Board`] methods
 //! below keep rails and tickets as the window and the core change them,
-//! and [`loose`]'s a ticket made on the board and run where it is; the
-//! core steps the rails and starts their sessions.
+//! [`loose`]'s a ticket made on the board and run where it is, and
+//! [`held`]'s the tickets a view holds; the core steps the rails and starts
+//! their sessions.
 
 mod arrows;
 pub mod brain;
 pub mod diagram;
+pub mod held;
 pub mod loose;
 pub mod order;
 pub mod outputs;
@@ -35,6 +37,7 @@ use serde::Deserialize;
 use serde_json::Map;
 
 pub use arrows::RailMessage;
+pub use held::IN_A_VIEW;
 pub use order::Tickets;
 pub use tools::NOT_ON_A_TICKET;
 
@@ -228,12 +231,14 @@ pub struct Retry {
 }
 
 /// TICKET-024, RAIL-132: a ticket's needs, checked: each on the board (or
-/// among `also`, tickets being added with it), once, at most 20.
+/// among `also`, tickets being added with it), once, at most 20. A ticket
+/// with no number yet, held in a view, can't be needed (TICKET-052).
 fn checked_needs(board: &BoardState, needs: &[String], also: &[String]) -> Result<Vec<String>, BoardError> {
     let mut out: Vec<String> = Vec::new();
     for need in needs {
         let need = trim(need);
-        if !board.tickets.contains_key(need) && !also.iter().any(|a| a == need) {
+        let numbered = board.tickets.get(need).is_some_and(|t| t.number > 0);
+        if !numbered && !also.iter().any(|a| a == need) {
             return Err(BoardError::Invalid(format!("There’s no ticket {need} on this board")));
         }
         if !out.iter().any(|n| n == need) && out.len() < BoardTicket::NEEDS_MAX {
@@ -400,10 +405,13 @@ fn make(board: &mut BoardState, rail_id: &str, new: &[NewTicket], now: f64) -> R
             needs,
             brain_needs: Default::default(),
             links: clean_list(&n.links, BoardTicket::LINK_MAX, BoardTicket::LINKS_MAX),
+            key: None,
+            url: None,
             source: n.source.clone(),
             rail: rail_id.to_owned(),
             x: None,
             y: None,
+            view: None,
             status: TicketStatus::Waiting,
             since: now,
             looked: false,
@@ -877,9 +885,12 @@ impl Board {
             let Some(ticket) = board.tickets.get(ticket_id).cloned() else {
                 return Err(BoardError::Invalid(TICKET_GONE.into()));
             };
-            // TICKET-032: a loose ticket doesn't run.
+            // TICKET-032, TICKET-053: a loose or held ticket doesn't run.
             if ticket.is_loose() {
                 return Err(BoardError::Invalid(NOT_ON_A_RAIL.into()));
+            }
+            if ticket.held_by().is_some() {
+                return Err(BoardError::Invalid(IN_A_VIEW.into()));
             }
             if ticket.status != TicketStatus::NeedsYou {
                 return Err(BoardError::Invalid("That ticket doesn’t need you".into()));
@@ -917,9 +928,12 @@ impl Board {
     /// core then has its rail's arrows act. A working ticket's session is
     /// stopped first, as a fresh rail's is once its ticket is done (RAIL-066).
     pub fn mark_done(&self, project_id: &str, ticket_id: &str) -> Result<BoardTicket, BoardError> {
-        // TICKET-032: it's done on a rail, which a loose one isn't on.
-        if self.ticket(project_id, ticket_id).is_some_and(|t| t.is_loose()) {
-            return Err(BoardError::Invalid(NOT_ON_A_RAIL.into()));
+        // TICKET-032, TICKET-053: it's done on a rail, which a loose or held
+        // one isn't on.
+        match self.ticket(project_id, ticket_id) {
+            Some(t) if t.is_loose() => return Err(BoardError::Invalid(NOT_ON_A_RAIL.into())),
+            Some(t) if t.held_by().is_some() => return Err(BoardError::Invalid(IN_A_VIEW.into())),
+            _ => {}
         }
         self.finish(project_id, ticket_id, true)
     }
@@ -930,7 +944,8 @@ impl Board {
     /// was done there (RAIL-048, which `passed` says). A session still on it
     /// is let go of ([`let_go`]). The new rail's brain hears it arrived
     /// (RAIL-124). A loose ticket (TICKET-034) comes onto the rail the same
-    /// way, into its queue.
+    /// way, into its queue, and so does one a view holds, numbered as it
+    /// leaves the view (TICKET-055).
     pub fn move_ticket(&self, project_id: &str, ticket_id: &str, rail_id: &str) -> Result<BoardTicket, BoardError> {
         let now = self.now();
         let mut effects = Effects::default();
@@ -950,9 +965,10 @@ impl Board {
             }
             // A loose one let go of its session as it left its rail; one
             // its ▶ started lets go of that one now (TICKET-038).
-            if !ticket.is_loose() || loose::runs_here(board, &ticket) {
+            if ticket.on_rail() || loose::runs_here(board, &ticket) {
                 let_go(board, &ticket, &mut effects);
             }
+            held::leave_view(board, &mut ticket);
             outputs::moved_on(&mut ticket, rail_id, now);
             board.tickets.insert(ticket.id.clone(), ticket.clone());
             brain::heard(board, rail_id, ticket_id, RailEventKind::Arrived, "", now);
@@ -972,7 +988,8 @@ impl Board {
     /// done there (RAIL-048), and a session still on it is let go of as on
     /// a move to another rail ([`let_go`]). A working ticket stays on its
     /// rail (TICKET-028); a loose one working where it is just moves, its
-    /// session working on (TICKET-038).
+    /// session working on (TICKET-038). One a view holds comes out of it
+    /// loose, numbered as it leaves the view (TICKET-055).
     pub fn ticket_to_board(&self, project_id: &str, ticket_id: &str, at: Point) -> Result<BoardTicket, BoardError> {
         let mut effects = Effects::default();
         let ticket = self.store.update(|state| {
@@ -983,9 +1000,10 @@ impl Board {
             if ticket.status == TicketStatus::Working && !ticket.is_loose() {
                 return Err(BoardError::Invalid(STILL_WORKING.into()));
             }
-            if !ticket.is_loose() {
+            if ticket.on_rail() {
                 let_go(board, &ticket, &mut effects);
             }
+            held::leave_view(board, &mut ticket);
             outputs::went_loose(&mut ticket, js::round(at.x), js::round(at.y));
             board.tickets.insert(ticket.id.clone(), ticket.clone());
             Ok(ticket)
@@ -1039,7 +1057,7 @@ impl Board {
                 if rails_own {
                     node.set_ticket(None);
                 }
-                if (working && stop_working) || (!rails_own && !ticket.is_loose()) {
+                if (working && stop_working) || (!rails_own && ticket.on_rail()) {
                     effects.stop.push(session.to_owned());
                 }
             }
@@ -1109,10 +1127,13 @@ pub(crate) mod tests {
             needs: Vec::new(),
             brain_needs: Default::default(),
             links: Vec::new(),
+            key: None,
+            url: None,
             source: TicketSource::of(TicketSourceKind::You),
             rail: rail.into(),
             x: None,
             y: None,
+            view: None,
             status: TicketStatus::Waiting,
             since: f64::from(number) * 10.0,
             looked: false,

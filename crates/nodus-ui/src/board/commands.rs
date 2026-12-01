@@ -70,6 +70,42 @@ fn delete_notes_question(notes: &[BoardNote]) -> Option<(String, String)> {
     Some(("Delete note?".to_owned(), format!("“{quote}” goes for good.")))
 }
 
+/// VIEW-144, VIEW-172: what deleting `views` asks, saying the `held`
+/// tickets they hold go with them (TICKET-058).
+fn delete_views_question(views: &[nodus_domain::BoardView], held: usize) -> (String, String) {
+    let tickets = |they: &str| match held {
+        1 => format!(" and the 1 ticket {they} hold{}", if they == "it" { "s" } else { "" }),
+        n => format!(
+            " and the {n} tickets {they} hold{}",
+            if they == "it" { "s" } else { "" }
+        ),
+    };
+    if let [view] = views {
+        let body = if held == 0 {
+            format!(
+                "“{}” and its page go, and the Claude session that keeps it up to date stops. Its transcript stays on disk.",
+                view.title
+            )
+        } else {
+            format!(
+                "“{}”, its page{} go, and the Claude session that keeps it up to date stops. Its transcript stays on disk.",
+                view.title,
+                tickets("it")
+            )
+        };
+        return ("Delete view?".to_owned(), body);
+    }
+    let pages = if held == 0 {
+        "Their pages".to_owned()
+    } else {
+        format!("Their pages{}", tickets("they"))
+    };
+    (
+        format!("Delete {} views?", views.len()),
+        format!("{pages} go, and the Claude sessions that keep them up to date stop. Their transcripts stay on disk."),
+    )
+}
+
 impl BoardCanvas {
     pub(crate) fn cards(&self) -> &[SessionCard] {
         self.board.as_ref().map_or(&[], |b| b.cards.as_slice())
@@ -1176,7 +1212,7 @@ impl BoardCanvas {
         .detach();
     }
 
-    /// BOARD-127.
+    /// BOARD-127, VIEW-144.
     pub fn delete_views(&mut self, ids: &[String], cx: &mut Context<'_, Self>) {
         let targets: Vec<nodus_domain::BoardView> = self
             .board
@@ -1186,21 +1222,14 @@ impl BoardCanvas {
         if targets.is_empty() {
             return;
         }
-        let (title, body) = if targets.len() == 1 {
-            (
-                "Delete view?".to_owned(),
-                format!(
-                    "“{}” and its page go, and the Claude session that keeps it up to date stops. Its transcript stays on disk.",
-                    targets[0].title
-                ),
-            )
-        } else {
-            (
-                format!("Delete {} views?", targets.len()),
-                "Their pages go, and the Claude sessions that keep them up to date stop. Their transcripts stay on disk."
-                    .to_owned(),
-            )
-        };
+        // VIEW-172, TICKET-058: and the tickets they hold, when they hold any.
+        let held = self.board.as_ref().map_or(0, |b| {
+            b.tickets
+                .iter()
+                .filter(|t| t.held_by().is_some_and(|v| ids.iter().any(|id| id == v)))
+                .count()
+        });
+        let (title, body) = delete_views_question(&targets, held);
         let ask = self.confirm(title, body, "Delete", true, cx);
         cx.spawn(async move |this, cx| {
             if !ask.await.unwrap_or(false) {
@@ -1543,6 +1572,37 @@ mod tests {
         let long = "a".repeat(80);
         let (_, body) = delete_notes_question(&[note(&long)]).unwrap();
         assert_eq!(body, format!("“{}…” goes for good.", "a".repeat(59)));
+    }
+
+    #[test]
+    fn view_172_deleting_views_says_the_tickets_they_hold_go() {
+        let view = |title: &str| -> nodus_domain::BoardView {
+            serde_json::from_value(serde_json::json!({
+                "id": title, "title": title, "description": "", "x": 0, "y": 0, "version": 1,
+                "createdAt": 0, "updatedAt": 0,
+            }))
+            .unwrap()
+        };
+        let one = [view("Linear")];
+        assert_eq!(
+            delete_views_question(&one, 0).1,
+            "“Linear” and its page go, and the Claude session that keeps it up to date stops. Its transcript stays on disk."
+        );
+        assert_eq!(
+            delete_views_question(&one, 3).1,
+            "“Linear”, its page and the 3 tickets it holds go, and the Claude session that keeps it up to date stops. Its transcript stays on disk."
+        );
+        assert!(
+            delete_views_question(&one, 1)
+                .1
+                .contains("and the 1 ticket it holds go")
+        );
+        let two = [view("Linear"), view("Jira")];
+        assert_eq!(delete_views_question(&two, 0).0, "Delete 2 views?");
+        assert_eq!(
+            delete_views_question(&two, 5).1,
+            "Their pages and the 5 tickets they hold go, and the Claude sessions that keep them up to date stop. Their transcripts stay on disk."
+        );
     }
 
     #[test]

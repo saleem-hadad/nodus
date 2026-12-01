@@ -197,6 +197,7 @@ fn bare_shadow(t: &Tokens, selected: bool, dragging: bool, z: f32) -> Vec<BoxSha
 #[allow(clippy::needless_pass_by_value)]
 pub fn render(node: ViewNode<'_>, board: &BoardCx, window: &mut Window, cx: &mut App) -> AnyElement {
     let t = theme::tokens(cx);
+    let tray = node.tray;
     let view = node.view.clone();
     let state = node.node.clone();
     let z = state.zoom;
@@ -238,11 +239,11 @@ pub fn render(node: ViewNode<'_>, board: &BoardCx, window: &mut Window, cx: &mut
     let rounding = Rounding {
         radius: RADIUS * z,
         top: approvals.is_none(),
-        bottom: error.is_none() && !asking,
+        bottom: error.is_none() && !asking && tray.is_none(),
     };
     // A page without the panel (VIEW-162) sits straight on the board while
-    // nothing of the view's own is drawn with it.
-    let bare = !view.has_background() && framed && approvals.is_none() && error.is_none() && !asking;
+    // nothing of the view's own is drawn with it, its tray included (VIEW-168).
+    let bare = !view.has_background() && framed && approvals.is_none() && error.is_none() && !asking && tray.is_none();
     let body = body(
         &view,
         board,
@@ -281,7 +282,9 @@ pub fn render(node: ViewNode<'_>, board: &BoardCx, window: &mut Window, cx: &mut
         .when_some(error, |d, e| d.child(parts::error_line(e, z, &t)))
         .when(asking && !board.project_id.is_empty(), |d| {
             d.child(parts::ask_bar(&view, board, &ui, z, window, cx))
-        });
+        })
+        // VIEW-168: the tickets it holds, at the bottom.
+        .children(tray);
     let card = div()
         .id(ElementId::Name(format!("view-box-{id}").into()))
         .relative()

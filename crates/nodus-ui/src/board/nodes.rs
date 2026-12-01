@@ -173,6 +173,8 @@ pub struct PadNode {
 pub struct ViewNode<'a> {
     pub node: NodeState,
     pub view: &'a BoardView,
+    /// VIEW-168: the tray of tickets it holds, the board's to draw.
+    pub tray: Option<AnyElement>,
 }
 
 /// The archive stack's state, for the archive frame (BOARD-079).

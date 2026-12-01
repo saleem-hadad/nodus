@@ -93,7 +93,7 @@ pub fn leads_to_a_rail<'a>(
 pub fn ticket_done(ticket: &mut BoardTicket, card_prs: &[String], now: f64) {
     ticket.status = TicketStatus::Done;
     ticket.done_at = Some(now);
-    if !ticket.is_loose() && ticket.passed.last() != Some(&ticket.rail) {
+    if ticket.on_rail() && ticket.passed.last() != Some(&ticket.rail) {
         ticket.passed.push(ticket.rail.clone());
     }
     let report = ticket.report.as_ref();
@@ -189,10 +189,14 @@ pub fn copy_ticket(board: &mut BoardState, ticket_id: &str, to_rail: &str, now: 
         needs: original.needs.clone(),
         brain_needs: original.brain_needs.clone(),
         links: original.links.clone(),
+        // TICKET-050: where the work lives outside Nodus goes with it.
+        key: original.key.clone(),
+        url: original.url.clone(),
         source: TicketSource::from(TicketSourceKind::Rail, &original.rail, &from),
         rail: to_rail.to_owned(),
         x: None,
         y: None,
+        view: None,
         status: TicketStatus::Waiting,
         since: now,
         looked: false,

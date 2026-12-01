@@ -63,7 +63,7 @@ impl TurnError {
 fn outcome(ticket: &BoardTicket, failure: Option<&TurnError>, live: bool) -> Outcome {
     match failure {
         Some(failure) if ACCOUNT_ERRORS.contains(&failure.error.as_str()) => Outcome::NeedsYou(failure.said()),
-        Some(failure) if failure.error == RATE_LIMIT && ticket.is_loose() => Outcome::NeedsYou(failure.said()),
+        Some(failure) if failure.error == RATE_LIMIT && !ticket.on_rail() => Outcome::NeedsYou(failure.said()),
         Some(failure) if failure.error == RATE_LIMIT => Outcome::Limit,
         Some(failure) => Outcome::Failed(TryFailure::Error(failure.said())),
         None if !live && ticket.report.is_none() => Outcome::Failed(TryFailure::Stopped),

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use nodus_board::geometry::{GAP, Point, Size, card_size, dock_rect, find_free_spot};
 use nodus_board::notes::{active_cards, obstacles, rightmost_card};
+use nodus_board::rails::held;
 use nodus_board::{Board, BoardSessions, Clock};
 use nodus_domain::{
     BoardView, CommandResult, CreateViewOptions, Event, EventSink, Project, ViewEvent, ViewPatch, ViewReport,
@@ -125,6 +126,11 @@ impl CommandRun {
             Err(_) => Err(ViewError::new("The command was stopped")),
         }
     }
+}
+
+/// VIEW-164: a view's list as a page gets it.
+fn page_tickets(list: &[held::PageTicket]) -> Value {
+    serde_json::to_value(list).unwrap_or_else(|_| json!([]))
 }
 
 pub(crate) fn no_view() -> ViewError {
@@ -358,6 +364,12 @@ impl Views {
         let (data, state, results) =
             self.with_runtime(view_id, |rt| (rt.data.clone(), rt.state.clone(), rt.results.clone()));
         let html = read_html(&self.inner.user_data, view_id);
+        // VIEW-163: the tickets it holds and those made in it, as `list()`
+        // gives them.
+        let tickets = self.inner.store.read(|state| {
+            let board = state.project_id_for_view(view_id).and_then(|p| state.board(p));
+            board.map(|b| held::view_list(b, view_id))
+        });
         let boot = ViewBoot {
             view_id: view_id.to_owned(),
             title: view.title.clone(),
@@ -366,6 +378,8 @@ impl Views {
             data,
             state,
             results: Some(results),
+            tickets: Some(serde_json::to_value(tickets.unwrap_or_default()).unwrap_or_else(|_| json!([]))),
+            ticket_tray: view.ticket_tray.filter(|t| !t),
         };
         let html = if html.is_empty() { EMPTY_PAGE } else { &html };
         PageResponse::page(build_view_page(html, &boot))
@@ -408,6 +422,7 @@ impl Views {
             allowed_runs: None,
             denied_runs: None,
             background: None,
+            ticket_tray: None,
             extra: Map::new(),
         };
         self.inner.store.update(|state| {
@@ -461,7 +476,8 @@ impl Views {
     }
 
     /// `views:remove`: takes a view off the board, with its page, its data
-    /// and its brain, whose transcript stays on disk (VIEW-117).
+    /// and its brain, whose transcript stays on disk (VIEW-117), and the
+    /// tickets it holds (TICKET-058).
     pub fn remove(&self, project_id: &str, view_id: &str) -> Result<(), ViewError> {
         let brain = self.update_view(project_id, view_id, |board, id| {
             let view = board.views.shift_remove(id).expect("found");
@@ -477,6 +493,7 @@ impl Views {
             }
             Ok(brain)
         })?;
+        self.inner.board.delete_view_tickets(project_id, view_id);
         if let Some(brain) = brain {
             self.forget_brain(&brain);
             let sessions = Arc::clone(&self.inner.sessions);
@@ -719,7 +736,36 @@ impl Views {
                     .map_err(ViewError::new)?;
                 Ok(Value::Null)
             }
-            // VIEW-071, VIEW-072: openSession and startSession are the board's.
+            // VIEW-165: the view's tickets.
+            "tickets" => Ok(page_tickets(&self.inner.board.view_tickets(project_id, view_id))),
+            "syncTickets" | "addTickets" => {
+                let items = held::items(arg("items")).map_err(ViewError::new)?;
+                let sync = method == "syncTickets";
+                let done = self
+                    .inner
+                    .board
+                    .sync_view_tickets(project_id, view_id, &items, sync)
+                    .map_err(|err| ViewError::new(err.to_string()))?;
+                let mut out = Map::new();
+                out.insert("added".into(), Value::from(done.added));
+                out.insert("updated".into(), Value::from(done.updated));
+                if sync {
+                    out.insert("removed".into(), Value::from(done.removed));
+                }
+                out.insert("skipped".into(), json!(done.skipped));
+                Ok(Value::Object(out))
+            }
+            "removeTickets" => {
+                let refs = held::refs(arg("refs")).map_err(ViewError::new)?;
+                let removed = self
+                    .inner
+                    .board
+                    .remove_view_tickets(project_id, view_id, &refs)
+                    .map_err(|err| ViewError::new(err.to_string()))?;
+                Ok(json!({ "removed": removed }))
+            }
+            // VIEW-071, VIEW-072, VIEW-169: openSession, startSession and
+            // dragTicket are the board's.
             _ => Err(ViewError::new(format!("nodus.{method} isn’t something a view can do"))),
         }
     }

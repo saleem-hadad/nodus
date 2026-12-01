@@ -60,6 +60,12 @@ pub struct ViewBoot {
     pub state: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub results: Option<Map<String, Value>>,
+    /// VIEW-163: the view's list of tickets (VIEW-164), `[]` with none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tickets: Option<Value>,
+    /// VIEW-163: `false` when the page draws the view's tickets itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticket_tray: Option<bool>,
 }
 
 /// JSON that's safe inside a `<script>`: no `</script>`, and no line

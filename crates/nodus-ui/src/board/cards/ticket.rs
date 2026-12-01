@@ -191,15 +191,21 @@ pub fn ago(now: f64, then: f64) -> String {
 
 /// TICKET-020: where a ticket came from and how long ago: `From you · 5m
 /// ago`, `From a sticky note`, `From “<session title>”`, `From
-/// “<rail>”’s brain`, `From T-38` for a copy.
+/// “<rail>”’s brain`, `From T-38` for a copy, `From “<view>”` (`From a
+/// view` once it's gone, TICKET-056).
 pub fn source_line(
     ticket: &BoardTicket,
     tickets: &Tickets<'_>,
     rail_name: &dyn Fn(&str) -> Option<String>,
+    view_name: &dyn Fn(&str) -> Option<String>,
     now: f64,
 ) -> String {
     let from = match ticket.source.kind {
         TicketSourceKind::You => "From you".to_owned(),
+        TicketSourceKind::View => match ticket.source.id.as_deref().and_then(view_name) {
+            Some(title) => format!("From “{title}”"),
+            None => "From a view".to_owned(),
+        },
         TicketSourceKind::Note => "From a sticky note".to_owned(),
         TicketSourceKind::Session => match ticket.source.title.as_deref().filter(|t| !t.trim().is_empty()) {
             Some(title) => format!("From “{title}”"),
@@ -240,6 +246,23 @@ pub enum Tone {
 
 /// TICKET-031, TICKET-036: what a loose ticket that's waiting says it's doing.
 pub const NOT_ON_A_RAIL: &str = "Not on a rail. ▶ runs it here, or drop it on one to queue it.";
+
+/// TICKET-056: what a ticket a view holds says it's doing.
+pub fn in_view_line(view: &str) -> String {
+    format!("In “{view}”. Drag it onto a rail to queue it.")
+}
+
+/// TICKET-057: what a ticket's url chip reads: its key, or else the url's
+/// host (`linear.app`).
+pub fn url_label(ticket: &BoardTicket) -> String {
+    if let Some(key) = ticket.key.as_deref().filter(|k| !k.is_empty()) {
+        return key.to_owned();
+    }
+    let url = ticket.url.as_deref().unwrap_or_default();
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    host.rsplit_once('@').map_or(host, |(_, h)| h).to_owned()
+}
 
 /// TICKET-020: what a ticket is doing: `Waiting for T-40` (`… and 2
 /// more`), `Waiting for the brain`, `Waiting for its turn`, `Working`
@@ -470,14 +493,24 @@ pub fn chip(ticket: &BoardTicket, look: ChipLook, z: f32, t: &Tokens, window: &m
                 .h(fu(14.))
                 .flex()
                 .justify_center()
-                .text_size(fu(11.))
+                .text_size(fu(if ticket.number == 0 { 10. } else { 11. }))
                 .line_height(fu(14.))
                 .font_weight(FontWeight::MEDIUM)
                 .font_features(fonts::tabular())
                 .text_color(t.text_secondary)
                 .whitespace_nowrap()
-                .child(ticket.label()),
+                .child(stub_label(ticket, window)),
         )
+}
+
+/// RAIL-044: what a chip's stub reads: `T-41`, or, with no number yet, its
+/// key at 10 units, cut with `…` to fit (VIEW-168).
+fn stub_label(ticket: &BoardTicket, window: &Window) -> String {
+    if ticket.number > 0 {
+        return ticket.label();
+    }
+    let measure = measurer(window, 10.0, FontWeight::MEDIUM, true);
+    ellipsized(&ticket.label(), STUB_W as f64 - 4.0, &measure)
 }
 
 /// The lane's own colour in a chip's box, so arrows passing under a faded
@@ -805,6 +838,31 @@ mod tests {
     }
 
     #[test]
+    fn ticket_056_ticket_057_a_view_s_ticket_says_where_it_came_from_and_is() {
+        let tickets: Vec<BoardTicket> = Vec::new();
+        let tickets = Tickets::new(&tickets);
+        let mut t = ticket("t", 0, "");
+        t.source = TicketSource::from(TicketSourceKind::View, "v1", "Linear then");
+        t.view = Some("v1".into());
+        t.key = Some("ENG-123".into());
+        t.url = Some("https://linear.app/acme/issue/ENG-123/fix".into());
+        let named = |id: &str| (id == "v1").then(|| "Linear".to_owned());
+        let none = |_: &str| None;
+        assert_eq!(
+            source_line(&t, &tickets, &none, &named, 0.0),
+            "From “Linear” · just now"
+        );
+        assert_eq!(source_line(&t, &tickets, &none, &none, 0.0), "From a view · just now");
+        assert_eq!(in_view_line("Linear"), "In “Linear”. Drag it onto a rail to queue it.");
+        // The url chip reads its key, or else the url's host.
+        assert_eq!(url_label(&t), "ENG-123");
+        t.key = None;
+        assert_eq!(url_label(&t), "linear.app");
+        t.url = Some("http://me@example.com:8080?x".into());
+        assert_eq!(url_label(&t), "example.com:8080");
+    }
+
+    #[test]
     fn ticket_020_says_where_it_came_from() {
         let original = ticket("o", 38, "code");
         let copy = BoardTicket {
@@ -817,14 +875,20 @@ mod tests {
         let tickets = Tickets::new(&all);
         let names = |id: &str| (id == "code").then(|| "Code".to_owned());
         let two_hours = 2.0 * 3_600_000.0 + 1.0;
-        assert_eq!(source_line(&copy, &tickets, &names, two_hours), "From T-38 · 2h ago");
-        assert_eq!(source_line(&original, &tickets, &names, 0.0), "From you · just now");
+        assert_eq!(
+            source_line(&copy, &tickets, &names, &|_| None, two_hours),
+            "From T-38 · 2h ago"
+        );
+        assert_eq!(
+            source_line(&original, &tickets, &names, &|_| None, 0.0),
+            "From you · just now"
+        );
         let split = BoardTicket {
             copied_from: None,
             ..copy.clone()
         };
         assert_eq!(
-            source_line(&split, &tickets, &names, 0.0),
+            source_line(&split, &tickets, &names, &|_| None, 0.0),
             "From “Code”’s brain · just now"
         );
         let from_session = BoardTicket {
@@ -832,7 +896,7 @@ mod tests {
             ..ticket("s1", 2, "code")
         };
         assert_eq!(
-            source_line(&from_session, &tickets, &names, 0.0),
+            source_line(&from_session, &tickets, &names, &|_| None, 0.0),
             "From “Fix the export” · just now"
         );
     }

@@ -537,7 +537,9 @@ impl BoardCanvas {
                     cx,
                 )
             }
-            NodeKind::Rail { index } => self.render_rail(snapshot, *index, drawn.w, drawn.h, z, window, cx),
+            NodeKind::Rail { index } => {
+                self.render_rail(snapshot, *index, drawn.w, drawn.h, z, node.selected, window, cx)
+            }
             NodeKind::Section { index, count, status } => {
                 let props = SectionProps {
                     section: snapshot.sections[*index].clone(),

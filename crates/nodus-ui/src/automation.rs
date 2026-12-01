@@ -32,7 +32,7 @@
 //!                                                  middle without x, y), or its card shown
 //!                                                  when the file has one: {docId, card, x, y}
 //! {"cmd":"node","id":"…"}                        a node's box in the window as placed now
-//!                                                  (points): {x, y, w, h, z, open}
+//!                                                  (points): {x, y, w, h, z, open, selected}
 //! {"cmd":"pick","label":"Restore to board"}       the open context menu's row or tile, chosen
 //! {"cmd":"wait","ms":300}
 //! {"cmd":"idle"}                                    until the window stops drawing
@@ -615,7 +615,8 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
                     .as_ref()
                     .and_then(|b| b.docs.iter().find(|d| d.id == id))
                     .map(nodus_domain::BoardDoc::is_open);
-                Some(json!({ "x": x, "y": y, "w": w, "h": h, "z": z, "open": open }))
+                let selected = canvas.node(&id).is_some_and(|n| n.selected);
+                Some(json!({ "x": x, "y": y, "w": w, "h": h, "z": z, "open": open, "selected": selected }))
             })
             .ok_or_else(|| format!("no node {id}"))
         }

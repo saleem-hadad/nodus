@@ -100,9 +100,11 @@ pub struct FlowNode {
 }
 
 impl FlowNode {
-    /// z-index as drawn.
+    /// z-index as drawn. RAIL-020: a selected rail stays under the things
+    /// on the board.
     pub fn z_drawn(&self) -> i32 {
-        self.z + if self.selected { SELECTED_Z } else { 0 }
+        let raised = self.selected && !matches!(self.kind, NodeKind::Rail { .. });
+        self.z + if raised { SELECTED_Z } else { 0 }
     }
 
     pub fn rect(&self) -> Rect {
@@ -342,8 +344,8 @@ pub fn build_nodes(input: BuildInput<'_>) -> Vec<FlowNode> {
             hidden: false,
             z: -1,
             draggable: true,
-            selectable: false,
-            selected: false,
+            selectable: true,
+            selected: selected_of(&rail.id),
             dragging: dragging_of(&rail.id),
             clip: None,
         });
@@ -1019,6 +1021,24 @@ mod tests {
         assert!(a.selected && a.dragging);
         assert_eq!(a.position, Point { x: 10.0, y: 20.0 });
         assert_eq!(a.z_drawn(), SELECTED_Z);
+    }
+
+    #[test]
+    fn a_selected_rail_stays_selected_and_under_the_cards() {
+        let mut b = board(vec![card("a", 500.0, 0.0, false, 0.0)]);
+        b.rails.push(BoardRail::new("r", "Build", 400.0, 0.0, 0.0));
+        let stack = closed_stack(&b);
+        let mut prev = build(&b, &[], &stack, &mut HashMap::new(), 0.0);
+        let r = prev.iter_mut().find(|n| n.id == "r").unwrap();
+        assert!(r.selectable && !r.selected);
+        r.selected = true;
+        let next = build(&b, &prev, &stack, &mut HashMap::new(), 0.0);
+        let (r, a) = (get(&next, "r"), get(&next, "a"));
+        assert!(r.selected);
+        assert_eq!(r.z_drawn(), -1);
+        let order = paint_order(&next);
+        let at = |id: &str| order.iter().position(|&i| next[i].id == id).unwrap();
+        assert!(at("r") < at("a"), "{} under {}", r.id, a.id);
     }
 
     #[test]

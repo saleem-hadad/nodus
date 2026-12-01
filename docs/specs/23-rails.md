@@ -78,7 +78,13 @@ Sources (new files marked so):
 
 ## On the board
 
-- **RAIL-020** A rail is a scene node at z −1, over frames (−2) and under cards, notes, views, shapes and tiles (0). It's an area, not a card: no border or shadow round it. It isn't selected by a click or a marquee, isn't put in frames or groups, and isn't copied by ⌘C. Links hold it as a whole box (LINK-010), and it's an obstacle for notes, views and drawings placed from then on (NOTE-005), as tiles are (SCHED-025).
+- **RAIL-020** A rail is a scene node at z −1, over frames (−2) and under cards, notes, views, shapes and tiles (0). It's an area, not a card: no border or shadow round it. Links hold it as a whole box (LINK-010), and it's an obstacle for notes, views and drawings placed from then on (NOTE-005), as tiles are (SCHED-025).
+  - It's selected as other things are (09 BOARD-187): a press on its header or lane selects it (a press on a ticket, the mode chip, the pace button, the add row or a port doesn't), with ⇧ or ⌘ held it's added to the selection or taken out, and a marquee takes it when it touches it. Esc lets go of it.
+  - While selected, a 2-unit `accent` ring runs just outside its lane, as round as the lane, and it stays at z −1: selection doesn't lift it over what's on the board.
+  - A drag from a selected rail, or from anything selected with it, moves the whole selection, the rail too (RAIL-027). A sticky note or a card that moves along with a rail never drops on it (TICKET-014, TICKET-015), only on a rail standing still.
+  - ⌫ or Delete deletes the selected rails, asked first (RAIL-032), after the notes' question if they ask one (09 BOARD-121) and before the rest of the selection goes. A read-only board's rails stay.
+  - It isn't put in frames or groups, so ⌘G, ⌥⌘G and the selection bar leave it out, and it isn't copied by ⌘C.
+  - Changed after 1.0.41 (T-32): a rail wasn't selected, and a click on it cleared the selection.
 - **RAIL-021** Its lane fills its box: a rounded rectangle (radius 16) in `bg_sunken`, with nothing round it.
 - **RAIL-022** The header sits inside the lane's top, 14 units in from its sides:
   - At 12 from the top, the name (14/20, semibold, `text_primary`, one line cut with `…`).
@@ -94,7 +100,7 @@ Sources (new files marked so):
   - With no link meeting that side, it sits at the middle of the side's height.
   - Where a link held by the rail meets its box (where LINK-001's route ends), a port sits on that point instead, its edge in the link's colour. A rail's links are routed as any link's are: nothing in `routes.rs` changes.
   - Pressing a port with the Pointer and dragging draws a link as the Arrow tool does (LINK-010): from the rail, from its right port; into the rail, from its left port (the rail is the link's `to`, and its `from` is what it's let go over). Hovering a port shows the pointing hand.
-  - The ports stand in for the edge dots other things show (14 SHAPE-060…SHAPE-064): a rail shows none, so a pointer over its lane never makes a shape from it, and ⌥ and an arrow key don't either (a rail isn't one of the things selected, RAIL-020). A dot dragged from something else may still be let go on a rail, which holds the link (RAIL-020).
+  - The ports stand in for the edge dots other things show (14 SHAPE-060…SHAPE-064): a rail shows none, so a pointer over its lane never makes a shape from it, and ⌥ and an arrow key don't either (a selected rail isn't one of the things they make from, RAIL-020). A dot dragged from something else may still be let go on a rail, which holds the link (RAIL-020).
 - **RAIL-025** The footer sits inside the lane's bottom:
   - A progress bar 36 units above the bottom, 14 in from the sides, 4 tall with round ends: its track in `separator`, filled in `accent` by the share of the rail's tickets that are finished (RAIL-108).
   - Under it, 26 above the bottom, one line (11/14, `text_tertiary`): `<N> of <M> moved on` on a rail with an arrow to another rail, else `<N> of <M> done`; then ` · <K> running` when K > 0, ` · <J> waiting` when J > 0, and ` · <I> need you` (` · 1 needs you`) in `status_waiting` when I > 0. With no tickets it's `No tickets yet`. For example `1 of 5 moved on · 2 running · 2 waiting`.
@@ -114,7 +120,7 @@ Sources (new files marked so):
   - A separator, then `Delete rail…` (red).
   - A read-only board's rail has no menu.
 - **RAIL-031** `What it does…` opens a dialog titled `What “<name>” does`, with a field (placeholder `For example: review the pull request, fix what you find, and approve it.`), the line `Each ticket’s session reads this first. Leave it empty and they just do the ticket.`, and `Cancel` and `Save` (⌘Enter, Ctrl+Enter elsewhere). Esc closes it. It saves the rail's `job`.
-- **RAIL-032** `Delete rail…` asks first: titled `Delete “<name>”?`, with `Its <n> tickets go with it. Sessions still working on them stop and go to the archive.` (`Its 1 ticket goes with it. …`; `It has no tickets.` with none), confirm `Delete`, red. Deleting it takes away the rail, its tickets (TICKET-025, each as `Delete ticket` does), its one session and its brain (archived, RAIL-142), and the links it held (SHAPE-031).
+- **RAIL-032** `Delete rail…` asks first: titled `Delete “<name>”?`, with `Its <n> tickets go with it. Sessions still working on them stop and go to the archive.` (`Its 1 ticket goes with it. …`; `It has no tickets.` with none), confirm `Delete`, red. ⌫ with one rail selected asks the same; with several, once for them all: `Delete <n> rails?`, with `Their <k> tickets go with them. Sessions still working on them stop and go to the archive.` (`Their 1 ticket goes with them. …`; `They have no tickets.` with none). Deleting it takes away the rail, its tickets (TICKET-025, each as `Delete ticket` does), its one session and its brain (archived, RAIL-142), and the links it held (SHAPE-031).
 - **RAIL-033** `Clear finished` takes off the rail the tickets that are done on it and the places of those that moved on (RAIL-048), as `Delete ticket` does for the done ones. Tickets that moved on stay where they are, and are only taken off this rail's diagram: this rail stays in their `passed`, and the rail's `cleared` keeps their ids so their places aren't drawn again.
 - **RAIL-034** While a sticky note or a session card is dragged and its centre is over a rail, the rail shows its hot style: its lane takes a 6% `accent` tint and a 1.5-unit dashed `accent` outline, as a frame's does (FRAME-015). Other things show nothing over it and land over it as dropped.
 

@@ -263,6 +263,90 @@ impl TicketResults {
     }
 }
 
+/// How long a ticket worked on a rail it was done on (RAIL-055).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkTime {
+    pub rail: String,
+    /// How long it worked there (ms).
+    pub ms: f64,
+    /// When it was done there (ms).
+    pub at: f64,
+}
+
+/// A ticket's time at work, apart from its time waiting (RAIL-055).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketWork {
+    /// While it works: when it started working on its rail, or went on
+    /// after waiting for the user (ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<f64>,
+    /// How long it worked on its rail before that (ms).
+    #[serde(default, skip_serializing_if = "is_no_time")]
+    pub worked: f64,
+    /// How long its work took on each rail it was done on, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub took: Vec<WorkTime>,
+}
+
+fn is_no_time(ms: &f64) -> bool {
+    *ms <= 0.0
+}
+
+impl TicketWork {
+    /// At most this many of `took` are kept, the oldest dropped first.
+    pub const MAX_TOOK: usize = 20;
+
+    pub fn is_empty(&self) -> bool {
+        self.started_at.is_none() && is_no_time(&self.worked) && self.took.is_empty()
+    }
+
+    /// It starts working on its rail, or goes on: its clock runs from `now`.
+    pub fn start(&mut self, now: f64) {
+        self.started_at = Some(now);
+    }
+
+    /// It works on: its clock runs from `now` unless it runs already.
+    pub fn go_on(&mut self, now: f64) {
+        self.started_at.get_or_insert(now);
+    }
+
+    /// It stops working to wait for the user: the time since it started is
+    /// added to `worked`.
+    pub fn stop(&mut self, now: f64) {
+        if let Some(at) = self.started_at.take() {
+            self.worked += (now - at).max(0.0);
+        }
+    }
+
+    /// How long it has worked on its rail by `now`.
+    pub fn so_far(&self, now: f64) -> f64 {
+        self.worked + self.started_at.map_or(0.0, |at| (now - at).max(0.0))
+    }
+
+    /// Done on `rail` at `now`: how long it worked there goes into `took`,
+    /// when it worked there at all, and its clock is cleared.
+    pub fn done(&mut self, rail: &str, now: f64) {
+        if self.started_at.is_some() || !is_no_time(&self.worked) {
+            self.took.push(WorkTime {
+                rail: rail.to_owned(),
+                ms: self.so_far(now),
+                at: now,
+            });
+            let over = self.took.len().saturating_sub(Self::MAX_TOOK);
+            self.took.drain(..over);
+        }
+        self.clear();
+    }
+
+    /// Its time on the rail it's on is forgotten, as it moves on; what it
+    /// took on rails it was done on stays.
+    pub fn clear(&mut self) {
+        self.started_at = None;
+        self.worked = 0.0;
+    }
+}
+
 /// A ticket's own checkout (RAIL-071): `base` is the branch its pull
 /// request goes into.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -330,6 +414,9 @@ pub struct BoardTicket {
     /// When it was last done (ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done_at: Option<f64>,
+    /// How long it has worked, apart from waiting (RAIL-055).
+    #[serde(default, skip_serializing_if = "TicketWork::is_empty")]
+    pub work: TicketWork,
     pub created_at: f64,
     /// Fields this version doesn't know, written back as they were read.
     #[serde(flatten)]
@@ -488,8 +575,9 @@ mod tests {
                         "prs": ["https://github.com/a/b/pull/93"] },
             "results": { "summary": "Built it.", "prs": ["https://github.com/a/b/pull/93"] },
             "sessions": ["s2"], "worktree": { "path": "/r/.claude/worktrees/nodus-12345678", "branch": "nodus/t-41-export", "base": "main" },
-            "copiedFrom": "t9", "passed": ["r0"], "step": "Finish it", "doneAt": 4.0, "createdAt": 1.0,
-            "later": true
+            "copiedFrom": "t9", "passed": ["r0"], "step": "Finish it", "doneAt": 4.0,
+            "work": { "startedAt": 5.0, "worked": 60000, "took": [{ "rail": "r0", "ms": 90000, "at": 4.0 }] },
+            "createdAt": 1.0, "later": true
         });
         let ticket: BoardTicket = serde_json::from_value(raw.clone()).unwrap();
         assert_eq!(ticket.label(), "T-41");
@@ -506,14 +594,52 @@ mod tests {
         });
         let ticket: BoardTicket = serde_json::from_value(raw.clone()).unwrap();
         assert!(!ticket.looked && ticket.tries == 0 && ticket.results.is_empty());
+        // RAIL-055: one saved before tickets kept their work time.
+        assert_eq!(ticket.work, TicketWork::default());
         assert_eq!(text(&ticket), text(&raw));
         // `looked: false` and `tries: 0` are the same as none.
         let mut zeros = raw.clone();
         zeros["looked"] = json!(false);
         zeros["tries"] = json!(0);
         zeros["results"] = json!({});
+        zeros["work"] = json!({ "worked": 0 });
         let ticket: BoardTicket = serde_json::from_value(zeros).unwrap();
         assert_eq!(text(&ticket), text(&raw));
+    }
+
+    #[test]
+    fn rail_055_a_tickets_clock_runs_only_while_it_works() {
+        let mut work = TicketWork::default();
+        work.start(1000.0);
+        assert_eq!(work.so_far(4000.0), 3000.0);
+        // Waiting for the user from 4000 to 9000 isn't work.
+        work.stop(4000.0);
+        assert_eq!((work.started_at, work.so_far(9000.0)), (None, 3000.0));
+        work.start(9000.0);
+        work.done("code", 10_000.0);
+        assert_eq!(
+            work.took,
+            [WorkTime {
+                rail: "code".into(),
+                ms: 4000.0,
+                at: 10_000.0
+            }]
+        );
+        assert_eq!((work.started_at, work.worked), (None, 0.0));
+        // Done on a rail it never worked on (one with no session, or `Mark
+        // done` before it started), it took nothing there.
+        work.done("release", 11_000.0);
+        assert_eq!(work.took.len(), 1);
+        // Moving on forgets the rail it left; only the last 20 are kept.
+        work.start(12_000.0);
+        work.clear();
+        assert_eq!(work.so_far(20_000.0), 0.0);
+        for n in 0..25 {
+            work.start(f64::from(n));
+            work.done("code", f64::from(n) + 1.0);
+        }
+        assert_eq!(work.took.len(), TicketWork::MAX_TOOK);
+        assert_eq!(work.took[0].at, 6.0);
     }
 
     #[test]

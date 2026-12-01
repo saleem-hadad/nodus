@@ -89,9 +89,11 @@ pub fn leads_to_a_rail<'a>(
 /// RAIL-065: a ticket done on its rail: its rail added to `passed`, its
 /// results taken from its last report and the pull requests its sessions'
 /// cards keep (`card_prs`), each once. Results from earlier rails stay.
+/// RAIL-055: how long it worked there is kept.
 pub fn ticket_done(ticket: &mut BoardTicket, card_prs: &[String], now: f64) {
     ticket.status = TicketStatus::Done;
     ticket.done_at = Some(now);
+    ticket.work.done(&ticket.rail, now);
     if ticket.passed.last() != Some(&ticket.rail) {
         ticket.passed.push(ticket.rail.clone());
     }
@@ -140,9 +142,9 @@ pub fn move_ticket(board: &mut BoardState, ticket_id: &str, to_rail: &str, now: 
 
 /// RAIL-103, TICKET-027: a ticket on `to_rail`, waiting there from now,
 /// as an arrow or a drag moves it. Its work and what it has come to stay
-/// (title, brief, checks, needs, results, sessions, worktree, `passed`);
-/// its tries, report, reason, `looked` and a dropped session's step go,
-/// since they were the last rail's.
+/// (title, brief, checks, needs, results, sessions, worktree, `passed`,
+/// the work times it took); its tries, report, reason, `looked`, a dropped
+/// session's step and its clock go, since they were the last rail's.
 pub fn moved_on(ticket: &mut BoardTicket, to_rail: &str, now: f64) {
     ticket.rail = to_rail.to_owned();
     ticket.status = TicketStatus::Waiting;
@@ -152,6 +154,7 @@ pub fn moved_on(ticket: &mut BoardTicket, to_rail: &str, now: f64) {
     ticket.reason = None;
     ticket.looked = false;
     ticket.step = None;
+    ticket.work.clear();
 }
 
 /// RAIL-104: a copy of a ticket on `to_rail`, with the board's next number,
@@ -192,6 +195,7 @@ pub fn copy_ticket(board: &mut BoardState, ticket_id: &str, to_rail: &str, now: 
         passed: Vec::new(),
         step: None,
         done_at: None,
+        work: Default::default(),
         created_at: now,
         extra: Map::new(),
     };

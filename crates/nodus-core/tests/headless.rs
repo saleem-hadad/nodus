@@ -2144,6 +2144,8 @@ async fn rails_take_tickets_from_claude_and_finish_them_when_it_reports() {
     let id = added["tickets"][0]["id"].as_str().unwrap().to_owned();
     let working = ticket_until(&nodus, &project.id, &id, |t| !t.sessions.is_empty()).await;
     assert_eq!(working.source.id.as_deref(), Some(planner.as_str()));
+    // RAIL-055: its clock started as it was claimed.
+    assert!(working.work.started_at.is_some(), "{:?}", working.work);
     let worker = working.sessions[0].clone();
     events.printed(&worker, "stand-in ready").await;
     let listed = tool(port, &token, &planner, "list_rails", json!({})).await.unwrap();
@@ -2191,6 +2193,15 @@ async fn rails_take_tickets_from_claude_and_finish_them_when_it_reports() {
     assert_eq!(moved.results.summary.as_deref(), Some("Added the export and its test."));
     assert_eq!(moved.results.prs, vec!["https://github.com/o/shop/pull/93"]);
     assert_eq!((moved.report, moved.tries), (None, 1));
+    // RAIL-055: how long it worked on Code is kept; its clock runs again on
+    // Review.
+    let took: Vec<&str> = moved.work.took.iter().map(|w| w.rail.as_str()).collect();
+    assert_eq!(took, [code.id.as_str()]);
+    assert!(
+        moved.work.took[0].ms >= 0.0 && moved.work.started_at.is_some(),
+        "{:?}",
+        moved.work
+    );
     // RAIL-061: its next session hears what Code left.
     let next = moved.sessions[1].clone();
     events.printed(&next, "stand-in ready").await;
@@ -2820,7 +2831,13 @@ async fn rails_one_session_keeps_a_late_report_off_the_ticket_handed_over_after_
     let done = ticket_until(&nodus, &project.id, &cut.id, |t| t.status == TicketStatus::Done).await;
     assert_eq!(done.results.summary.as_deref(), Some("Cut v1.0.39."));
     let merged = ticket_now(&nodus, &project.id, &merge.id).await.unwrap();
-    assert_eq!((merged.status, merged.results.summary), (TicketStatus::Done, None));
+    assert_eq!((merged.status, &merged.results.summary), (TicketStatus::Done, &None));
+    // RAIL-055: each kept how long it worked on the rail's one session.
+    for t in [&done, &merged] {
+        let took: Vec<&str> = t.work.took.iter().map(|w| w.rail.as_str()).collect();
+        assert_eq!(took, [release.id.as_str()], "{:?}", t.work);
+        assert_eq!(t.work.started_at, None);
+    }
 
     world.stop(nodus).await;
 }

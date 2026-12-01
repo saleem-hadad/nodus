@@ -6,15 +6,17 @@
 //! allows, and sends finished ones along its arrows: to the next rail, to a
 //! session, or onto a sticky note.
 //!
-//! The modules here are pure: [`order`] says what runs when, [`diagram`]
-//! where each ticket is drawn, [`outputs`] what a finished ticket does,
-//! [`text`] and [`brain`] what sessions are told. The [`Board`] methods
-//! below keep rails and tickets as the window and the core change them;
-//! the core steps the rails and starts their sessions.
+//! The modules here are pure: [`order`] says what runs when, [`estimate`]
+//! how long it will take, [`diagram`] where each ticket is drawn,
+//! [`outputs`] what a finished ticket does, [`text`] and [`brain`] what
+//! sessions are told. The [`Board`] methods below keep rails and tickets
+//! as the window and the core change them; the core steps the rails and
+//! starts their sessions.
 
 mod arrows;
 pub mod brain;
 pub mod diagram;
+pub mod estimate;
 pub mod order;
 pub mod outputs;
 pub mod text;
@@ -383,6 +385,7 @@ fn put(board: &mut BoardState, rail_id: &str, new: &[NewTicket], now: f64) -> Re
             passed: Vec::new(),
             step: None,
             done_at: None,
+            work: Default::default(),
             created_at: now,
             extra: Map::new(),
         });
@@ -839,6 +842,7 @@ impl Board {
         ticket_id: &str,
         note: Option<&str>,
     ) -> Result<Option<Retry>, BoardError> {
+        let now = self.now();
         let retry = self.store.update(|state| {
             let board = state.board_mut(project_id);
             let Some(ticket) = board.tickets.get(ticket_id).cloned() else {
@@ -860,6 +864,7 @@ impl Board {
                     t.tries = 1;
                     // RAIL-064: the try is judged by its own report.
                     t.report = None;
+                    t.work.start(now);
                     Ok(Some(Retry {
                         ticket_id: ticket_id.to_owned(),
                         session_id,
@@ -1064,6 +1069,7 @@ pub(crate) mod tests {
             passed: Vec::new(),
             step: None,
             done_at: None,
+            work: Default::default(),
             created_at: f64::from(number) * 10.0,
             extra: Map::new(),
         }

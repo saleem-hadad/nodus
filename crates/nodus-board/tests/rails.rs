@@ -761,6 +761,102 @@ async fn rail_068_a_rails_session_works_on_a_ticket_from_the_turn_its_prompt_sta
     assert_eq!(f.node(B).unwrap().ticket(), None);
 }
 
+#[tokio::test]
+async fn rail_055_a_ticket_keeps_its_work_time_on_fresh_and_session_rails() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use nodus_board::rails::text::TryFailure;
+    use nodus_domain::{RailProcessor, WorkTime};
+
+    const MIN: f64 = 60_000.0;
+    let time = Arc::new(AtomicU64::new(NOW.to_bits()));
+    let mut f = Fixture::new();
+    let clock = Arc::clone(&time);
+    f.board = f
+        .board
+        .with_clock(Arc::new(move || f64::from_bits(clock.load(Ordering::SeqCst))));
+    let at = |minutes: f64| time.store((NOW + minutes * MIN).to_bits(), Ordering::SeqCst);
+    let work = |f: &Fixture, id: &str| f.board.ticket("p", id).unwrap().work;
+
+    // A fresh rail: its clock starts as it's claimed.
+    let code = rail(&f);
+    let t = add(&f, &code.id, "Export");
+    f.put(node(
+        A,
+        json!({ "rail": code.id, "ticket": t.id, "createdByApp": true }),
+    ));
+    f.store
+        .update(|s| s.board_mut("p").tickets.get_mut(&t.id).unwrap().sessions = vec![A.into()]);
+    f.board.claim_ticket("p", &t.id).unwrap();
+    assert_eq!(work(&f, &t.id).started_at, Some(NOW));
+    // RAIL-062: 10 minutes in, its session waits 20 for the user: not work.
+    at(10.0);
+    f.board.ticket_session_waiting("p", &t.id, true);
+    assert_eq!((work(&f, &t.id).started_at, work(&f, &t.id).worked), (None, 10.0 * MIN));
+    at(30.0);
+    f.board.ticket_session_waiting("p", &t.id, false);
+    assert_eq!(work(&f, &t.id).started_at, Some(NOW + 30.0 * MIN));
+    // RAIL-081: its second try goes straight on; RAIL-082: failed, it waits
+    // for the user, an hour, till they retry it (RAIL-084).
+    at(35.0);
+    f.board.retry_after_failure("p", &t.id, &TryFailure::NoReport).unwrap();
+    assert_eq!(work(&f, &t.id).started_at, Some(NOW + 30.0 * MIN));
+    at(40.0);
+    f.board
+        .ticket_needs_you("p", &t.id, "Ended its turn without saying it’s done");
+    assert_eq!((work(&f, &t.id).started_at, work(&f, &t.id).worked), (None, 20.0 * MIN));
+    at(100.0);
+    f.board.retry_ticket("p", &t.id, None).unwrap().unwrap();
+    // RAIL-064: done 5 minutes on: 25 minutes of work on Code.
+    at(105.0);
+    let done = f.board.ticket_finished("p", &t.id).unwrap();
+    let on_code = WorkTime {
+        rail: code.id.clone(),
+        ms: 25.0 * MIN,
+        at: NOW + 105.0 * MIN,
+    };
+    assert_eq!(done.work.took, std::slice::from_ref(&on_code));
+    assert_eq!((done.work.started_at, done.work.worked), (None, 0.0));
+
+    // A session rail: it moves on there, keeping what it took on Code.
+    let release = rail(&f);
+    let patch = RailPatch {
+        processor: Some(RailProcessor::Session),
+        ..Default::default()
+    };
+    f.board.change_rail("p", &release.id, &patch).unwrap();
+    f.board.move_ticket("p", &t.id, &release.id).unwrap();
+    assert_eq!(work(&f, &t.id).took, std::slice::from_ref(&on_code));
+    f.put(node(B, json!({ "rail": release.id, "createdByApp": true })));
+    f.store.update(|s| {
+        let board = s.board_mut("p");
+        board.rails.get_mut(&release.id).unwrap().session_id = Some(B.into());
+        board.tickets.get_mut(&t.id).unwrap().sessions.push(B.into());
+    });
+    at(200.0);
+    f.board.claim_ticket("p", &t.id).unwrap();
+    assert_eq!(work(&f, &t.id).started_at, Some(NOW + 200.0 * MIN));
+    // RAIL-068: it waited 3 minutes in the session's queue; its clock starts
+    // again as the session takes it.
+    at(203.0);
+    f.board.hand_ticket_to("p", B, &t.id);
+    assert_eq!(work(&f, &t.id).started_at, Some(NOW + 203.0 * MIN));
+    at(213.0);
+    let done = f.board.ticket_finished("p", &t.id).unwrap();
+    assert_eq!(
+        done.work.took,
+        [
+            on_code,
+            WorkTime {
+                rail: release.id.clone(),
+                ms: 10.0 * MIN,
+                at: NOW + 213.0 * MIN,
+            }
+        ]
+    );
+}
+
 /// A rail with a brain: `B`, a session on the board working for it.
 fn brain_rail(f: &Fixture) -> BoardRail {
     let r = rail(f);

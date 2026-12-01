@@ -9,7 +9,7 @@ A rail is **simple** or has a **brain**. A simple rail only follows its rules (p
 Sources (new files marked so):
 - `crates/nodus-domain/src/rail.rs` (new): `BoardRail`, `RailMode`, `RailProcessor`, `RailPause`, `RailEvent`, `BoardTicket`, `TicketStatus`, `TicketSource`, `TicketReport`, `TicketResults`, `Transfer`; a node's `rail` and `ticket`; the texts of a ticket's prompts, a rail report and a rail's message. Also `board.rs` (`BoardLink.transfer`, `BoardSnapshot.rails` and `tickets`).
 - `crates/nodus-store/src/state.rs`: `rails`, `tickets`, `lastTicket`.
-- `crates/nodus-board/src/rails/` (new): `mod.rs` (the `Board` methods), `order.rs` (needs met, ready, loops), `diagram.rs` (rows, columns, the rail's drawn size), `outputs.rs` (transfers, moves, copies, note lines, the footer's counts), `text.rs` (a ticket's prompts, a rail's message, a ticket's branch name), `brain.rs` (the playbook, reports). Also `create.rs` (`create_session_with`), `notes.rs` (`active_cards`, `obstacles`), `shapes.rs` (`item_rect`, `save_links`), `coordinator.rs` (`is_member`), `handlers.rs` (search), `board.rs` (`load_board`).
+- `crates/nodus-board/src/rails/` (new): `mod.rs` (the `Board` methods), `order.rs` (needs met, ready, loops), `estimate.rs` (a rail's time to finish), `diagram.rs` (rows, columns, the rail's drawn size), `outputs.rs` (transfers, moves, copies, note lines, the footer's counts), `text.rs` (a ticket's prompts, a rail's message, a ticket's branch name), `brain.rs` (the playbook, reports). Also `create.rs` (`create_session_with`), `notes.rs` (`active_cards`, `obstacles`), `shapes.rs` (`item_rect`, `save_links`), `coordinator.rs` (`is_member`), `handlers.rs` (search), `board.rs` (`load_board`).
 - `crates/nodus-core/src/rails/` (new): `mod.rs` (`window.api.rails`, `follow_rails`), `engine.rs` (steps, turn ends, retries), `outputs.rs` (what a rail's arrows do), `worktrees.rs` (a ticket's worktree), `limits.rs` (the usage limit), `brain.rs`, `tools.rs` (`CoreRailTools`). Also `nodus.rs` (`spawn_session`, `follow_status`), `prompts.rs` (`PromptInput::hook`), `wiring.rs` (`CoreLauncher::start_new`), `worktrees.rs` (`claim_worktree`), `hosting.rs` (`branch_name`, `git_ok`), `drawer.rs` (a card's pull requests).
 - `crates/nodus-sessions/src/usage.rs` (the status line's `rate_limits`).
 - `crates/nodus-actions/src/ticket_draft.rs` (new): Claude drafting a ticket, beside `draft.rs`. Also `dialog.rs` (the global action's hint, RAIL-145).
@@ -31,7 +31,7 @@ Sources (new files marked so):
   - `cleared` is the ids of tickets that moved on whose places `Clear finished` took away (RAIL-033), at most 2000, oldest dropped first.
   - A board keeps at most 50 rails.
 - **RAIL-002** A new rail is `Rail` (`Rail 2`, `Rail 3`… when that name is taken on the board), 286×470, `simple`, pace 2, processor `fresh`.
-- **TICKET-001** A board's `tickets` sit in `state.json` beside `rails`, keyed by id, a lenient record map, left out while empty. `BoardTicket { id, number, title, brief, doneWhen?, needs?, brainNeeds?, links?, source, rail, status, since, looked?, tries?, reason?, report?, results?, sessions?, worktree?, copiedFrom?, passed?, step?, doneAt?, createdAt }`. Lists and optional fields are left out when empty.
+- **TICKET-001** A board's `tickets` sit in `state.json` beside `rails`, keyed by id, a lenient record map, left out while empty. `BoardTicket { id, number, title, brief, doneWhen?, needs?, brainNeeds?, links?, source, rail, status, since, looked?, tries?, reason?, report?, results?, sessions?, worktree?, copiedFrom?, passed?, step?, doneAt?, work?, createdAt }`. Lists and optional fields are left out when empty.
   - `id` is a lowercase v4 UUID. `number` is its number on the board, shown `T-41` (TICKET-002).
   - `title` is a few words, up to 80 units. `brief` is the prompt, up to 8000. `doneWhen` is the checks that say it's done, at most 20 of up to 300 units each.
   - `needs` is the ids of the tickets it waits for, at most 20. `brainNeeds` maps those the brain set to its reason (up to 200 units).
@@ -48,6 +48,7 @@ Sources (new files marked so):
   - `passed` is the rails it has been done on, in order, each once in a row (`Code`, `Review`, `Code` again is three).
   - `step` is a dropped session's next step (TICKET-015).
   - `doneAt` is when it was last done.
+  - `work` is its time at work, apart from waiting (RAIL-055): `{ startedAt?, worked?, took?: [{ rail, ms, at }] }`. `startedAt` is when its clock started on its rail, while it runs; `worked` is how long it worked there before that (ms, left out at 0); `took` is how long its work took on each rail it was done on, and when it was done there, oldest first, at most 20. Left out while empty, so a ticket saved before it reads as one that hasn't worked.
   - A board keeps at most 2000 tickets.
 - **TICKET-002** A board's tickets are numbered from 1 in the order they're made, copies and a brain's splits included. The board keeps the last number given as `lastTicket` in its `state.json` entry (left out at 0), so a deleted ticket's number is never given again. Everywhere it's shown, a ticket is `T-<number>`.
 - **RAIL-003** A session that works for a rail says so on its node, in fields left out unless they apply, kept with the fields this version doesn't know as `inside` is (COORD-002):
@@ -179,6 +180,12 @@ Sources (new files marked so):
 - **RAIL-052** Ready tickets start oldest first (`since`, then number), while fewer than `pace` of the rail's tickets take a place. A `working` ticket takes one, and so does one that needs the user because its session is waiting for them mid-turn (RAIL-062); one that needs the user after failing doesn't.
 - **RAIL-053** The core steps a board's rails, starting what's ready, right after any change to its rails, tickets or links, after a status change of a session that works for a rail, and every 5 s while the app is open (`follow_rails`, spawned with the other loops in `Nodus::start`). Steps never run two at once, and a ticket is `working` in the store before its session starts, so it never starts twice. Archived projects and server boards aren't stepped.
 - **RAIL-054** A rail that's paused starts nothing; tickets already working go on.
+- **RAIL-055** **Time to finish.** A ticket keeps how long it works, apart from its time waiting, in `work` (TICKET-001), and a rail's time left is estimated from it (`rails/estimate.rs`, `time_left`, pure; nothing shows it yet):
+  - Its clock starts when it turns `working`: claimed (RAIL-060, RAIL-068), retried by the user (RAIL-084) or the brain (RAIL-126), or going on after its session waited for the user (RAIL-062). It stops when the ticket needs the user, adding the time since it started to `worked`. A second try after a failed one (RAIL-081) goes straight on. On a `session` rail its clock starts again when the rail's session takes it (RAIL-068), since it waited in the session's queue till then.
+  - Done on a rail (RAIL-065), how long it worked there (`worked` and the clock's time) goes into `took` as `{ rail, ms, at }`, if it worked there at all: one done with no session (RAIL-069), or by `Mark done` before it started, didn't. Its clock is cleared, as it is when it moves on (RAIL-103); `took` stays with it.
+  - A ticket's work on a rail is taken to take the median of the last 10 `took` on that rail (latest `at` first), from every ticket on the board wherever it is now; with none, the last 10 on the board's other rails; with none there either, there's no estimate.
+  - It counts the rail's tickets that aren't done, leaving out those that need the user (a failed try's, or a session waiting mid-turn), those `working` on a rail paused at the usage limit (RAIL-090), and those that wait on this rail, through any chain of needs, for one of them. It says which it left out and why, so the rail can say so.
+  - It lays the counted ones over the rail's pace as RAIL-052 starts them: a working ticket has the typical time less its time so far left (at least nothing); a waiting one starts, oldest first, once what it needs on this rail is done, while fewer than the pace run (one at a time on a `session` rail). Needs on other rails aren't waited for. The time left is when the last one is done. A `none` rail's is nothing.
 
 ## Working a ticket
 
@@ -333,4 +340,6 @@ Sources (new files marked so):
 - Tickets in ⌘K search, and `Show on board` for a ticket's session.
 - A session already running becoming a ticket's worker with `finish_ticket` (tools are fixed when a session starts, as for the coordinator).
 - Telling a turn the usage limit stopped apart from others in spec 22's coordinator reports.
+- Showing a rail's time to finish (RAIL-055) on its card or in `list_rails`.
+- A ticket's time waiting at the usage limit counts as work: its clock runs while its rail is paused at the limit (RAIL-090), and the median rides over the odd long one. A rail's history is its tickets': `Clear finished` and `Delete ticket` take theirs with them.
 - Merging a Release rail's pull requests without the user: Claude Code may ask before `gh pr merge` or refuse it in auto mode, and the ticket then needs the user (RAIL-062).

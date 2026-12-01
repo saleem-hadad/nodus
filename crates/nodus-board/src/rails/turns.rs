@@ -57,10 +57,11 @@ pub(super) fn beside_rail(board: &BoardState, rail: &BoardRail) -> Point {
 
 impl Board {
     /// RAIL-053, RAIL-060: a waiting ticket made `working`, with one more
-    /// try, before its session starts, so it never starts twice. Its last
-    /// report goes: a try is judged by its own (RAIL-064). None when it
-    /// isn't waiting any more.
+    /// try, before its session starts, so it never starts twice; its clock
+    /// starts (RAIL-055). Its last report goes: a try is judged by its own
+    /// (RAIL-064). None when it isn't waiting any more.
     pub fn claim_ticket(&self, project_id: &str, ticket_id: &str) -> Option<BoardTicket> {
+        let now = self.now();
         let claimed = self.store.update(|state| {
             let ticket = state.board_mut(project_id).tickets.get_mut(ticket_id)?;
             if ticket.status != TicketStatus::Waiting {
@@ -70,6 +71,7 @@ impl Board {
             ticket.tries = (ticket.tries + 1).min(2);
             ticket.report = None;
             ticket.reason = None;
+            ticket.work.start(now);
             Some(ticket.clone())
         });
         if claimed.is_some() {
@@ -238,16 +240,25 @@ impl Board {
     }
 
     /// RAIL-068: a session working for a rail works on a ticket from now:
-    /// one handed to it between turns, or the one its turn started on.
+    /// one handed to it between turns, or the one its turn started on. A
+    /// working ticket's clock starts again from now, since it waited in the
+    /// session's queue till then (RAIL-055).
     pub fn hand_ticket_to(&self, project_id: &str, session_id: &str, ticket_id: &str) {
+        let now = self.now();
         let changed = self.store.update(|state| {
-            let Some(node) = state.board_mut(project_id).nodes.get_mut(session_id) else {
+            let board = state.board_mut(project_id);
+            let Some(node) = board.nodes.get_mut(session_id) else {
                 return false;
             };
             if node.rail().is_none() || node.ticket().as_deref() == Some(ticket_id) {
                 return false;
             }
             node.set_ticket(Some(ticket_id));
+            if let Some(t) = board.tickets.get_mut(ticket_id)
+                && t.status == TicketStatus::Working
+            {
+                t.work.start(now);
+            }
             true
         });
         if changed {
@@ -284,8 +295,8 @@ impl Board {
         Some((project_id, before))
     }
 
-    /// RAIL-082: a ticket needing the user, with why (up to 300 units). Its
-    /// rail's brain hears of it (RAIL-124).
+    /// RAIL-082: a ticket needing the user, with why (up to 300 units), its
+    /// clock stopped (RAIL-055). Its rail's brain hears of it (RAIL-124).
     pub fn ticket_needs_you(&self, project_id: &str, ticket_id: &str, reason: &str) {
         self.needs_you_as(project_id, ticket_id, reason, RailEventKind::NeedsYou);
     }
@@ -312,6 +323,7 @@ impl Board {
             };
             t.status = TicketStatus::NeedsYou;
             t.reason = Some(reason.clone());
+            t.work.stop(now);
             let rail = t.rail.clone();
             super::brain::heard(board, &rail, ticket_id, kind, &reason, now);
             true
@@ -322,8 +334,10 @@ impl Board {
     }
 
     /// RAIL-062: a working ticket whose session waits for the user mid-turn
-    /// needs them; working again, it's `working` again.
+    /// needs them; working again, it's `working` again. Its clock stops
+    /// while it waits (RAIL-055).
     pub fn ticket_session_waiting(&self, project_id: &str, ticket_id: &str, waiting: bool) {
+        let now = self.now();
         let changed = self.store.update(|state| {
             let Some(t) = state.board_mut(project_id).tickets.get_mut(ticket_id) else {
                 return false;
@@ -333,11 +347,13 @@ impl Board {
                 (true, TicketStatus::Working) => {
                     t.status = TicketStatus::NeedsYou;
                     t.reason = Some(WAITING_FOR_YOU.to_owned());
+                    t.work.stop(now);
                     true
                 }
                 (false, TicketStatus::NeedsYou) if waits => {
                     t.status = TicketStatus::Working;
                     t.reason = None;
+                    t.work.start(now);
                     true
                 }
                 _ => false,
@@ -349,10 +365,11 @@ impl Board {
     }
 
     /// RAIL-081: a ticket's first failed try gets one more, in the same
-    /// session: `working` on its second try, with no report yet. What to
-    /// deliver into its session; None when it has had both tries, or its
-    /// session isn't on the board.
+    /// session: `working` on its second try, with no report yet, its clock
+    /// going on (RAIL-055). What to deliver into its session; None when it
+    /// has had both tries, or its session isn't on the board.
     pub fn retry_after_failure(&self, project_id: &str, ticket_id: &str, failure: &TryFailure) -> Option<Retry> {
+        let now = self.now();
         let retry = self.store.update(|state| {
             let board = state.board_mut(project_id);
             let ticket = board.tickets.get(ticket_id)?;
@@ -369,6 +386,8 @@ impl Board {
             t.tries = 2;
             t.report = None;
             t.reason = None;
+            // Stopped only when its turn ended as it waited for the user.
+            t.work.go_on(now);
             Some(Retry {
                 ticket_id: ticket_id.to_owned(),
                 session_id,

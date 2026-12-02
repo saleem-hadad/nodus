@@ -11,7 +11,7 @@ use gpui::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, div,
 };
-use nodus_domain::{SessionStatus, consultant_initials, consulting_line};
+use nodus_domain::{SessionStatus, consultant_initials, consulting_line, to_review_line};
 
 use super::session_card::{Surface, apply};
 use super::status_dot::status_dot;
@@ -31,6 +31,29 @@ pub fn consulting_tip(title: &str, sessions: &[String]) -> String {
         [one] => format!("{one} is consulting {title}"),
         many => format!("Consulting {title}: {}", many.join(", ")),
     }
+}
+
+/// CONS-084: `2 to review`'s tooltip: what's to review.
+pub fn review_tip(title: &str, lines: &[nodus_domain::ReviewLine]) -> String {
+    let lessons = lines
+        .iter()
+        .filter(|l| l.kind == nodus_domain::ReviewKind::Lesson)
+        .count();
+    let assumptions = lines.len() - lessons;
+    let count = |n: usize, one: &str, many: &str| match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {many}"),
+    };
+    let what = match (lessons, assumptions) {
+        (0, a) => count(a, "assumption", "assumptions"),
+        (l, 0) => count(l, "lesson", "lessons"),
+        (l, a) => format!(
+            "{} and {}",
+            count(l, "lesson", "lessons"),
+            count(a, "assumption", "assumptions")
+        ),
+    };
+    format!("{what} from {title}’s consultations, for you to review")
 }
 
 /// CONS-055: the line under its name: whose it is, else what to ask it.
@@ -94,30 +117,64 @@ pub fn render(env: &Rc<BoardEnv>, node: &ConsultantNode<'_>, window: &mut Window
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.text_secondary)
         .child(consultant_initials(&c.name));
-    let heading = div().flex().items_center().gap(z.px(10.)).child(badge).child(
+    // CONS-084: what's to review, in orange, opening the review.
+    let to_review = (!c.review.is_empty()).then(|| {
+        let on = window.use_keyed_state(anim::key(&id, "review-hover"), cx, |_, _| false);
+        let hot = *on.read(cx);
+        let actions = env.actions.clone();
+        let review_id = id.clone();
         div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .child(
-                div()
-                    .text_size(z.px(15.))
-                    .line_height(z.px(19.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.text_primary)
-                    .truncate()
-                    .child(title.clone()),
-            )
-            .child(
-                div()
-                    .text_size(z.px(12.))
-                    .line_height(z.px(16.))
-                    .text_color(t.text_secondary)
-                    .truncate()
-                    .child(owner_line(c.owner.as_deref())),
-            ),
-    );
+            .id(anim::key(&id, "to-review"))
+            .flex_none()
+            .self_start()
+            .mt(z.px(1.))
+            .px(z.px(6.))
+            .rounded(z.px(5.))
+            .when(hot, |d| d.bg(t.bg_hover))
+            .text_size(z.px(12.))
+            .line_height(z.px(18.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.status_working)
+            .cursor_pointer()
+            .on_hover(move |h, window, cx| {
+                on.update(cx, |s, _| *s = *h);
+                window.refresh();
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| actions.review_consultant(&review_id, cx))
+            .tooltip(native_tooltip(review_tip(&title, &c.review).into()))
+            .child(to_review_line(c.review.len()))
+    });
+    let heading = div()
+        .flex()
+        .items_center()
+        .gap(z.px(10.))
+        .child(badge)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(z.px(15.))
+                        .line_height(z.px(19.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .truncate()
+                        .child(title.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(z.px(12.))
+                        .line_height(z.px(16.))
+                        .text_color(t.text_secondary)
+                        .truncate()
+                        .child(owner_line(c.owner.as_deref())),
+                ),
+        )
+        .children(to_review);
     // CONS-055: what to ask it about, as its brain says.
     let topics = div()
         .text_size(z.px(12.))
@@ -256,5 +313,31 @@ mod tests {
         );
         assert_eq!(owner_line(Some("Saleem")), "Owner: Saleem");
         assert_eq!(owner_line(None), "No owner named in its brain");
+    }
+
+    #[test]
+    fn cons_084_to_review_says_what_it_holds() {
+        use nodus_domain::{ReviewKind, ReviewLine};
+        let line = |kind| ReviewLine {
+            id: "l".into(),
+            kind,
+            text: "x".into(),
+            consult: "s/t".into(),
+            session: "s".into(),
+            asker: "A".into(),
+            at: 1.0,
+        };
+        assert_eq!(
+            review_tip("UX", &[line(ReviewKind::Lesson), line(ReviewKind::Assumption)]),
+            "1 lesson and 1 assumption from UX’s consultations, for you to review"
+        );
+        assert_eq!(
+            review_tip("UX", &[line(ReviewKind::Assumption), line(ReviewKind::Assumption)]),
+            "2 assumptions from UX’s consultations, for you to review"
+        );
+        assert_eq!(
+            review_tip("UX", &[line(ReviewKind::Lesson)]),
+            "1 lesson from UX’s consultations, for you to review"
+        );
     }
 }

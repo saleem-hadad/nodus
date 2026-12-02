@@ -124,7 +124,7 @@ pub fn session_list_items(
 }
 
 /// `card.title || card.meta?.title || (terminal ? 'Terminal' : 'New session')`.
-fn card_title(c: &SessionCard) -> String {
+pub(crate) fn card_title(c: &SessionCard) -> String {
     [c.node.title.as_deref(), c.meta.as_ref().map(|m| m.title.as_str())]
         .into_iter()
         .flatten()

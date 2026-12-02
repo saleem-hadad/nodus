@@ -41,7 +41,7 @@ use nodus_domain::{SessionSearchHit, TranscriptMessage};
 
 pub use chat::ChatLog;
 pub use claude::ClaudeCall;
-pub use consulting::Consulting;
+pub use consulting::{Answered, Consulting, Consults};
 pub use edits::EditCache;
 pub use fork::{ForkError, fork_transcript};
 pub use lines::{Json, read_lines};
@@ -157,8 +157,9 @@ impl Transcripts {
     }
 
     /// The consultants a running session in `repo_path` is consulting now,
-    /// as its chat's blocks show (CONS-060).
-    pub fn consulting_now(&self, repo_path: &str, session_id: &str) -> Vec<String> {
+    /// as its chat's blocks show (CONS-060), and its consultations that got
+    /// an answer since the last read (CONS-080).
+    pub fn consulting_now(&self, repo_path: &str, session_id: &str) -> Consults {
         self.consulting.now(&self.transcript_path(repo_path, session_id))
     }
 

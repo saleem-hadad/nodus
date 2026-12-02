@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use common::*;
 use nodus_board::consultants::{ConsultantError, consultants_folder};
-use nodus_domain::{BoardConsult, SessionStatus};
+use nodus_domain::{BoardConsult, Review, SessionStatus};
 use serde_json::{Value, json};
 
 /// A board whose consultants are read from a data folder of its own.
@@ -188,4 +188,98 @@ async fn cons_060_the_consulting_count_follows_live_consultations() {
     g.write(A, &consult("t1", "nodus:consult-ux", "a1", 10));
     g.sessions.set_live(A, SessionStatus::Working);
     assert!(g.board.load_board("p").unwrap().consults.is_empty());
+}
+
+/// A's copy `agent_id` answers `answer`, after the asker's question.
+fn answer(f: &Fixture, agent_id: &str, answer: &str) {
+    append(
+        &copy_file(f, A, agent_id),
+        &[
+            json!({ "type": "user", "message": { "role": "user", "content": "Button or text?" } }),
+            json!({ "type": "assistant", "message": { "id": format!("x-{agent_id}"), "role": "assistant", "stop_reason": "end_turn",
+                "content": [{ "type": "text", "text": answer }] } }),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn cons_080_088_a_settled_consultation_comes_to_review_and_the_owner_reviews_it() {
+    let (f, data) = with_consultants();
+    let ux = f.board.create_consultant("p", "ux", "Saleem", "", None).unwrap();
+    f.put(node(A, json!({ "createdByApp": true, "title": "Settings sheet" })));
+    f.write(A, &consult("t1", "nodus:consult-ux", "a1", 10));
+    f.sessions.set_live(A, SessionStatus::Working);
+    assert!(f.board.load_board("p").unwrap().consultants[0].review.is_empty());
+
+    answer(
+        &f,
+        "a1",
+        "A link in the sentence (brain.md).\n\nAssumption: narrow sheets take links.\n\n<consultation>\nsettled: yes\nlesson: Every empty state offers the next step.\nassumption: Narrow sheets take links, not buttons.\nassumption: Captions at 11px are fine.\n</consultation>",
+    );
+    let card = f.board.load_board("p").unwrap().consultants.remove(0);
+    let lines: Vec<(&str, &str)> = card
+        .review
+        .iter()
+        .map(|l| (l.text.as_str(), l.asker.as_str()))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("Every empty state offers the next step.", "Settings sheet"),
+            ("Narrow sheets take links, not buttons.", "Settings sheet"),
+            ("Captions at 11px are fine.", "Settings sheet"),
+        ]
+    );
+    assert_eq!(card.recent.len(), 1);
+    assert_eq!(card.recent[0].question, "Button or text?");
+    assert_eq!(card.recent[0].assumptions, 2);
+    // Loaded again, nothing is added twice.
+    assert_eq!(f.board.load_board("p").unwrap().consultants[0].review.len(), 3);
+
+    let dir = folder(&data).join("ux");
+    let lessons = || std::fs::read_to_string(dir.join("lessons.md")).unwrap();
+    let day = nodus_board::consult_review::lesson_day(NOW);
+    // Accept.
+    let done = f
+        .board
+        .review_consultant_line("p", &ux.id, &card.review[0].id, &Review::Accept)
+        .unwrap();
+    assert_eq!(done.ticket, None);
+    assert_eq!(lessons(), format!("- {day}: Every empty state offers the next step.\n"));
+    // Correct, with a ticket to fix what followed.
+    let correct = Review::Correct {
+        text: "Narrow sheets take a link in the sentence.".into(),
+        ticket: true,
+    };
+    let done = f
+        .board
+        .review_consultant_line("p", &ux.id, &card.review[1].id, &correct)
+        .unwrap();
+    assert_eq!(
+        lessons(),
+        format!(
+            "- {day}: Every empty state offers the next step.\n- {day}: Narrow sheets take a link in the sentence.\n"
+        )
+    );
+    let ticket = done.ticket.expect("a loose ticket");
+    assert!(ticket.is_loose());
+    assert_eq!(ticket.title, "Follow UX's correction in Settings sheet");
+    // Skip.
+    f.board
+        .review_consultant_line("p", &ux.id, &card.review[2].id, &Review::Skip)
+        .unwrap();
+    assert_eq!(lessons().lines().count(), 2);
+
+    let board = f.board.load_board("p").unwrap();
+    assert!(board.consultants[0].review.is_empty());
+    assert_eq!(board.consultants[0].week.lessons, 2);
+    assert!(board.tickets.iter().any(|t| t.id == ticket.id));
+    assert_eq!(
+        f.board
+            .review_consultant_line("p", &ux.id, &card.review[2].id, &Review::Skip)
+            .unwrap_err(),
+        ConsultantError::Reviewed
+    );
+    // Nothing went into the project's folder.
+    assert_eq!(std::fs::read_dir(&f.repo).unwrap().count(), 0);
 }

@@ -1508,6 +1508,8 @@ impl Render for BoardCanvas {
         views_layer.extend(super::doc_dialog::render(self, window, cx));
         views_layer.extend(super::coordinator_dialog::render(self, window, cx));
         views_layer.extend(super::consultant_dialog::render(self, window, cx));
+        // CONS-085: and a consultant's review.
+        views_layer.extend(super::consultant_review::render(self, window, cx));
         // Spec 23: rails' dialogs.
         views_layer.extend(super::rail_dialogs::render(self, window, cx));
 

@@ -229,6 +229,9 @@ impl CardActions for CanvasActions {
     fn show_consulting(&self, id: &str, cx: &mut App) {
         self.0.show_consulting(id, cx);
     }
+    fn review_consultant(&self, id: &str, cx: &mut App) {
+        self.0.review_consultant(id, cx);
+    }
 }
 
 /// TOOL-117: the titles of the sessions that started cards on the board.

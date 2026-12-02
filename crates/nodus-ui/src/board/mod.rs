@@ -15,6 +15,7 @@ pub mod cards;
 mod clipboard;
 mod commands;
 pub(crate) mod consultant_dialog;
+pub(crate) mod consultant_review;
 mod consultants;
 mod coordinator;
 pub(crate) mod coordinator_dialog;

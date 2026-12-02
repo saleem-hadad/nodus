@@ -34,18 +34,33 @@ pub const CONSULTANT_TOOLS: [&str; 7] = [
 /// The strongest model Claude Code names (CONS-012).
 pub const CONSULTANT_MODEL: &str = "opus";
 
-/// How a copy answers, with `{{name}}`, `{{owner}}`, `{{brain}}` and
-/// `{{lessons}}` to fill (CONS-013, CONS-014).
+/// How a copy answers, with `{{name}}`, `{{owner}}`, `{{brain}}`,
+/// `{{lessons}}` and `{{accepted}}` to fill (CONS-013, CONS-014, CONS-089).
 const RULES: &str = include_str!("consultants/agent.md");
 
-/// A consultant's agent file, for one whose brain is in `folder` (CONS-012).
+/// CONS-089: the lessons its owner had accepted when the agent was written,
+/// after the line that says to read them; nothing while there are none.
+pub fn accepted_lessons(lessons: &str) -> String {
+    let lessons = lessons.trim();
+    if lessons.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nThe lessons your owner had accepted when this agent was written are below. lessons.md is the latest: where it differs, it wins.\n\n{lessons}\n"
+    )
+}
+
+/// A consultant's agent file, for one whose brain is in `folder` (CONS-012),
+/// with the lessons in its `lessons.md` (CONS-089).
 pub fn agent_markdown(consultant: &Consultant, folder: &Path) -> String {
     let path = |file: &str| folder.join(file).to_string_lossy().into_owned();
+    let lessons = std::fs::read_to_string(folder.join("lessons.md")).unwrap_or_default();
     let prompt = RULES
         .replace("{{name}}", &consultant.name)
         .replace("{{owner}}", consultant.owner())
         .replace("{{brain}}", &path("brain.md"))
-        .replace("{{lessons}}", &path("lessons.md"));
+        .replace("{{lessons}}", &path("lessons.md"))
+        .replace("{{accepted}}", &accepted_lessons(&lessons));
     // A JSON string is a YAML double-quoted scalar, so any line reads back as written.
     let description = serde_json::to_string(&consultant.description()).unwrap_or_default();
     format!(
@@ -116,6 +131,21 @@ mod tests {
         assert!(prompt.ends_with(
             "<consultation>\nsettled: yes\nlesson: one line your owner could accept as a rule, learned from this question\nassumption: one line for each guess you made that isn't written anywhere\n</consultation>\n\n`settled` is `no` only when a question is still open that only your owner can answer; say which just before the block. Give a `lesson` line for each new rule worth keeping, none when there's nothing new to learn, and an `assumption` line for each guess, none when you made no guesses.\n"
         ));
+    }
+
+    #[test]
+    fn cons_089_the_agent_carries_the_accepted_lessons() {
+        assert_eq!(accepted_lessons(" \n"), "");
+        let dir = tempfile::tempdir().unwrap();
+        let bare = agent_markdown(&ux(), dir.path());
+        assert!(bare.contains("(there may be none yet). They are your owner's own thinking, kept by Nodus outside the project, and your first source.\n\nHow you work:"));
+        std::fs::write(
+            dir.path().join("lessons.md"),
+            "- 2026-12-02: Narrow sheets take a link in the sentence.\n",
+        )
+        .unwrap();
+        let file = agent_markdown(&ux(), dir.path());
+        assert!(file.contains("your first source.\n\nThe lessons your owner had accepted when this agent was written are below. lessons.md is the latest: where it differs, it wins.\n\n- 2026-12-02: Narrow sheets take a link in the sentence.\n\nHow you work:"));
     }
 
     #[test]

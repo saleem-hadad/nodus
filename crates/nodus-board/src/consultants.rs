@@ -138,6 +138,12 @@ pub enum ConsultantError {
     Gone,
     #[error("This board already has 100 consultants")]
     TooMany,
+    /// CONS-086: the line left the list meanwhile.
+    #[error("That line was reviewed already")]
+    Reviewed,
+    /// CONS-087: Correct with nothing written.
+    #[error("Write what it should have said first")]
+    NoCorrection,
     #[error("{0}")]
     Failed(String),
 }
@@ -325,6 +331,25 @@ fn face(record: &BoardConsultant, found: &[Consultant], folder: &Path) -> Consul
         owner: consultant.and_then(|c| c.owner.clone()),
         topics: consultant.and_then(|c| c.ask_me_about.clone()),
         brain: brain_doc_path(&brain_path(folder, &record.name)),
+        review: Vec::new(),
+        week: nodus_domain::ConsultWeek::default(),
+        recent: Vec::new(),
+    }
+}
+
+/// CONS-082: who consulted, as its card is titled, a ticket's session with
+/// its ticket's number first when its title doesn't start with it:
+/// `T-61 Settings sheet`.
+pub fn asker_title(card: &nodus_domain::SessionCard, tickets: &[nodus_domain::BoardTicket]) -> String {
+    let title = crate::cards::card_title(card);
+    let number = card
+        .node
+        .ticket()
+        .and_then(|id| tickets.iter().find(|t| t.id == id))
+        .map(nodus_domain::BoardTicket::label);
+    match number {
+        Some(number) if !title.starts_with(&number) => format!("{number} {title}"),
+        _ => title,
     }
 }
 
@@ -374,14 +399,20 @@ impl Board {
     /// CONS-060: the consultations going on now: for each running Claude
     /// card on the board, the consultants its chat is consulting, read as
     /// the chat reads them. Nothing while the board has no consultants.
+    /// CONS-080: also the consultations that got an answer since the last
+    /// read, each with its session and its card's title (CONS-082), for
+    /// the consultants' logs.
     pub(crate) fn live_consults(
         &self,
-        nodes: &[nodus_domain::BoardNode],
+        cards: &[nodus_domain::SessionCard],
+        tickets: &[nodus_domain::BoardTicket],
         repo_path: &str,
         consultants: &[ConsultantCard],
-    ) -> Vec<BoardConsult> {
+    ) -> (Vec<BoardConsult>, Vec<(String, String, nodus_transcripts::Answered)>) {
         let mut out = Vec::new();
-        for node in nodes {
+        let mut answered = Vec::new();
+        for card in cards {
+            let node = &card.node;
             let folder = node.worktree().map_or_else(|| repo_path.to_owned(), |w| w.path);
             let running = !consultants.is_empty()
                 && !node.archived
@@ -391,7 +422,8 @@ impl Board {
                 self.transcripts.forget_consulting(&folder, &node.session_id);
                 continue;
             }
-            for name in self.transcripts.consulting_now(&folder, &node.session_id) {
+            let read = self.transcripts.consulting_now(&folder, &node.session_id);
+            for name in read.working {
                 if consultants.iter().any(|c| c.name == name) {
                     out.push(BoardConsult {
                         session: node.session_id.clone(),
@@ -399,8 +431,16 @@ impl Board {
                     });
                 }
             }
+            if !read.answered.is_empty() {
+                let asker = asker_title(card, tickets);
+                for answer in read.answered {
+                    if consultants.iter().any(|c| c.name == answer.consult.consultant) {
+                        answered.push((node.session_id.clone(), asker.clone(), answer));
+                    }
+                }
+            }
         }
-        out
+        (out, answered)
     }
 
     /// CONS-051, CONS-052: New › Consultant…: makes the consultant in the

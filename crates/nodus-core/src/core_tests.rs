@@ -725,3 +725,92 @@ async fn doc_001_doc_027_puts_a_file_once_follows_it_and_leaves_it_when_removed(
         .unwrap_err();
     assert_eq!(err.message(), "Docs aren’t on server boards yet");
 }
+
+/// TICKET-060, VIEW-175: `rails:ticket-to-view` moves a ticket into a view
+/// that takes tickets, and the view's page hears it with where it was let
+/// go; the view that holds it already hears nothing. Not on a server's
+/// board (TICKET-062).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ticket_060_a_ticket_dropped_into_a_view_and_its_page_told() {
+    let world = world();
+    let project = project(&world).await;
+    world.nodus.inner.store.update(|state| {
+        let view: nodus_domain::BoardView = serde_json::from_value(json!({
+            "id": VIEW, "title": "Outbox", "description": "d", "x": 0, "y": 0,
+            "version": 1, "createdAt": 1, "updatedAt": 1, "acceptsTickets": true
+        }))
+        .unwrap();
+        state.board_mut(&project.id).views.insert(VIEW.into(), view);
+    });
+    let ticket = world
+        .nodus
+        .inner
+        .board
+        .add_loose_ticket(
+            &project.id,
+            nodus_board::geometry::Point { x: 10.0, y: 20.0 },
+            &nodus_board::rails::NewTicket::from_you("Add a CSV export"),
+        )
+        .unwrap();
+    let mut events = world.nodus.subscribe();
+    let at = nodus_board::geometry::Point { x: 72.5, y: 140.0 };
+    let moved = world
+        .nodus
+        .rails()
+        .ticket_to_view(&project.id, &ticket.id, VIEW, Some(at))
+        .await
+        .unwrap();
+    assert_eq!((moved.view.as_deref(), moved.x), (Some(VIEW), None));
+    loop {
+        if let Event::View {
+            view_id,
+            event,
+            payload,
+            ..
+        } = next(&mut events).await
+        {
+            assert_eq!(view_id, VIEW);
+            assert_eq!(event, nodus_domain::ViewEvent::TicketDrop);
+            assert_eq!(payload["at"], json!({ "x": 72.5, "y": 140.0 }));
+            assert_eq!(payload["ticket"]["id"], json!(ticket.id));
+            assert_eq!(payload["ticket"]["place"], json!({ "kind": "here" }));
+            assert_eq!(payload["ticket"]["number"], json!("T-1"));
+            break;
+        }
+    }
+    // Again into the view that holds it: nothing.
+    world
+        .nodus
+        .rails()
+        .ticket_to_view(&project.id, &ticket.id, VIEW, Some(at))
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), async {
+            loop {
+                if let Event::View { .. } = next(&mut events).await {
+                    return;
+                }
+            }
+        })
+        .await
+        .is_err()
+    );
+    let err = world
+        .nodus
+        .rails()
+        .ticket_to_view(&project.id, "gone", VIEW, None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.message(), "That ticket is gone");
+    world.nodus.inner.store.update(|state| {
+        state.project_mut(&project.id).unwrap().server = Some("s1".into());
+    });
+    let err = world
+        .nodus
+        .rails()
+        .ticket_to_view(&project.id, &ticket.id, VIEW, None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.message(), "Rails aren’t on server boards yet");
+}

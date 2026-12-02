@@ -2,6 +2,7 @@
 //! `get_view` and `list_views` (VIEW-102 to VIEW-115).
 
 use nodus_board::geometry::{PartialSize, Size, VIEW_H, VIEW_W, clamp_view_size};
+use nodus_board::rails::held::{self, PageTicket, Synced, ViewItem};
 use nodus_domain::{BoardView, CreatedBy, ViewEvent, js};
 use serde_json::{Map, Value, json};
 
@@ -56,6 +57,46 @@ fn brief(s: &str) -> String {
 /// `new Date(ms).toISOString()`.
 fn iso(ms: f64) -> String {
     nodus_transcripts::date::to_iso_string(ms)
+}
+
+/// VIEW-176: a tool's `tickets`, checked; None when it's left out.
+fn tool_tickets(args: &Value) -> Result<Option<Vec<ViewItem>>, ViewError> {
+    match args.get("tickets") {
+        None | Some(Value::Null) => Ok(None),
+        given => held::tool_items(given).map(Some).map_err(ViewError::new),
+    }
+}
+
+/// VIEW-176: what syncing a tool's `tickets` did, for its answer.
+fn synced_answer(done: &Synced) -> Value {
+    json!({ "added": done.added, "updated": done.updated, "removed": done.removed, "skipped": done.skipped })
+}
+
+/// VIEW-177: a view's list for `get_view`: snake_case, without briefs,
+/// checks and links.
+fn listed(list: &[PageTicket]) -> Value {
+    Value::Array(
+        list.iter()
+            .map(|t| {
+                let mut item = Map::new();
+                item.insert("id".into(), json!(t.id));
+                if let Some(key) = &t.key {
+                    item.insert("key".into(), json!(key));
+                }
+                item.insert("number".into(), json!(t.number));
+                item.insert("title".into(), json!(t.title));
+                item.insert("status".into(), json!(t.status));
+                item.insert("place".into(), json!(t.place));
+                if let Some(summary) = &t.summary {
+                    item.insert("summary".into(), json!(summary));
+                }
+                if !t.pull_requests.is_empty() {
+                    item.insert("pull_requests".into(), json!(t.pull_requests));
+                }
+                Value::Object(item)
+            })
+            .collect(),
+    )
 }
 
 impl Views {
@@ -130,8 +171,19 @@ impl Views {
         // Only `false` itself takes the panel away, or the tray (VIEW-166).
         let background = (args.get("background") == Some(&Value::Bool(false))).then_some(false);
         let ticket_tray = (args.get("ticket_tray") == Some(&Value::Bool(false))).then_some(false);
+        // VIEW-173: only `true` itself, from any session.
+        let accepts_tickets = (args.get("accepts_tickets") == Some(&Value::Bool(true))).then_some(true);
         if start_sessions && !auto {
             return Err(ViewError::new(STARTS_SESSIONS_REFUSED));
+        }
+        // VIEW-176: checked, and that the board has room, before anything changes.
+        let view_id = uuid::Uuid::new_v4().to_string();
+        let tickets = tool_tickets(args)?;
+        if let Some(items) = &tickets {
+            self.inner
+                .board
+                .check_view_tickets(project_id, &view_id, items)
+                .map_err(|err| ViewError::new(err.to_string()))?;
         }
         let size = tool_size(args);
         let place = self.place_view(
@@ -144,7 +196,7 @@ impl Views {
         );
         let now = self.now();
         let view = BoardView {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: view_id,
             description: if description.is_empty() {
                 title.clone()
             } else {
@@ -170,6 +222,9 @@ impl Views {
             denied_runs: None,
             background,
             ticket_tray,
+            accepts_tickets,
+            pending: Vec::new(),
+            today: None,
             extra: Map::new(),
         };
         if let Some(html) = &html {
@@ -189,11 +244,24 @@ impl Views {
             view.set_created_by(starter.as_deref());
             state.board_mut(project_id).views.insert(view.id.clone(), view);
         });
+        // VIEW-176: made in the view, before its page or its brain reads them.
+        let synced = match &tickets {
+            Some(items) => Some(
+                self.inner
+                    .board
+                    .sync_view_tickets(project_id, &view.id, items, true)
+                    .map_err(|err| ViewError::new(err.to_string()))?,
+            ),
+            None => None,
+        };
+        let mut out = Map::new();
         if html.is_none() {
             // VIEW-161: as for a view the user describes (VIEW-100), the
-            // brain starts on building it, and the view goes if it can't.
+            // brain starts on building it, and the view goes if it can't,
+            // with the tickets it was given.
             let prompt = format!("Build this view:\n\n{}", view.description);
             if let Err(err) = self.start_brain(project_id, &view.id, Some(prompt)).await {
+                self.inner.board.delete_view_tickets(project_id, &view.id);
                 self.inner.store.update(|state| {
                     state.board_mut(project_id).views.shift_remove(&view.id);
                 });
@@ -201,19 +269,20 @@ impl Views {
                 return Err(err);
             }
             let waiting = waiting_names(&self.view(project_id, &view.id).unwrap_or(view.clone()));
-            let mut out = Map::new();
             out.insert("view_id".into(), Value::String(view.id));
             out.insert("waiting_for_approval".into(), waiting);
             out.insert("building".into(), Value::String(BUILDING.into()));
-            return Ok(Value::Object(out));
+        } else {
+            self.board_changed(project_id);
+            let page = self.check_page(&view.id, now).await;
+            let waiting = waiting_names(&self.view(project_id, &view.id).unwrap_or(view.clone()));
+            out.insert("view_id".into(), Value::String(view.id));
+            out.insert("waiting_for_approval".into(), waiting);
+            out.extend(page);
         }
-        self.board_changed(project_id);
-        let page = self.check_page(&view.id, now).await;
-        let waiting = waiting_names(&self.view(project_id, &view.id).unwrap_or(view.clone()));
-        let mut out = Map::new();
-        out.insert("view_id".into(), Value::String(view.id));
-        out.insert("waiting_for_approval".into(), waiting);
-        out.extend(page);
+        if let Some(done) = &synced {
+            out.insert("tickets".into(), synced_answer(done));
+        }
         Ok(Value::Object(out))
     }
 
@@ -242,12 +311,22 @@ impl Views {
         let start_sessions = args.get("start_sessions").and_then(Value::as_bool);
         let background = args.get("background").and_then(Value::as_bool);
         let ticket_tray = args.get("ticket_tray").and_then(Value::as_bool);
+        let accepts_tickets = args.get("accepts_tickets").and_then(Value::as_bool);
         // VIEW-156, VIEW-157: its own brain runs in the view's mode, so it may
         // turn starting sessions on when the user asks it to.
         let auto = self.writer_runs_in_auto_mode(project_id, self_id);
         let own_brain = view.session_id.as_deref() == Some(self_id);
         if start_sessions == Some(true) && !auto && !own_brain {
             return Err(ViewError::new(STARTS_SESSIONS_REFUSED));
+        }
+        // VIEW-176: checked, and that the view and the board have room,
+        // before anything changes.
+        let tickets = tool_tickets(args)?;
+        if let Some(items) = &tickets {
+            self.inner
+                .board
+                .check_view_tickets(project_id, &view.id, items)
+                .map_err(|err| ViewError::new(err.to_string()))?;
         }
 
         if let Some(html) = &html {
@@ -295,13 +374,28 @@ impl Views {
             if let Some(t) = ticket_tray {
                 v.ticket_tray = (!t).then_some(false);
             }
-            let restyled = restyled || retrayed;
+            // VIEW-173: and one that comes to take tickets, or stops, so
+            // its boot says so.
+            let retaken = accepts_tickets.is_some_and(|a| a != v.takes_tickets()) && v.version > 0;
+            if let Some(a) = accepts_tickets {
+                v.accepts_tickets = a.then_some(true);
+            }
+            let restyled = restyled || retrayed || retaken;
             if html.is_some() || restyled {
                 v.version += 1;
             }
             v.updated_at = now;
             Ok(downgraded)
         })?;
+        let synced = match &tickets {
+            Some(items) => Some(
+                self.inner
+                    .board
+                    .sync_view_tickets(project_id, &view.id, items, true)
+                    .map_err(|err| ViewError::new(err.to_string()))?,
+            ),
+            None => None,
+        };
         // And its brain with it; one that won't stop yet is stopped when it's next asked.
         if downgraded
             && let Some(now_view) = self.view(project_id, &view.id)
@@ -335,6 +429,9 @@ impl Views {
         out.insert("version".into(), Value::from(now_view.version));
         out.insert("waiting_for_approval".into(), waiting_names(&now_view));
         out.extend(page);
+        if let Some(done) = &synced {
+            out.insert("tickets".into(), synced_answer(done));
+        }
         Ok(Value::Object(out))
     }
 
@@ -407,6 +504,9 @@ impl Views {
         out["start_sessions"] = Value::Bool(view.starts_sessions == Some(true));
         out["background"] = Value::Bool(view.has_background());
         out["ticket_tray"] = Value::Bool(view.has_ticket_tray());
+        out["accepts_tickets"] = Value::Bool(view.takes_tickets());
+        // VIEW-177
+        out["tickets"] = listed(&self.inner.board.view_tickets(project_id, &view.id));
         out["errors"] = Value::Array(
             errors
                 .iter()

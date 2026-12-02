@@ -1,0 +1,63 @@
+<!doctype html>
+<html>
+<head>
+<style>
+  body { display: flex; flex-direction: column; gap: 10px; height: 100vh; padding: 12px 14px; box-sizing: border-box; }
+  .drop { padding: 14px; border: 1px dashed var(--nodus-border-strong); border-radius: 8px; color: var(--nodus-text-3); text-align: center; transition: border-color var(--nodus-fast) var(--nodus-ease-out), color var(--nodus-fast) var(--nodus-ease-out); }
+  .drop.over { border-color: var(--nodus-accent); color: var(--nodus-accent); }
+  ul { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 0; list-style: none; }
+  li { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--nodus-border); }
+  li .key { color: var(--nodus-text-3); font: 11px var(--nodus-mono); }
+  li .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  li small { color: var(--nodus-text-3); font-size: 11px; }
+</style>
+</head>
+<body>
+  <div class="drop" id="drop">Drop tickets here to file them as Linear issues</div>
+  <ul id="list"></ul>
+<script>
+  // update_view's accepts_tickets: true. The user drops tickets from the
+  // board onto the view, which holds them. The brain hears each drop in a
+  // "[Nodus] View report", files the ticket as a Linear issue, and sends
+  // nodus.data: { filed: { <ticket id>: { issue, url } } }. The page lets a
+  // filed ticket go with nodus.tickets.remove, and lists what was filed.
+  const $ = (id) => document.getElementById(id);
+  let held = [], filed = {};
+
+  function row(key, title, note) {
+    const li = document.createElement('li');
+    li.append(
+      Object.assign(document.createElement('span'), { className: 'key', textContent: key }),
+      Object.assign(document.createElement('span'), { className: 'title', textContent: title }),
+      note,
+    );
+    return li;
+  }
+
+  function draw() {
+    // Still with the brain, in Claude's look; then each filed issue.
+    const rows = held.filter((t) => !filed[t.id]).map((t) => {
+      const note = document.createElement('small');
+      note.innerHTML = '<span class="nodus-sparkle"></span> <span class="nodus-thinking">Filing…</span>';
+      return row(t.number || t.key || '', t.title, note);
+    });
+    for (const f of Object.values(filed)) {
+      rows.push(row(f.issue, f.title || '', Object.assign(document.createElement('a'), { href: f.url, textContent: 'Open' })));
+    }
+    $('list').replaceChildren(...rows);
+  }
+
+  // Filed: the ticket has gone where it belongs, so the view lets it go.
+  function tidy() {
+    const done = held.filter((t) => filed[t.id]).map((t) => t.id);
+    if (done.length) nodus.tickets.remove(done).catch(() => {});
+  }
+
+  // While a ticket is dragged over the page, and once it's dropped.
+  nodus.on('ticketover', (p) => $('drop').classList.toggle('over', Boolean(p)));
+  nodus.on('ticketdrop', () => $('drop').classList.remove('over'));
+  nodus.on('tickets', (list) => { held = list.filter((t) => t.place.kind === 'here'); tidy(); draw(); });
+  nodus.on('data', (d) => { filed = (d && d.filed) || {}; tidy(); draw(); });
+</script>
+</body>
+</html>

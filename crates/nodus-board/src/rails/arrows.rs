@@ -80,6 +80,7 @@ impl Board {
                     Some(Moved::On) => brain::heard(board, &to, ticket_id, RailEventKind::Arrived, "", now),
                     Some(Moved::GoneRound) => {
                         brain::heard(board, &rail.id, ticket_id, RailEventKind::NeedsYou, GONE_ROUND, now);
+                        super::held::heard_needs_you(board, ticket_id, GONE_ROUND, now);
                     }
                     None => {}
                 }

@@ -23,7 +23,7 @@ pub const PLUGIN_DIR: &str = "claude-plugin";
 const HEAD: &str = include_str!("skill/head.md");
 
 /// Pages that follow the guide, each with what it shows how to do.
-const EXAMPLES: [(&str, &str, &str); 5] = [
+const EXAMPLES: [(&str, &str, &str); 6] = [
     (
         "A live table from a command",
         "Declares one command and draws every result, scheduled runs included. Handles the command waiting for the user to allow it, failing, and having nothing to show.",
@@ -48,6 +48,11 @@ const EXAMPLES: [(&str, &str, &str); 5] = [
         "Issues the user drags onto a rail as tickets",
         "Holds the issues its brain sends as tickets with nodus.tickets.sync, by each issue's id, and draws them itself in columns (ticket_tray: false): one still in the view hands its drag to the board with nodus.tickets.drag, and the others show where they went and how they're doing from nodus.on('tickets'). Without ticket_tray: false, sync alone is enough: the board draws the tickets under the page.",
         include_str!("skill/tickets.html"),
+    ),
+    (
+        "Tickets the user drops in, filed as Linear issues",
+        "Takes tickets (accepts_tickets: true): the drop area lights up while one is dragged over the page (nodus.on('ticketover')), and each one dropped in shows as being filed until the brain, told in a view report, files it and sends the issue as data; the page then lets it go with nodus.tickets.remove.",
+        include_str!("skill/outbox.html"),
     ),
 ];
 

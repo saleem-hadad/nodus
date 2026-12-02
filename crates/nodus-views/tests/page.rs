@@ -100,7 +100,23 @@ fn boot_from(raw: &Value) -> ViewBoot {
         results: raw.get("results").and_then(Value::as_object).cloned(),
         tickets: raw.get("tickets").cloned(),
         ticket_tray: raw.get("ticketTray").and_then(Value::as_bool),
+        accepts_tickets: raw.get("acceptsTickets").and_then(Value::as_bool),
     }
+}
+
+#[test]
+fn view_173_the_boot_says_the_view_takes_tickets() {
+    let takes = ViewBoot {
+        tickets: Some(json!([])),
+        accepts_tickets: Some(true),
+        ..boot()
+    };
+    let page = build_view_page("<p>x</p>", &takes);
+    assert!(page.contains(r#"{"viewId":"v1","title":"Deploys","data":{"n":1},"tickets":[],"acceptsTickets":true}"#));
+    // The bridge's side: `nodus.acceptsTickets`.
+    assert!(page.contains("acceptsTickets: Boolean(boot.acceptsTickets)"));
+    // Left out of a view that takes none.
+    assert!(!build_view_page("<p>x</p>", &boot()).contains(r#""acceptsTickets""#));
 }
 
 #[test]

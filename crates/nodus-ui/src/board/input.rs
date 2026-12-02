@@ -960,17 +960,16 @@ impl BoardCanvas {
             NodeKind::Note { index: Some(_) } => true,
             _ => node.is_card() && nodus_board::rails::takes_card(board, &node.id),
         };
-        let working = |id: &str| {
-            board
-                .tickets
-                .iter()
-                .any(|t| t.id == id && t.status == nodus_domain::TicketStatus::Working)
-        };
+        // VIEW-174: and a loose ticket over a view that would take it lights
+        // that up, its page hearing where it is.
+        let ticket_hot = node
+            .is_ticket()
+            .then(|| board.tickets.iter().find(|t| t.id == node.id))
+            .flatten()
+            .map(|t| self.hot_for_ticket(t, node.rect(), &drag.items, cx))
+            .unwrap_or_default();
         let rail = if node.is_ticket() {
-            match self.under(&node.id, node.rect(), &drag.items) {
-                super::ticket_drag::Under::Rail(rail) if !working(&node.id) => Some(rail),
-                _ => None,
-            }
+            ticket_hot.rail.clone()
         } else if lights {
             self.rail_at(
                 Point {
@@ -983,11 +982,14 @@ impl BoardCanvas {
             None
         };
         // FRAME-015: the frame the grabbed thing would land in lights up.
-        let hot = if over_archive || rail.is_some() || !super::frames::groupable(&node) {
+        let hot = if over_archive || rail.is_some() || ticket_hot.view.is_some() || !super::frames::groupable(&node) {
             None
         } else {
             section_at(node.position, &section_views(&board.sections, &board.cards), node.size)
         };
+        if node.is_ticket() {
+            self.set_ticket_hot(ticket_hot, &node.id, node.rect(), cx);
+        }
         if self.archive_hot != over_archive || self.hot_section != hot || self.rails.hot != rail {
             self.archive_hot = over_archive;
             self.hot_section = hot;
@@ -1006,7 +1008,7 @@ impl BoardCanvas {
         // BOARD-058.
         self.archive_hot = false;
         self.hot_section = None;
-        self.rails.hot = None;
+        self.clear_ticket_hot(cx);
         let Some(node) = self.node(&lead).cloned() else { return };
         let Some(board) = self.board.clone() else { return };
 
@@ -1108,7 +1110,7 @@ impl BoardCanvas {
             let Some(ticket) = board.tickets.get(index) else {
                 continue;
             };
-            match landing(ticket, n.rect(), self.under(&n.id, n.rect(), &drag.items)) {
+            match landing(ticket, n.rect(), self.under(&n.id, n.rect(), &drag.items, cx)) {
                 Landing::Back => tickets_back.push((
                     n.id.clone(),
                     Point {
@@ -1119,6 +1121,11 @@ impl BoardCanvas {
                 land => tickets_landed.push((ticket.clone(), land, n.rect())),
             }
         }
+        // TICKET-060: several going into a view go in the order of their numbers.
+        tickets_landed.sort_by_key(|(t, land, _)| match land {
+            Landing::View { .. } => t.number,
+            _ => 0,
+        });
         // TICKET-014: free notes let go with their centre over a rail become
         // its tickets, each rail's in one go; one with no words goes back.
         let mut onto_rails: Vec<(String, Vec<String>)> = Vec::new();
@@ -1384,12 +1391,11 @@ impl BoardCanvas {
             for (rail, notes) in onto_rails {
                 c.notes_to_rail(&rail, notes, cx);
             }
-            // One going onto a rail glides into its place there.
+            // One going onto a rail glides into its place there, and one
+            // going into a view into its tray (TICKET-060).
             for (ticket, land, from) in tickets_landed {
                 c.land_ticket(&ticket, &land, cx).detach();
-                if matches!(land, Landing::Rail(_)) {
-                    c.settle_ticket(&ticket.id, from, false, cx);
-                }
+                c.after_landing(&ticket.id, &land, from, cx);
             }
         };
         // BOARD-064: archiving a running session asks first.

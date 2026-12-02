@@ -103,6 +103,8 @@ impl Nodus {
         self.start_ready(project_id).await;
         // RAIL-124
         self.send_brain_reports(project_id).await;
+        // VIEW-178
+        self.inner.views.send_ticket_reports(project_id).await;
     }
 
     /// The ticket a session's turn worked on (RAIL-068), while the session

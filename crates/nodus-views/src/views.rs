@@ -380,6 +380,7 @@ impl Views {
             results: Some(results),
             tickets: Some(serde_json::to_value(tickets.unwrap_or_default()).unwrap_or_else(|_| json!([]))),
             ticket_tray: view.ticket_tray.filter(|t| !t),
+            accepts_tickets: view.takes_tickets().then_some(true),
         };
         let html = if html.is_empty() { EMPTY_PAGE } else { &html };
         PageResponse::page(build_view_page(html, &boot))
@@ -423,6 +424,9 @@ impl Views {
             denied_runs: None,
             background: None,
             ticket_tray: None,
+            accepts_tickets: None,
+            pending: Vec::new(),
+            today: None,
             extra: Map::new(),
         };
         self.inner.store.update(|state| {
@@ -576,6 +580,23 @@ impl Views {
             results.push(run.result().await?);
         }
         Ok(results)
+    }
+
+    /// VIEW-178: the view reports due on a board, each asked of its view's
+    /// brain as a report: typed in when it's idle, queued while it's busy,
+    /// and started or resumed when its process isn't live. The rails' step
+    /// calls it.
+    pub async fn send_ticket_reports(&self, project_id: &str) {
+        let due = self.inner.board.due_view_reports(project_id, self.now());
+        if due.is_empty() {
+            return;
+        }
+        self.env().await;
+        for (view_id, text) in due {
+            if let Err(err) = self.ask_brain(project_id, &view_id, &text, AskOrigin::Report).await {
+                tracing::warn!(view = %view_id, %err, "[views] couldn't send a view report to its brain");
+            }
+        }
     }
 
     /// `views:report`: a JavaScript error the page hit, or that the page at

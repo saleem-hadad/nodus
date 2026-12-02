@@ -10,7 +10,7 @@ use common::*;
 use nodus_board::geometry::Point;
 use nodus_board::rails::held::{self, Place, ViewItem};
 use nodus_board::rails::{IN_A_VIEW, NewTicket};
-use nodus_domain::{BoardRail, BoardTicket, BoardView, Event, TicketSourceKind, TicketStatus};
+use nodus_domain::{BoardRail, BoardTicket, BoardView, Event, TicketSourceKind, TicketStatus, ViewTicketEventKind};
 use serde_json::{Value, json};
 
 const V: &str = "v1";
@@ -548,4 +548,348 @@ async fn ticket_058_a_view_going_takes_the_tickets_it_holds() {
         (kept.key.as_deref(), kept.source.kind),
         (Some("B"), TicketSourceKind::View)
     );
+}
+
+// ---- (b) dropping tickets into a view, and its brain (TICKET-060…TICKET-064)
+
+/// The view's brain, a hidden node, as VIEW-088 has it.
+const BRAIN: &str = "brain-v1";
+
+/// A view that takes tickets (VIEW-173), with a brain node or without.
+fn taker(f: &Fixture, id: &str, title: &str, brain: bool) {
+    view(f, id, title);
+    if brain {
+        f.put(node(BRAIN, json!({ "viewOf": id })));
+    }
+    f.store.update(|s| {
+        let v = s.board_mut("p").views.get_mut(id).unwrap();
+        v.accepts_tickets = Some(true);
+        if brain {
+            v.session_id = Some(BRAIN.into());
+        }
+    });
+}
+
+fn pending(f: &Fixture, view_id: &str) -> Vec<(ViewTicketEventKind, String)> {
+    f.store.read(|s| {
+        s.board("p").unwrap().views[view_id]
+            .pending
+            .iter()
+            .map(|e| (e.kind, e.text.clone()))
+            .collect()
+    })
+}
+
+fn set(f: &Fixture, ticket_id: &str, change: impl FnOnce(&mut BoardTicket)) {
+    f.store
+        .update(|s| change(s.board_mut("p").tickets.get_mut(ticket_id).unwrap()));
+}
+
+#[tokio::test]
+async fn ticket_060_a_ticket_let_go_over_a_view_that_takes_tickets_moves_into_it() {
+    let f = Fixture::new();
+    taker(&f, V, "Outbox", false);
+    let code = rail(&f);
+    let on_rail = f
+        .board
+        .add_ticket("p", &code.id, &NewTicket::from_you("Add a CSV export"))
+        .unwrap();
+    set(&f, &on_rail.id, |t| {
+        t.status = TicketStatus::NeedsYou;
+        t.tries = 2;
+        t.reason = Some("Checks failed".into());
+        t.looked = true;
+        t.since = NOW - 60_000.0;
+        t.results.summary = Some("Half of it.".into());
+    });
+    f.events.take();
+    let (moved, did) = f.board.ticket_to_view("p", &on_rail.id, V).unwrap();
+    assert!(did);
+    // Held by the view, on no rail, last in its order; its tries, reason
+    // and `looked` go, and it keeps its number, status and results.
+    assert_eq!((moved.view.as_deref(), moved.rail.as_str()), (Some(V), ""));
+    assert_eq!((moved.x, moved.y, moved.since), (None, None, NOW));
+    assert_eq!((moved.tries, moved.reason.as_ref(), moved.looked), (0, None, false));
+    assert_eq!((moved.number, moved.status), (on_rail.number, TicketStatus::NeedsYou));
+    assert_eq!(moved.results.summary.as_deref(), Some("Half of it."));
+    assert!(!moved.is_loose() && !moved.on_rail());
+    assert!(changed(&f));
+    assert_eq!(f.board.view_tickets("p", V)[0].place, Place::Here);
+
+    // From the open board, its x and y go.
+    let loose = f
+        .board
+        .add_loose_ticket("p", Point { x: 40.0, y: 50.0 }, &NewTicket::from_you("Loose one"))
+        .unwrap();
+    let (moved, _) = f.board.ticket_to_view("p", &loose.id, V).unwrap();
+    assert_eq!((moved.x, moved.y, moved.view.as_deref()), (None, None, Some(V)));
+    // A done one stays done (TICKET-053).
+    let done = f
+        .board
+        .add_loose_ticket("p", Point { x: 0.0, y: 0.0 }, &NewTicket::from_you("Done one"))
+        .unwrap();
+    set(&f, &done.id, |t| t.status = TicketStatus::Done);
+    assert_eq!(
+        f.board.ticket_to_view("p", &done.id, V).unwrap().0.status,
+        TicketStatus::Done
+    );
+    assert_eq!(holds(&f, V).len(), 3);
+
+    // The view that holds it already changes nothing.
+    f.events.take();
+    let (again, did) = f.board.ticket_to_view("p", &loose.id, V).unwrap();
+    assert!(!did);
+    assert_eq!(again.since, NOW);
+    assert!(!changed(&f));
+}
+
+#[tokio::test]
+async fn ticket_060_from_another_view_it_leaves_that_one_numbered() {
+    let f = Fixture::new();
+    view(&f, "v2", "Linear");
+    taker(&f, V, "Outbox", false);
+    f.board
+        .sync_view_tickets("p", "v2", &items(json!([issue("ENG-1", "One")])), true)
+        .unwrap();
+    let t = by_key(&f, "ENG-1");
+    assert_eq!(t.number, 0);
+    let (moved, _) = f.board.ticket_to_view("p", &t.id, V).unwrap();
+    // TICKET-052: numbered as it first leaves a view; it keeps its key and source.
+    assert_eq!(moved.number, 1);
+    assert_eq!(moved.view.as_deref(), Some(V));
+    assert_eq!(
+        (moved.key.as_deref(), moved.source.kind),
+        (Some("ENG-1"), TicketSourceKind::View)
+    );
+    // The view it came from lists it as in the other.
+    assert_eq!(
+        f.board.view_tickets("p", "v2")[0].place,
+        Place::View { name: "Outbox".into() }
+    );
+    // TICKET-054: the view that made it doesn't make it again.
+    let synced = f
+        .board
+        .sync_view_tickets("p", "v2", &items(json!([issue("ENG-1", "One")])), true)
+        .unwrap();
+    assert_eq!((synced.added, synced.skipped), (0, vec!["ENG-1".to_owned()]));
+    // TICKET-054: and the view it's in now doesn't delete it on a sync.
+    f.board.sync_view_tickets("p", V, &items(json!([])), true).unwrap();
+    assert_eq!(holds(&f, V).len(), 1);
+}
+
+#[tokio::test]
+async fn ticket_061_ticket_062_what_cant_go_into_a_view() {
+    let f = Fixture::new();
+    taker(&f, V, "Outbox", false);
+    view(&f, "plain", "Notes");
+    let code = rail(&f);
+    let t = f
+        .board
+        .add_ticket("p", &code.id, &NewTicket::from_you("Add a CSV export"))
+        .unwrap();
+    assert_eq!(err(f.board.ticket_to_view("p", "nope", V)), "That ticket is gone");
+    assert_eq!(err(f.board.ticket_to_view("p", &t.id, "nope")), "That view is gone");
+    assert_eq!(
+        err(f.board.ticket_to_view("p", &t.id, "plain")),
+        "That view doesn’t take tickets"
+    );
+    // TICKET-061: a working one, on a rail or loose where it is.
+    let working = "It’s working. Wait for it, or use Mark done.";
+    set(&f, &t.id, |t| t.status = TicketStatus::Working);
+    assert_eq!(err(f.board.ticket_to_view("p", &t.id, V)), working);
+    let loose = f
+        .board
+        .add_loose_ticket("p", Point { x: 0.0, y: 0.0 }, &NewTicket::from_you("Here"))
+        .unwrap();
+    set(&f, &loose.id, |t| t.status = TicketStatus::Working);
+    assert_eq!(err(f.board.ticket_to_view("p", &loose.id, V)), working);
+    // A view holds at most 200.
+    let many: Vec<Value> = (0..200).map(|i| issue(&format!("K-{i}"), "x")).collect();
+    f.board.sync_view_tickets("p", V, &items(json!(many)), true).unwrap();
+    set(&f, &t.id, |t| t.status = TicketStatus::Waiting);
+    assert_eq!(
+        err(f.board.ticket_to_view("p", &t.id, V)),
+        "A view holds at most 200 tickets"
+    );
+    // Nothing changed.
+    assert_eq!(f.board.ticket("p", &t.id).unwrap().rail, code.id);
+}
+
+#[tokio::test]
+async fn view_178_its_brain_hears_what_went_in_and_came_out() {
+    let f = Fixture::new();
+    taker(&f, V, "Outbox", true);
+    taker(&f, "v2", "Linear", false);
+    let code = rail(&f);
+    // Dropped in, then out onto a rail, the board and another view.
+    let t = f
+        .board
+        .add_ticket("p", &code.id, &NewTicket::from_you("Add a CSV export"))
+        .unwrap();
+    f.board.ticket_to_view("p", &t.id, V).unwrap();
+    f.board.move_ticket("p", &t.id, &code.id).unwrap();
+    f.board.ticket_to_view("p", &t.id, V).unwrap();
+    f.board.ticket_to_board("p", &t.id, Point { x: 0.0, y: 0.0 }).unwrap();
+    f.board.ticket_to_view("p", &t.id, V).unwrap();
+    f.board.ticket_to_view("p", &t.id, "v2").unwrap();
+    // Its moves from there make no events.
+    f.board.move_ticket("p", &t.id, &code.id).unwrap();
+    let onto = format!("went onto “{}”", code.name);
+    assert_eq!(
+        pending(&f, V),
+        [
+            (ViewTicketEventKind::In, "was dropped in".to_owned()),
+            (ViewTicketEventKind::Left, onto.clone()),
+            (ViewTicketEventKind::In, "was dropped in".to_owned()),
+            (ViewTicketEventKind::Left, "went onto the board".to_owned()),
+            (ViewTicketEventKind::In, "was dropped in".to_owned()),
+            (ViewTicketEventKind::Left, "went into “Linear”".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn view_178_its_brain_hears_one_it_made_is_done_or_needs_the_user() {
+    let f = Fixture::new();
+    taker(&f, V, "Outbox", true);
+    let code = rail(&f);
+    f.board
+        .sync_view_tickets("p", V, &items(json!([issue("ENG-9", "Fix login")])), true)
+        .unwrap();
+    let made = by_key(&f, "ENG-9");
+    f.board.move_ticket("p", &made.id, &code.id).unwrap();
+    // Not while its session waits for the user mid-turn (RAIL-062).
+    set(&f, &made.id, |t| t.status = TicketStatus::Working);
+    f.board.ticket_session_waiting("p", &made.id, true);
+    f.board.ticket_session_waiting("p", &made.id, false);
+    f.board.ticket_needs_you("p", &made.id, "Its session was archived");
+    set(&f, &made.id, |t| {
+        t.status = TicketStatus::Working;
+        t.report = Some(
+            serde_json::from_value(json!({
+                "at": NOW, "done": true, "summary": "Fixed the login.",
+                "prs": ["https://github.com/a/b/pull/9", "https://github.com/a/b/pull/10"]
+            }))
+            .unwrap(),
+        );
+    });
+    f.board.mark_done("p", &made.id).unwrap();
+    assert_eq!(
+        pending(&f, V),
+        [
+            (ViewTicketEventKind::Left, format!("went onto “{}”", code.name)),
+            (
+                ViewTicketEventKind::NeedsYou,
+                "needs the user: Its session was archived".to_owned()
+            ),
+            (
+                ViewTicketEventKind::Done,
+                format!(
+                    "is done on “{}”: Fixed the login. Pull requests: https://github.com/a/b/pull/9, https://github.com/a/b/pull/10",
+                    code.name
+                )
+            ),
+        ]
+    );
+    // A loose one done where it is (TICKET-037), with no pull requests.
+    let mut board = f.store.read(|s| s.board("p").unwrap().clone());
+    board.views.get_mut(V).unwrap().pending.clear();
+    let mut done = f.board.ticket("p", &made.id).unwrap();
+    done.rail = String::new();
+    done.results = Default::default();
+    done.report = Some(serde_json::from_value(json!({ "at": NOW, "done": true, "summary": "Again." })).unwrap());
+    nodus_board::rails::outputs::ticket_done(&mut done, &[], NOW);
+    held::heard_done(&mut board, &done, NOW);
+    assert_eq!(board.views[V].pending[0].text, "is done: Again.");
+    // One made elsewhere tells this view nothing.
+    let other = f
+        .board
+        .add_ticket("p", &code.id, &NewTicket::from_you("Not the view's"))
+        .unwrap();
+    held::heard_done(&mut board, &other, NOW);
+    assert_eq!(board.views[V].pending.len(), 1);
+}
+
+#[tokio::test]
+async fn view_178_a_view_with_no_brain_hears_nothing() {
+    let f = Fixture::new();
+    taker(&f, V, "Outbox", false);
+    let code = rail(&f);
+    let t = f
+        .board
+        .add_ticket("p", &code.id, &NewTicket::from_you("Add a CSV export"))
+        .unwrap();
+    f.board.ticket_to_view("p", &t.id, V).unwrap();
+    f.board.move_ticket("p", &t.id, &code.id).unwrap();
+    assert!(pending(&f, V).is_empty());
+    assert!(f.board.due_view_reports("p", NOW + 60_000.0).is_empty());
+}
+
+#[tokio::test]
+async fn view_178_reports_go_once_settled_at_most_200_a_view_a_day() {
+    let f = Fixture::new();
+    taker(&f, V, "Outbox", true);
+    let code = rail(&f);
+    f.board
+        .sync_view_tickets("p", V, &items(json!([issue("ENG-9", "Fix  the \t login")])), true)
+        .unwrap();
+    let made = by_key(&f, "ENG-9");
+    let mine = f
+        .board
+        .add_ticket("p", &code.id, &NewTicket::from_you("Add a CSV export"))
+        .unwrap();
+    f.board.ticket_to_view("p", &mine.id, V).unwrap();
+    f.board.move_ticket("p", &made.id, &code.id).unwrap();
+    // Not until the oldest is 3 s old.
+    assert!(f.board.due_view_reports("p", NOW + 2_999.0).is_empty());
+    let due = f.board.due_view_reports("p", NOW + 3_000.0);
+    let time = nodus_board::coordinator::time_label(NOW);
+    assert_eq!(
+        due,
+        [(
+            V.to_owned(),
+            format!(
+                "[Nodus] View report\n- {time} · T-1 · “Add a CSV export” was dropped in\n- {time} · T-2 · ENG-9 · “Fix the login” went onto “{}”",
+                code.name
+            )
+        )]
+    );
+    let after = f.store.read(|s| s.board("p").unwrap().views[V].clone());
+    assert!(after.pending.is_empty());
+    assert_eq!(after.today.map(|t| t.count), Some(1));
+
+    // A ticket no longer on the board is left out; with none left, no report.
+    f.board
+        .ticket_to_board("p", &mine.id, Point { x: 0.0, y: 0.0 })
+        .unwrap();
+    f.board.remove_ticket("p", &mine.id).unwrap();
+    assert!(f.board.due_view_reports("p", NOW + 10_000.0).is_empty());
+    assert!(pending(&f, V).is_empty());
+
+    // One still in the view has no number in its line.
+    f.board
+        .sync_view_tickets("p", V, &items(json!([issue("ENG-10", "Two")])), true)
+        .unwrap();
+    let two = by_key(&f, "ENG-10");
+    f.board.ticket_needs_you("p", &two.id, "Look at it");
+    let due = f.board.due_view_reports("p", NOW + 10_000.0);
+    assert_eq!(
+        due[0].1,
+        format!("[Nodus] View report\n- {time} · ENG-10 · “Two” needs the user: Look at it")
+    );
+
+    // At most 200 a view a day.
+    f.board.ticket_needs_you("p", &two.id, "Again");
+    f.store.update(|s| {
+        s.board_mut("p").views.get_mut(V).unwrap().today.as_mut().unwrap().count = 200;
+    });
+    assert!(f.board.due_view_reports("p", NOW + 20_000.0).is_empty());
+    assert_eq!(pending(&f, V).len(), 1);
+
+    // A view whose brain has gone keeps nothing for it.
+    f.store.update(|s| {
+        s.board_mut("p").nodes.shift_remove(BRAIN);
+    });
+    assert!(f.board.due_view_reports("p", NOW + 20_000.0).is_empty());
+    assert!(pending(&f, V).is_empty());
 }

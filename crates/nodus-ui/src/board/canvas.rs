@@ -792,6 +792,15 @@ impl BoardCanvas {
         )
     }
 
+    /// A point on the board, in the window: `to_flow`'s other way.
+    pub(crate) fn to_window(&self, p: Point) -> GPoint<Pixels> {
+        let (x, y) = viewport::to_screen(self.viewport, p.x, p.y);
+        gpui::point(
+            self.bounds.origin.x + gpui::px(x as f32),
+            self.bounds.origin.y + gpui::px(y as f32),
+        )
+    }
+
     /// `screenToFlowPosition`.
     /// A node's box in the window as it's placed now (the test driver's
     /// `node`): x, y, w, h in points, and its z as drawn.

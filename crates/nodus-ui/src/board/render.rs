@@ -374,11 +374,13 @@ impl BoardCanvas {
             NodeKind::View { index } => {
                 let view = &snapshot.views[*index];
                 let tray = self.render_ticket_tray(snapshot, view, node.size.w, z, window, cx);
+                let hot = self.rails.hot_view.as_deref() == Some(view.id.as_str());
                 renderers.view(
                     ViewNode {
                         node: state,
                         view,
                         tray,
+                        hot,
                     },
                     board,
                     window,
@@ -1180,6 +1182,8 @@ impl Render for BoardCanvas {
         }
         // VIEW-170: a ticket a page handed over follows the OS's pointer.
         self.poll_page_drag(window, cx);
+        // VIEW-174: once a frame, the page under a lifted chip hears where it is.
+        self.flush_ticket_over(cx);
         // SRV-182: before the viewport steps, so a fresh move flies this frame.
         self.follow_step(cx);
         if self.step_animation(cx) {

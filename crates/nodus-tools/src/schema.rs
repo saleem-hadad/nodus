@@ -595,6 +595,32 @@ fn view_properties() -> Vec<(&'static str, Value)> {
             }),
         ),
         (
+            "accepts_tickets",
+            json!({
+                "type": "boolean",
+                "description": "true lets the user drop tickets from the board onto the view, which then holds them (nodus.tickets), and you hear about them in view reports. For a view that sends work somewhere, such as one that files tickets as Linear issues."
+            }),
+        ),
+        (
+            "tickets",
+            json!({
+                "type": "array",
+                "description": "The tickets the view holds, by key, as nodus.tickets.sync sets them: each { key, title, brief, done_when, links, url }, key being your own id for it, such as ENG-123. New keys are added, held ones with the same key updated, and held ones whose key isn’t here removed; one the user has already dragged out is left alone. [] removes them all. Leave it out to keep them as they are.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string" },
+                        "title": { "type": "string" },
+                        "brief": { "type": "string" },
+                        "done_when": { "type": "array", "items": { "type": "string" } },
+                        "links": { "type": "array", "items": { "type": "string" } },
+                        "url": { "type": "string" }
+                    },
+                    "required": ["key", "title"]
+                }
+            }),
+        ),
+        (
             "width",
             json!({ "type": "number", "description": "Card width in board units. Defaults to 480." }),
         ),

@@ -66,6 +66,9 @@ pub struct ViewBoot {
     /// VIEW-163: `false` when the page draws the view's tickets itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ticket_tray: Option<bool>,
+    /// VIEW-173: `true` when the user can drop tickets onto the view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepts_tickets: Option<bool>,
 }
 
 /// JSON that's safe inside a `<script>`: no `</script>`, and no line

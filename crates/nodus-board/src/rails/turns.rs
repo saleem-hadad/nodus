@@ -328,6 +328,8 @@ impl Board {
             t.reason = Some(reason.clone());
             let rail = t.rail.clone();
             super::brain::heard(board, &rail, ticket_id, kind, &reason, now);
+            // VIEW-178: and the brain of the view it was made in.
+            super::held::heard_needs_you(board, ticket_id, &reason, now);
             true
         });
         if changed {

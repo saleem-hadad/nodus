@@ -24,6 +24,20 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
+        version: "1.0.46",
+        title: "Talk to add a ticket",
+        text: "Click the mic in a rail’s Add ticket field and say what needs doing, then send it.",
+        light: shot!("1.0.46-talk-ticket-light"),
+        dark: shot!("1.0.46-talk-ticket-dark"),
+    },
+    Slide {
+        version: "1.0.46",
+        title: "Rails on server boards",
+        text: "Rails work on server boards too. Your team adds tickets, and the server runs them.",
+        light: shot!("1.0.46-server-rails-light"),
+        dark: shot!("1.0.46-server-rails-dark"),
+    },
+    Slide {
         version: "1.0.45",
         title: "Docs on the board",
         text: "Edit any markdown file in place; it saves to the file. Add one from New › Doc… or drop one in.",

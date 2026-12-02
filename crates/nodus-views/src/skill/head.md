@@ -37,3 +37,7 @@ For show_page, for changing a page with update_view, and for a view's brain, whi
 4. From then on send fresh data with update_view's data, not new html.
 
 A view's brain already has the guide below in its instructions; it only needs the examples.
+
+## Tickets in a view
+
+A view can hold tickets: work the user drags onto a rail, where a Claude session does it and opens a pull request. Give a view tickets when the user wants to send work from what it shows to Claude, such as their Linear issues or a GitHub issue list: sync them with nodus.tickets.sync, each with your own key for it (the issue's id) so syncing again updates them, a title, a brief Claude can work from, and the issue's url. The board draws them as chips under the page for the user to drag out. A page that lays them out itself sets update_view's ticket_tray: false and hands each to the board from its pointerdown handler with nodus.tickets.drag. Its list (nodus.on('tickets')) says where each went and how it's doing.

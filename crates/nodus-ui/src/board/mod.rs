@@ -43,7 +43,7 @@ pub mod scene;
 mod section;
 pub(crate) mod shapes;
 mod store;
-mod ticket_drag;
+pub(crate) mod ticket_drag;
 mod tiles;
 pub mod units;
 pub mod viewport;

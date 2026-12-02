@@ -371,15 +371,20 @@ impl BoardCanvas {
                 let changed = view.update(cx, |v, _| v.set_pad(PadNode { node: state }, board, cache.visible));
                 node_view::element(&view, changed || !cache.partial)
             }
-            NodeKind::View { index } => renderers.view(
-                ViewNode {
-                    node: state,
-                    view: &snapshot.views[*index],
-                },
-                board,
-                window,
-                cx,
-            ),
+            NodeKind::View { index } => {
+                let view = &snapshot.views[*index];
+                let tray = self.render_ticket_tray(snapshot, view, node.size.w, z, window, cx);
+                renderers.view(
+                    ViewNode {
+                        node: state,
+                        view,
+                        tray,
+                    },
+                    board,
+                    window,
+                    cx,
+                )
+            }
             NodeKind::Note { index } => {
                 let draft;
                 let note = match index {
@@ -1173,6 +1178,8 @@ impl Render for BoardCanvas {
         if self.board.is_none() {
             return div().size_full().bg(t.bg_canvas).into_any_element();
         }
+        // VIEW-170: a ticket a page handed over follows the OS's pointer.
+        self.poll_page_drag(window, cx);
         // SRV-182: before the viewport steps, so a fresh move flies this frame.
         self.follow_step(cx);
         if self.step_animation(cx) {

@@ -98,7 +98,24 @@ fn boot_from(raw: &Value) -> ViewBoot {
         data: raw.get("data").cloned(),
         state: raw.get("state").cloned(),
         results: raw.get("results").and_then(Value::as_object).cloned(),
+        tickets: raw.get("tickets").cloned(),
+        ticket_tray: raw.get("ticketTray").and_then(Value::as_bool),
     }
+}
+
+#[test]
+fn view_163_the_boot_carries_the_views_tickets_and_its_tray() {
+    let boot = ViewBoot {
+        tickets: Some(json!([])),
+        ticket_tray: Some(false),
+        ..boot()
+    };
+    let page = build_view_page("<p>x</p>", &boot);
+    assert!(page.contains(r#"{"viewId":"v1","title":"Deploys","data":{"n":1},"tickets":[],"ticketTray":false}"#));
+    // The bridge's side: `nodus.ticketTray` and the requests.
+    assert!(page.contains("ticketTray: boot.ticketTray !== false"));
+    assert!(page.contains("drag: function (ref, event)"));
+    assert!(page.contains("{ refs: Array.isArray(refs) ? refs : [refs] }"));
 }
 
 #[test]

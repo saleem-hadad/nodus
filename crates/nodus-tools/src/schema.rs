@@ -588,6 +588,13 @@ fn view_properties() -> Vec<(&'static str, Value)> {
             }),
         ),
         (
+            "ticket_tray",
+            json!({
+                "type": "boolean",
+                "description": "false: the page draws the view’s tickets itself and lets the user drag each out with nodus.tickets.drag. Leave it out for the board’s tray of ticket chips under the page."
+            }),
+        ),
+        (
             "width",
             json!({ "type": "number", "description": "Card width in board units. Defaults to 480." }),
         ),

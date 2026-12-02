@@ -6,11 +6,15 @@
 //! board's `board` and `git` news, go back to the pages.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{App, Context, Global, Modifiers, ScrollDelta, ScrollEvent, Task, TouchPhase, WeakEntity, point, px};
-use nodus_domain::{BoardNote, BoardView, Event, GitStatus, SessionCard, ViewReport};
+use gpui::{
+    App, Context, Global, Modifiers, Pixels, ScrollDelta, ScrollEvent, Task, TouchPhase, WeakEntity, point, px,
+};
+use nodus_board::rails::held;
+use nodus_domain::{BoardNote, BoardSnapshot, BoardTicket, BoardView, Event, GitStatus, SessionCard, ViewReport};
 use serde_json::{Value, json};
 
 use super::frames::{Frames, Slot, existing};
@@ -19,6 +23,9 @@ use crate::board::canvas::BoardCanvas;
 
 /// `{event: 'board'}` goes out this long after the board last changed (VIEW-055).
 const BOARD_DEBOUNCE: Duration = Duration::from_millis(300);
+/// A view's `{event: 'tickets'}` goes out this long after its list last
+/// changed, the last list winning (VIEW-167).
+const TICKETS_DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// What a page posted, as the relay sorts it (VIEW-044…048).
 #[derive(Debug, Clone, PartialEq)]
@@ -120,7 +127,17 @@ struct Relay {
     board_timer: Option<Task<()>>,
     /// The git status pages were last told about, as JSON.
     git: Option<String>,
+    /// What views' lists were last worked out from (VIEW-167): the board's
+    /// tickets, and its rails' and views' names.
+    ticket_source: Option<TicketSource>,
+    /// Each view's list as its page last had it, as JSON.
+    lists: HashMap<String, String>,
+    /// Each view's list waiting to go out.
+    list_timers: HashMap<String, Task<()>>,
 }
+
+/// The board's tickets, and its rails' and views' names, by id.
+type TicketSource = (Vec<BoardTicket>, Vec<(String, String)>);
 
 #[derive(Clone)]
 struct RelayGlobal(Rc<RefCell<Relay>>);
@@ -242,7 +259,14 @@ fn incoming(msg: &Incoming, cx: &mut App) {
         }
         PageMessage::Request { id, method, args } => {
             let frame = msg.frame;
-            let answer = answer(&nodus, &project_id, &view_id, &method, args, activated, cx);
+            let page = Page {
+                frame,
+                focused: keyboard,
+                activated,
+                origin: origin.filter(|_| slot == Slot::Card),
+                zoom,
+            };
+            let answer = answer(&nodus, &project_id, &view_id, &method, args, &page, cx);
             cx.spawn(async move |cx| {
                 let result = answer.await;
                 cx.update(|cx| deliver_to(frame, &reply(&id, result), cx));
@@ -288,6 +312,18 @@ fn canvas(cx: &mut App) -> Option<gpui::Entity<BoardCanvas>> {
     relay(cx).borrow().canvas.as_ref().and_then(WeakEntity::upgrade)
 }
 
+/// The frame a request came from, as the board has it.
+struct Page {
+    frame: u64,
+    /// VIEW-051: the frame has the keyboard: the user pressed in it last.
+    focused: bool,
+    /// And just clicked or pressed something in it.
+    activated: bool,
+    /// Where the page's top-left is in the window, on a card.
+    origin: Option<gpui::Point<Pixels>>,
+    zoom: f32,
+}
+
 /// VIEW-049…052: what the board answers itself, and what goes to the core.
 fn answer(
     nodus: &nodus_core::Nodus,
@@ -295,11 +331,39 @@ fn answer(
     view_id: &str,
     method: &str,
     args: Value,
-    activated: bool,
+    page: &Page,
     cx: &mut App,
 ) -> Task<Result<Value, String>> {
+    let activated = page.activated;
     let a = if args.is_object() { args.clone() } else { json!({}) };
     match method {
+        // VIEW-169: the ticket handed to the board as the user drags it.
+        "dragTicket" => {
+            let Some(board) = canvas(cx) else {
+                return Task::ready(Err("The board isn’t open".into()));
+            };
+            let r = match a.get("ref") {
+                Some(Value::String(r)) => r.clone(),
+                Some(other) => nodus_domain::json::to_string(other).unwrap_or_default(),
+                None => "undefined".to_owned(),
+            };
+            // Mapped onto the board as a wheel's point is (VIEW-047).
+            let number = |key: &str| a.get(key).and_then(Value::as_f64).filter(|n| n.is_finite());
+            let at = match (number("x"), number("y"), page.origin) {
+                (Some(x), Some(y), Some(origin)) => Some(point(
+                    origin.x + px((x * f64::from(page.zoom)) as f32),
+                    origin.y + px((y * f64::from(page.zoom)) as f32),
+                )),
+                _ => None,
+            };
+            let (frame, focused, view_id) = (page.frame, page.focused, view_id.to_owned());
+            match board.update(cx, |c, cx| c.start_page_drag(frame, &view_id, &r, at, focused, cx)) {
+                Err(err) => Task::ready(Err(err)),
+                Ok(answer) => cx
+                    .background_executor()
+                    .spawn(async move { answer.await.unwrap_or_else(|_| Ok(json!({ "lifted": false }))) }),
+            }
+        }
         "openSession" => {
             let Some(id) = a.get("id").and_then(Value::as_str) else {
                 return Task::ready(Err("nodus.openSession needs a session id".into()));
@@ -365,7 +429,7 @@ fn answer(
 
 /// VIEW-047: the scroll at `origin + (x, y) × zoom`, through the board's own
 /// wheel handling (pan, or zoom with ctrl).
-fn replay_wheel(w: &PageWheel, origin: gpui::Point<gpui::Pixels>, zoom: f32, cx: &mut App) {
+fn replay_wheel(w: &PageWheel, origin: gpui::Point<Pixels>, zoom: f32, cx: &mut App) {
     let Some(board) = canvas(cx) else { return };
     let position = point(
         origin.x + px((w.x * f64::from(zoom)) as f32),
@@ -391,6 +455,11 @@ fn replay_wheel(w: &PageWheel, origin: gpui::Point<gpui::Pixels>, zoom: f32, cx:
         source: Default::default(),
     };
     board.update(cx, |c, cx| c.page_wheel(&e, cx));
+}
+
+/// Posts an event to one frame (VIEW-170's `ticketlift`).
+pub(crate) fn post(frame: u64, name: &str, payload: Option<Value>, cx: &mut App) {
+    deliver_to(frame, &event(name, payload), cx);
 }
 
 /// Posts a message to one frame.
@@ -443,6 +512,9 @@ pub fn board_mounted(git: Option<&GitStatus>, cx: &mut App) {
         let mut r = r.borrow_mut();
         r.last = None;
         r.git = None;
+        r.ticket_source = None;
+        r.lists.clear();
+        r.list_timers.clear();
     }
     git_changed(git, cx);
 }
@@ -454,6 +526,7 @@ pub fn board_changed(canvas: &BoardCanvas, cx: &mut Context<'_, BoardCanvas>) {
     let mut rel = r.borrow_mut();
     rel.canvas = Some(cx.entity().downgrade());
     let Some(board) = canvas.board() else { return };
+    tickets_changed(board, &mut rel, cx);
     let same = rel
         .last
         .as_ref()
@@ -466,6 +539,51 @@ pub fn board_changed(canvas: &BoardCanvas, cx: &mut Context<'_, BoardCanvas>) {
         cx.background_executor().timer(BOARD_DEBOUNCE).await;
         cx.update(|cx| deliver_where(&event("board", None), |_| true, cx));
     }));
+}
+
+/// VIEW-167: a view's list (VIEW-164) to its frames whenever it would read
+/// differently, 300 ms after it last changed. A view seen for the first
+/// time has its list from its page's boot.
+fn tickets_changed(board: &BoardSnapshot, rel: &mut Relay, cx: &mut Context<'_, BoardCanvas>) {
+    if board.views.is_empty() && rel.lists.is_empty() {
+        return;
+    }
+    let names: Vec<(String, String)> = board
+        .rails
+        .iter()
+        .map(|r| (r.id.clone(), r.name.clone()))
+        .chain(board.views.iter().map(|v| (v.id.clone(), v.title.clone())))
+        .collect();
+    if rel
+        .ticket_source
+        .as_ref()
+        .is_some_and(|(tickets, n)| tickets == &board.tickets && n == &names)
+    {
+        return;
+    }
+    rel.ticket_source = Some((board.tickets.clone(), names));
+    let tickets: Vec<&BoardTicket> = board.tickets.iter().collect();
+    let rail_name = |id: &str| board.rails.iter().find(|r| r.id == id).map(|r| r.name.clone());
+    let view_name = |id: &str| board.views.iter().find(|v| v.id == id).map(|v| v.title.clone());
+    rel.lists.retain(|id, _| board.views.iter().any(|v| &v.id == id));
+    for view in &board.views {
+        let list = held::page_list(&tickets, &view.id, &rail_name, &view_name);
+        let payload = serde_json::to_value(&list).unwrap_or_else(|_| json!([]));
+        let text = nodus_domain::json::to_string(&payload).unwrap_or_default();
+        match rel.lists.insert(view.id.clone(), text.clone()) {
+            Some(old) if old != text => {
+                let view_id = view.id.clone();
+                let timer = cx.spawn(async move |_, cx| {
+                    cx.background_executor().timer(TICKETS_DEBOUNCE).await;
+                    cx.update(|cx| {
+                        deliver_where(&event("tickets", Some(payload)), |fr| fr.view_id == view_id, cx);
+                    });
+                });
+                rel.list_timers.insert(view.id.clone(), timer);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The window's git status changed (VIEW-055: `broadcastToViews('git', git)`

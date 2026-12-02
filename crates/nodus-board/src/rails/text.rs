@@ -135,8 +135,10 @@ pub fn first_prompt(
         let waits: Vec<String> = needs.iter().map(|n| format!("{} {}", n.label(), n.title)).collect();
         sections.push(format!("It waits for: {}", waits.join(", ")));
     }
-    if !ticket.links.is_empty() {
-        sections.push(format!("Related: {}", ticket.links.join(", ")));
+    // TICKET-057: where it lives outside Nodus first.
+    let related: Vec<&str> = ticket.url.iter().chain(&ticket.links).map(String::as_str).collect();
+    if !related.is_empty() {
+        sections.push(format!("Related: {}", related.join(", ")));
     }
     sections.push(match (checkout, &ticket.worktree) {
         (Checkout::OneSession, _) => ONE_SESSION.to_owned(),

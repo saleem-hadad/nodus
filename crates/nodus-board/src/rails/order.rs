@@ -76,14 +76,15 @@ pub fn rail_order(a: &BoardTicket, b: &BoardTicket) -> Ordering {
 
 /// RAIL-050: whether the ticket `need` no longer holds up a ticket on
 /// `rail_id`: it, or a copy of it, has been done on that rail; or it and
-/// all its copies are done, or loose on the board (TICKET-033), wherever
-/// they are; or it's no longer on the board.
+/// all its copies are done, or on no rail, loose on the board (TICKET-033)
+/// or held in a view (TICKET-053), wherever they are; or it's no longer on
+/// the board.
 pub fn need_met(tickets: &Tickets<'_>, need: &str, rail_id: &str) -> bool {
     let Some(need) = tickets.get(need) else {
         return true;
     };
     let family = tickets.family(need.id.as_str());
-    family.iter().any(|t| t.passed.iter().any(|r| r == rail_id)) || family.iter().all(|t| t.is_done() || t.is_loose())
+    family.iter().any(|t| t.passed.iter().any(|r| r == rail_id)) || family.iter().all(|t| t.is_done() || !t.on_rail())
 }
 
 /// The ticket's needs that still hold it up on its rail, in its order. A
@@ -124,10 +125,10 @@ fn mid_try(ticket: &BoardTicket) -> bool {
 }
 
 /// RAIL-052: whether a ticket takes one of its rail's places: in the middle
-/// of a try. A loose one never does: the rails leave it and its session
-/// alone (TICKET-032).
+/// of a try. One on no rail, loose or in a view, never does: the rails
+/// leave it and its session alone (TICKET-032, TICKET-053).
 pub fn takes_a_place(ticket: &BoardTicket) -> bool {
-    !ticket.is_loose() && mid_try(ticket)
+    ticket.on_rail() && mid_try(ticket)
 }
 
 /// TICKET-036: whether a session is the one a loose ticket's ▶ started: on
@@ -143,7 +144,7 @@ pub fn own_session(ticket: &BoardTicket, node: &BoardNode) -> bool {
 /// middle of a try, or has been archived or taken off the board then (it
 /// needs the user, as a rail's does). `node` finds a session on the board.
 pub fn at_work<'a>(ticket: &BoardTicket, node: impl Fn(&str) -> Option<&'a BoardNode>) -> bool {
-    if !ticket.is_loose() {
+    if ticket.on_rail() {
         return takes_a_place(ticket);
     }
     mid_try(ticket)

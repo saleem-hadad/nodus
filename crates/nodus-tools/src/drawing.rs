@@ -483,6 +483,11 @@ pub(crate) fn list_board(
         .map(|v| {
             let mut item = json!({ "id": v.id, "title": v.title });
             put_box(&mut item, sized(v.x, v.y, view_size(v)));
+            // VIEW-172: how many tickets it holds, when it holds any.
+            let holds = nodus_board::rails::held::holds(board, &v.id);
+            if holds > 0 {
+                item["tickets"] = json!(holds);
+            }
             item
         })
         .collect();

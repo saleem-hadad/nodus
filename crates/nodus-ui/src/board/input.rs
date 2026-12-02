@@ -1386,7 +1386,7 @@ impl BoardCanvas {
             }
             // One going onto a rail glides into its place there.
             for (ticket, land, from) in tickets_landed {
-                c.land_ticket(&ticket, &land, cx);
+                c.land_ticket(&ticket, &land, cx).detach();
                 if matches!(land, Landing::Rail(_)) {
                     c.settle_ticket(&ticket.id, from, false, cx);
                 }

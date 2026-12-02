@@ -6,16 +6,24 @@
 //! board's glide. A working ticket only gives a little, and says why it
 //! can't go. A loose ticket is dragged as any thing on the board is, and
 //! lands the same way (TICKET-034).
+//!
+//! A ticket a view holds is dragged out of its tray the same way, or out of
+//! its page (VIEW-169, VIEW-170): the page hands it over as the user starts
+//! dragging it, and since the page's webview has the mouse from the press
+//! on, the board follows the pointer as the OS has it, at each frame it
+//! draws, until the button is up (TICKET-055).
 
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, IntoElement, MouseDownEvent, ParentElement, Pixels, Point as GPoint, Styled, Window, div, px,
+    AnyElement, App, Context, Global, InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Pixels,
+    Point as GPoint, Styled, Task, Window, div, point, px,
 };
 use nodus_board::geometry::Point;
 use nodus_board::rails::diagram::{CHIP_H, CHIP_W};
-use nodus_board::rails::{STILL_WORKING, outputs};
+use nodus_board::rails::{STILL_WORKING, held, outputs};
 use nodus_domain::{BoardTicket, Rect, TicketStatus};
+use serde_json::{Value, json};
 
 use super::canvas::{BoardCanvas, Gesture};
 use super::cards::ticket::{self, ChipLook};
@@ -33,6 +41,137 @@ const HINT_MS: u64 = 1500;
 const SETTLE_MS: u64 = 420;
 /// TICKET-026: a lifted chip's own place shows it at this.
 pub const GHOST: f32 = 0.3;
+/// VIEW-169: why a page's `dragTicket` doesn't lift anything.
+pub const PRESS_FIRST: &str =
+    "nodus.tickets.drag only works while the user is pressing in the page: call it from a pointerdown handler";
+pub const DRAGGING_ALREADY: &str = "A ticket is being dragged already";
+
+/// VIEW-169, VIEW-170: a ticket a page handed to the board as the user
+/// started dragging it, followed by the OS's pointer until the button is up.
+pub(crate) struct PageDrag {
+    /// The frame of the page that holds the press, and its view.
+    pub frame: u64,
+    pub view: String,
+    pub ticket: String,
+    /// Where it was pressed, in the window; None until the first read when
+    /// the page gave no place.
+    pub start: Option<GPoint<Pixels>>,
+    /// It lifted, and the page was told (`ticketlift`).
+    pub lifted: bool,
+    /// The page's request, answered when it's let go.
+    pub reply: Option<tokio::sync::oneshot::Sender<Result<Value, String>>>,
+}
+
+/// The test driver's pointer, standing in for the OS's while it's set: it
+/// never moves the user's own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DriverPointer {
+    pub x: f32,
+    pub y: f32,
+    pub down: bool,
+}
+
+impl Global for DriverPointer {}
+
+/// VIEW-170: where the pointer is in the window, and whether its primary
+/// button is down, as the OS has them.
+fn os_pointer(window: &Window, cx: &App) -> Option<(GPoint<Pixels>, bool)> {
+    if let Some(p) = cx.try_global::<DriverPointer>() {
+        return Some((point(px(p.x), px(p.y)), p.down));
+    }
+    os::pointer(window)
+}
+
+/// VIEW-169: whether the primary button is down now, as the OS has it.
+fn os_button_down(cx: &App) -> bool {
+    match cx.try_global::<DriverPointer>() {
+        Some(p) => p.down,
+        None => os::button_down(),
+    }
+}
+
+/// The OS's pointer: macOS's `NSEvent`, Windows' cursor and button state.
+mod os {
+    use gpui::{Pixels, Point, Window};
+
+    #[cfg(target_os = "macos")]
+    pub fn pointer(window: &Window) -> Option<(Point<Pixels>, bool)> {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        use objc2_foundation::{NSPoint, NSRect};
+        let view = crate::views::content_view(window)?;
+        // SAFETY: NSEvent's class methods and the view's live window, on the
+        // main thread; the window and its content view are checked for nil.
+        let (at, height, buttons) = unsafe {
+            let screen: NSPoint = msg_send![objc2::class!(NSEvent), mouseLocation];
+            let buttons: usize = msg_send![objc2::class!(NSEvent), pressedMouseButtons];
+            let w: *mut AnyObject = msg_send![&*view, window];
+            if w.is_null() {
+                return None;
+            }
+            let content: *mut AnyObject = msg_send![w, contentView];
+            if content.is_null() {
+                return None;
+            }
+            let frame: NSRect = msg_send![content, frame];
+            let at: NSPoint = msg_send![w, convertPointFromScreen: screen];
+            (at, frame.size.height, buttons)
+        };
+        // Points from the content's top-left, in GPUI's px.
+        let zoom = f64::from(window.ui_zoom()).max(0.01);
+        let (x, y) = (at.x / zoom, (height - at.y) / zoom);
+        Some((gpui::point(gpui::px(x as f32), gpui::px(y as f32)), buttons & 1 != 0))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn button_down() -> bool {
+        use objc2::msg_send;
+        // SAFETY: a class method of NSEvent's.
+        let buttons: usize = unsafe { msg_send![objc2::class!(NSEvent), pressedMouseButtons] };
+        buttons & 1 != 0
+    }
+
+    #[cfg(windows)]
+    pub fn pointer(window: &Window) -> Option<(Point<Pixels>, bool)> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::Foundation::{HWND, POINT};
+        use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        let RawWindowHandle::Win32(h) = handle.as_raw() else {
+            return None;
+        };
+        let hwnd = h.hwnd.get() as HWND;
+        let mut p = POINT { x: 0, y: 0 };
+        // SAFETY: GPUI's live window handle, and a POINT on the stack.
+        let ok = unsafe { GetCursorPos(&mut p) != 0 && ScreenToClient(hwnd, &mut p) != 0 };
+        if !ok {
+            return None;
+        }
+        let scale = (window.scale_factor() * window.ui_zoom()).max(0.01);
+        let at = gpui::point(gpui::px(p.x as f32 / scale), gpui::px(p.y as f32 / scale));
+        Some((at, button_down()))
+    }
+
+    #[cfg(windows)]
+    pub fn button_down() -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+        // SAFETY: reads the button's state.
+        let state = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) };
+        (state as u16) & 0x8000 != 0
+    }
+
+    #[cfg(not(any(target_os = "macos", windows)))]
+    pub fn pointer(window: &Window) -> Option<(Point<Pixels>, bool)> {
+        let _ = window;
+        None
+    }
+
+    #[cfg(not(any(target_os = "macos", windows)))]
+    pub fn button_down() -> bool {
+        false
+    }
+}
 
 /// A chip gliding into its place once it's let go: back where it was, or
 /// into the rail it moved to (wherever that place is drawn now).
@@ -80,9 +219,11 @@ pub fn held_give(dx: f64, dy: f64) -> (f64, f64) {
 pub(crate) enum Under {
     /// A rail, the topmost thing there, by id.
     Rail(String),
+    /// A view, the topmost thing there, by id.
+    View(String),
     /// The archive or the note pad, where nothing is put down.
     Away,
-    /// Open board, or a thing on it that isn't a rail.
+    /// Open board, or a thing on it that isn't a rail or a view.
     Board,
 }
 
@@ -102,15 +243,18 @@ pub(crate) enum Landing {
 /// (any rail, for a loose one), loose where it is over open board (rounded),
 /// or back from its own rail, the archive or the pad. A working one goes
 /// back, unless it's loose, working where it is: that one moves on the
-/// board, and only onto a rail goes back (TICKET-038).
+/// board, and only onto a rail goes back (TICKET-038). TICKET-055: a view
+/// is open board, as a card is, but a held ticket's own view sends it back.
 pub(crate) fn landing(ticket: &BoardTicket, chip: Rect, under: Under) -> Landing {
-    if ticket.status == TicketStatus::Working && !(ticket.is_loose() && under == Under::Board) {
+    let open = matches!(under, Under::Board | Under::View(_));
+    if ticket.status == TicketStatus::Working && !(ticket.is_loose() && open) {
         return Landing::Back;
     }
     match under {
         Under::Rail(rail) if rail != ticket.rail => Landing::Rail(rail),
         Under::Rail(_) | Under::Away => Landing::Back,
-        Under::Board => Landing::Board(Point {
+        Under::View(view) if ticket.held_by() == Some(view.as_str()) => Landing::Back,
+        Under::Board | Under::View(_) => Landing::Board(Point {
             x: nodus_domain::js::round(chip.x),
             y: nodus_domain::js::round(chip.y),
         }),
@@ -224,6 +368,7 @@ impl BoardCanvas {
             .find(|n| super::layout::contains_point(n.rect(), c));
         match top {
             Some(n) if matches!(n.kind, NodeKind::Rail { .. }) => Under::Rail(n.id.clone()),
+            Some(n) if matches!(n.kind, NodeKind::View { .. }) => Under::View(n.id.clone()),
             _ => Under::Board,
         }
     }
@@ -312,11 +457,17 @@ impl BoardCanvas {
                 start,
                 grab,
                 pointer,
-            } => self.drop_ticket(&ticket, start, grab, pointer, cx),
+            } => {
+                if let Some((_, landed)) = self.drop_ticket(&ticket, start, grab, pointer, cx) {
+                    landed.detach();
+                }
+            }
             _ => {}
         }
     }
 
+    /// Lets a lifted chip go: where it lands, and the ticket as it is once
+    /// it has (an error when it couldn't go there).
     fn drop_ticket(
         &mut self,
         id: &str,
@@ -324,15 +475,13 @@ impl BoardCanvas {
         grab: Point,
         pointer: GPoint<Pixels>,
         cx: &mut Context<'_, Self>,
-    ) {
+    ) -> Option<(Landing, Task<Result<BoardTicket, String>>)> {
         self.rails.hot = None;
         let Some(ticket) = self.ticket(id).cloned() else {
             cx.notify();
-            return;
+            return None;
         };
-        let Some(from) = self.lifted_box(id, start, grab, pointer) else {
-            return;
-        };
+        let from = self.lifted_box(id, start, grab, pointer)?;
         let working = ticket.status == TicketStatus::Working;
         if working {
             self.rails.held_hint = Some(HeldHint {
@@ -350,12 +499,182 @@ impl BoardCanvas {
             }));
         }
         let land = landing(&ticket, from, self.under(id, from, &[]));
-        self.land_ticket(&ticket, &land, cx);
+        let landed = self.land_ticket(&ticket, &land, cx);
         // Over open board it's where it was let go already.
         if !matches!(land, Landing::Board(_)) {
             self.settle_ticket(id, from, land == Landing::Back, cx);
         }
         cx.notify();
+        Some((land, landed))
+    }
+
+    /// VIEW-169: a page's `dragTicket`: the ticket `r` its view holds, handed
+    /// to the board while the user presses in the page (`focused`: its frame
+    /// has the keyboard) at `at` in the window, or where the OS first says
+    /// the pointer is. The answer comes once it's let go (VIEW-170).
+    pub(crate) fn start_page_drag(
+        &mut self,
+        frame: u64,
+        view_id: &str,
+        r: &str,
+        at: Option<GPoint<Pixels>>,
+        focused: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<tokio::sync::oneshot::Receiver<Result<Value, String>>, String> {
+        let ticket = self
+            .board
+            .as_ref()
+            .and_then(|b| held::find_held(&b.tickets, view_id, r))
+            .map(|t| t.id.clone())
+            .ok_or_else(|| held::not_held(r))?;
+        if !focused || !os_button_down(cx) {
+            return Err(PRESS_FIRST.into());
+        }
+        if self.rails.page_drag.is_some()
+            || matches!(self.gesture, Gesture::TicketPress { .. } | Gesture::TicketDrag { .. })
+        {
+            return Err(DRAGGING_ALREADY.into());
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.rails.page_drag = Some(PageDrag {
+            frame,
+            view: view_id.to_owned(),
+            ticket: ticket.clone(),
+            start: at,
+            lifted: false,
+            reply: Some(tx),
+        });
+        if let Some(at) = at {
+            self.press_from_page(ticket, at);
+        }
+        cx.notify();
+        Ok(rx)
+    }
+
+    /// VIEW-170: the press a page handed over, its chip to be centred on
+    /// the pointer once it lifts.
+    fn press_from_page(&mut self, ticket: String, at: GPoint<Pixels>) {
+        self.pointer = Some(at);
+        self.gesture = Gesture::TicketPress {
+            ticket,
+            start: at,
+            grab: Point {
+                x: CHIP_W / 2.0,
+                y: CHIP_H / 2.0,
+            },
+            lift: !self.read_only(),
+        };
+    }
+
+    /// VIEW-170: at each frame while a page's ticket is held, the pointer as
+    /// the OS has it: past 4 px the ticket lifts (`ticketlift` to the page),
+    /// and once the button is up it lands as TICKET-055 says, and the page
+    /// hears where.
+    pub(crate) fn poll_page_drag(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(drag) = self.rails.page_drag.as_mut() else {
+            return;
+        };
+        window.request_animation_frame();
+        let read = os_pointer(window, cx);
+        let (at, down) = read.unwrap_or((self.pointer.or(drag.start).unwrap_or_default(), false));
+        let ticket = drag.ticket.clone();
+        if drag.start.is_none() {
+            drag.start = Some(at);
+            self.press_from_page(ticket.clone(), at);
+        }
+        let ours = match &self.gesture {
+            Gesture::TicketPress { ticket: t, .. } | Gesture::TicketDrag { ticket: t, .. } => *t == ticket,
+            _ => false,
+        };
+        if !ours {
+            // Something else took the board's pointer: nothing lifts.
+            self.end_page_drag(json!({ "lifted": false }));
+            return;
+        }
+        if self.pointer != Some(at) {
+            self.pointer = Some(at);
+            self.ticket_pointer_move(at, cx);
+        }
+        if let Some(drag) = self.rails.page_drag.as_mut()
+            && !drag.lifted
+            && matches!(self.gesture, Gesture::TicketDrag { .. })
+        {
+            drag.lifted = true;
+            let (frame, id) = (drag.frame, ticket.clone());
+            cx.defer(move |cx| {
+                crate::views::relay::post(frame, "ticketlift", Some(json!({ "id": id })), cx);
+            });
+        }
+        if down {
+            return;
+        }
+        let gesture = std::mem::replace(&mut self.gesture, Gesture::Idle);
+        let Gesture::TicketDrag {
+            ticket,
+            start,
+            grab,
+            pointer,
+        } = gesture
+        else {
+            // VIEW-170: up before it lifted: the page's own click goes ahead.
+            self.end_page_drag(json!({ "lifted": false }));
+            cx.notify();
+            return;
+        };
+        let Some(mut drag) = self.rails.page_drag.take() else {
+            return;
+        };
+        let before = self.ticket(&ticket).cloned();
+        let Some((land, landed)) = self.drop_ticket(&ticket, start, grab, pointer, cx) else {
+            if let Some(reply) = drag.reply.take() {
+                let _ = reply.send(Ok(json!({ "lifted": true, "to": "back" })));
+            }
+            return;
+        };
+        let reply = drag.reply.take();
+        let view = drag.view;
+        cx.spawn(async move |this, cx| {
+            let after = landed.await;
+            let _ = this.update(cx, |c, _| {
+                let (to, ticket) = match (&land, after) {
+                    (Landing::Rail(_), Ok(t)) => ("rail", Some(t)),
+                    (Landing::Board(_), Ok(t)) => ("board", Some(t)),
+                    (Landing::Back, Ok(t)) => ("back", Some(t)),
+                    // A failure was the board's toast; the chip went back.
+                    (_, Err(_)) => ("back", before),
+                };
+                let ticket = ticket.map(|t| c.page_ticket(&t, &view));
+                if let Some(reply) = reply {
+                    let _ = reply.send(Ok(json!({ "lifted": true, "to": to, "ticket": ticket })));
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Answers the page's drag and lets it go.
+    fn end_page_drag(&mut self, answer: Value) {
+        if let Some(mut drag) = self.rails.page_drag.take()
+            && let Some(reply) = drag.reply.take()
+        {
+            let _ = reply.send(Ok(answer));
+        }
+    }
+
+    /// VIEW-164: a ticket as `view_id`'s page sees it, with the board's names.
+    pub(crate) fn page_ticket(&self, ticket: &BoardTicket, view_id: &str) -> Value {
+        let board = self.board.as_ref();
+        let rail_name = |id: &str| {
+            board
+                .and_then(|b| b.rails.iter().find(|r| r.id == id))
+                .map(|r| r.name.clone())
+        };
+        let view_name = |id: &str| {
+            board
+                .and_then(|b| b.views.iter().find(|v| v.id == id))
+                .map(|v| v.title.clone())
+        };
+        serde_json::to_value(held::page_ticket(ticket, view_id, &rail_name, &view_name)).unwrap_or(Value::Null)
     }
 
     /// TICKET-027, TICKET-028: a let-go chip glides from `from` into its
@@ -370,26 +689,36 @@ impl BoardCanvas {
         });
     }
 
-    /// TICKET-027, TICKET-030, TICKET-034: the ticket on another rail
-    /// (`rails:move-ticket`) or loose on the board (`rails:ticket-to-board`),
-    /// here at once and then in the core; a failure says why and the board
-    /// as the core has it comes back.
-    pub(crate) fn land_ticket(&mut self, ticket: &BoardTicket, land: &Landing, cx: &mut Context<'_, Self>) {
+    /// TICKET-027, TICKET-030, TICKET-034, TICKET-055: the ticket on another
+    /// rail (`rails:move-ticket`) or loose on the board
+    /// (`rails:ticket-to-board`), out of its view if one held it, here at
+    /// once and then in the core; a failure says why and the board as the
+    /// core has it comes back. The ticket as the core has it after.
+    pub(crate) fn land_ticket(
+        &mut self,
+        ticket: &BoardTicket,
+        land: &Landing,
+        cx: &mut Context<'_, Self>,
+    ) -> Task<Result<BoardTicket, String>> {
         let now = crate::parity::now_ms(cx);
         // The rail it goes to, or the spot on the board with no rail.
         let (to, spot) = match land {
             Landing::Rail(rail) => (rail.clone(), None),
             Landing::Board(at) => (String::new(), Some(*at)),
-            Landing::Back => return,
+            Landing::Back => return Task::ready(Ok(ticket.clone())),
         };
         // It rides no arrow: it glides there itself (RAIL-110).
         self.moments.carried(&ticket.id, &to);
         let here = to.clone();
         self.patch_ticket_here(
             &ticket.id,
-            move |t| match spot {
-                Some(at) => outputs::went_loose(t, at.x, at.y),
-                None => outputs::moved_on(t, &here, now),
+            move |t| {
+                // Its number comes from the core (TICKET-052).
+                t.view = None;
+                match spot {
+                    Some(at) => outputs::went_loose(t, at.x, at.y),
+                    None => outputs::moved_on(t, &here, now),
+                }
             },
             cx,
         );
@@ -405,15 +734,16 @@ impl BoardCanvas {
                 }
             })
             .await;
-            if let Err(err) = done {
+            done.map_err(|err| {
+                let message = err.ipc_message();
                 let _ = this.update(cx, |c, cx| {
-                    c.show_toast(err.ipc_message(), cx);
+                    c.show_toast(message.clone(), cx);
                     c.moments.carried(&id, &back);
                     c.state.update(cx, |s, cx| s.load_board(&project_id, cx));
                 });
-            }
+                message
+            })
         })
-        .detach();
     }
 
     /// TICKET-026…TICKET-028: the lifted chip over the board, or the one
@@ -455,6 +785,9 @@ impl BoardCanvas {
             let chip = ticket::chip(&tk, look, z, &t, window, cx);
             out.push(
                 div()
+                    .id("lifted-ticket")
+                    // VIEW-171: a live page under it is cut away there.
+                    .occlude()
                     .absolute()
                     .left(px((vp.x + r.x * vp.zoom) as f32))
                     .top(px((vp.y + r.y * vp.zoom) as f32))
@@ -587,6 +920,46 @@ mod tests {
         for under in [Under::Away, Under::Rail("code".into())] {
             assert_eq!(landing(&t, CHIP, under), Landing::Back);
         }
+    }
+
+    #[test]
+    fn ticket_055_a_held_ticket_lands_on_a_rail_on_the_board_or_back_in_its_view() {
+        let mut t = ticket("", "waiting");
+        t.view = Some("linear".into());
+        // Any rail takes it into its queue.
+        assert_eq!(
+            landing(&t, CHIP, Under::Rail("code".into())),
+            Landing::Rail("code".into())
+        );
+        // Open board, and a view other than its own, as a card is: loose there.
+        for under in [Under::Board, Under::View("notes".into())] {
+            assert_eq!(landing(&t, CHIP, under), Landing::Board(Point { x: 612.0, y: -41.0 }));
+        }
+        // Its own view, the archive and the pad send it back.
+        for under in [Under::View("linear".into()), Under::Away] {
+            assert_eq!(landing(&t, CHIP, under), Landing::Back);
+        }
+        // A done one dropped in a view stays done, and goes out the same way.
+        let mut done = ticket("", "done");
+        done.view = Some("linear".into());
+        assert_eq!(
+            landing(&done, CHIP, Under::Rail("review".into())),
+            Landing::Rail("review".into())
+        );
+    }
+
+    #[test]
+    fn ticket_030_a_ticket_off_a_rail_over_a_view_lands_loose_there() {
+        let t = ticket("code", "waiting");
+        assert_eq!(
+            landing(&t, CHIP, Under::View("linear".into())),
+            Landing::Board(Point { x: 612.0, y: -41.0 })
+        );
+        // A loose one working where it is moves over a view too (TICKET-038).
+        assert!(matches!(
+            landing(&ticket("", "working"), CHIP, Under::View("linear".into())),
+            Landing::Board(_)
+        ));
     }
 
     #[test]

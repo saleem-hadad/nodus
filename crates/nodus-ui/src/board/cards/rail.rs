@@ -640,8 +640,13 @@ impl BoardCanvas {
                 })
         });
         let now_ms = crate::parity::now_ms(cx);
-        let (state, tone) = ticket::state_line(&tk, rail, &tickets, brain_on_board);
-        let source = ticket::source_line(&tk, &tickets, &rail_name, now_ms);
+        let view_name = |id: &str| board.views.iter().find(|v| v.id == id).map(|v| v.title.clone());
+        let (state, tone) = match tk.held_by() {
+            // TICKET-056: a held ticket says where it is.
+            Some(v) => (ticket::in_view_line(&view_name(v).unwrap_or_default()), Tone::Plain),
+            None => ticket::state_line(&tk, rail, &tickets, brain_on_board),
+        };
+        let source = ticket::source_line(&tk, &tickets, &rail_name, &view_name, now_ms);
         let been = ticket::been_through(&tk, &rail_name);
         let (_, brain_words) = brain_tone(&t);
 
@@ -745,10 +750,23 @@ impl BoardCanvas {
                     .into_any_element()
             })
             .collect();
-        let links: Vec<AnyElement> = tk
-            .links
-            .iter()
-            .map(|l| small_chip(l.clone(), t.text_secondary).into_any_element())
+        // TICKET-057: its url first, reading its key or the url's host.
+        let url_chip = tk.url.clone().map(|url| {
+            div()
+                .id("card-url")
+                .cursor(CursorStyle::PointingHand)
+                .tooltip(native_tooltip(url.clone().into()))
+                .child(small_chip(ticket::url_label(&tk), t.accent))
+                .on_click(move |_, _, cx| crate::servers::open_url(&url, cx))
+                .into_any_element()
+        });
+        let links: Vec<AnyElement> = url_chip
+            .into_iter()
+            .chain(
+                tk.links
+                    .iter()
+                    .map(|l| small_chip(l.clone(), t.text_secondary).into_any_element()),
+            )
             .collect();
         let prs: Vec<AnyElement> = tk
             .results
@@ -801,6 +819,18 @@ impl BoardCanvas {
                             .text_color(t.text_secondary)
                             .child(tk.label()),
                     )
+                    // TICKET-057: its key after its number (`T-52  ENG-123`).
+                    .when_some(tk.key.clone().filter(|_| tk.number > 0), |d, key| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .line_height(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.text_tertiary)
+                                .child(key),
+                        )
+                    })
                     .child(
                         div()
                             .min_w_0()

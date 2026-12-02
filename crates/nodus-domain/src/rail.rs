@@ -64,6 +64,8 @@ string_enum! {
         Note = "note",
         Session = "session",
         Rail = "rail",
+        /// Made in a view from its page (TICKET-051).
+        View = "view",
     }
 }
 
@@ -196,8 +198,9 @@ impl BoardRail {
     }
 }
 
-/// Where a ticket came from (TICKET-001): a session's id and title, or a
-/// rail's id and name for a copy or a brain's split.
+/// Where a ticket came from (TICKET-001): a session's id and title, a
+/// rail's id and name for a copy or a brain's split, or the view it was
+/// made in and its title then (TICKET-050).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TicketSource {
     pub kind: TicketSourceKind,
@@ -299,8 +302,16 @@ pub struct BoardTicket {
     /// Spec IDs and file paths it's about.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<String>,
+    /// TICKET-050: the page's own id for it, such as `ENG-123`, kept
+    /// wherever it goes so the view that made it knows it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// TICKET-050: where it lives outside Nodus, such as its Linear issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     pub source: TicketSource,
-    /// The rail it's on; empty while it's loose on the board (TICKET-030).
+    /// The rail it's on; empty while it's loose on the board (TICKET-030)
+    /// or held by a view (TICKET-050).
     pub rail: String,
     /// TICKET-030: where a loose ticket's chip sits on the board, its
     /// top-left in board units.
@@ -308,6 +319,10 @@ pub struct BoardTicket {
     pub x: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub y: Option<f64>,
+    /// TICKET-050: the view that holds it, on the same board: on no rail,
+    /// and not loose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
     pub status: TicketStatus,
     /// When it came onto its rail (ms).
     pub since: f64,
@@ -365,19 +380,43 @@ impl BoardTicket {
     pub const SUMMARY_MAX: usize = 2000;
     /// A board keeps at most this many tickets.
     pub const MAX: usize = 2000;
+    /// TICKET-050: a key and a url, at most.
+    pub const KEY_MAX: usize = 80;
+    pub const URL_MAX: usize = 2000;
+    /// TICKET-050: a view holds at most this many tickets.
+    pub const IN_A_VIEW_MAX: usize = 200;
 
-    /// TICKET-002: `T-41`.
+    /// TICKET-002: `T-41`; TICKET-052: its key while it has no number yet.
     pub fn label(&self) -> String {
-        label(self.number)
+        match (self.number, self.key.as_deref()) {
+            (0, Some(key)) => key.to_owned(),
+            _ => label(self.number),
+        }
     }
 
     pub fn is_done(&self) -> bool {
         self.status == TicketStatus::Done
     }
 
-    /// TICKET-030: off every rail, sitting loose on the board.
+    /// TICKET-030: off every rail, sitting loose on the board; one held by
+    /// a view isn't (TICKET-050).
     pub fn is_loose(&self) -> bool {
-        self.rail.is_empty()
+        self.rail.is_empty() && self.view.is_none()
+    }
+
+    /// On a rail, which runs it in its turn: not loose, not in a view.
+    pub fn on_rail(&self) -> bool {
+        !self.rail.is_empty()
+    }
+
+    /// TICKET-050: the view that holds it.
+    pub fn held_by(&self) -> Option<&str> {
+        self.view.as_deref()
+    }
+
+    /// TICKET-054: whether it was made in this view.
+    pub fn made_in(&self, view_id: &str) -> bool {
+        self.source.kind == TicketSourceKind::View && self.source.id.as_deref() == Some(view_id)
     }
 
     /// TICKET-030: where a loose ticket's chip sits: its top-left.
@@ -558,6 +597,38 @@ mod tests {
         };
         assert!(!on.is_loose() && on.loose_at().is_none());
         assert!(!text(&on).contains("\"x\""));
+    }
+
+    #[test]
+    fn ticket_050_a_held_ticket_is_on_no_rail_and_not_loose() {
+        let raw = json!({
+            "id": "t1", "number": 0, "title": "Fix login", "brief": "Fix login",
+            "links": ["ENG"], "key": "ENG-123", "url": "https://linear.app/a/issue/ENG-123",
+            "source": { "kind": "view", "id": "v1", "title": "Linear" },
+            "rail": "", "view": "v1", "status": "waiting", "since": 2.0, "createdAt": 1.0
+        });
+        let ticket: BoardTicket = serde_json::from_value(raw.clone()).unwrap();
+        assert!(!ticket.is_loose() && !ticket.on_rail());
+        assert_eq!(ticket.held_by(), Some("v1"));
+        assert!(ticket.made_in("v1") && !ticket.made_in("v2"));
+        assert_eq!(ticket.source.kind, TicketSourceKind::View);
+        // `rail` is still written, and each new field only when it's there.
+        assert_eq!(text(&ticket), text(&raw));
+        // TICKET-052: its key stands for its number until it has one.
+        assert_eq!(ticket.label(), "ENG-123");
+        let numbered = BoardTicket {
+            number: 52,
+            view: None,
+            ..ticket.clone()
+        };
+        assert_eq!(numbered.label(), "T-52");
+        assert!(numbered.is_loose());
+        let bare = BoardTicket {
+            key: None,
+            url: None,
+            ..numbered
+        };
+        assert!(!text(&bare).contains("\"key\"") && !text(&bare).contains("\"url\""));
     }
 
     #[test]

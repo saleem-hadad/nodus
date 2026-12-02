@@ -60,6 +60,10 @@ pub struct BoardView {
     /// Unset is the panel.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<bool>,
+    /// `false`: the page draws the tickets the view holds itself, rather
+    /// than the board's tray under it (VIEW-166). Unset is the tray.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticket_tray: Option<bool>,
     /// Fields this version doesn't know, written back as they were read.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -96,6 +100,11 @@ impl BoardView {
     /// Whether the page sits on the board's panel (its `background`).
     pub fn has_background(&self) -> bool {
         self.background != Some(false)
+    }
+
+    /// Whether the board draws its tickets in a tray under the page (VIEW-168).
+    pub fn has_ticket_tray(&self) -> bool {
+        self.ticket_tray != Some(false)
     }
 
     /// Whether its brain, and the sessions its page starts, run in auto mode

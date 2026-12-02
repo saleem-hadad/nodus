@@ -220,6 +220,12 @@ pub(crate) struct RailsUi {
     pub hint_timer: Option<Task<()>>,
     /// TICKET-036: loose tickets whose ▶ is on its way to the core.
     pub starting: std::collections::HashSet<String>,
+    /// VIEW-169, VIEW-170: a ticket a page handed over, followed by the
+    /// OS's pointer.
+    pub page_drag: Option<super::ticket_drag::PageDrag>,
+    /// VIEW-168: how far each view's tray has scrolled sideways, in board
+    /// units.
+    pub tray_scroll: std::collections::HashMap<String, f64>,
 }
 
 impl RailsUi {
@@ -393,12 +399,16 @@ impl BoardCanvas {
     }
 
     /// A ticket's chip on the board: its rail's node and its slot there,
-    /// or its own node while it's loose (TICKET-030).
+    /// its own node while it's loose (TICKET-030), or its chip in its
+    /// view's tray (VIEW-168).
     pub(crate) fn ticket_box(&self, ticket_id: &str) -> Option<Rect> {
         let board = self.board.as_ref()?;
         let ticket = board.tickets.iter().find(|t| t.id == ticket_id)?;
         if ticket.is_loose() {
             return self.node(ticket_id).map(FlowNode::rect);
+        }
+        if let Some(view) = ticket.held_by() {
+            return self.tray_chip(view, ticket_id);
         }
         let rail = board.rails.iter().find(|r| r.id == ticket.rail)?;
         let node = self.node(&rail.id)?;
@@ -1273,6 +1283,28 @@ impl BoardCanvas {
         }
         let id = ticket.id.as_str();
         let mut items = Vec::new();
+        // TICKET-056: a held ticket's menu.
+        if ticket.held_by().is_some() {
+            let edit = id.to_owned();
+            items.push(item(me, "Edit ticket…", Icon::Pencil, move |c, cx| {
+                c.rails.edit = Some(edit.clone());
+                cx.notify();
+            }));
+            if let Some(url) = ticket.url.clone() {
+                items.push(item(me, "Open link", Icon::ExternalLink, move |_, cx| {
+                    crate::servers::open_url(&url, cx);
+                }));
+            }
+            items.push(MenuItem::Separator);
+            let gone = vec![id.to_owned()];
+            items.push(
+                item(me, "Delete ticket", Icon::Trash2, move |c, cx| {
+                    c.delete_tickets(&gone, cx);
+                })
+                .danger(),
+            );
+            return items;
+        }
         let has_session = ticket.latest_session().is_some_and(|s| {
             self.source
                 .as_ref()

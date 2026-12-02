@@ -5,6 +5,8 @@
 
 use std::sync::Weak;
 
+use nodus_board::rails::RailPatch;
+use nodus_domain::RailMode;
 use serde_json::Value;
 
 use crate::Nodus;
@@ -30,6 +32,29 @@ impl nodus_tools::RailTools for CoreRailTools {
             let inner = self.0.upgrade().ok_or_else(|| "Nodus is closing".to_owned())?;
             let nodus = Nodus { inner };
             nodus.on_core(nodus.brain_tool(brain, tool, args)).await
+        })
+    }
+
+    /// RAIL-151: as `Give it a brain` does (`rails:change` with `mode:
+    /// brain`, RAIL-120).
+    fn give_brain<'a>(
+        &'a self,
+        project_id: &'a str,
+        rail_id: &'a str,
+    ) -> nodus_tools::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let inner = self.0.upgrade().ok_or_else(|| "Nodus is closing".to_owned())?;
+            let nodus = Nodus { inner };
+            let patch = RailPatch {
+                mode: Some(RailMode::Brain),
+                ..RailPatch::default()
+            };
+            nodus
+                .rails()
+                .change(project_id, rail_id, &patch)
+                .await
+                .map(|_| ())
+                .map_err(|err| err.message().to_owned())
         })
     }
 }

@@ -388,6 +388,20 @@ calls! {
     /// `null` (RAIL-102).
     RailsSetTransfer = "rails:set-transfer" { project_id: String, link_id: String, transfer: Transfer },
 
+    // ---- coordinators (spec 22, SRV-241): each as `window.api.coordinator`
+    // names it, answered by the server's core, followed by `board-changed`.
+
+    /// `SessionCard` (COORD-012): the coordinator's own new session, started
+    /// on the server by nobody (SRV-242).
+    CoordinatorCreate = "coordinator:create" { project_id: String, opts: CreateSessionOptions },
+    /// `null` (COORD-051, COORD-054): a member taken inside, or shown on the
+    /// board.
+    CoordinatorInside = "coordinator:inside" { project_id: String, session_id: String, inside: bool },
+    /// `null` (COORD-054): a card taken out of the members, or put back.
+    CoordinatorMember = "coordinator:member" { project_id: String, session_id: String, member: bool },
+    /// `null` (COORD-013): `Stop coordinating`.
+    CoordinatorStop = "coordinator:stop" { project_id: String },
+
     // ---- the connection
 
     /// `null`: this connection gets these projects' events from now on,
@@ -738,7 +752,7 @@ mod tests {
     }
 
     /// SRV-222: a server from before says no `features`, which reads as
-    /// none; this one's says `rails`.
+    /// none; this one's says `rails` and `coordinators` (SRV-241).
     #[test]
     fn a_hello_without_features_has_none() {
         let old: crate::Hello =
@@ -746,6 +760,57 @@ mod tests {
                 .unwrap();
         assert!(old.features.is_empty());
         assert!(crate::FEATURES.contains(&crate::RAILS));
+        assert!(crate::FEATURES.contains(&crate::COORDINATORS));
+    }
+
+    /// SRV-241: the coordinator's four commands, with their arguments named
+    /// as the app names them.
+    #[test]
+    fn coordinator_calls_take_the_apps_arguments() {
+        for name in [
+            "coordinator:create",
+            "coordinator:inside",
+            "coordinator:member",
+            "coordinator:stop",
+        ] {
+            assert!(CALLS.contains(&name), "{name}");
+        }
+        let create = Request::from_call(
+            "coordinator:create",
+            json!({ "projectId": "p", "opts": { "x": 10, "y": 20, "initialPrompt": "Release in batches." } }),
+        )
+        .unwrap();
+        let Request::CoordinatorCreate { project_id, opts } = &create else {
+            panic!("{create:?}");
+        };
+        assert_eq!(project_id, "p");
+        assert_eq!(opts.initial_prompt.as_deref(), Some("Release in batches."));
+        assert_eq!(
+            Request::from_call(
+                "coordinator:inside",
+                json!({ "projectId": "p", "sessionId": "s", "inside": true })
+            )
+            .unwrap(),
+            Request::CoordinatorInside {
+                project_id: "p".into(),
+                session_id: "s".into(),
+                inside: true,
+            }
+        );
+        let member = Request::CoordinatorMember {
+            project_id: "p".into(),
+            session_id: "s".into(),
+            member: false,
+        };
+        assert_eq!(
+            nodus_domain::json::to_string(&member.args()).unwrap(),
+            r#"{"projectId":"p","sessionId":"s","member":false}"#
+        );
+        assert_eq!(
+            Request::from_call("coordinator:stop", json!({ "projectId": "p" })).unwrap(),
+            Request::CoordinatorStop { project_id: "p".into() }
+        );
+        assert!(!create.is_server_call());
     }
 
     #[test]

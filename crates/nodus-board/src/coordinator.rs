@@ -38,8 +38,26 @@ pub const ASK_RULES: [&str; 6] = [
     "Bash(git branch -D:*)",
 ];
 
-/// COORD-030: the coordinator's playbook, after `--append-system-prompt`.
-pub fn playbook() -> String {
+/// SRV-241, COORD-061: what an app says of a server that doesn't say
+/// `coordinators` in its hello, without asking it.
+pub const UPDATE_THE_SERVER: &str =
+    "Coordinators aren’t on a Nodus server yet. Update the server in Settings → Servers.";
+
+/// COORD-063: the playbook's last line on a server's board.
+const ON_A_SERVER: &str = "This board is on a Nodus server and shared by its members: several people may write to you, any of them may answer you, and nobody is notified when you wait, so say plainly in your last message what you need and from whom.";
+
+/// COORD-030: the coordinator's playbook, after `--append-system-prompt`;
+/// COORD-063: with a last line on a server's board.
+pub fn playbook(on_server: bool) -> String {
+    let mut playbook = playbook_text();
+    if on_server {
+        playbook.push_str("\n\n");
+        playbook.push_str(ON_A_SERVER);
+    }
+    playbook
+}
+
+fn playbook_text() -> String {
     "You are the coordinator of this project's Nodus board, a canvas of Claude Code sessions. The user talks to you here. You look after the board's other sessions, your members: the ones the user starts on the board, and the ones you start. You plan the work, hand it to sessions, follow them and bring back their results and caveats. Keep your own turns short: while you work, the user has nobody to talk to.
 
 How you hear about the board:
@@ -447,6 +465,13 @@ impl Board {
     /// taken out of `pending`. A coordinator whose card has gone stops first
     /// (COORD-013).
     pub fn due_reports(&self, now: f64) -> Vec<(String, String, String)> {
+        self.due_reports_but(now, &|_| false)
+    }
+
+    /// The same, but a coordinator `held` says waits keeps its events,
+    /// which go once it goes on: on a server, one waiting for a Claude
+    /// account (SRV-244).
+    pub fn due_reports_but(&self, now: f64, held: &dyn Fn(&str) -> bool) -> Vec<(String, String, String)> {
         let gone: Vec<String> = self.store.read(|state| {
             state
                 .projects
@@ -482,6 +507,9 @@ impl Board {
                 let Some(c) = board.coordinators.values_mut().next() else {
                     continue;
                 };
+                if held(&c.session_id) {
+                    continue;
+                }
                 let settled = c.pending.first().is_some_and(|e| e.at <= now - SETTLE_MS);
                 let today = c.today.filter(|t| t.day == day).unwrap_or(ReportDay { day, count: 0 });
                 if !settled || today.count >= BoardCoordinator::MAX_A_DAY {
@@ -590,6 +618,11 @@ mod tests {
         assert!(note.contains("[Nodus] From the coordinator"));
         assert!(!note.contains("your last message"));
         assert!(member_note("R", true).contains("your last message is what it reads"));
-        assert!(playbook().contains("[Nodus] Board report"));
+        assert!(playbook(false).contains("[Nodus] Board report"));
+        // COORD-063
+        assert!(!playbook(false).contains("Nodus server"));
+        let shared = playbook(true);
+        assert!(shared.starts_with(&playbook(false)));
+        assert!(shared.ends_with(ON_A_SERVER), "{shared}");
     }
 }

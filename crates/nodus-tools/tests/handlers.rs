@@ -2653,9 +2653,29 @@ async fn create_session_starts_a_session_beside_the_caller_that_says_who_started
             .unwrap_err();
         assert_eq!(err.0, nodus_tools::NO_SESSIONS_STARTED);
     }
+
+    // SRV-243, COORD-064: on a server, the board's coordinator may, and
+    // no other session: not even one it started.
+    f.store.update(|s| {
+        s.board_mut("p1")
+            .coordinators
+            .insert("s1".into(), nodus_domain::BoardCoordinator::new("s1", NOW));
+    });
+    let on_server = f.handlers_with_starter(Some(Arc::clone(&starter)), true);
+    let made = on_server
+        .create_session("p1", "s1", &json!({ "prompt": "Check the deploy." }))
+        .await
+        .unwrap();
+    let helper = made["session_id"].as_str().unwrap().to_owned();
+    assert_eq!(f.node("p1", &helper).unwrap().started_by().as_deref(), Some("s1"));
+    let err = on_server
+        .create_session("p1", &helper, &json!({ "prompt": "Go." }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.0, nodus_tools::NO_SESSIONS_STARTED);
     assert_eq!(
         starter.launches.0.lock().unwrap().len(),
-        1 + nodus_board::started::STARTS_MAX
+        2 + nodus_board::started::STARTS_MAX
     );
 }
 

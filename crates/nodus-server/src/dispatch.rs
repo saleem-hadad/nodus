@@ -454,6 +454,33 @@ pub(crate) async fn answer(nodus: Nodus, member: Option<String>, request: Reques
             let set = by.rails().set_transfer(&project_id, &link_id, transfer).await;
             changed(&nodus, &project_id, channel, set)
         }
+
+        // SRV-241: the board's coordinator, with the core as the window has
+        // it; it's the board's, started by nobody (SRV-242).
+        Request::CoordinatorCreate { project_id, opts } => {
+            let created = by.coordinator().create(&project_id, &opts).await;
+            changed(&nodus, &project_id, channel, created)
+        }
+        Request::CoordinatorInside {
+            project_id,
+            session_id,
+            inside,
+        } => {
+            let set = by.coordinator().set_inside(&project_id, &session_id, inside).await;
+            changed(&nodus, &project_id, channel, set)
+        }
+        Request::CoordinatorMember {
+            project_id,
+            session_id,
+            member,
+        } => {
+            let set = by.coordinator().set_member(&project_id, &session_id, member).await;
+            changed(&nodus, &project_id, channel, set)
+        }
+        Request::CoordinatorStop { project_id } => {
+            let stopped = by.coordinator().stop(&project_id).await;
+            changed(&nodus, &project_id, channel, stopped)
+        }
         Request::ActionsDraft {
             project_id,
             description,
@@ -493,8 +520,9 @@ fn point(spot: nodus_wire::Spot) -> Point {
     Point { x: spot.x, y: spot.y }
 }
 
-/// A rail command's result as an answer, after which everyone watching
-/// the board hears it changed, whatever the result (SRV-221).
+/// A rail or coordinator command's result as an answer, after which
+/// everyone watching the board hears it changed, whatever the result
+/// (SRV-221, SRV-241).
 fn changed<T: Serialize>(
     nodus: &Nodus,
     project_id: &str,

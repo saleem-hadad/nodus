@@ -3,21 +3,29 @@
 //! its members start with, what they do turned into events (their turns
 //! ending, waiting for the user, their pull requests changing), and the
 //! reports sent every few seconds once events settle.
+//!
+//! On a Nodus server (18 SRV-240…SRV-247, 22 COORD-060…COORD-066) its own
+//! core does all of this for its boards, whether or not anyone's app is
+//! open; a member's app sends a server board's commands to its server
+//! (`coordinator:*`, SRV-241) and runs no loop for it. There a turn the
+//! pool moves to another account hasn't ended (SRV-244).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 
 use std::time::Duration;
 
-use nodus_board::coordinator::{coordinator_of, is_member, member_note, playbook};
+use nodus_board::coordinator::{UPDATE_THE_SERVER, coordinator_of, is_member, member_note, playbook};
 use nodus_domain::{
     CardPr, CoordinatorEventKind, CreateSessionOptions, PrChecks, PrState, SessionCard, SessionStatus,
     coordinator_message,
 };
+use nodus_remote::Request;
 use serde_json::{Value, json};
 
 use crate::error::OnChannel;
 use crate::nodus::{Inner, Nodus, lock};
+use crate::routing::Route;
 use crate::wiring::CoreLauncher;
 use crate::{CommandError, CommandResult, Delivery};
 
@@ -38,6 +46,12 @@ pub(crate) struct Coordination {
 /// Members waiting for the user: since when, and whether it was reported.
 #[derive(Default)]
 pub(crate) struct Waits(Mutex<HashMap<String, (f64, bool)>>);
+
+/// SRV-244: on a server, sessions whose turn their Claude account ended,
+/// which the pool moves to another account or holds till one is free: the
+/// turn goes on there, so it hasn't ended. Until they work again.
+#[derive(Default)]
+pub(crate) struct Held(Mutex<HashSet<String>>);
 
 /// COORD-021: sends the reports that are due every few seconds.
 pub(crate) async fn follow_coordinators(core: Weak<Inner>) {
@@ -68,7 +82,7 @@ impl Inner {
         });
         match found {
             Some((_, true, _)) => Coordination {
-                note: Some(playbook()),
+                note: Some(playbook(self.hosted().is_some())),
                 ask_rules: true,
             },
             Some((c, false, started)) => {
@@ -85,9 +99,31 @@ impl Inner {
         }
     }
 
+    /// SRV-244: a hook from a session's own thread, on a server, as it
+    /// comes: a turn its Claude account ended is held for the pool, which
+    /// goes on with it on another account (SRV-104).
+    pub(crate) fn coordinator_hook(&self, event: &str, session_id: &str, payload: &Value) {
+        if self.hosted().is_none() || event != "StopFailure" {
+            return;
+        }
+        let error = payload.get("error").and_then(Value::as_str).unwrap_or_default();
+        if crate::pool::ACCOUNT_STOPS.contains(&error) {
+            lock(&self.coordinator_held.0).insert(session_id.to_owned());
+        }
+    }
+
+    /// SRV-244: whether the pool holds a session's turn.
+    fn held(&self, session_id: &str) -> bool {
+        lock(&self.coordinator_held.0).contains(session_id)
+    }
+
     /// COORD-020: a member's status changed: its turn ended, or it started or
-    /// stopped waiting for the user.
+    /// stopped waiting for the user. SRV-244: a turn the pool holds hasn't
+    /// ended, and its process stopping for the move isn't its end either.
     pub(crate) fn coordinator_status(&self, session_id: &str, status: SessionStatus) {
+        if status == SessionStatus::Working {
+            lock(&self.coordinator_held.0).remove(session_id);
+        }
         let mut waits = lock(&self.coordinator_waits.0);
         match status {
             SessionStatus::Waiting => {
@@ -99,7 +135,7 @@ impl Inner {
             SessionStatus::Done => {
                 waits.remove(session_id);
                 drop(waits);
-                if self.board.reports_to_coordinator(session_id) {
+                if !self.held(session_id) && self.board.reports_to_coordinator(session_id) {
                     let words = self.board.turn_words(session_id);
                     self.board
                         .coordinator_heard(session_id, CoordinatorEventKind::Turn, &words);
@@ -156,7 +192,7 @@ fn pr_change(before: Option<&CardPr>, now: &CardPr) -> Option<&'static str> {
 impl Nodus {
     /// `window.api.coordinator` (spec 22).
     pub fn coordinator(&self) -> CoordinatorApi<'_> {
-        CoordinatorApi { nodus: self }
+        CoordinatorApi { nodus: self, by: None }
     }
 
     /// COORD-020, COORD-021: members waiting long enough become events, and
@@ -180,7 +216,10 @@ impl Nodus {
                 .board
                 .coordinator_heard(&id, CoordinatorEventKind::Waiting, "is waiting for the user");
         }
-        for (project_id, coordinator, text) in inner.board.due_reports(now) {
+        // SRV-244: a coordinator waiting for a Claude account keeps its
+        // report till it goes on, so the pool's restart can't lose it.
+        let held = |coordinator: &str| inner.held(coordinator);
+        for (project_id, coordinator, text) in inner.board.due_reports_but(now, &held) {
             if let Err(err) = self.sessions().deliver(&project_id, &coordinator, &text).await {
                 tracing::warn!(%err, "[coordinator] couldn't send a report");
             }
@@ -262,21 +301,44 @@ impl Nodus {
 /// `window.api.coordinator`.
 pub struct CoordinatorApi<'a> {
     pub(crate) nodus: &'a Nodus,
+    /// The member making the call, on a server: whom the coordinator's
+    /// first words are from (SRV-242).
+    pub(crate) by: Option<&'a str>,
 }
 
 impl CoordinatorApi<'_> {
-    fn local(&self, channel: &'static str, project_id: &str) -> CommandResult<()> {
-        match self.nodus.route_project(project_id) {
-            Some(_) => Err(CommandError::new(channel, "Coordinators aren’t on a Nodus server yet")),
-            None => Ok(()),
+    /// COORD-060, SRV-241: a server board's commands go to its server,
+    /// while its hello says `coordinators`; one that doesn't is refused
+    /// here, without asking it. None for a local board.
+    fn server(&self, channel: &'static str, project_id: &str) -> CommandResult<Option<Route>> {
+        let Some(route) = self.nodus.route_project(project_id) else {
+            return Ok(None);
+        };
+        match self
+            .nodus
+            .server_says(route.server_id(), nodus_remote::wire::COORDINATORS)
+        {
+            Some(false) => Err(CommandError::new(channel, UPDATE_THE_SERVER)),
+            // Not heard from yet: the call says it isn't connected.
+            Some(true) | None => Ok(Some(route)),
         }
     }
 
     /// `coordinator:create` (COORD-012): a coordinator on its own new session,
-    /// at `opts.x`, `opts.y`, on `opts.initialPrompt`.
+    /// at `opts.x`, `opts.y`, on `opts.initialPrompt`. On a server it's the
+    /// board's, started by nobody (SRV-242), and its first words are the
+    /// member's who started it (SRV-142).
     pub async fn create(&self, project_id: &str, opts: &CreateSessionOptions) -> CommandResult<SessionCard> {
-        self.local("coordinator:create", project_id)?;
-        self.nodus
+        const CHANNEL: &str = "coordinator:create";
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, opts) = (project_id.to_owned(), opts.clone());
+            let card: SessionCard = route.call(Request::CoordinatorCreate { project_id, opts }).await?;
+            route.remember(&card.node.session_id);
+            self.nodus.inner.remotes.keep_statuses(std::slice::from_ref(&card));
+            return Ok(card);
+        }
+        let card = self
+            .nodus
             .on_core(async {
                 self.nodus.env().await;
                 let launcher = CoreLauncher(Arc::downgrade(&self.nodus.inner));
@@ -285,34 +347,62 @@ impl CoordinatorApi<'_> {
                     .board
                     .create_coordinator(project_id, opts, &launcher)
                     .await
-                    .on("coordinator:create")
+                    .on(CHANNEL)
             })
-            .await
+            .await?;
+        if let Some(by) = self.by {
+            self.nodus.inner.first_prompt_by(&card.node.session_id, by);
+        }
+        Ok(card)
     }
 
     /// COORD-051, COORD-054: a member taken inside, or shown on the board.
-    pub fn set_inside(&self, project_id: &str, session_id: &str, inside: bool) -> CommandResult<()> {
-        self.local("coordinator:inside", project_id)?;
+    pub async fn set_inside(&self, project_id: &str, session_id: &str, inside: bool) -> CommandResult<()> {
+        const CHANNEL: &str = "coordinator:inside";
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, session_id) = (project_id.to_owned(), session_id.to_owned());
+            return route
+                .call(Request::CoordinatorInside {
+                    project_id,
+                    session_id,
+                    inside,
+                })
+                .await;
+        }
         self.nodus
             .inner
             .board
             .set_inside(project_id, session_id, inside)
-            .on("coordinator:inside")
+            .on(CHANNEL)
     }
 
     /// COORD-054: a card taken out of the members, or put back.
-    pub fn set_member(&self, project_id: &str, session_id: &str, member: bool) -> CommandResult<()> {
-        self.local("coordinator:member", project_id)?;
+    pub async fn set_member(&self, project_id: &str, session_id: &str, member: bool) -> CommandResult<()> {
+        const CHANNEL: &str = "coordinator:member";
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, session_id) = (project_id.to_owned(), session_id.to_owned());
+            return route
+                .call(Request::CoordinatorMember {
+                    project_id,
+                    session_id,
+                    member,
+                })
+                .await;
+        }
         self.nodus
             .inner
             .board
             .set_member(project_id, session_id, member)
-            .on("coordinator:member")
+            .on(CHANNEL)
     }
 
     /// COORD-013: `Stop coordinating`.
-    pub fn stop(&self, project_id: &str) -> CommandResult<()> {
-        self.local("coordinator:stop", project_id)?;
+    pub async fn stop(&self, project_id: &str) -> CommandResult<()> {
+        const CHANNEL: &str = "coordinator:stop";
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let project_id = project_id.to_owned();
+            return route.call(Request::CoordinatorStop { project_id }).await;
+        }
         self.nodus.inner.board.stop_coordinating(project_id);
         Ok(())
     }

@@ -176,7 +176,7 @@ A session starts another Claude session itself, such as a helper for a separate 
   - On a board with a coordinator, it's a member as any card the user starts is (COORD-003). Started by the coordinator, it counts as one the coordinator started (COORD-040's note, COORD-053's `Started by`).
   - A process that can't start takes the card off again (SESS-120) → `Couldn’t start it: <why>`. Otherwise it saves `state.json` and emits `ev:board-changed`.
   - It answers `{session_id, title?, model?, x, y, frame?}`: the card's title and model when it has them, its corner, and the frame's id when `at` named one.
-  - On a Nodus server, whose members start its sessions, and anywhere nothing starts sessions → `Sessions can’t start other sessions here`.
+  - On a Nodus server, whose members start its sessions, only the board's coordinator may (18 SRV-243, 22 COORD-064): its sessions are server sessions, each in a worktree of its own and started by nobody, and the chain limit holds (TOOL-119). Any other session there, and anywhere nothing starts sessions → `Sessions can’t start other sessions here`. Changed after 1.0.45: no session on a server could.
 - **TOOL-118** Permission: `create_session` is allowed like the other board tools, by its rule in `--allowedTools`, and Claude Code doesn't ask the user first. Starting a session costs the user tokens, but asking wouldn't protect them much better:
   - The user sees the new card at once, beside the caller's, and can open it, answer it or stop it.
   - The tools that already start Claude sessions are allowed: `create_view` and `create_rail` with their brains, and the coordinator's `start_session` (COORD-032).

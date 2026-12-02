@@ -61,6 +61,8 @@ impl SessionInput for PromptInput {
         // whose ticket a rail's session works on before its status says so.
         if !agent && let Some(core) = self.core.upgrade() {
             core.turn_hook(event, session_id, payload);
+            // SRV-244: a turn its account ended, which the pool goes on with.
+            core.coordinator_hook(event, session_id, payload);
             if event == "UserPromptSubmit" {
                 core.rail_turn_started(session_id, payload, at.is_none());
             }
@@ -104,6 +106,30 @@ impl Inner {
             let by = last.or_else(|| node.created_by().map(str::to_owned));
             if let Some(by) = by {
                 node.push_prompt(PromptBy { at, by });
+            }
+        });
+    }
+
+    /// SRV-142: `by` sent the first prompt of a session that's just
+    /// started with it (the coordinator's first words, SRV-242), though
+    /// nobody typed it. One waiting for its worktree's setup sends it
+    /// later, as if `by` had typed it then.
+    pub(crate) fn first_prompt_by(&self, session_id: &str, by: &str) {
+        let Some(hosted) = self.hosted() else { return };
+        if self.is_setting_up(session_id) {
+            hosted.writers.wrote(session_id, by);
+            return;
+        }
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        self.store.update(|state| {
+            let node = state
+                .boards
+                .values_mut()
+                .find_map(|board| board.nodes.get_mut(session_id));
+            if let Some(node) = node {
+                node.push_prompt(PromptBy { at, by: by.to_owned() });
             }
         });
     }

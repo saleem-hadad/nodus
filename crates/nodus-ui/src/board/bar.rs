@@ -5,19 +5,21 @@
 //! state from the canvas and call these commands.
 
 use gpui::{Context, Task};
-use nodus_board::compose::{ContextItem, with_context};
+use nodus_board::compose::{ContextItem, Kind, Thing, opening, unless_bare, with_context};
 use nodus_board::geometry::Point;
 use nodus_board::ink_draw::{fallback_width, stroke_box};
 use nodus_domain::{
     BoardNote, BubbleRoute, CreateSessionOptions, FolderColor, Rect, SessionEffort, SessionModel, SessionStatus,
-    ShapeKind, js,
+    ShapeKind, TicketStatus, file_stem, js,
 };
 
 use super::canvas::BoardCanvas;
+use super::docs::DocFiles;
 use super::layout::{
     NEW_CARD_SIZE, NOTE_SIZE, card_obstacles, card_size, card_title, find_free_spot, is_terminal, spot_below,
     spot_for_new_session, truncate,
 };
+use super::scene::NodeKind;
 
 /// How much of the board around a bubble's spot a session is pointed at
 /// (BUBBLE-033), in board units.
@@ -88,14 +90,14 @@ impl BoardCanvas {
         (!card.node.archived && !is_terminal(card)).then(|| id.clone())
     }
 
-    /// BOARD-132: what a new session from the bar would read first, each
-    /// shape, picture and ink stroke counted.
+    /// BOARD-132, ASK-015: what a new session from the bar would read first,
+    /// each shape, picture and ink stroke counted.
     pub fn bar_context_count(&self) -> usize {
-        self.bar_context().1.iter().map(ContextItem::count).sum()
+        self.bar_context(None).1.iter().map(ContextItem::count).sum()
     }
 
-    /// BAR-042: the shapes, pictures and ink stroke selected, as the area
-    /// they take, for a session to look at (TOOL-111).
+    /// BAR-042, ASK-012: the shapes, pictures and ink stroke selected, as the
+    /// area they take, for a session to look at (TOOL-111), each by id.
     fn selected_area(&self) -> Option<ContextItem> {
         let shapes: Vec<&nodus_domain::BoardShape> = {
             let ids = self.selected_shapes();
@@ -139,11 +141,28 @@ impl BoardCanvas {
             [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
             [] => return None,
         };
+        let mut things: Vec<Thing> = shapes
+            .iter()
+            .map(|s| Thing {
+                kind: if s.kind.has_text() { Kind::Shape } else { Kind::Picture },
+                id: s.id.clone(),
+                words: if s.kind.has_text() {
+                    s.text.clone()
+                } else {
+                    String::new()
+                },
+            })
+            .collect();
+        things.extend(stroke.map(|s| Thing {
+            kind: Kind::Ink,
+            id: s.id.clone(),
+            words: s.text.clone().unwrap_or_default(),
+        }));
         // A little room around them, so what they mark shows too.
         let pad = 40.0;
         Some(ContextItem::Area {
             what,
-            count: shapes.len() + usize::from(stroke.is_some()),
+            things,
             x: x - pad,
             y: y - pad,
             w: right - x + pad * 2.0,
@@ -179,9 +198,13 @@ impl BoardCanvas {
         })
     }
 
-    /// The selection as context, in board order: the non-terminal cards
-    /// (and those cards), written notes, views (BOARD-133, BAR-025).
-    fn bar_context(&self) -> (Vec<nodus_domain::SessionCard>, Vec<ContextItem>) {
+    /// The selection as context, each thing with its id, in board order
+    /// (BOARD-133, BAR-025, ASK-002): the non-terminal cards (and those
+    /// cards), written notes, views, docs, loose tickets, rails, the frames
+    /// all of whose things are picked, the links between what's picked, and
+    /// the area of the shapes, pictures and ink. `docs` are the docs' files
+    /// as read, for their titles and first lines (ASK-007); none to count.
+    fn bar_context(&self, docs: Option<&DocFiles>) -> (Vec<nodus_domain::SessionCard>, Vec<ContextItem>) {
         let Some(board) = &self.board else {
             return (Vec::new(), Vec::new());
         };
@@ -195,6 +218,7 @@ impl BoardCanvas {
         let mut items: Vec<ContextItem> = sources
             .iter()
             .map(|c| ContextItem::Session {
+                id: c.node.session_id.clone(),
                 title: card_title(c),
                 branch: c.meta.as_ref().and_then(|m| m.git_branch.clone()),
                 last_reply: c.meta.as_ref().and_then(|m| m.last_assistant_text.clone()),
@@ -206,7 +230,10 @@ impl BoardCanvas {
                 .notes
                 .iter()
                 .filter(|n| note_ids.contains(&n.id) && !js::trim(&n.text).is_empty())
-                .map(|n| ContextItem::Note { text: n.text.clone() }),
+                .map(|n| ContextItem::Note {
+                    id: n.id.clone(),
+                    text: n.text.clone(),
+                }),
         );
         items.extend(
             board
@@ -214,12 +241,105 @@ impl BoardCanvas {
                 .iter()
                 .filter(|v| view_ids.contains(&v.id))
                 .map(|v| ContextItem::View {
+                    id: v.id.clone(),
                     title: v.title.clone(),
                     description: v.description.clone(),
                 }),
         );
-        items.extend(self.selected_area());
-        (sources, items)
+        // ASK-007: a doc's title and first lines, as its card shows them.
+        let doc_ids = self.selected_docs();
+        items.extend(board.docs.iter().filter(|d| doc_ids.contains(&d.id)).map(|d| {
+            let read = docs.and_then(|f| f.read.get(&d.id));
+            ContextItem::Doc {
+                id: d.id.clone(),
+                title: read.map_or_else(|| file_stem(&d.path), |r| r.face.title.clone()),
+                path: d.path.clone(),
+                lines: read.filter(|r| r.face.readable).map(|r| opening(&r.file.text)),
+            }
+        }));
+        // ASK-008.
+        let ticket_ids = self.selected_tickets();
+        items.extend(board.tickets.iter().filter(|t| ticket_ids.contains(&t.id)).map(|t| {
+            ContextItem::Ticket {
+                id: t.id.clone(),
+                number: t.number,
+                title: t.title.clone(),
+                rail: board.rails.iter().find(|r| r.id == t.rail).map(|r| r.name.clone()),
+                status: match t.status {
+                    TicketStatus::Waiting => "waiting",
+                    TicketStatus::Working => "working",
+                    TicketStatus::Done => "done",
+                    TicketStatus::NeedsYou => "needs me",
+                }
+                .to_owned(),
+            }
+        }));
+        // ASK-009.
+        let rail_ids = self.selected_ids(|k| matches!(k, NodeKind::Rail { .. }));
+        items.extend(
+            board
+                .rails
+                .iter()
+                .filter(|r| rail_ids.contains(&r.id))
+                .map(|r| ContextItem::Rail {
+                    id: r.id.clone(),
+                    name: r.name.clone(),
+                    tickets: board.tickets.iter().filter(|t| t.rail == r.id).count(),
+                }),
+        );
+        // ASK-010.
+        items.extend(self.picked_frames().into_iter().map(|(id, holds)| {
+            ContextItem::Frame {
+                name: board
+                    .sections
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default(),
+                id,
+                holds,
+            }
+        }));
+        let area = self.selected_area();
+        // ASK-011: the links both of whose ends are things picked.
+        let mut picked: Vec<(Kind, &str)> = items.iter().filter_map(|i| Some((i.kind()?, i.id()?))).collect();
+        if let Some(ContextItem::Area { things, .. }) = &area {
+            picked.extend(things.iter().map(|t| (t.kind, t.id.as_str())));
+        }
+        let end = |node: Option<&str>| {
+            let id = node?;
+            let (kind, _) = picked.iter().find(|(_, p)| *p == id)?;
+            Some(Thing {
+                kind: *kind,
+                id: id.to_owned(),
+                words: String::new(),
+            })
+        };
+        let links: Vec<ContextItem> = board
+            .links
+            .iter()
+            .filter_map(|l| {
+                Some(ContextItem::Link {
+                    id: l.id.clone(),
+                    from: end(l.from.node.as_deref())?,
+                    to: end(l.to.node.as_deref())?,
+                    label: l.labels().first().map(|first| first.text.clone()).unwrap_or_default(),
+                })
+            })
+            .collect();
+        items.extend(links);
+        items.extend(area);
+        (sources, unless_bare(items))
+    }
+
+    /// ASK-016: what goes ahead of the text sent into a session: what's
+    /// picked besides it (BAR-042's area, docs, tickets, rails), with the
+    /// frames and links that come with them; nothing when nothing else is
+    /// picked, so a reply goes as typed.
+    fn context_sent_into(&self, session_id: &str, docs: &DocFiles) -> Vec<ContextItem> {
+        let mut items = self.bar_context(Some(docs)).1;
+        items.retain(|i| !matches!(i, ContextItem::Session { id, .. } if id == session_id));
+        unless_bare(items)
     }
 
     /// `submitFromBar`: true when the bar should clear (BOARD-133…BOARD-137).
@@ -230,9 +350,10 @@ impl BoardCanvas {
                 let choice = self.bar_model_choice(cx);
                 self.start_bar_session(&text, None, choice.model, choice.effort, cx)
             }
-            // BAR-042: shapes, pictures and ink selected with it go along.
+            // BAR-042, ASK-016: what else is picked with it goes along.
             Submission::Into { session_id, text } => {
-                let text = with_context(&self.selected_area().into_iter().collect::<Vec<_>>(), &text);
+                let context = self.context_sent_into(&session_id, &self.state.read(cx).docs);
+                let text = with_context(&context, &text);
                 self.send_to_session(session_id, text, cx)
             }
             // BOARD-136.
@@ -327,7 +448,7 @@ impl BoardCanvas {
         effort: Option<SessionEffort>,
         cx: &mut Context<'_, Self>,
     ) -> Task<bool> {
-        let (sources, mut context) = self.bar_context();
+        let (sources, mut context) = self.bar_context(Some(&self.state.read(cx).docs));
         let had_context = !context.is_empty();
         context.extend(at.and_then(|at| self.bubble_spot(at)));
         let follow = at.is_none();

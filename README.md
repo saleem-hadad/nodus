@@ -42,7 +42,7 @@ You need [Claude Code](https://code.claude.com/docs/en/overview) installed, with
 - Start a session from what other sessions already did
 - Goals: one session works toward an outcome over days, with how far along it is on a tile
 - Action buttons, and automations that run on a schedule
-- A coordinator (beta) that every session on the board reports to
+- A coordinator that every session on the board reports to
 - A worktree per session, with the pull requests and servers it started under its card
 - A whiteboard Claude can see and draw on: ink, shapes, sticky notes, frames and links
 - Views: ask Claude for a live table of your deploys or tickets

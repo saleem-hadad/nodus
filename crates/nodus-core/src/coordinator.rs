@@ -1,4 +1,4 @@
-//! `window.api.coordinator` (spec 22, beta) and what the core does for a
+//! `window.api.coordinator` (spec 22) and what the core does for a
 //! board's coordinator: the playbook and ask rules it starts with, the note
 //! its members start with, what they do turned into events (their turns
 //! ending, waiting for the user, their pull requests changing), and the

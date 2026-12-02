@@ -202,28 +202,11 @@ pub fn render(canvas: &BoardCanvas, window: &mut Window, cx: &mut Context<'_, Bo
                         .flex_col()
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .text_size(TEXT_LG)
-                                        .line_height(px(21.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.text_primary)
-                                        .child("New coordinator"),
-                                )
-                                .child(
-                                    div()
-                                        .px(px(6.))
-                                        .rounded(px(5.))
-                                        .border(px(0.5))
-                                        .border_color(t.border_strong)
-                                        .text_size(px(11.))
-                                        .line_height(px(16.))
-                                        .text_color(t.text_secondary)
-                                        .child("Beta"),
-                                ),
+                                .text_size(TEXT_LG)
+                                .line_height(px(21.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child("New coordinator"),
                         )
                         .child(div().mt(px(2.)).child(small(
                             "It looks after this board’s sessions: they report to it when they finish, and it can start sessions of its own. Tell it what to look after.",

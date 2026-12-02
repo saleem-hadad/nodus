@@ -233,7 +233,6 @@ impl Make {
         });
         match self {
             Make::Terminal => tile.hint(keys("⌘T")),
-            Make::Coordinator => tile.hint("Beta"),
             _ => tile,
         }
     }

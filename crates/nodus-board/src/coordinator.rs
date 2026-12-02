@@ -1,4 +1,4 @@
-//! A board's coordinator (spec 22, beta): one Claude session the user talks
+//! A board's coordinator (spec 22): one Claude session the user talks
 //! to, which looks after the board's other sessions, its members. Nodus
 //! hands it what they do (their turns ending, their pull requests changing)
 //! as short reports, so it never polls. The sessions it starts stay inside

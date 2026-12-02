@@ -27,7 +27,7 @@ When you change a behavior, change its entry in the same commit, and say what 0.
 | `19-card-drawer.md` | a card's drawer: the pull requests its session opened (kept, looked up on GitHub through `gh`) and the servers it started (found by their environment), a lip that slides open, Stop |
 | `20-scheduled-actions.md` | actions that run on a schedule, their tiles on the board, and views' schedules on show |
 | `21-goals.md` | goals: one session pursued over days or weeks, its check-ins, how far along it is, and its tile |
-| `22-coordinators.md` | coordinators (beta): one session per board that the others report to without polling, the sessions it starts inside it, its playbook and ask rules, its mark and members' dots |
+| `22-coordinators.md` | coordinators: one session per board that the others report to without polling, the sessions it starts inside it, its playbook and ask rules, its mark and members' dots |
 | `23-rails.md` | rails: work queues on the board that run tickets, their dependency diagram and the order tickets run in, the session per ticket in its own worktree with stacked branches, failures and the usage limit, arrows that move or copy tickets on, a rail's brain, and Claude's rail tools |
 | `24-doc-cards.md` | doc cards: markdown files in the repo as cards that follow the file, their roles and faces, opening in place or in a pane, a slim editor that renders as you type and saves without committing, New doc and dropped files, each doc's own Claude, comments kept in Nodus, and the tools sessions write docs with |
 

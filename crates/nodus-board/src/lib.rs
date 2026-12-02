@@ -13,6 +13,7 @@
 //! [`nodus_transcripts::Transcripts`], and reaches the session processes and
 //! their status through [`BoardSessions`], which `nodus-core` implements.
 
+pub mod answers;
 pub mod archive;
 mod board;
 pub mod cards;

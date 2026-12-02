@@ -1,8 +1,11 @@
 //! What's stacked above the bar's row (BAR-002, BOARD-138): the toast and
 //! the voice notice, each rising in from 6px below over 220ms and sinking
 //! back as it goes (MOTION-011). And the selection bar, over what's picked
-//! on the canvas (spec 11 SEL, spec 26 ASK-020…ASK-039): ✦, a field to ask
-//! Claude about it, then the selection's actions.
+//! on the canvas (spec 11 SEL, spec 26 ASK-020…ASK-046): ✦, a field to ask
+//! Claude about it, the chip that shows Claude's pick for the last ask,
+//! then the selection's actions.
+
+use std::time::Duration;
 
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::prelude::FluentBuilder as _;
@@ -12,9 +15,11 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, TextRun, Window, div, px,
 };
 use nodus_board::compose::Kind;
+use nodus_domain::AskKind;
 
 use super::icons::{OvIcon, ov_icon};
 use super::ink::edges::BAR_ROW;
+use crate::board::answer::AskRun;
 use crate::board::bar::SelectionCounts;
 use crate::board::canvas::BoardCanvas;
 use crate::board::hud::rgba_mix;
@@ -43,6 +48,9 @@ const SEP: f32 = 9.0;
 /// How far the bar keeps from what's picked, and from the canvas's edges.
 const CLEAR: f32 = 12.0;
 const EDGE: f32 = 8.0;
+/// The chip's words, and the room between and round its segments (ASK-043).
+const CHIP_TEXT: f32 = 12.0;
+const CHIP_PAD: f32 = 2.0;
 
 /// The selection bar's field, per board mount (BAR-041).
 #[derive(Default)]
@@ -95,9 +103,8 @@ pub(crate) fn placeholder(into: bool, count: usize, one: Option<Kind>) -> String
     }
 }
 
-/// A `.btn`'s width for its label: a 14px icon, 6px gap, 12px each side
-/// and its half-pixel border.
-fn button_width(window: &Window, label: &str) -> f32 {
+/// `label`'s width in the UI font's medium weight at `size`, in px.
+fn label_width(window: &Window, label: &str, size: gpui::Pixels) -> f32 {
     let font = gpui::Font {
         weight: FontWeight::MEDIUM,
         ..gpui::font(fonts::UI)
@@ -112,8 +119,114 @@ fn button_width(window: &Window, label: &str) -> f32 {
     };
     let text = window
         .text_system()
-        .shape_line(SharedString::from(label.to_owned()), TEXT_MD, &[run], None);
-    (f32::from(text.width) + 14.0 + 6.0 + 24.0 + 1.0).ceil()
+        .shape_line(SharedString::from(label.to_owned()), size, &[run], None);
+    f32::from(text.width)
+}
+
+/// A `.btn`'s width for its label: a 14px icon, 6px gap, 12px each side
+/// and its half-pixel border.
+fn button_width(window: &Window, label: &str) -> f32 {
+    (label_width(window, label, TEXT_MD) + 14.0 + 6.0 + 24.0 + 1.0).ceil()
+}
+
+/// ASK-043: the chip's segments' widths, 12px words with 8px each side.
+fn chip_widths(window: &Window) -> Vec<f32> {
+    AskKind::ALL
+        .iter()
+        .map(|k| (label_width(window, k.label(), px(CHIP_TEXT)) + 16.0).ceil())
+        .collect()
+}
+
+/// ASK-043: the whole chip's width: its segments, the 2px between them
+/// and round them.
+fn chip_width(widths: &[f32]) -> f32 {
+    widths.iter().sum::<f32>() + CHIP_PAD * (widths.len() as f32 + 1.0)
+}
+
+/// ASK-043…ASK-045: the chip, `Answer · Session`: unlit while Claude picks,
+/// then lit on what the ask ran as. Clicking the other runs it again that
+/// way; the field keeps the keyboard.
+fn ask_chip(
+    run: &AskRun,
+    widths: &[f32],
+    me: &gpui::WeakEntity<BoardCanvas>,
+    window: &mut Window,
+    cx: &mut Context<'_, BoardCanvas>,
+) -> AnyElement {
+    let t = theme::tokens(cx);
+    let segments: Vec<AnyElement> = AskKind::ALL
+        .iter()
+        .zip(widths)
+        .enumerate()
+        .map(|(i, (&kind, &w))| {
+            let lit = run.kind == Some(kind);
+            // ASK-043: it lights over 250ms.
+            let key = ("ask-chip-lit", (run.id as usize) * 8 + i * 2 + usize::from(lit));
+            let e = if lit {
+                enter(window, cx, key, Duration::from_millis(250), motion::ease_out)
+            } else {
+                0.0
+            };
+            let rest = if run.picking { t.text_tertiary } else { t.text_secondary };
+            let tip = match (lit, run.picking) {
+                (true, _) if !run.reason.is_empty() => run.reason.clone(),
+                (true, _) => format!("Asked as {}", article(kind)),
+                (false, true) => format!("Claude is picking. Ask it as {} now", article(kind)),
+                (false, false) => format!("Ask it again as {}", article(kind)),
+            };
+            let me = me.clone();
+            div()
+                .id(("ask-chip", i))
+                .flex_none()
+                .w(px(w))
+                .h(px(22.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(CHIP_TEXT))
+                .font_weight(FontWeight::MEDIUM)
+                .bg(gpui::Rgba {
+                    a: t.accent.a * e,
+                    ..t.accent
+                })
+                .text_color(ai::lerp(rest, t.text_on_accent, e))
+                .cursor(CursorStyle::Arrow)
+                .tooltip(native_tooltip(tip.into()))
+                .when(!lit, |d| d.hover(|s| s.bg(t.bg_hover)))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                })
+                .when(!lit, |d| {
+                    d.on_click(move |_, _, cx| {
+                        if let Some(c) = me.upgrade() {
+                            c.update(cx, |c, cx| c.ask_switch(kind, cx));
+                        }
+                    })
+                })
+                .child(kind.label())
+                .into_any_element()
+        })
+        .collect();
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(CHIP_PAD))
+        .p(px(CHIP_PAD))
+        .rounded(px(8.))
+        .bg(t.bg_pressed)
+        .children(segments)
+        .into_any_element()
+}
+
+/// `an answer`, `a session`.
+fn article(kind: AskKind) -> &'static str {
+    match kind {
+        AskKind::Answer => "an answer",
+        AskKind::Session => "a session",
+    }
 }
 
 /// One of the selection's actions on the bar.
@@ -349,6 +462,8 @@ impl BoardCanvas {
     ) -> Option<AnyElement> {
         let field = self.ask_field(window, cx);
         let focused = field.read(cx).focus_handle(cx).is_focused(window);
+        // ASK-043: the chip of the last ask, while what's picked is as it was.
+        let run = self.live_ask().cloned();
         let picked = self.selection_picked();
         // ASK-034: a lone shape's field goes back to its style bar once
         // something else is picked.
@@ -399,10 +514,27 @@ impl BoardCanvas {
 
         let actions = actions(&counts);
         let widths: Vec<f32> = actions.iter().map(|a| button_width(window, a.label)).collect();
+        let chip = run.as_ref().map(|_| chip_widths(window));
         let mut w = PAD_LEFT + SPARK + GAP + FIELD + GAP + SEND + PAD_RIGHT;
+        if let Some(chip) = &chip {
+            w += chip_width(chip) + GAP;
+        }
         if !actions.is_empty() {
             w += GAP + SEP + widths.iter().sum::<f32>() + GAP * actions.len() as f32;
         }
+        // ASK-041: ✦ twinkles while Claude picks.
+        let picking = run.as_ref().is_some_and(|r| r.picking);
+        let tw = if picking && !crate::parity::frozen(cx) && !cx.reduce_motion() {
+            let phase = crate::components::ambient::cycle(
+                window,
+                cx,
+                "selection-ask-twinkle",
+                Duration::from_millis(ai::TWINKLE_MS as u64),
+            );
+            ai::twinkle(f64::from(phase))
+        } else {
+            0.0
+        };
         let vp = self.viewport;
         let b = counts.bounds;
         let picked = (
@@ -468,6 +600,10 @@ impl BoardCanvas {
             })
             .collect();
         let has_buttons = !buttons.is_empty();
+        let chip = run
+            .as_ref()
+            .zip(chip.as_ref())
+            .map(|(run, widths)| ask_chip(run, widths, &me, window, cx));
         let bar = div()
             .id(if leaving.is_none() {
                 "selection-bar"
@@ -499,7 +635,7 @@ impl BoardCanvas {
                     .w(px(SPARK))
                     .flex()
                     .justify_center()
-                    .child(ai::sparkle(15., 2., ai::SPARKLE, 0.)),
+                    .child(ai::sparkle(15., 2., ai::SPARKLE, tw)),
             )
             .child(
                 div().flex_none().w(px(FIELD)).h(px(28.)).flex().items_center().child(
@@ -510,6 +646,7 @@ impl BoardCanvas {
                         .text_size(px(14.)),
                 ),
             )
+            .children(chip)
             .child(send)
             .when(has_buttons, |d| {
                 d.child(

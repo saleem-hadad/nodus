@@ -28,6 +28,7 @@ mod macros;
 
 pub mod action;
 pub mod app;
+pub mod ask;
 pub mod board;
 pub mod capture;
 pub mod chat;
@@ -58,6 +59,7 @@ pub mod voice;
 
 pub use action::*;
 pub use app::*;
+pub use ask::*;
 pub use board::*;
 pub use capture::*;
 pub use chat::*;

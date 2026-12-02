@@ -905,11 +905,13 @@ impl Inner {
         // with its playbook and ask rules, and its members with a note.
         let coordination = self.coordination(&opts.project_id, &opts.session_id);
         // RAIL-122: and a rail's brain with its playbook, DOC-082: and a
-        // doc's Claude with its.
+        // doc's Claude with its, ASK-051: and an answer bubble's session
+        // with its note.
         let note = coordination
             .note
             .or_else(|| self.rail_note(&opts.project_id, &opts.session_id))
-            .or_else(|| self.doc_note(&opts.project_id, &opts.session_id));
+            .or_else(|| self.doc_note(&opts.project_id, &opts.session_id))
+            .or_else(|| self.answer_note(&opts.project_id, &opts.session_id));
         if let Some(note) = note {
             launch::append_system_prompt(&mut opts.extra_args, &note);
         }

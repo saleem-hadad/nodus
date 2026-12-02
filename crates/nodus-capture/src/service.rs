@@ -480,6 +480,18 @@ impl Capture {
         crate::bubble::route(self.deps.claude.as_ref(), text, project).await
     }
 
+    /// What an ask from the board's selection bar becomes, in `project`,
+    /// given what's picked in a few words (ASK-041): each ask on its own.
+    /// Fails when Claude Code isn't installed.
+    pub async fn pick_ask(
+        &self,
+        text: &str,
+        project: &str,
+        picked: &str,
+    ) -> Result<Option<nodus_domain::AskPick>, ClaudeNotFound> {
+        crate::ask::pick(self.deps.claude.as_ref(), text, project, picked).await
+    }
+
     /// `capture:submit` (CAP-125…CAP-131): makes it, then rests the panel
     /// with its receipt. A failure doesn't rest it.
     pub async fn submit(&self, raw: &Value) -> Result<CaptureReceipt, SubmitError> {

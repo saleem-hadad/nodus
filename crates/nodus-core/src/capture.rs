@@ -568,6 +568,27 @@ impl CaptureApi<'_> {
         .on("bubble:route")
     }
 
+    /// What an ask from the selection bar becomes (ASK-041): None when
+    /// Claude can't say; fails when Claude Code isn't installed. `picked`
+    /// says what's picked in a few words. Asks run side by side.
+    pub async fn pick_ask(
+        &self,
+        text: &str,
+        project: &str,
+        picked: &str,
+    ) -> CommandResult<Option<nodus_domain::AskPick>> {
+        let capture = self.service();
+        let (text, project, picked) = (text.to_owned(), project.to_owned(), picked.to_owned());
+        self.run(Ok(None), async move {
+            capture
+                .pick_ask(&text, &project, &picked)
+                .await
+                .map_err(|err| err.to_string())
+        })
+        .await
+        .on("ask:pick")
+    }
+
     /// `capture:submit` (CAP-125…CAP-131): makes it on the board; the panel
     /// rests with its receipt. Fails with the message the panel shows.
     pub async fn submit(&self, submission: &CaptureSubmission) -> CommandResult<CaptureReceipt> {

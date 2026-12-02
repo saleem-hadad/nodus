@@ -41,7 +41,7 @@ impl BoardCanvas {
 
     /// A card on the whole board, inside sessions included (the canvas's own
     /// list leaves them out).
-    fn any_card(&self, id: &str) -> Option<&SessionCard> {
+    pub(crate) fn any_card(&self, id: &str) -> Option<&SessionCard> {
         self.source.as_ref()?.cards.iter().find(|c| c.node.session_id == id)
     }
 

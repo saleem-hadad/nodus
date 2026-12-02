@@ -566,6 +566,10 @@ impl BoardCanvas {
             if first && let Some(board) = &self.board {
                 self.viewport = viewport::initial(board.viewport);
             }
+            // ASK-064: an answer bubble's session left off the board goes.
+            if first {
+                self.archive_left_answers(cx);
+            }
             self.rebuild(cx);
             self.settle_frames(cx);
             self.join_taken_over_runs(cx);

@@ -74,7 +74,7 @@ Sources: `crates/nodus-ui/src/board/overlays/selection.rs` (the bar: `bar_origin
 
 - **ASK-020** The bar shows over what's picked, one thing or more: cards (archived ones selected in the open stack included), notes, views, shapes, pictures, docs, rails, loose tickets and the selected ink stroke. Frames, tiles, goals and consultants don't bring it up. It isn't up while something is dragged, a marquee drawn, the board panned, a frame or rail resized, or the ring up (a press that may still be a click leaves it up); while a tool other than the Pointer is out or ink is being drawn or written; while words are being written in a note or shape; while a link is selected (its own bar, LINK-030); while the merge dialog is open; or on a read-only board (SRV-028). A lone shape with words has its style bar instead (SHAPE-070) until ASK-033.
 - **ASK-021** It sits centred over the box round what's picked (the ink stroke's box included), 12px above it; when that's off the canvas or in the prompt bar's row, 12px under it; when neither fits (what's picked is taller than the room, or off the canvas), as near above it as fits. It always keeps 8px inside the canvas and clear of the prompt bar's row at its foot (96px, SHAPE-071), and follows pan and zoom.
-- **ASK-022** Left to right: ✦ (Claude's sparkle, still), the field, its send button, then a divider and the selection's actions (ASK-035). The look is spec 11's § UI details › Selection bar.
+- **ASK-022** Left to right: ✦ (Claude's sparkle, still but while Claude picks), the field, the chip once an ask went to Claude's pick (ASK-043), its send button, then a divider and the selection's actions (ASK-035). The look is spec 11's § UI details › Selection bar.
 - **ASK-023** The field's placeholder says what Return does with what's picked, counted as ASK-015 counts: `Reply to this session…` when one live Claude session is picked alone (BOARD-131); `Ask Claude about this <kind>…` for one thing (`note`, `view`, `doc`, `session`, `ticket`, `rail`, `shape`, `picture`, `ink mark`); `Ask Claude about these <n>…` for more; `Ask Claude to build, fix or explain…` when nothing that's picked goes to Claude (a lone terminal, an empty note).
 
 ### Keys
@@ -88,8 +88,8 @@ Sources: `crates/nodus-ui/src/board/overlays/selection.rs` (the bar: `bar_origin
 
 ### What an ask does
 
-- **ASK-030** One function decides what an ask becomes from its text and what's picked (`ask_outcome`): for now, what the prompt bar's Return does with that selection. One live Claude session picked alone (BOARD-131) gets the text (ASK-032); anything else starts a new session with ASK-003's first prompt (ASK-017), its card beside the selection (ASK-031). Part 3 adds Claude's pick (Answer, Change or Session) there.
-- **ASK-031** The new session's card (720×750, expanded, auto mode) goes beside the box round what's picked, 32 units away: to its right when there's room, else below it, to its left or above it, lined up with it where it can be, clear of everything on the board but frames and the archive, and out of the dock (as SESS-202 places things beside). It runs on the model and effort Settings give new sessions (MODEL-022); `parents`, its name and the prompt's sticker note are BAR-027's, and the selection clears when there was context. The board pans to show it (BOARD-133). If it can't start, the prompt is a note there (BAR-028).
+- **ASK-030** One function decides what an ask becomes from its text and what's picked (`ask_outcome`). One live Claude session picked alone (BOARD-131) gets the text (ASK-032); anything else goes to Claude's pick (ASK-040), which makes it an answer in a bubble (ASK-050) or a new session with ASK-003's first prompt (ASK-017), its card beside the selection (ASK-031). On a server board it goes straight to that session (ASK-069). Part 6 adds Change.
+- **ASK-031** The new session's card (720×750, expanded, auto mode) goes beside the box round what's picked, 32 units away: to its right when there's room, else below it, to its left or above it, lined up with it where it can be, clear of everything on the board but frames and the archive, and out of the dock (as SESS-202 places things beside). It runs on the model Claude's pick gave (ASK-042), else on the model and effort Settings give new sessions (MODEL-022); `parents`, its name and the prompt's sticker note are BAR-027's. The selection stays for the chip (ASK-044); on a server board, where there's no chip, it clears when there was context. The board pans to show it (BOARD-133). If it can't start, the prompt is a note there (BAR-028).
 - **ASK-032** Sent into the one session picked, the text goes as BAR-029 and ASK-016 say: what else is picked goes ahead of it; a session waiting on a question is opened instead.
 
 ### A lone shape
@@ -100,15 +100,61 @@ Sources: `crates/nodus-ui/src/board/overlays/selection.rs` (the bar: `bar_origin
 ### The actions, after an ask, and the prompt bar
 
 - **ASK-035** The actions after the field are SEL-003…SEL-005's, with their tooltips and shortcuts: `New session from context` only while what's picked is all session cards with a Claude session among them, `Group` or `Ungroup`, `Frame`, `Archive`. There's no ×: Esc clears the selection (SEL-006).
-- **ASK-036** Once an ask went, the field empties. The selection stays when the text went into a session (the field keeps the keyboard), and clears when a new session got context. When it couldn't go (a toast says why), what's typed stays.
+- **ASK-036** Once an ask went, the field empties. The selection stays when the text went into a session (the field keeps the keyboard) and after an ask that went to Claude's pick (ASK-044); on a server board it clears when a new session got context. When it couldn't go (a toast says why), what's typed stays.
 - **ASK-037** The prompt bar stays as it was (spec 11 BAR): it still takes what's picked as context (BAR-024, ASK-015…ASK-017), and its `/view` and `/note` work as before; only `/` typed on the board with something picked goes to the selection bar now (ASK-024).
 - **ASK-038** The send button's tooltip says what Return does: `Send to “<title>” (Return)` into a session, else `Start session (Return)`.
 - **ASK-039** Nothing in this part asks Claude to pick an outcome, answers in a bubble or changes the board: those are parts 3, 5 and 6.
 
+## Part 3 · The answer bubble and Claude's pick
+
+A quick question gets a quick answer beside what's picked, instead of a new session card. On send, a quick Haiku call picks what the ask becomes, Answer or Session, and a chip in the bar shows the pick and runs the ask again the other way. An answer comes from a Claude session kept off the board, in a bubble beside the selection, with a reply line, `Keep as note` and `Open as session`. The approved mocks are scenes 1, 2, 4 and 5 of "Selection asks: design". Change, the pick's third outcome, comes in part 6.
+
+Sources: `crates/nodus-capture/src/ask.rs` (the pick: its prompt, schema and reading, beside the bubble's route in `bubble.rs`, whose run it shares), `crates/nodus-domain/src/ask.rs` (`AskKind`, `AskPick`, the node's `answerBubble`, the session's note, `turn_answers`), `crates/nodus-board/src/answers.rs` (`start_answer`, `show_answer`), `crates/nodus-ui/src/board/answer.rs` (the ask's run, `resolve_pick`, `switch`, `bubble_turns`, what the bubble does), `crates/nodus-ui/src/board/overlays/answer.rs` (the bubble, `bubble_origin`), `crates/nodus-ui/src/board/overlays/selection.rs` (the chip).
+
+### Claude's pick
+
+- **ASK-040** Return in the selection bar's field (or its send button) goes to Claude's pick (`ask_outcome`, ASK-030) unless one live Claude session is picked alone, which still gets the text (ASK-032). The field empties at once (ASK-036); what was asked stays with the ask, with what was picked, the box round it, where a card goes beside it (ASK-031) and the context as it was (ASK-003), whatever is picked later.
+- **ASK-041** The pick is the board bubble's quick headless call (BUBBLE-020): `claude -p` on Haiku, with no thinking, tools or MCP servers, outside any repository, with its own system prompt and schema: `kind` (`answer` or `session`), `model` (`haiku`, `sonnet` or `opus`) and `reason`, a short line for the user. The prompt is `Project: <name>`, `Picked: <what>` (each kind counted as ASK-015 counts, `3 notes, 1 session`; `nothing that goes to Claude` with none) and the text in triple quotes. Answer is for questions about what's picked (what it says, what the things have in common, a summary, which first, an explanation); Session for work to do and asks to act on what's picked (`fix the first one`); when torn, Session, and the larger model. Each ask runs on its own, and gives up after 30 s.
+- **ASK-042** Claude's answer is read as the bubble's (BUBBLE-022): a kind it didn't name is Session, a model it didn't name Sonnet. The ask runs on the model picked, with Claude Code's own effort. With no pick (the call failed, Claude Code isn't installed, or 30 s went by), it's a Session on the model and effort Settings give new sessions (MODEL-022), as part 2 started one.
+
+### The chip
+
+- **ASK-043** Once an ask goes to the pick, the bar has a chip, `Answer · Session`, between the field and its send button: both segments unlit while Claude picks (✦ twinkles meanwhile), then the one the ask ran as lit in the accent over 250 ms. The lit segment's tooltip is Claude's reason; the other's says `Ask it again as a session` (`… an answer`). The chip stays live until the next ask, or until what's picked isn't what was picked when it was asked; the bar going and coming back over the same things (a drag, a pan) keeps it.
+- **ASK-044** After an ask that went to the pick, the selection stays, whatever it became, so the chip stays live: a Session no longer clears it (ASK-031, ASK-036).
+- **ASK-045** A click on the unlit segment runs the same ask again that way, on the same model, and the field keeps the keyboard. Answer to Session closes the bubble, its session archived (ASK-062), and starts the card. Session to Answer archives the card the ask started, without asking even while it runs, and opens the bubble. Clicked while Claude still picks, the ask runs that way on Settings' model, and the pick is dropped when it comes. A card still starting when the ask is switched to Answer is archived once it has; one starting when the chip goes (another ask, another selection) stays.
+- **ASK-046** Session starts the card as part 2 does (ASK-031): 720×750, expanded, in auto mode, beside what was picked, with `parents`, its name and the sticker note (BAR-027), its first prompt the context as it was when asked.
+
+### The answer bubble
+
+- **ASK-050** Answer starts a Claude session kept off the board, as the coordinator's are (COORD-004): its node is in the board's cards (`answerBubble` in `extra`) but isn't drawn, isn't counted in the board's sessions, doesn't notify, isn't a coordinator's member (COORD-003) and isn't in `list_sessions`. The title bar's running count includes it, as it does a doc's Claude.
+- **ASK-051** Each time it starts while it's off the board, it gets a note after its system prompt (`--append-system-prompt`): its reply shows in a small bubble, so a few short sentences or a short list in Markdown, no headings; look first (what was picked, the board tools, the repository), for itself and in the foreground (no subagents or background tasks); change nothing; say when the ask needs work done, since the user can open it as a session; ask in words, not with forms.
+- **ASK-052** Its first prompt is ASK-003's (the context as it was when asked, then the text), its name the text's first line (64 units), `parents` the sessions picked; expanded and in auto mode, on the pick's model (ASK-042), its spot beside what was picked (ASK-031) for when it's shown.
+- **ASK-053** The bubble, 360 px wide, sits right of the box round what was picked, 12 px away and lined up with its top; with no room there, left of it; with no room on either side, under it, lined up with its left. It always keeps 8 px inside the canvas and clear of the prompt bar's row at its foot, follows pan and zoom, and rises in from 8 px below over 220 ms (`--ease-out`).
+- **ASK-054** Its head is ✦ and `Claude` in Claude's colour, with ✕ (`Close (Esc)`) at its right; then its turns, the reply line, and `Keep as note` and `Open as session`. Answers are drawn as the chat draws Claude's words (CHAT-009): Markdown, code coloured, selectable.
+- **ASK-055** Its answers are read from its session's transcript every 400 ms while it's up (CHAT-018's reading): for each prompt that starts a turn (not a form's answers or one sent while Claude worked), the words Claude ended the turn with: its text after its last tool call, chart or form, the pieces joined, or the API error the turn ended on.
+- **ASK-056** While Claude works on an answer it shows the board's thinking look (MOTION-034): the sparkle twinkling beside words the light passes through, `Reading the 3 you picked…` (`Reading the note you picked…` for one thing) for the first answer and `Thinking…` for each reply; still in parity shots and under reduced motion.
+- **ASK-057** The last question is thought about while its session works, and until it's been seen at work since the question went while its process runs; then it shows its answer, or `No answer.` when the turn ended with no words or the process went first. A session waiting on the user shows `Claude needs you. Open it as a session to answer.` Not seen at work 15 s after the question (a folder trust check in its terminal, say), it adds `Claude hasn’t started on it yet. Open it as a session to see why.` under the thinking. One that couldn't start shows `Couldn’t start Claude: <why>`.
+
+### Following up
+
+- **ASK-058** The reply line (`Reply…`, with a send button) sends its text into the same session as the next question (SESS-141…145): Return (no modifiers) or the button. Nothing happens while Claude works on the last question or waits on the user, or before the session has started. A send that fails takes the question back, with a toast. Esc in it closes the bubble (ASK-063).
+- **ASK-059** Questions and answers show in turn, each question in the secondary text colour, those after the first under a hairline. The turns scroll inside 340 px, the newest kept in sight as it comes.
+
+### Keep, open, close
+
+- **ASK-060** `Keep as note`, once the last question's turn is over with an answer: that answer, its Markdown marks taken off (CARD-027), becomes a yellow note where the bubble's top left was, 320 wide and as tall as its words need, between a note's height and 640; then the bubble closes (ASK-062).
+- **ASK-061** `Open as session`: the session comes onto the board, its card beside what was picked as ASK-031 places a card, as the coordinator's `Show on board` does (COORD-051); the board moves to it and selects it, and the bubble closes, its session kept.
+- **ASK-062** The bubble stays until ✕, Esc or a new ask. Closing it archives its session, where it stays as an ordinary card (as RAIL-142 makes a rail's), or leaves the board when nothing was said in it (SESS-091). A bubble closed before its session started has the session archived once it has.
+- **ASK-063** Esc on the board closes the bubble after the ring and following (BOARD-160) and before the ink and the selection; Esc in the reply line closes it too. The keyboard goes back to the board when the reply line had it.
+- **ASK-064** A bubble's session left off the board (the app quit, or the board went, while it was up) is archived the next time the board opens.
+- **ASK-069** On a server board there's no Answer yet: an ask goes straight to a new session as part 2 started it, with no pick and no chip.
+
 ## Not covered yet
 
-- Parts 3 to 7 above.
-- **The pick chip** (`Answer · Change · Session`) isn't in the bar yet (part 3).
+- Parts 4 to 7 above.
+- **Change**, the pick's third outcome and the chip's middle segment, is part 6's.
+- **Answers on a server board** (ASK-069): its session can't be kept off the board there yet.
+- **A trust check** in a bubble's session is answered by opening it as a session (ASK-057); the bubble can't show it itself.
 - **Tickets on a rail** can't be picked, so they don't go (ASK-008).
 - **A link selected on its own** (LINK-012) isn't sent (ASK-011).
 - **Frames the picked things are in** but that aren't picked whole don't go (ASK-010).

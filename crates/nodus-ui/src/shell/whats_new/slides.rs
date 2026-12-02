@@ -25,6 +25,20 @@ macro_rules! shot {
 pub const SLIDES: &[Slide] = &[
     Slide {
         version: "1.0.47",
+        title: "Sessions ask consultants",
+        text: "Make one in New › Consultant… and write its brain. Sessions ask it instead of guessing.",
+        light: shot!("1.0.47-consult-light"),
+        dark: shot!("1.0.47-consult-dark"),
+    },
+    Slide {
+        version: "1.0.47",
+        title: "Consultants learn",
+        text: "Its card shows what to review. Accept or correct each lesson, and later answers use it.",
+        light: shot!("1.0.47-consultant-review-light"),
+        dark: shot!("1.0.47-consultant-review-dark"),
+    },
+    Slide {
+        version: "1.0.47",
         title: "Coordinators on servers",
         text: "A coordinator works on server boards too, and your whole team’s sessions report to it.",
         light: shot!("1.0.47-server-coordinator-light"),

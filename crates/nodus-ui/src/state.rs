@@ -182,6 +182,18 @@ impl AppState {
             }
         });
         let peers = cx.new(|_| crate::board::presence::Peers::new(nodus.clone()));
+        // UI-344…UI-346: this app's call, as the core has it.
+        let mut call = nodus.calls().watch();
+        let follow_call = peers.downgrade();
+        cx.spawn(async move |_, cx| {
+            loop {
+                let now = call.borrow_and_update().clone();
+                if follow_call.update(cx, |p, cx| p.set_my_call(now, cx)).is_err() || call.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let mut state = Self {
             nodus,
             peers,
@@ -294,6 +306,18 @@ impl AppState {
                     self.peers.update(cx, |p, cx| p.heard(presence, server.as_deref(), cx));
                 }
             }
+            // SRV-192: who's in each linked board's call.
+            Event::Call(roster) => {
+                let server = self
+                    .projects
+                    .iter()
+                    .find(|p| p.id == roster.project)
+                    .and_then(|p| p.server.clone());
+                self.peers
+                    .update(cx, |p, cx| p.heard_call(roster, server.as_deref(), cx));
+            }
+            // UI-347: out of the call without Leave.
+            Event::CallEnded { message, .. } => self.show_toast(message, cx),
             Event::ServerUpdate { server_id, status } => {
                 self.server_updates.insert(server_id, status);
                 cx.notify();
@@ -709,7 +733,11 @@ impl AppState {
                 .filter(|p| p.server.as_deref() == Some(server_id))
                 .map(|p| p.id.clone())
                 .collect();
-            self.peers.update(cx, |p, cx| p.forget(&projects, cx));
+            self.peers.update(cx, |p, cx| {
+                p.forget(&projects, cx);
+                // SRV-192: its calls aren't known until it's back.
+                p.forget_calls(&projects, cx);
+            });
         }
         if state == ServerState::Connected && was.is_some_and(|was| was != ServerState::Connected) {
             let projects: Vec<String> = self

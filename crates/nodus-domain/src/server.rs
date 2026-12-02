@@ -48,6 +48,10 @@ pub struct ServerInfo {
     /// server from before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+    /// Whether its boards have calls, from its hello (SRV-187): the title
+    /// bar offers Join only where it's true (UI-343).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub calls: bool,
 }
 
 /// SRV-222: a server's hello says its boards have rails.

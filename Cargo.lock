@@ -4370,6 +4370,7 @@ dependencies = [
  "nodus-remote",
  "nodus-transcripts",
  "nodus-updater",
+ "nodus-voice",
  "nodus-wire",
  "reqwest",
  "ring",

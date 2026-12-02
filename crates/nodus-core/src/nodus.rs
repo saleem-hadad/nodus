@@ -148,6 +148,9 @@ pub struct NodusConfig {
     /// server's uploads (SRV-163), which the board tools read pictures
     /// from (TOOL-111). None in the app.
     pub picture_dirs: Vec<PathBuf>,
+    /// Where a board call's audio comes from (UI-344). None for the Mac's
+    /// voice unit, after asking for the microphone (VOICE-009, VOICE-046).
+    pub call_audio: Option<Arc<dyn crate::CallAudio>>,
 }
 
 impl NodusConfig {
@@ -171,6 +174,7 @@ impl NodusConfig {
             secrets: None,
             hosting: None,
             picture_dirs: Vec::new(),
+            call_audio: None,
         }
     }
 }
@@ -308,6 +312,8 @@ pub(crate) struct Inner {
     pub(crate) docs: Arc<crate::docs::DocFiles>,
     /// Docs' Claudes' idle timers and turns (DOC-081, DOC-100).
     pub(crate) doc_claudes: crate::docs::DocClaudes,
+    /// This app's board call, one at a time across servers (UI-343).
+    pub(crate) calls: crate::calls::Calls,
 }
 
 impl Nodus {
@@ -520,6 +526,7 @@ impl Nodus {
                 rails: crate::rails::Rails::default(),
                 docs,
                 doc_claudes: crate::docs::DocClaudes::default(),
+                calls: crate::calls::Calls::new(config.call_audio.clone()),
             }
         });
         config
@@ -621,6 +628,8 @@ impl Nodus {
         // Step 1: capture's key hook and permission poll (CAP-039).
         self.inner.capture.stop();
         self.inner.close_rails();
+        // UI-347: quitting leaves the board call.
+        self.inner.calls.leave();
         self.inner.remotes.close_all();
         self.inner.host.disconnect();
         self.inner.board.watcher().unwatch_all();

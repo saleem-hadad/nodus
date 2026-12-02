@@ -55,6 +55,7 @@ reqwest = { workspace = true, features = ["native-tls"] }
 [dev-dependencies]
 nodus-remote.workspace = true
 nodus-transcripts.workspace = true
+nodus-voice.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

@@ -14,6 +14,9 @@
 //! Calls wait at most [`timeout_for`] their kind, and fail at once while
 //! it isn't connected, with [`OFFLINE`]. Frames, calls and the client under
 //! all this are `nodus-wire`'s.
+//!
+//! A board's call has a socket of its own, which [`Remote::join_call`]
+//! opens and keeps open ([`call`]).
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -26,6 +29,9 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 
+mod call;
+
+pub use call::{CALL_CHANNEL, CallEnd, CallLink, CallLinkEvent, CallLinkEvents, NO_CALLS, call_backoff};
 /// The wire itself, for setting a server up and signing in (SRV-041,
 /// SRV-060…063) outside a [`Remote`]: its routes, their helpers and types.
 pub use nodus_wire as wire;
@@ -396,12 +402,50 @@ impl Remote {
         lock(&self.shared.watched).clone()
     }
 
-    /// Stops: the connection closes, calls waiting fail, no more attempts.
+    /// Whether [`Remote::join_call`] can go ahead now: [`OFFLINE`] while it
+    /// isn't connected, [`NO_CALLS`] when the server's hello doesn't say
+    /// `calls`.
+    pub fn can_call(&self) -> Result<(), CallError> {
+        let status = self.status();
+        if status.state != ServerState::Connected {
+            return Err(CallError::new(CALL_CHANNEL, OFFLINE));
+        }
+        if !status.hello.is_some_and(|hello| hello.calls) {
+            return Err(CallError::new(CALL_CHANNEL, NO_CALLS));
+        }
+        Ok(())
+    }
+
+    /// Into `project`'s call (SRV-189) on a call socket of its own, opened
+    /// with the device's token and kept open until it leaves, the server's
+    /// connection goes, or this remote is closed ([`CallLink`]). Fails at
+    /// once with [`OFFLINE`] while it isn't connected, and [`NO_CALLS`] when
+    /// the server's hello doesn't say `calls`.
+    pub fn join_call(&self, project: &str) -> Result<(CallLink, CallLinkEvents), CallError> {
+        self.can_call()?;
+        Ok(call::start(
+            &self.shared.runtime,
+            (&self.shared.url, &self.shared.token),
+            project,
+            self.subscribe(),
+        ))
+    }
+
+    /// Stops: the connection closes, calls waiting fail, no more attempts,
+    /// and its board call ends.
     pub fn close(&self) {
         self.task.abort();
         if let Some(client) = lock(&self.shared.client).take() {
             client.close();
         }
+        self.shared.status.send_if_modified(|status| {
+            let was = status.state == ServerState::Connected;
+            if was {
+                status.state = ServerState::Offline;
+                status.error = Some(DISCONNECTED.to_owned());
+            }
+            was
+        });
     }
 }
 

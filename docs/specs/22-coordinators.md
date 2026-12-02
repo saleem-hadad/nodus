@@ -116,6 +116,27 @@ Sources:
   - A member has `Tuck into <title>`, which puts it inside, and `Leave the coordinator`, which takes it out (an inside one comes out onto the board first).
   - A card taken out has `Report to <title>`.
 
+## On a Nodus server's board
+
+Designed after 1.0.44 (T-63), not built yet: part (b) of 18 §14, with the server's side in SRV-240…SRV-247, built after rails on server boards (part (a), 23 RAIL-160…RAIL-170). Everything above holds on a server's board, except what these items change.
+
+- **COORD-060** **On the server.** A server board's coordinator runs on its server: its record, its events and its reports (SRV-240). Members' apps send the `coordinator:*` commands to the server (SRV-241), and draw the card, its dots and its members menu from the board the server gives.
+- **COORD-061** **Starting one.** On a server's board whose server says `coordinators` in its hello (SRV-222), the New grid has the `Coordinator…` tile, or `Open coordinator` (COORD-010), and the dialog is the one COORD-011 describes.
+  - Its session starts on the server, in a worktree of its own (SRV-243).
+  - For a server that doesn't say `coordinators`, the app refuses with `Coordinators aren’t on a Nodus server yet. Update the server in Settings → Servers.`
+  - A read-only board has neither the tile nor the dialog.
+- **COORD-062** **The board's own.** A server's board has one coordinator at most, and it belongs to the board, not to a member (SRV-242):
+  - every member's Claude cards are its members (COORD-003);
+  - every member may talk to it, answer it, and use COORD-054's items;
+  - its session is started by nobody, so its commits are the App's bot's, and nobody is notified when it waits.
+- **COORD-063** **Its playbook** (COORD-030) gains a last line on a server's board: `This board is on a Nodus server and shared by its members: several people may write to you, any of them may answer you, and nobody is notified when you wait, so say plainly in your last message what you need and from whom.`
+- **COORD-064** **The sessions it starts** (COORD-033) are server cards inside it, each in a worktree of its own and started by nobody (SRV-243). It's the one session on a server's board that may start sessions; any other's `create_session` is refused there (04 TOOL-117).
+- **COORD-065** **Reports** (COORD-020…COORD-022) work as on a Mac, with three differences:
+  - pull request events come from the server's own look at GitHub (SRV-224);
+  - a member's turn that the pool moves to another account isn't reported until it really ends (SRV-244);
+  - the 100 reports a day count by the server's day.
+- **COORD-066** **A read-only board** (SRV-245) draws the card and its dots as they last were. Its inside sessions can't be opened.
+
 ## Not covered yet
 
 - Checks without Claude, such as a command's output changing (main's CI), and a heartbeat. Members' pull requests and their checks cover much of it.
@@ -123,4 +144,4 @@ Sources:
 - Making an existing session the coordinator: a session's tools are fixed when it starts.
 - `Show on board` in an inside session's own window. The members menu has it.
 - A failed turn told apart from one that ended.
-- Boards on a Nodus server (spec 18).
+- Boards on a Nodus server are designed (COORD-060…COORD-066, 18 SRV-240…SRV-247) but not built.

@@ -410,6 +410,152 @@ So rebuilding `nodus-run`'s side and replacing every Claude token recovers the s
 4. Revoke all devices.
 5. Read `audit.jsonl` from a copy, not on the old server.
 
+## 14 · Rails and coordinators on a server's board
+
+Designed after 1.0.44 (T-63), not built yet. Up to 1.0.44 a server's board has neither: the New grid hides `Rail` and `Coordinator…`, the app refuses every `rails:*` command for a server project with `Rails aren’t on server boards yet` and every `coordinator:*` one with `Coordinators aren’t on a Nodus server yet`, and a server's own core steps no rails (`rails/mod.rs` returns early when `hosted()` is set).
+
+Both run on the server, in `serve`'s core, beside its session pool. The board and its sessions live there, so the rails and the coordinator keep working while every member's laptop is shut. Members' apps show them and send changes over the WebSocket.
+
+They come in two pull requests, each with its items here and in its own spec:
+- **(a) Rails:** SRV-220…SRV-234 and 23 RAIL-160…RAIL-170.
+- **(b) Coordinators**, on top of (a): SRV-240…SRV-247 and 22 COORD-060…COORD-066. It reuses (a)'s `features` (SRV-222), pull requests (SRV-224) and server sessions (SRV-225).
+
+When a part is built, the items that say a server has none of it are rewritten to match:
+- For (a): SRV-025's list, SRV-183's list; 23 RAIL-006's last line, RAIL-010, RAIL-053's last sentence, RAIL-136, the server lines of RAIL-150…RAIL-152, TICKET-035 and its `Not covered yet` line; and 09 BOARD-147's sentence on a server's board.
+- For (b): 22 COORD-010's last sentence and its `Not covered yet` line, and 04 TOOL-117's server line.
+
+### (a) Rails on a server's board
+
+- **SRV-220** **Where rails run.** A server board's rails and tickets are kept in the server's `state.json` (23 RAIL-001, TICKET-001).
+  - `serve`'s core steps them as the app steps a local board's (RAIL-053): after any change to its rails, tickets or links, after a status change of a session that works for a rail, and every 5 s. It does this whether or not an app is connected.
+  - Steps begin once `serve` has adopted the host's sessions (SRV-004), so a ticket isn't taken for stopped before its session is known (RAIL-067). Archived projects aren't stepped.
+  - A member's app never steps a server board. Its core sends that board's rail commands to the server (SRV-160) and draws the board the server gives.
+- **SRV-221** **Over the socket.** Each `window.api.rails` command (RAIL-006) is a call of the same name, with its arguments named as the app names them (SRV-024):
+  - `rails:create`, `rails:change`, `rails:remove`, `rails:clear`;
+  - `rails:add-ticket`, `rails:draft-ticket`, `rails:change-ticket`, `rails:remove-ticket`, `rails:note-to-ticket`, `rails:take-session`;
+  - `rails:retry`, `rails:mark-done`, `rails:move-ticket`, `rails:ticket-to-board`, `rails:add-loose-ticket`, `rails:start-here`, `rails:set-transfer`.
+
+  Each takes `{ projectId, … }`. It answers what the core gives (the rail, the ticket, the draft, the session started), or fails with the core's `CommandError`, as the window would show it.
+  - `rails:ticket-to-view` is left out: tickets held in views aren't on server boards yet (SRV-233).
+  - Every change the server makes sends `board-changed` to the apps watching the project (SRV-186), and each app loads the board again. That covers a member's call and the server's own steps: a ticket starting, finishing or moving on, or a brain's split.
+  - Rails and tickets come in the snapshot (`board:load`, RAIL-005). Each app draws a ticket riding an arrow (RAIL-110) by comparing the board it had with the one it loads, as the canvas already does, so every member sees it go.
+  - A ticket's session is a server session, so a click on the ticket opens it as any server card opens (`session:open`, and its chat through `session:chat`, SRV-166).
+  - `PROTOCOL` stays 2: (a) adds calls and a hello field, and no event.
+- **SRV-222** **Which servers have rails.** `/api/hello` (SRV-022) gains `features`: words for what the server's core does on its boards beyond what `PROTOCOL` says. A server from before leaves it out, which reads as `[]`. (a) adds `rails`, and (b) adds `coordinators`.
+  - On a server's board, an app offers the ways in to rails only while its server says `rails`: the `Rail` tile, `New rail here`, `New ticket here…`, a rail's add row, dropping notes and sessions on a rail, and ▶.
+  - While it doesn't, the app's own core refuses every rail command for that board without asking the server: `Rails aren’t on server boards yet. Update the server in Settings → Servers.` Settings → Servers offers **Update Server**, as for any older server (SRV-200).
+  - An app from before (a) can still use a server that has rails, since `PROTOCOL` is the same. It draws the board's rails and tickets from the snapshot, since it knows them. It offers no way in and refuses every change in its own words (`Rails aren’t on server boards yet`). The server runs the rails all the same.
+  - A server put back to a release from before (a) (`install-server.sh --version`) keeps its rails and tickets in `state.json` and doesn't step them. A later update carries on from where they were.
+- **SRV-223** **A ticket's worktree on a server** is a server card's (SRV-122) rather than RAIL-071's. `serve`'s core makes it, and every git command runs in the host as `nodus-run` (SRV-005).
+  - It goes at `projects/<slug>/worktrees/<first 8 of the session's id>`, on RAIL-071's branch: `nodus/t-<number>-<title slug>`, with `-<first 4 of the ticket's id>` added when that name is taken.
+  - It starts where RAIL-072 says: a copy from its original's branch, or stacked on its needs' branches with the others merged in.
+    - Otherwise it starts from `origin/<default>` after a fetch through the App's credential helper (SRV-081). `<default>` is the default branch GitHub reported when the project was added.
+    - Every worktree belongs to `projects/<slug>/main`'s repository, so its needs' branches are branches of the same clone and stack as on a Mac.
+    - Whether a need's pull requests are merged comes from SRV-224.
+  - It's set up and trusted as a card's is: `.nodus/setup` runs in it before the session starts (SRV-123), the host marks it trusted (SRV-126), and its session gets a preview port (SRV-127). So RAIL-070's `Claude Code doesn’t trust this folder yet` never comes up on a server.
+  - Its session starts in the worktree, as every server card's does, not with `--worktree`, which is RAIL-074's way on a Mac.
+  - It's kept as RAIL-075 says and goes as RAIL-076 says. What wasn't pushed is saved first, in `saved/` for 30 days (SRV-124).
+  - A project added from a folder on the server (`projects:add`, for development and tests) makes ticket worktrees as a Mac does (RAIL-070…RAIL-074).
+- **SRV-224** **Pull requests on a server's board.** `serve` asks GitHub about a server board's pull requests itself, as the app does through `gh` (19 DRAWER-010…DRAWER-014). It asks the same GraphQL question every two minutes, and within 15 s of a card showing a pull request GitHub hasn't been asked about.
+  - It asks over HTTPS from `serve`, as `nodus`, with an installation token for the project's repository that has only `pull_requests: read` and `checks: read` (SRV-080). So no child process runs, and the App key stays with `nodus`.
+  - What it learns is kept on the cards, as on a Mac. Rails read it for a finished ticket's `results.prs` (RAIL-065) and to tell whether a need's pull requests are merged (RAIL-072). Server cards' drawers show it (19, which lists a server project's pull requests as not covered).
+  - Coordinators' `pr` events come from it in (b) (SRV-244).
+- **SRV-225** **A rail's sessions are server sessions.** That covers a ticket's session (RAIL-060, and ▶'s, TICKET-036), a rail's one session (RAIL-068) and its brain (RAIL-121). Each starts as any server session does (SRV-140…SRV-143): with an account from the pool (SRV-101), the server's environment (SRV-141) and a token of its own (SRV-143). None runs in the main checkout (SRV-121):
+  - a ticket's session runs in SRV-223's worktree;
+  - a rail's one session gets a card's worktree (SRV-122), and its tickets' turns run in it, as SESS-217's does on a Mac;
+  - a brain gets a card's worktree too, which it reads and never commits to (RAIL-165).
+- **SRV-226** **Their tools.** `serve` answers their board tools (SRV-146), and takes each request only with the session's own token (SRV-143). The token names the session, and so its board and its ticket.
+  - `list_rails`, `add_tickets`, `create_rail`, `create_ticket` and `delete_ticket` work on a server's board as on a Mac (RAIL-131…RAIL-152), each on the caller's own board.
+  - `finish_ticket` goes to a session whose node has `ticket` when it connects (RAIL-130), and the brain's five tools go to a rail's brain.
+  - A report is kept only on the ticket the token's session works on (RAIL-063), so another session can't report on a ticket.
+  - What a session makes with these tools records the session's starter (SRV-183): none for a rail's own sessions (SRV-228).
+- **SRV-227** **Turns and the Stop hook's hand-over.** A server session's queue is its host's, which hands the next prompt over at `Stop` (QUEUE-005, SRV-167), and its hooks reach `serve` with its token. `serve`'s core reads them as the app's does:
+  - a turn ends with `Stop` or `StopFailure` (RAIL-064, RAIL-085);
+  - a ticket's turn starts with `UserPromptSubmit`, carrying the hand-over's `nodusQueued` (RAIL-068);
+  - a hook `serve` hears as it happens is live, and one it reads from the host's replay after a restart (SRV-004) is replayed, as for a relaunched app.
+
+  Restarting or updating `serve` leaves tickets working, since their sessions go on in the host. A host that stops (a new host protocol, a reboot) stops them too, and a working ticket's turn counts as ended (RAIL-067), as on a Mac.
+  - While `serve` waits to start a host of another version again (SRV-004), its rails start no ticket, so the host can come idle. Tickets already working go on, and the rails carry on once the new host is up.
+- **SRV-228** **Whose work it is.** A ticket's work is nobody's. Every session that works for a rail starts with no `createdBy`: a ticket's, ▶'s, a rail's one session and its brain. So:
+  - its commits are authored as the App's bot, as a card nobody started is (SRV-082), and its pull requests open as the bot (SRV-083);
+  - "Needs attention" notifies nobody (SRV-185). A ticket that needs someone shows it on the board, where everyone sees it: its chip's mark, and the rail's footer (`1 needs you`);
+  - its card has no `Started by` (CARD-054). Prompts typed into its session still record who sent them (SRV-142).
+
+  Rails and tickets do record who made them. `BoardRail` and `BoardTicket` gain `createdBy: <login>`, as SRV-183 records it on cards and notes. It's written only on a server's board and left out elsewhere.
+  - A ticket a session made records the session's starter, and none when the session has none.
+  - A copy and a brain's split part keep their original's.
+  - A ticket's card says `From @<login>` for one another member made. Your own still says `From you`, and a session's `From “<title>”` (TICKET-020).
+- **SRV-229** **Who may do what.** Every member may make every rail call (SRV-040). Anyone can add, edit, move, retry, finish and delete tickets; change, pause and delete rails; give a rail a brain or take it away; and draw and remove arrows. There are no roles.
+  - Every call waits for the step under way (RAIL-053), so two members' changes land in the order they reach the server.
+  - The later change finds the board as the earlier left it. A ticket that started meanwhile can't be moved (`It’s working. Wait for it, or use Mark done.`), and one deleted meanwhile is `That ticket is gone`.
+- **SRV-230** **Claude accounts.** A rail's sessions take accounts from the pool as any session does (SRV-101), and move as any does (SRV-104, SRV-106). RAIL-090…RAIL-094's pause is for one person's account, so on a server it works differently:
+  - **Another account is free.** A ticket's turn ends on `rate_limit`, or on its account failing, while another account is `ok`. The server moves its session there and sends `Continue.` (SRV-104).
+    - The ticket stays `working`, that try doesn't count, and no rail pauses.
+    - The rails send no `Continue.` of their own, and the session stopping for the move isn't RAIL-067's stop.
+  - **No account is free.** The session waits for one (`Waiting for a Claude account until <time>`, SRV-104). Its ticket stays `working` and keeps its place (RAIL-052), and its card says the same words (RAIL-166).
+    - Every rail on the server's boards then pauses at the limit (`paused { why: limit, until }`, RAIL-090), so no ticket starts with nothing left in the pool. `until` is the soonest `resetsAt` among the pool's accounts.
+    - The rails go on (RAIL-093) once an account is `ok` again, or at `until`.
+    - `Go on now` takes the pause off every rail on the server. A ticket that then can't get an account waits as above rather than needing the user.
+  - **Every account has failed** (RAIL-083's errors on each). The ticket needs the user, with the pool's words (`Every Claude account has stopped working. Add one in Settings → Servers.`), and isn't retried.
+  - The pause is the server's alone. It never touches a member's local rails, and a member's local pause, which is for their own account, never touches a server's.
+  - No account is held back for people. A busy rail may use every account, as any number of sessions may.
+- **SRV-231** **A read-only board** (SRV-028: a server's board while its server can't be reached) draws its rails and tickets from the kept snapshot, as they last were: statuses, counts, the footer (a pause's time as it then said) and the places of tickets that moved on.
+  - Nothing about them can be changed: there's no add row, rail menu, ticket menu, pace or processor menu, brain chip, ▶, resize zone or port drag, and tickets don't lift. RAIL-028, RAIL-030, TICKET-022 and TICKET-026 already leave these out of a read-only board.
+  - A click on a ticket opens nothing. Resting the pointer on one still shows its card.
+  - The server goes on stepping meanwhile. Once it's back, the board reloads, and whatever moved while it was away appears in its place without riding the arrows (RAIL-113).
+- **SRV-232** **Drafting a ticket** (`rails:draft-ticket`, TICKET-011) on a server's board runs its `claude -p` on the server, as an action's draft does there. It runs through the host as `nodus-run` in the main checkout, with an account from the pool (SRV-101), the server's environment and read-only tools.
+- **SRV-233** **Not in (a):**
+  - tickets held in views on a server's board (23 TICKET-050…TICKET-064): `rails:ticket-to-view`, a page's `nodus.tickets` calls and the tools' `tickets` keep failing there with `Rails aren’t on server boards yet`;
+  - removing a done ticket's worktree before its sessions leave the board: a busy server rail keeps one worktree, with its setup, per ticket, as a Mac does.
+- **SRV-234** **Tests** go in `crates/nodus-server/tests/rails.rs`, with the stand-in `claude` and the fake GitHub:
+  - the hello says `rails`;
+  - a rail made through one connection shows in another's after `board-changed`;
+  - a ticket runs in `projects/<slug>/worktrees/…` on `nodus/t-…`, its commits authored by the bot. Its `finish_ticket` is taken only with its own token, and it finishes and moves along an arrow;
+  - a need whose pull request the fake GitHub says is merged isn't stacked on;
+  - a `rate_limit` moves the ticket's session while the ticket stays working and nothing pauses, and with every account limited the rails pause until the soonest reset;
+  - `serve` restarted mid-ticket picks the ticket up;
+  - an app refuses rail commands for a server that doesn't say `rails`.
+
+### (b) Coordinators on a server's board
+
+- **SRV-240** **Where it runs.** A server board's coordinator (22 COORD-001) is kept in the server's `state.json`. Its loop runs in `serve`'s core beside the rails:
+  - events from members' status (COORD-020) and pull requests (SRV-224);
+  - the 5 s report loop, which delivers reports into its session through the host's queue (COORD-021).
+
+  The 100 reports a day count by the server's local day. A member's app never runs the loop.
+- **SRV-241** **Over the socket.** `coordinator:create`, `coordinator:inside`, `coordinator:member` and `coordinator:stop` are calls of those names (SRV-024), each followed by `board-changed`.
+  - `features` gains `coordinators` (SRV-222). On a server's board, an app offers the `Coordinator…` tile (or `Open coordinator`) and the coordinator's card menu items only while its server says it.
+  - Otherwise the app refuses them itself: `Coordinators aren’t on a Nodus server yet. Update the server in Settings → Servers.`
+  - An app from before (b) draws the coordinator's card and its member dots from the snapshot, and refuses its menu items in its own words.
+- **SRV-242** **One per board, and the board's own.** A server's board has at most one coordinator, as any board has (COORD-001). It belongs to the board, not to a member, just as a ticket's work does (SRV-228):
+  - its session starts with no `createdBy`, so it commits as the App's bot, "Needs attention" notifies nobody (SRV-185), and its card has no `Started by`;
+  - its members are every Claude card on the board that COORD-003 counts, whoever started them;
+  - every member may start it, talk to it, answer it, tuck members in or take them out, and stop it (SRV-040, SRV-229);
+  - what each person types into it records who sent it (SRV-142).
+- **SRV-243** **Its session and the ones it starts** are server sessions (SRV-225): each has a worktree of its own (SRV-122), an account from the pool that moves at a limit (SRV-104), and its own token for its tools.
+  - COORD-031's `permissions.ask` rules hold. Claude Code asks before the coordinator merges, pushes, publishes or deletes a branch, in its chat or terminal, and any member may answer.
+  - `start_session` and `create_session` start server sessions, each a card with its own worktree (SRV-122). Each has no `createdBy`, and `startedBy` names the coordinator.
+  - The coordinator is the one session on a server's board that may start sessions. Every other session's `create_session` still answers `Sessions can’t start other sessions here` (04 TOOL-117). The chain limit holds (TOOL-119).
+- **SRV-244** **Reports and limits.**
+  - Pull request events (COORD-020's `pr`) come from SRV-224.
+  - A member's turn that the pool moves to another account (SRV-104) hasn't ended, so it sends no `turn` event. Its `StopFailure` and the move's `Continue.` are one turn.
+  - A report delivered while the coordinator waits for a Claude account waits in its queue, and is read when the coordinator goes on.
+- **SRV-245** **A read-only board** draws the coordinator's card, its member dots and `N sessions` as the snapshot has them.
+  - The members menu still moves the board to a card. An inside session's row and `Show on board` are off.
+  - COORD-054's menu items aren't there, as on any read-only board.
+- **SRV-246** **Security.** A coordinator types into other members' sessions (`message_session`) and starts sessions, so content that steers it, such as a pull request's text or a member's words in a report, reaches those sessions too. That's no more than a member can do (§13):
+  - each session keeps its own token and credentials bound to its repository (SRV-143, SRV-084);
+  - Claude Code asks before merges and pushes (COORD-031).
+- **SRV-247** **Tests** go in `crates/nodus-server/tests/coordinator.rs`:
+  - the hello says `coordinators`;
+  - a coordinator started through one connection is seen by another;
+  - a member's turn ending is reported into it within the report loop's time;
+  - `start_session` makes a server card inside, with a worktree and no starter;
+  - another session's `create_session` is refused;
+  - a member's pull request merging on the fake GitHub is reported as `pr`;
+  - a member moved to another account at `rate_limit` reports nothing until its turn really ends;
+  - an app refuses coordinator commands for a server without `coordinators`.
+
 ## Testing
 
 - CI's `linux` job lints and tests every crate but the app's UI and binary on Ubuntu, `nodus-server` and `crates/nodus-core/tests/headless.rs` included.

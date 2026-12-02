@@ -459,16 +459,50 @@ Code: `crates/nodus-domain/src/rail.rs` (`BoardTicket.view`, `key`, `url`; `Tick
 
 ### Not covered yet, for tickets in views
 
-- Tickets in views on a Nodus server's board: `nodus.tickets`' calls, `rails:ticket-to-view` and the tools' `tickets` fail with `Rails aren’t on server boards yet`, a server board's view shows no tray, and none takes tickets (RAIL-136).
+- Tickets in views on a Nodus server's board: `nodus.tickets`' calls, `rails:ticket-to-view` and the tools' `tickets` fail with `Rails aren’t on server boards yet`, a server board's view shows no tray, and none takes tickets (RAIL-136). Rails on server boards (RAIL-160…RAIL-170) leave this as it is (18 SRV-233).
 - Needs between held tickets, set by a page or a brain; a held ticket put on a rail by its page or its brain rather than dragged by the user (a session can still `add_tickets`, TICKET-016).
 - Dragging several held tickets out at once, from the tray or a page: one drag takes one ticket.
 - ⌘Z for tickets moved into or out of views.
 - `look_at_board` drawing the tray.
 - A page's drag started by touch or a pen: only the primary mouse or trackpad button hands a drag to the board (04 VIEW-169).
 
+## On a Nodus server's board
+
+Designed after 1.0.44 (T-63), not built yet: part (a) of 18 §14, with the server's side in SRV-220…SRV-234. A server's board has rails. Its server runs them for every member, whether or not anyone's app is open, and each member's app shows them and sends changes over the WebSocket. Everything above holds on a server's board, except what these items change.
+
+- **RAIL-160** **Commands.** The app sends a server board's rail commands (RAIL-006) to its server, and the server answers them with its own core (SRV-221).
+  - `rails:ticket-to-view` still fails there with `Rails aren’t on server boards yet` (SRV-233).
+  - For a server that doesn't say `rails` in its hello (SRV-222), the app refuses every rail command itself: `Rails aren’t on server boards yet. Update the server in Settings → Servers.`
+- **RAIL-161** **Ways in.** On a server's board whose server says `rails`, things are as on a Mac:
+  - the New grid has `Rail` (RAIL-010);
+  - the board's menu has `New rail here` (RAIL-011) and `New ticket here…` (TICKET-035);
+  - a rail takes dropped notes, sessions and loose tickets.
+
+  A read-only board (SRV-028) has none of them, as now.
+- **RAIL-162** **Steps.** The server steps its boards' rails (RAIL-053, SRV-220), and the app's 5 s loop leaves server boards out. The server's changes reach each app as `board-changed` (SRV-186), and each app draws a ticket riding an arrow (RAIL-110) from the board it loads.
+- **RAIL-163** **Worktrees.** The server makes a ticket's worktree where a server card's goes, on the ticket's own branch, then sets it up and trusts it (SRV-223). While its `.nodus/setup` runs, the ticket's card says `Working · setting up: <the script's last line>` (TICKET-020).
+- **RAIL-164** **Whose work.** The server sessions behind a rail are started by nobody (SRV-225, SRV-228): a ticket's session, ▶'s, a rail's one session and its brain.
+  - Their commits and pull requests are the App's bot's.
+  - Nobody is notified when one waits or needs someone. The board shows it to everyone.
+  - Rails and tickets record who made them (`createdBy`, SRV-228), and a ticket another member made says `From @<login>` in its card (TICKET-020).
+- **RAIL-165** **The brain on a server** reads the code in a worktree of its own (SRV-225), cut from the default branch when it started. Its playbook (RAIL-122) gains a last line on a server: `Your folder is a checkout of <default> from when you started. Before you read the code a ticket touches, run git fetch origin, then git merge --ff-only origin/<default>.`, `<default>` being the project's default branch.
+- **RAIL-166** **The usage limit** is the pool's (SRV-230).
+  - A ticket whose session the pool moves to another account keeps working, and nothing pauses.
+  - A ticket whose session waits for an account keeps its place. Its card says `Waiting for a Claude account until <time>` (TICKET-020), and its mark breathes as a working one's does (RAIL-045).
+  - While no account is free, every rail on that server pauses at the limit, its footer reading `Paused at the usage limit · goes on at <time>` (RAIL-025).
+  - `Go on now` takes the pause off every rail on that server, and off no other.
+- **RAIL-167** **Drafting** a ticket (TICKET-011) runs on the server (SRV-232), and its errors read as on a Mac.
+- **RAIL-168** **Claude's tools** work for a server's sessions as for a Mac's (SRV-226), so RAIL-136's answers go:
+  - `list_rails` lists the board's rails;
+  - `add_tickets`, `create_rail`, `create_ticket` and `delete_ticket` change the board.
+
+  `INSTRUCTIONS` don't change.
+- **RAIL-169** **Who may do what.** Every member may do everything above, with no roles (SRV-229). Changes apply in the order they reach the server, each to the board as the one before left it.
+- **RAIL-170** **A read-only board** (SRV-231) draws its rails and tickets as they last were. Nothing on them changes, and a click on a ticket opens no session.
+
 ## Not covered yet
 
-- Rails on a Nodus server's board (spec 18): `New rail` isn't offered there, and the server neither steps rails nor makes ticket worktrees.
+- Rails on a Nodus server's board are designed (RAIL-160…RAIL-170, 18 SRV-220…SRV-234) but not built: until then `New rail` isn't offered there, and the server neither steps rails nor makes ticket worktrees.
 - ⌘Z for anything about rails and tickets; ⌘C of a rail or a ticket; rails and loose tickets in frames and groups.
 - `New ticket here…` drafting with Claude as a rail's add field does (TICKET-011): it opens an empty card (TICKET-035). Nor is there a `Ticket` tile in the New grid or the ring.
 - Links to and from a loose ticket, and loose tickets in `list_board`, `list_rails` and `look_at_board`.

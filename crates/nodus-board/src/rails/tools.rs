@@ -60,7 +60,7 @@ pub(super) fn rail_named<'a>(rails: &[&'a BoardRail], asked: &str) -> Option<&'a
 
 /// RAIL-132: the rail a call names, by its id or its name (case and spaces
 /// at the ends aside), or the board's only one when it names none.
-fn find_rail<'a>(rails: &[&'a BoardRail], asked: Option<&str>) -> Result<&'a BoardRail, String> {
+pub(super) fn find_rail<'a>(rails: &[&'a BoardRail], asked: Option<&str>) -> Result<&'a BoardRail, String> {
     let names: Vec<&str> = rails.iter().map(|r| r.name.as_str()).collect();
     if rails.is_empty() {
         return Err("This board has no rails yet. The user can add one from New › New rail.".into());
@@ -183,7 +183,7 @@ fn ticket_json(ticket: &BoardTicket, tickets: &Tickets<'_>) -> Value {
 
 /// RAIL-132: a need as a call names it: `T-41`, a ticket's id, or the key
 /// of a ticket earlier in the call. Its id.
-fn find_need(board: &BoardState, need: &str, keys: &HashMap<String, String>) -> Option<String> {
+pub(super) fn find_need(board: &BoardState, need: &str, keys: &HashMap<String, String>) -> Option<String> {
     let need = trim(need);
     if let Some(id) = keys.get(need) {
         return Some(id.clone());
@@ -622,5 +622,84 @@ mod tests {
             assert_eq!(refused(by, args), said);
         }
         assert!(effects.is_empty(), "nothing was stopped");
+    }
+
+    /// RAIL-148: a Router rail's job, as spec 23 suggests it.
+    const ROUTER_JOB: &str = "Each ticket here is a raw request. Decide whether it’s a fix (something that’s broken, or doesn’t do what its spec says) or a new feature (anything else); read the code it’s about if you need to. Don’t change any code or open a pull request. Call finish_ticket with done true, a one-line verdict as the summary, and send_to [\"Fixer\"] for a fix or [\"Building\"] for a feature.";
+
+    /// RAIL-148: a ticket that lands on Router, whose arrows move tickets on
+    /// to Fixer and Building, is told the rail's job (fix or feature) and
+    /// where it can send the ticket; its verdict's send_to then picks the
+    /// one arrow that acts, which moves it there.
+    #[test]
+    fn rail_148_a_ticket_on_router_is_told_to_triage_and_send_to_routes_it_to_fixer_or_building() {
+        use nodus_domain::{BoardLink, InkColor, LinkEnd, Transfer};
+
+        use super::super::outputs::{moves_along, routed};
+        use super::super::text::{Checkout, routing};
+        use super::super::turns::ticket_start;
+
+        let mut board = BoardState::default();
+        let mut router = BoardRail::new("router", "Router", 0.0, 0.0, 1.0);
+        router.job = Some(ROUTER_JOB.into());
+        board.rails.insert("router".into(), router);
+        board
+            .rails
+            .insert("fixer".into(), BoardRail::new("fixer", "Fixer", 400.0, 0.0, 2.0));
+        board.rails.insert(
+            "building".into(),
+            BoardRail::new("building", "Building", 800.0, 0.0, 3.0),
+        );
+        for (id, to, at) in [("to-fixer", "fixer", 1.0), ("to-building", "building", 2.0)] {
+            let arrow = BoardLink {
+                id: id.into(),
+                from: LinkEnd::on("router"),
+                to: LinkEnd::on(to),
+                color: InkColor::Graphite,
+                label: String::new(),
+                by: None,
+                transfer: Some(Transfer::Move),
+                created_at: at,
+                style: Default::default(),
+                extra: Map::new(),
+            };
+            board.links.insert(id.into(), arrow);
+        }
+        board
+            .tickets
+            .insert("t1".into(), titled("t1", 1, "router", "The footer overlaps the dock"));
+
+        // Its first prompt: the rail's job, then where it can send it.
+        let (_, _, prompt, _) = ticket_start(&board, "t1", Checkout::Folder).unwrap();
+        assert!(
+            prompt.starts_with("[Nodus] Ticket T-1 on the rail “Router”: The footer overlaps the dock\n\n"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains(&format!("\n\nOn this rail: {ROUTER_JOB}\n\n")),
+            "{prompt}"
+        );
+        let sends = routing(&["Fixer", "Building"]).unwrap();
+        assert!(prompt.ends_with(&format!("\n\n{sends}")), "{prompt}");
+        assert!(sends.contains("Pick where this one goes with finish_ticket’s send_to"));
+
+        // Its verdict: a fix goes to Fixer, a feature to Building, each
+        // named as the prompt names them (case aside), along one arrow
+        // that moves it (RAIL-149).
+        let is_rail = |id: &str| board.rails.contains_key(id);
+        for (verdict, to) in [("Fixer", "fixer"), ("building", "building")] {
+            let asked = send_to_names(&json!({ "send_to": [verdict] })).unwrap().unwrap();
+            let picked = picked_rails("Router", &rails_after(&board, "router"), &asked).unwrap();
+            assert_eq!(picked, [to]);
+            let acting = routed(board.links.values(), "router", Some(picked.as_slice()), is_rail);
+            assert_eq!(acting.len(), 1, "{verdict}");
+            let moves = moves_along(&acting, is_rail).expect("it moves the ticket");
+            assert_eq!(moves.to.node.as_deref(), Some(to));
+        }
+        // A rail Router has no arrow to is refused, naming the two it has.
+        assert_eq!(
+            picked_rails("Router", &rails_after(&board, "router"), &["Builder".to_owned()]).unwrap_err(),
+            "There’s no arrow from “Router” to “Builder”. It can send to: Fixer, Building."
+        );
     }
 }

@@ -350,6 +350,39 @@ pub fn slot_in_frame(board: &BoardState, id: &str, size: Size, what: &str) -> Re
     Ok((spot, (grown != outer).then_some(grown)))
 }
 
+/// Where a board tool puts something of `size` that sits on the board as a
+/// card does (TOOL-117, RAIL-152): beside the caller's card, near a point,
+/// or in a frame's first free slot, clear of what a coordinator's session
+/// keeps clear of (COORD-051) and of goals; and the frame grown to hold it.
+/// `what` is what goes in, as [`slot_in_frame`] says it.
+pub fn place_by_tool(
+    board: &BoardState,
+    by: &str,
+    at: Option<&At>,
+    size: Size,
+    what: &str,
+) -> Result<(Point, Option<(String, Rect)>), String> {
+    let mut around = obstacles(board, None);
+    around.extend(board.goals.values().map(nodus_domain::BoardGoal::rect));
+    match at {
+        None => Ok((crate::shapes::place_beside_session(board, by, size, &around), None)),
+        Some(At::Point(p)) => {
+            let near = Point {
+                x: js::round(p.x),
+                y: js::round(p.y),
+            };
+            Ok((
+                find_free_spot(near, &around, Some(dock_rect(board.archive)), size),
+                None,
+            ))
+        }
+        Some(At::Frame(id)) => {
+            let (spot, grown) = slot_in_frame(board, id, size, what)?;
+            Ok((spot, grown.map(|grown| (id.clone(), grown))))
+        }
+    }
+}
+
 /// A frame grown by [`slot_in_frame`], as the board keeps it.
 pub fn grow_frame(board: &mut BoardState, id: &str, grown: Rect) {
     if let Some(s) = board.sections.get_mut(id) {

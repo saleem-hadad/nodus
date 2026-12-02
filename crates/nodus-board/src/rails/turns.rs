@@ -25,7 +25,7 @@ use crate::{BoardError, Launcher};
 /// first prompt (with `checkout`'s sentences), and the spot beside its rail
 /// as it's drawn, clear of the rest, for a new session. A loose ticket run
 /// where it is (TICKET-036) has no rail, and its session goes beside it.
-fn ticket_start(
+pub(super) fn ticket_start(
     board: &BoardState,
     ticket_id: &str,
     checkout: Checkout<'_>,

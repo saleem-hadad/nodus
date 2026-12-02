@@ -2668,15 +2668,19 @@ fn put_rail(f: &Fixture, id: &str, name: &str, at: f64) {
 }
 
 /// What the core's side of the rails was asked: the rails to give a brain,
-/// by id. Giving one fails with `fail` when it's set.
+/// by id, and the boards whose rails to step. Giving a brain fails with
+/// `fail` when it's set.
 #[derive(Default)]
 struct FakeRails {
     brains: Mutex<Vec<String>>,
+    stepped: Mutex<Vec<String>>,
     fail: Option<String>,
 }
 
 impl nodus_tools::RailTools for FakeRails {
-    fn tickets_changed(&self, _project_id: &str) {}
+    fn tickets_changed(&self, project_id: &str) {
+        self.stepped.lock().unwrap().push(project_id.to_owned());
+    }
     fn brain_tool<'a>(
         &'a self,
         _brain: &'a str,
@@ -3387,6 +3391,244 @@ async fn delete_ticket_takes_a_ticket_off_its_rail_through_the_server() {
     // The other rail's, by its title.
     delete("s1", json!({ "rail": "Review", "ticket": "fix the footer" })).await;
     assert!(f.board.ticket("p1", &footer.id).is_none());
+}
+
+/// RAIL-152: create_ticket's handler, which puts one ticket on a rail or
+/// loose on the board.
+mod ticket_handlers {
+    use nodus_domain::{TicketSourceKind, TicketStatus};
+
+    use super::*;
+
+    /// How many tickets p1 has, on rails or not.
+    fn tickets(f: &Fixture) -> usize {
+        f.store
+            .read(|s| s.board("p1").map_or(0, |b| b.tickets.values().count()))
+    }
+
+    /// A loose ticket's chip, as create_ticket answered it.
+    fn chip(made: &Value) -> Rect {
+        let n = |key: &str| made[key].as_f64().unwrap();
+        Rect {
+            x: n("x"),
+            y: n("y"),
+            w: n("w"),
+            h: n("h"),
+        }
+    }
+
+    /// Without a rail it's loose (TICKET-030), waiting, from the session:
+    /// beside the caller's card, near a point, or inside a frame, which
+    /// grows to hold it; it holds nothing up, and the rails step.
+    #[tokio::test]
+    async fn a_session_puts_a_loose_ticket_beside_its_card_near_a_point_or_in_a_frame() {
+        let f = Fixture::new();
+        put_rail(&f, "code", "Code", 1.0);
+        let rails = Arc::new(FakeRails::default());
+        let handlers = f.handlers_with_rails(Arc::clone(&rails));
+        let made = handlers
+            .create_ticket(
+                "p1",
+                "s1",
+                &json!({
+                    "title": " Fix the footer ",
+                    "brief": "The footer overlaps the dock on small windows.",
+                    "done_when": ["the footer test passes"],
+                    "links": ["docs/specs/09-board.md"]
+                }),
+            )
+            .unwrap();
+        let id = made["id"].as_str().unwrap().to_owned();
+        let card = f.card_rect("s1");
+        assert_eq!(
+            made,
+            json!({ "id": id, "number": "T-1", "title": "Fix the footer",
+                    "x": card.x + card.w + GAP, "y": card.y, "w": 124.0, "h": 44.0 })
+        );
+        let ticket = f.board.ticket("p1", &id).unwrap();
+        // Loose even on a board with a rail: it's put on one only when named.
+        assert!(ticket.is_loose());
+        assert_eq!(
+            (ticket.rail.as_str(), ticket.x, ticket.y, ticket.status),
+            ("", Some(card.x + card.w + GAP), Some(card.y), TicketStatus::Waiting)
+        );
+        assert_eq!(ticket.brief, "The footer overlaps the dock on small windows.");
+        assert_eq!(ticket.done_when, ["the footer test passes"]);
+        assert_eq!(ticket.links, ["docs/specs/09-board.md"]);
+        assert_eq!(
+            (ticket.source.kind, ticket.source.id.as_deref()),
+            (TicketSourceKind::Session, Some("s1"))
+        );
+        assert_eq!(f.events.take(), changed("p1"));
+        assert_eq!(*rails.stepped.lock().unwrap(), ["p1"]);
+        // list_rails lists only what's on rails.
+        assert_eq!(f.handlers.list_rails("p1").unwrap()["rails"][0]["tickets"], json!([]));
+
+        // At a point: the nearest free spot to it, its corner there when
+        // it's free, and clear of the last one when it isn't.
+        let at = json!({ "x": 4000.4, "y": 3000 });
+        let near = handlers
+            .create_ticket("p1", "s1", &json!({ "title": "Two", "brief": "Do two.", "at": at }))
+            .unwrap();
+        assert_eq!(
+            (&near["number"], &near["x"], &near["y"]),
+            (&json!("T-2"), &json!(4000.0), &json!(3000.0))
+        );
+        let moved = handlers
+            .create_ticket("p1", "s1", &json!({ "title": "Three", "brief": "Do three.", "at": at }))
+            .unwrap();
+        assert!(!intersects(chip(&near), chip(&moved), 0.0), "{moved}");
+
+        // In a frame: its first free slot, the answer naming the frame.
+        let framed = handlers
+            .create_frame(
+                "p1",
+                "s1",
+                &json!({ "name": "Ideas", "at": { "x": -3000, "y": 2000 }, "w": 300, "h": 200 }),
+            )
+            .unwrap();
+        let frame_id = framed["frame_id"].as_str().unwrap().to_owned();
+        let inside = handlers
+            .create_ticket(
+                "p1",
+                "s1",
+                &json!({ "title": "Four", "brief": "Do four.", "at": frame_id }),
+            )
+            .unwrap();
+        assert_eq!(inside["frame"], frame_id);
+        assert_eq!(
+            (&inside["x"], &inside["y"]),
+            (&json!(-3000.0 + 24.0), &json!(2000.0 + 44.0))
+        );
+        let held = frame(&f, &frame_id).unwrap();
+        let held = Rect {
+            x: held.x,
+            y: held.y,
+            w: held.w.unwrap(),
+            h: held.h.unwrap(),
+        };
+        let c = chip(&inside);
+        assert!(
+            c.x >= held.x && c.y >= held.y && c.x + c.w <= held.x + held.w && c.y + c.h <= held.y + held.h,
+            "{held:?}"
+        );
+        assert_eq!(tickets(&f), 4);
+    }
+
+    /// Named a rail, it goes into that rail's queue, after what's there, as
+    /// add_tickets puts one, needing tickets on the board.
+    #[tokio::test]
+    async fn a_session_puts_a_ticket_on_a_named_rail() {
+        let f = Fixture::new();
+        put_rail(&f, "code", "Code", 1.0);
+        put_rail(&f, "review", "Review", 2.0);
+        let rails = Arc::new(FakeRails::default());
+        let handlers = f.handlers_with_rails(Arc::clone(&rails));
+        let first = handlers
+            .create_ticket(
+                "p1",
+                "s1",
+                &json!({ "title": "Export", "brief": "Add the export.", "rail": "code" }),
+            )
+            .unwrap();
+        assert_eq!(first["rail"], "Code");
+        let made = handlers
+            .create_ticket(
+                "p1",
+                "s1",
+                &json!({ "title": "Review the export", "brief": "Review it.", "rail": " review ", "needs": ["T-1"] }),
+            )
+            .unwrap();
+        let id = made["id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            made,
+            json!({ "id": id, "number": "T-2", "title": "Review the export", "rail": "Review" })
+        );
+        let ticket = f.board.ticket("p1", &id).unwrap();
+        assert_eq!((ticket.rail.as_str(), ticket.x, ticket.y), ("review", None, None));
+        assert!(!ticket.is_loose());
+        assert_eq!(ticket.needs, [first["id"].as_str().unwrap()]);
+        assert_eq!(ticket.source.id.as_deref(), Some("s1"));
+        assert_eq!(*rails.stepped.lock().unwrap(), ["p1", "p1"]);
+        // list_rails lists it on its rail, waiting for T-1.
+        let listed = f.handlers.list_rails("p1").unwrap();
+        let review = &listed["rails"][1]["tickets"];
+        assert_eq!(review.as_array().unwrap().len(), 1);
+        assert_eq!(
+            (&review[0]["number"], &review[0]["needs"]),
+            (&json!("T-2"), &json!(["T-1"]))
+        );
+    }
+
+    /// Everything is checked before anything changes, and the errors say
+    /// what to give instead.
+    #[tokio::test]
+    async fn create_ticket_says_what_is_wrong_and_changes_nothing() {
+        let f = Fixture::new();
+        // A board with no rails can take only a loose ticket.
+        assert_eq!(
+            err(f
+                .handlers
+                .create_ticket("p1", "s1", &json!({ "title": "X", "brief": "Y", "rail": "Code" }))),
+            "There’s no rail called “Code”: this board has no rails yet. Leave rail out for a loose ticket."
+        );
+        put_rail(&f, "code", "Code", 1.0);
+        let cases = [
+            (
+                json!({ "brief": "Y" }),
+                "title is required: 3 to 8 words that say what gets done",
+            ),
+            (
+                json!({ "title": "  ", "brief": "Y" }),
+                "title is required: 3 to 8 words that say what gets done",
+            ),
+            (json!({ "title": 5, "brief": "Y" }), "title must be a string"),
+            (
+                json!({ "title": "X" }),
+                "brief is required: what to do and why. The session that does it reads only this.",
+            ),
+            (json!({ "title": "X", "brief": ["Y"] }), "brief must be a string"),
+            (
+                json!({ "title": "X", "brief": "Y", "rail": "Ship" }),
+                "There’s no rail called “Ship”. Its rails: Code.",
+            ),
+            (
+                json!({ "title": "X", "brief": "Y", "rail": 3 }),
+                "rail must be a rail’s name or id from list_rails; leave it out for a loose ticket",
+            ),
+            (
+                json!({ "title": "X", "brief": "Y", "rail": "code", "at": { "x": 0, "y": 0 } }),
+                "at is for a loose ticket. One on “Code” goes into its queue, so leave at out.",
+            ),
+            (
+                json!({ "title": "X", "brief": "Y", "at": "nope" }),
+                "at: there’s no frame with the id “nope” on this board; list_board lists the frames",
+            ),
+            (
+                json!({ "title": "X", "brief": "Y", "at": { "x": 1 } }),
+                "at must be {\"x\": …, \"y\": …} in board coordinates as list_board gives them, or a frame’s id from list_board",
+            ),
+            (
+                json!({ "title": "X", "brief": "Y", "needs": ["T-99"] }),
+                "There’s no ticket T-99 on this board",
+            ),
+        ];
+        for (args, said) in cases {
+            assert_eq!(err(f.handlers.create_ticket("p1", "s1", &args)), said, "{args}");
+        }
+        assert_eq!(tickets(&f), 0);
+        assert!(f.events.take().is_empty(), "nothing changed");
+
+        // RAIL-136: a server's board has no rails, nor loose tickets.
+        let server = Fixture::on_a_server();
+        assert_eq!(
+            err(server
+                .handlers
+                .create_ticket("p1", "s1", &json!({ "title": "X", "brief": "Y" }))),
+            nodus_board::rails::NOT_ON_SERVERS
+        );
+        assert_eq!(tickets(&server), 0);
+    }
 }
 
 /// RAIL-136: a server's board has no rails yet.

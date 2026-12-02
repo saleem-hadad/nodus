@@ -6,7 +6,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use nodus_domain::{BoardRail, BoardTicket, RailMode, RailProcessor, TicketStatus, label};
+use nodus_domain::{BoardNode, BoardRail, BoardTicket, RailMode, RailProcessor, TicketStatus, label};
 
 /// RAIL-062: why a working ticket needs the user while its session waits
 /// for them mid-turn. Such a ticket still takes a place (RAIL-052).
@@ -76,14 +76,14 @@ pub fn rail_order(a: &BoardTicket, b: &BoardTicket) -> Ordering {
 
 /// RAIL-050: whether the ticket `need` no longer holds up a ticket on
 /// `rail_id`: it, or a copy of it, has been done on that rail; or it and
-/// all its copies are done wherever they are; or it's no longer on the
-/// board.
+/// all its copies are done, or loose on the board (TICKET-033), wherever
+/// they are; or it's no longer on the board.
 pub fn need_met(tickets: &Tickets<'_>, need: &str, rail_id: &str) -> bool {
     let Some(need) = tickets.get(need) else {
         return true;
     };
     let family = tickets.family(need.id.as_str());
-    family.iter().any(|t| t.passed.iter().any(|r| r == rail_id)) || family.iter().all(|t| t.is_done())
+    family.iter().any(|t| t.passed.iter().any(|r| r == rail_id)) || family.iter().all(|t| t.is_done() || t.is_loose())
 }
 
 /// The ticket's needs that still hold it up on its rail, in its order. A
@@ -112,15 +112,44 @@ pub fn is_ready(tickets: &Tickets<'_>, ticket: &BoardTicket, rail: &BoardRail, b
         && needs_met(tickets, ticket)
 }
 
-/// RAIL-052: whether a ticket takes one of its rail's places: working, or
-/// needing the user because its session waits for them mid-turn. One that
-/// needs the user after failing doesn't.
-pub fn takes_a_place(ticket: &BoardTicket) -> bool {
+/// RAIL-052, RAIL-062: whether a ticket is in the middle of a try: working,
+/// or needing the user because its session waits for them mid-turn. One
+/// that needs the user after failing isn't.
+fn mid_try(ticket: &BoardTicket) -> bool {
     match ticket.status {
         TicketStatus::Working => true,
         TicketStatus::NeedsYou => ticket.reason.as_deref() == Some(WAITING_FOR_YOU),
         TicketStatus::Waiting | TicketStatus::Done => false,
     }
+}
+
+/// RAIL-052: whether a ticket takes one of its rail's places: in the middle
+/// of a try. A loose one never does: the rails leave it and its session
+/// alone (TICKET-032).
+pub fn takes_a_place(ticket: &BoardTicket) -> bool {
+    !ticket.is_loose() && mid_try(ticket)
+}
+
+/// TICKET-036: whether a session is the one a loose ticket's ▶ started: on
+/// the board, working for no rail, on that ticket. A rail's sessions keep
+/// their `rail`, so one a ticket had there before it went loose isn't.
+pub fn own_session(ticket: &BoardTicket, node: &BoardNode) -> bool {
+    !node.archived && node.rail().is_none() && node.ticket().as_deref() == Some(ticket.id.as_str())
+}
+
+/// RAIL-062…RAIL-067, TICKET-037: whether a ticket's session is at work on
+/// it, so how that session's turns end moves the ticket: on a rail, while
+/// the ticket takes a place there; loose, while its ▶'s session is in the
+/// middle of a try, or has been archived or taken off the board then (it
+/// needs the user, as a rail's does). `node` finds a session on the board.
+pub fn at_work<'a>(ticket: &BoardTicket, node: impl Fn(&str) -> Option<&'a BoardNode>) -> bool {
+    if !ticket.is_loose() {
+        return takes_a_place(ticket);
+    }
+    mid_try(ticket)
+        && ticket
+            .latest_session()
+            .is_some_and(|s| node(s).is_none_or(|n| n.archived || own_session(ticket, n)))
 }
 
 /// How many of a rail's places are taken.
@@ -282,6 +311,105 @@ mod tests {
         };
         assert!(need_met(&Tickets::new([&a, &copy]), "a", "release"));
         assert!(need_met(&Tickets::new([&a]), "gone", "code"));
+    }
+
+    #[test]
+    fn ticket_033_a_loose_ticket_holds_nothing_up_on_the_rails() {
+        let a = ticket("a", 1, "code");
+        let b = BoardTicket {
+            needs: vec!["a".into()],
+            ..ticket("b", 2, "code")
+        };
+        assert!(!needs_met(&Tickets::new([&a, &b]), &b));
+        // Off its rail, it no longer holds `b` up; `b` keeps the need.
+        let loose = BoardTicket {
+            rail: String::new(),
+            x: Some(0.0),
+            y: Some(0.0),
+            ..a.clone()
+        };
+        let all = Tickets::new([&loose, &b]);
+        assert!(needs_met(&all, &b) && b.needs == ["a"]);
+        assert!(unmet_needs(&all, &b).is_empty());
+        // A copy of it still on a rail, not done, still does.
+        let copy = BoardTicket {
+            copied_from: Some("a".into()),
+            ..ticket("c", 3, "docs")
+        };
+        assert!(!need_met(&Tickets::new([&loose, &copy, &b]), "a", "code"));
+        // Back on a rail, it holds `b` up again.
+        assert!(!needs_met(&Tickets::new([&a, &b]), &b));
+    }
+
+    #[test]
+    fn ticket_032_a_loose_ticket_takes_no_place_on_the_rails() {
+        let stuck = BoardTicket {
+            status: TicketStatus::NeedsYou,
+            reason: Some(WAITING_FOR_YOU.into()),
+            ..ticket("a", 1, "code")
+        };
+        assert!(takes_a_place(&stuck));
+        let loose = BoardTicket {
+            rail: String::new(),
+            ..stuck
+        };
+        assert!(!takes_a_place(&loose));
+        let all = [loose.clone()];
+        let tickets = Tickets::new(&all);
+        assert!(tickets.on_rail("code").is_empty() && to_start(&tickets, &rail("code"), false).is_empty());
+    }
+
+    #[test]
+    fn ticket_037_a_loose_ticket_is_at_work_only_in_its_own_session() {
+        let node = |id: &str, more: serde_json::Value| -> BoardNode {
+            let mut n = serde_json::json!({ "sessionId": id, "x": 0, "y": 0, "archived": false, "createdAt": 0 });
+            n.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(n).unwrap()
+        };
+        let working = BoardTicket {
+            rail: String::new(),
+            x: Some(0.0),
+            y: Some(0.0),
+            status: TicketStatus::Working,
+            sessions: vec!["s".into()],
+            ..ticket("a", 1, "")
+        };
+        // Its ▶'s session: on the board, on no rail, on it.
+        let own = node("s", serde_json::json!({ "ticket": "a" }));
+        assert!(own_session(&working, &own));
+        assert!(at_work(&working, |_| Some(&own)));
+        // Waiting for the user mid-turn, too; not once its try failed.
+        let waits = BoardTicket {
+            status: TicketStatus::NeedsYou,
+            reason: Some(WAITING_FOR_YOU.into()),
+            ..working.clone()
+        };
+        assert!(at_work(&waits, |_| Some(&own)));
+        let failed = BoardTicket {
+            reason: Some("Ended its turn without saying it’s done".into()),
+            ..waits.clone()
+        };
+        assert!(!at_work(&failed, |_| Some(&own)));
+        // A session it had on a rail before it went loose is left alone.
+        let rails = node("s", serde_json::json!({ "rail": "code", "ticket": "a" }));
+        assert!(!own_session(&waits, &rails) && !at_work(&waits, |_| Some(&rails)));
+        // One archived or gone while it works: the ticket hears of it.
+        let archived = node("s", serde_json::json!({ "archived": true }));
+        assert!(at_work(&working, |_| Some(&archived)));
+        assert!(at_work(&working, |_| None));
+        // Its turn ended: not at work, whatever its session does next.
+        let done = BoardTicket {
+            status: TicketStatus::Done,
+            ..working.clone()
+        };
+        assert!(!at_work(&done, |_| Some(&own)));
+        // On a rail, it's its place that says.
+        let on = BoardTicket {
+            status: TicketStatus::Working,
+            sessions: vec!["s".into()],
+            ..ticket("b", 2, "code")
+        };
+        assert!(at_work(&on, |_| None) && takes_a_place(&on));
     }
 
     #[test]

@@ -1037,7 +1037,23 @@ impl ChatView {
     fn render_messages(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> gpui::AnyElement {
         let t = theme::tokens(cx);
         if self.rows.is_empty() {
-            let live = self.card(cx).is_some_and(|c| c.live);
+            let card = self.card(cx);
+            let live = card.as_ref().is_some_and(|c| c.live);
+            // DOC-084: a doc's Claude says what it is.
+            if self.loaded && card.is_some_and(|c| c.node.doc_of().is_some()) {
+                return div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(self.px(24.))
+                    .text_center()
+                    .text_size(self.px(11.5))
+                    .line_height(self.px(16.))
+                    .text_color(t.text_tertiary)
+                    .child(nodus_domain::CHAT_EMPTY)
+                    .into_any_element();
+            }
             let (title, line) = if !self.loaded {
                 ("", "")
             } else if live {

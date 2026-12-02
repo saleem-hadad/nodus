@@ -11,9 +11,11 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, DispatchPhase, ElementId, FontWeight, HitboxBehavior, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
-    TouchPhase, Window, canvas, div,
+    StyledText, TouchPhase, Window, canvas, div,
 };
-use nodus_domain::{BoardDoc, DOC_BY_CLAUDE, DOC_BY_EDITOR, DOC_BY_NODUS, DocFace, DocFile};
+use nodus_domain::{
+    BoardDoc, DOC_BY_CLAUDE, DOC_BY_EDITOR, DOC_BY_NODUS, DocFace, DocFile, SessionStatus, claude_title,
+};
 
 use super::expanded_card::Wheel;
 use super::present::{WheelPhase, time_ago};
@@ -38,8 +40,76 @@ pub const TITLE_BAR_H: f32 = 40.0;
 const BUTTON: f32 = 26.0;
 /// DOC-032: the buttons' tooltips.
 pub const SHOW_MARKDOWN: &str = "Show the markdown";
+pub const ITS_CLAUDE: &str = "Its Claude";
 pub const OPEN_IN_WINDOW: &str = "Open in the session window";
 pub const COLLAPSE: &str = "Collapse (Esc)";
+/// DOC-084: its Claude's column's header.
+const CLAUDE_HEAD: f32 = 38.0;
+
+/// DOC-022: what its Claude is doing that the status line says first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaudeNow {
+    /// `Claude is writing…`, the sparkle twinkling.
+    Writing,
+    /// `Claude needs you`, in `status_waiting`.
+    NeedsYou,
+}
+
+impl ClaudeNow {
+    pub const WRITING: &str = "Claude is writing…";
+    pub const NEEDS_YOU: &str = "Claude needs you";
+
+    /// DOC-022: from its Claude's status, while it runs.
+    pub fn of(status: SessionStatus, live: bool) -> Option<Self> {
+        match status {
+            SessionStatus::Working if live => Some(Self::Writing),
+            SessionStatus::Waiting if live => Some(Self::NeedsYou),
+            _ => None,
+        }
+    }
+
+    /// DOC-022, MOTION-034: the words, at `size`; writing, the sparkle
+    /// twinkles beside them and the light passes through them.
+    pub fn render(self, key: &str, size: f32, scale: f32, t: &Tokens, window: &mut Window, cx: &mut App) -> AnyElement {
+        let row = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(fu(4.))
+            .min_w_0()
+            .text_size(fu(size))
+            .line_height(fu(size + 3.));
+        match self {
+            Self::NeedsYou => row
+                .text_color(t.status_waiting)
+                .child(div().truncate().child(Self::NEEDS_YOU))
+                .into_any_element(),
+            Self::Writing => {
+                let moving = !crate::parity::frozen(cx) && !cx.reduce_motion();
+                let (sweep, tw) = if moving {
+                    let key = |part: &str| ElementId::Name(format!("doc-writing-{part}-{key}").into());
+                    let ms = |ms: f64| std::time::Duration::from_millis(ms as u64);
+                    let sweep = crate::components::ambient::cycle(window, cx, key("sweep"), ms(theme::ai::SWEEP_MS));
+                    let twinkle =
+                        crate::components::ambient::cycle(window, cx, key("twinkle"), ms(theme::ai::TWINKLE_MS));
+                    (Some(f64::from(sweep)), theme::ai::twinkle(f64::from(twinkle)))
+                } else {
+                    (None, 0.0)
+                };
+                let words = match sweep {
+                    Some(phase) => StyledText::new(Self::WRITING)
+                        .with_highlights(theme::ai::sweep_highlights(Self::WRITING, phase, t.text_secondary))
+                        .into_any_element(),
+                    None => Self::WRITING.into_any_element(),
+                };
+                row.text_color(t.text_secondary)
+                    .child(theme::ai::sparkle(size * scale, 2.0, theme::ai::SPARKLE, tw))
+                    .child(div().truncate().child(words))
+                    .into_any_element()
+            }
+        }
+    }
+}
 
 /// DOC-021: the role chip, on the card and in the open doc's title bar.
 pub fn role_chip(role: &str, t: &Tokens) -> gpui::Div {
@@ -96,7 +166,8 @@ pub fn markdown_mark(color: gpui::Rgba) -> AnyElement {
         .into_any_element()
 }
 
-/// A doc card on the board: open in place (DOC-030) or closed.
+/// A doc card on the board: open in place (DOC-030) or closed, flashing
+/// from `flash` when the board just moved to it (DOC-071).
 pub fn render(
     env: &Rc<BoardEnv>,
     node: &DocNode<'_>,
@@ -129,12 +200,29 @@ fn render_open(
         .read
         .as_ref()
         .map_or_else(|| unread_face(&doc.path), |r| r.face.clone());
+    // DOC-031, DOC-084: its Claude's column at the text's right, after its
+    // comment margin (DOC-111).
+    let column = if node.shows_claude {
+        BoardDoc::CLAUDE_W as f32
+    } else {
+        0.0
+    };
+    let beside = column
+        + if node.margin.is_some() {
+            nodus_domain::MARGIN_W as f32
+        } else {
+            0.0
+        };
     let (w, h) = if resizing(&id, window, cx) {
         (node.node.size.width, node.node.size.height)
     } else {
         let (w, h) = doc.open_size();
-        (w as f32, h as f32)
+        (w as f32 + beside, h as f32)
     };
+    let claude_now = node
+        .claude
+        .as_ref()
+        .and_then(|(_, status, live)| ClaudeNow::of(*status, *live));
 
     // DOC-040: its editor, which draws the text; a press elsewhere on the
     // board takes the keyboard from it (DOC-034).
@@ -161,8 +249,8 @@ fn render_open(
 
     let raw = doc_editor::shows_raw(&id, cx);
     let buttons = {
-        let (md, win, close) = (id.clone(), id.clone(), id.clone());
-        let (a_win, a_close) = (actions.clone(), actions.clone());
+        let (md, win, close, claude) = (id.clone(), id.clone(), id.clone(), id.clone());
+        let (a_win, a_close, a_claude) = (actions.clone(), actions.clone(), actions.clone());
         let env_close = env.clone();
         div()
             .flex()
@@ -176,6 +264,15 @@ fn render_open(
                 &t,
                 markdown_mark,
                 move |_, cx| doc_editor::toggle_raw(&md, cx),
+            ))
+            // DOC-032, DOC-084: on while its Claude shows.
+            .child(bar_button(
+                anim::key(&id, "doc-claude"),
+                ITS_CLAUDE,
+                node.shows_claude,
+                &t,
+                |c| icon(Icon::Sparkles, 14., 2., c).size(fu(14.)).into_any_element(),
+                move |_, cx| a_claude.toggle_doc_claude(&claude, cx),
             ))
             .child(bar_button(
                 anim::key(&id, "doc-window"),
@@ -221,7 +318,11 @@ fn render_open(
         )
         .child(role_chip(face.role.as_str(), &t))
         .child(div().flex_1())
-        .children(doc_editor::save_state(editor.as_ref(), &t, cx))
+        // DOC-032: while its Claude works or waits, DOC-022's first lines.
+        .children(match claude_now {
+            Some(now) => Some(now.render(&id, 11.5, node.node.zoom, &t, window, cx)),
+            None => doc_editor::save_state(editor.as_ref(), &t, cx),
+        })
         .child(buttons);
 
     // DOC-033: the text scrolls in its own column; a press in it never
@@ -231,7 +332,8 @@ fn render_open(
         .id(anim::key(&id, "doc-body"))
         .relative()
         .flex_1()
-        .min_h_0()
+        .min_w_0()
+        .h_full()
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();
             if let Some(focus) = &pressed {
@@ -257,7 +359,17 @@ fn render_open(
     let message = editor
         .as_ref()
         .and_then(|e| e.read(cx).message())
-        .or_else(|| node.message.clone());
+        .or_else(|| node.message.clone().map(doc_editor::Message::plain));
+    // DOC-102: `Its Claude` on the message line shows it.
+    let show_claude: doc_editor::OnItsClaude = {
+        let (actions, id, shown) = (actions.clone(), id.clone(), node.shows_claude);
+        Rc::new(move |_, cx| {
+            if !shown {
+                actions.toggle_doc_claude(&id, cx);
+            }
+        })
+    };
+    let column = (column > 0.0).then(|| claude_column(env, node, h, window, cx));
 
     let layers = if node.node.dragging { &t.shadow_lg } else { &t.shadow_md };
     let mut shadows = crate::views::card::shadows(layers, node.node.zoom);
@@ -305,10 +417,31 @@ fn render_open(
                         .w(fu(w - 2.))
                         .h(fu(h - 2.))
                         .flex()
-                        .flex_col()
-                        .child(title_bar)
-                        .child(body)
-                        .child(doc_editor::message_line(message.as_deref(), &t)),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .flex()
+                                .flex_col()
+                                .child(title_bar)
+                                // DOC-111: the comment margin beside the text.
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .flex()
+                                        .child(body)
+                                        .children(node.margin.clone()),
+                                )
+                                .child(doc_editor::message_line(
+                                    message.as_ref(),
+                                    Some(show_claude),
+                                    node.node.zoom,
+                                    &t,
+                                )),
+                        )
+                        .children(column),
                 ),
         );
     // DOC-031: resized from its edges and corners, down to 420×320.
@@ -317,7 +450,7 @@ fn render_open(
         &id,
         Resized::Doc(id.clone()),
         (doc.x as f32, doc.y as f32, node.node.size.width, node.node.size.height),
-        (BoardDoc::OPEN_MIN_W as f32, BoardDoc::OPEN_MIN_H as f32),
+        (BoardDoc::OPEN_MIN_W as f32 + beside, BoardDoc::OPEN_MIN_H as f32),
         18.0,
         None,
         window,
@@ -328,6 +461,76 @@ fn render_open(
         .relative()
         .child(surface)
         .children(zones)
+        .into_any_element()
+}
+
+/// DOC-084: its Claude beside the open doc: a column 300 wide on
+/// `bg_sunken` with a hairline at its left, the sparkle and its name at its
+/// top, then its chat, whose composer reads `Message it…`.
+fn claude_column(env: &Rc<BoardEnv>, node: &DocNode<'_>, h: f32, window: &mut Window, cx: &mut App) -> AnyElement {
+    let t = theme::tokens(cx);
+    let chat = node
+        .claude
+        .as_ref()
+        .and_then(|(id, _, _)| env.terminals.as_ref()?.element(id, window, cx));
+    let empty = || {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .px(fu(24.))
+            .text_center()
+            .text_size(fu(11.5))
+            .line_height(fu(16.))
+            .text_color(t.text_tertiary)
+            .child(nodus_domain::CHAT_EMPTY)
+            .into_any_element()
+    };
+    div()
+        .id(anim::key(&node.doc.id, "doc-claude-column"))
+        .flex_none()
+        .w(fu(BoardDoc::CLAUDE_W as f32))
+        .h(fu(h - 2.))
+        .flex()
+        .flex_col()
+        .bg(t.bg_sunken)
+        .border_l(fu(1.))
+        .border_color(t.separator)
+        // Its chat takes presses and the wheel; the doc doesn't move.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|e: &ScrollEvent, _, cx| {
+            if cx
+                .default_global::<Wheel>()
+                .0
+                .claims(Instant::now(), e.modifiers.control)
+            {
+                cx.stop_propagation();
+            }
+        })
+        .child(
+            div()
+                .flex_none()
+                .h(fu(CLAUDE_HEAD))
+                .px(fu(12.))
+                .flex()
+                .items_center()
+                .gap(fu(6.))
+                .border_b(fu(1.))
+                .border_color(t.separator)
+                .child(theme::ai::sparkle(13.0 * node.node.zoom, 2.0, theme::ai::SPARKLE, 0.0))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(fu(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child(SharedString::from(claude_title(&node.doc.path))),
+                ),
+        )
+        .child(div().flex_1().min_h_0().child(chat.unwrap_or_else(empty)))
         .into_any_element()
 }
 
@@ -370,7 +573,7 @@ fn wheel_gate(env: &Rc<BoardEnv>) -> AnyElement {
 
 /// What the status line says, and whether the file is gone (DOC-022,
 /// DOC-056). `title` names a session by its id. Its Claude's lines come
-/// with its Claude (Part 3).
+/// first, from [`ClaudeNow`].
 pub fn status_line(
     read: Option<&ReadDoc>,
     change: Option<&DocChange>,
@@ -411,7 +614,7 @@ pub fn unread_face(path: &str) -> DocFace {
 }
 
 /// A doc card, closed, flashing from `flash` when the board just moved to
-/// it (DOC-130, DOC-132).
+/// it (DOC-071, DOC-130, DOC-132).
 fn render_card(node: &DocNode<'_>, flash: Option<Instant>, window: &mut Window, cx: &mut App) -> AnyElement {
     let t = theme::tokens(cx);
     let z = node.node.zoom;
@@ -486,14 +689,49 @@ fn render_card(node: &DocNode<'_>, flash: Option<Instant>, window: &mut Window, 
             .truncate()
             .child(s)
     });
-    // DOC-021: room is left here for its comments' count, and for its
-    // Claude's `Claude is writing…`, which come with them.
+    // DOC-021, DOC-022: its Claude's doing first, then the file's news.
+    let claude_now = node
+        .claude
+        .as_ref()
+        .and_then(|(_, status, live)| ClaudeNow::of(*status, *live));
+    let status = match claude_now {
+        Some(now) => now.render(&doc.id, 11., z, &t, window, cx),
+        None => div()
+            .min_w_0()
+            .text_size(fu(11.))
+            .line_height(fu(14.))
+            .text_color(t.text_tertiary)
+            .truncate()
+            .child(status)
+            .into_any_element(),
+    };
+    // DOC-021, DOC-116: then, with comments, ` · `, the bubble and how many
+    // threads it has.
+    let threads = doc.comment_count();
     let status = div()
-        .text_size(fu(11.))
-        .line_height(fu(14.))
-        .text_color(t.text_tertiary)
-        .truncate()
-        .child(status);
+        .flex()
+        .items_center()
+        .min_w_0()
+        .child(status)
+        .when(threads > 0, |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(fu(3.))
+                    .text_size(fu(11.))
+                    .line_height(fu(14.))
+                    .text_color(t.text_tertiary)
+                    .child(" · ")
+                    .child(
+                        icon(Icon::MessageSquare, 11., 2., t.text_tertiary)
+                            .size(fu(11.))
+                            .flex_none(),
+                    )
+                    .child(SharedString::from(threads.to_string())),
+            )
+        });
 
     let hs = hover.clone();
     // DOC-056: the face fades, not the page under it, or the ring's fill
@@ -592,6 +830,16 @@ mod tests {
             line(Some(&r), Some(&by("gone-session", 0.0)), now).0,
             "Changed in your editor · up to date"
         );
+    }
+
+    #[test]
+    fn doc_022_its_claude_working_or_waiting_comes_first() {
+        assert_eq!(ClaudeNow::of(SessionStatus::Working, true), Some(ClaudeNow::Writing));
+        assert_eq!(ClaudeNow::of(SessionStatus::Waiting, true), Some(ClaudeNow::NeedsYou));
+        assert_eq!(ClaudeNow::of(SessionStatus::Done, true), None);
+        assert_eq!(ClaudeNow::of(SessionStatus::Working, false), None, "not running");
+        assert_eq!(ClaudeNow::WRITING, "Claude is writing…");
+        assert_eq!(ClaudeNow::NEEDS_YOU, "Claude needs you");
     }
 
     #[test]

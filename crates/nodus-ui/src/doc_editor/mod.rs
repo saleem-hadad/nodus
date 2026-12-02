@@ -5,6 +5,8 @@
 //! editor per doc while the app runs ([`editor`]): the open doc on the
 //! board and its pane in the session window both draw it.
 
+pub mod asks;
+pub mod comments;
 pub mod editor;
 pub mod history;
 pub mod keys;
@@ -18,7 +20,7 @@ use gpui::{
     AnyElement, App, AppContext as _, ElementId, Entity, FontWeight, Global, InteractiveElement, IntoElement,
     MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
-use nodus_domain::DocFile;
+use nodus_domain::{DocFile, SessionStatus};
 
 use self::editor::DocEditor;
 use crate::board::units::fu;
@@ -33,6 +35,26 @@ pub const COLUMN: f32 = 640.0;
 const ABOVE: f32 = 26.0;
 const SIDES: f32 = 30.0;
 const BELOW: f32 = 60.0;
+
+/// What a doc's message line says (DOC-033).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub text: String,
+    /// Its Claude's, after the sparkle (DOC-101, DOC-102).
+    pub claude: bool,
+    /// With `Its Claude` as a link that shows it (DOC-102).
+    pub its_claude: bool,
+}
+
+impl Message {
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            claude: false,
+            its_claude: false,
+        }
+    }
+}
 
 /// DOC-047: the docs showing their raw markdown, while the app runs.
 #[derive(Default)]
@@ -54,6 +76,39 @@ pub fn toggle_raw(doc_id: &str, cx: &mut App) {
         modes.raw.insert(doc_id.to_owned());
     }
     cx.refresh_windows();
+}
+
+/// DOC-064: the line each doc's caret is to start on (from 0) when the
+/// editor next takes the keyboard, instead of the end of its text
+/// (DOC-030): a new doc's third.
+#[derive(Default)]
+pub struct DocCarets {
+    lines: HashMap<String, usize>,
+}
+
+impl Global for DocCarets {}
+
+/// DOC-064: `doc_id`'s caret starts at the start of `line` when its editor
+/// next takes the keyboard.
+pub fn start_caret_on(doc_id: &str, line: usize, cx: &mut App) {
+    cx.default_global::<DocCarets>().lines.insert(doc_id.to_owned(), line);
+}
+
+/// The line `doc_id`'s caret was asked to start on, if it was; asking once.
+pub fn take_caret_line(doc_id: &str, cx: &mut App) -> Option<usize> {
+    cx.try_global::<DocCarets>()?;
+    cx.default_global::<DocCarets>().lines.remove(doc_id)
+}
+
+/// The byte offset where `line` (from 0) starts in `text`; its end when it
+/// has fewer lines.
+pub fn line_start(text: &str, line: usize) -> usize {
+    if line == 0 {
+        return 0;
+    }
+    text.match_indices('\n')
+        .nth(line - 1)
+        .map_or(text.len(), |(at, _)| at + 1)
 }
 
 /// Each doc's editor, by doc id, while the app runs (DOC-046: its history
@@ -92,6 +147,16 @@ fn all(cx: &App) -> Vec<Entity<DocEditor>> {
 pub fn file_changed(doc_id: &str, file: &DocFile, by: &str, cx: &mut App) {
     if let Some(editor) = find(doc_id, cx) {
         editor.update(cx, |e, cx| e.file_changed(file, by, cx));
+    }
+}
+
+/// A session's status changed: the doc whose Claude it is follows its
+/// turn (DOC-094, DOC-101, DOC-102).
+pub fn claude_status(session_id: &str, status: SessionStatus, cx: &mut App) {
+    for editor in all(cx) {
+        if editor.read(cx).claude_id(cx).as_deref() == Some(session_id) {
+            editor.update(cx, |e, cx| e.claude_status(status, cx));
+        }
     }
 }
 
@@ -284,9 +349,28 @@ fn gone(id: ElementId, path: &str, on_remove: Option<OnRemove>, t: &Tokens) -> A
         .into_any_element()
 }
 
+/// What `Its Claude` on the message line does: shows its Claude (DOC-102).
+pub type OnItsClaude = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// DOC-033: the doc's message line: 30 tall with a hairline above it,
-/// empty until something is said.
-pub fn message_line(message: Option<&str>, t: &Tokens) -> AnyElement {
+/// empty until something is said; its Claude's news after the sparkle
+/// (DOC-101), and `Its Claude` as a link where it says so (DOC-102).
+pub fn message_line(message: Option<&Message>, its_claude: Option<OnItsClaude>, scale: f32, t: &Tokens) -> AnyElement {
+    let link = message.filter(|m| m.its_claude).and(its_claude).map(|show| {
+        div()
+            .id("doc-message-its-claude")
+            .flex_none()
+            .text_color(t.accent)
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .hover(Styled::underline)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                show(window, cx);
+            })
+            .child("Its Claude")
+    });
     div()
         .flex_none()
         .w_full()
@@ -294,13 +378,23 @@ pub fn message_line(message: Option<&str>, t: &Tokens) -> AnyElement {
         .px(fu(14.))
         .flex()
         .items_center()
+        .gap(fu(6.))
         .border_t(fu(1.))
         .border_color(t.separator)
         .text_size(fu(12.))
         .text_color(t.text_secondary)
         .when_some(message, |d, m| {
-            d.child(div().truncate().child(SharedString::from(m.to_owned())))
+            d.when(m.claude, |d| {
+                d.child(crate::theme::ai::sparkle(
+                    12.0 * scale,
+                    2.0,
+                    crate::theme::ai::SPARKLE,
+                    0.0,
+                ))
+            })
+            .child(div().min_w_0().truncate().child(SharedString::from(m.text.clone())))
         })
+        .children(link)
         .into_any_element()
 }
 
@@ -329,6 +423,18 @@ mod tests {
             Some("This file isn’t UTF-8 text, so it can’t be edited here.")
         );
         assert_eq!(unreadable(&DocFile::default()), None);
+    }
+
+    #[test]
+    fn doc_064_finds_where_a_new_docs_caret_starts() {
+        let intent = nodus_board::docs::new_doc_text(nodus_board::docs::NewDocKind::Intent, "Saved searches");
+        let at = line_start(&intent, nodus_board::docs::NEW_DOC_CARET_LINE);
+        assert_eq!(&intent[..at], "# Saved searches\n\n");
+        assert_eq!(&intent[at..at + 2], "\n\n", "on the blank line above the first section");
+        let blank = "# Saved searches\n\n";
+        assert_eq!(line_start(blank, 2), blank.len());
+        assert_eq!(line_start(blank, 0), 0);
+        assert_eq!(line_start("one line", 5), 8);
     }
 
     #[test]

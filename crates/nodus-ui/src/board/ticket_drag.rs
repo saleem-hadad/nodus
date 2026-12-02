@@ -1,8 +1,11 @@
 //! Dragging a ticket to another rail (spec 23, TICKET-026…TICKET-028): its
 //! chip pressed and lifted, following the pointer over the board, the rail
 //! under it lit (RAIL-034), and let go: moved there (`rails:move-ticket`),
-//! or back to its place with the board's glide. A working ticket only gives
-//! a little, and says why it can't go.
+//! loose on the board when it's let go over open board
+//! (`rails:ticket-to-board`, TICKET-030), or back to its place with the
+//! board's glide. A working ticket only gives a little, and says why it
+//! can't go. A loose ticket is dragged as any thing on the board is, and
+//! lands the same way (TICKET-034).
 
 use std::time::{Duration, Instant};
 
@@ -70,6 +73,48 @@ pub fn held_give(dx: f64, dy: f64) -> (f64, f64) {
     }
     let give = HELD_GIVE * (1.0 - (-d / HELD_PULL).exp());
     (dx / d * give, dy / d * give)
+}
+
+/// What a let-go chip's centre is over.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Under {
+    /// A rail, the topmost thing there, by id.
+    Rail(String),
+    /// The archive or the note pad, where nothing is put down.
+    Away,
+    /// Open board, or a thing on it that isn't a rail.
+    Board,
+}
+
+/// Where a ticket that's let go lands.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Landing {
+    /// Onto another rail, into its queue (TICKET-027, TICKET-034).
+    Rail(String),
+    /// Loose on the board, its chip's top-left here (TICKET-030).
+    Board(Point),
+    /// Back where it was (TICKET-028).
+    Back,
+}
+
+/// TICKET-027, TICKET-028, TICKET-030, TICKET-034: where a ticket let go
+/// with its chip at `chip`, its centre over `under`, lands: on another rail
+/// (any rail, for a loose one), loose where it is over open board (rounded),
+/// or back from its own rail, the archive or the pad. A working one goes
+/// back, unless it's loose, working where it is: that one moves on the
+/// board, and only onto a rail goes back (TICKET-038).
+pub(crate) fn landing(ticket: &BoardTicket, chip: Rect, under: Under) -> Landing {
+    if ticket.status == TicketStatus::Working && !(ticket.is_loose() && under == Under::Board) {
+        return Landing::Back;
+    }
+    match under {
+        Under::Rail(rail) if rail != ticket.rail => Landing::Rail(rail),
+        Under::Rail(_) | Under::Away => Landing::Back,
+        Under::Board => Landing::Board(Point {
+            x: nodus_domain::js::round(chip.x),
+            y: nodus_domain::js::round(chip.y),
+        }),
+    }
 }
 
 fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
@@ -151,9 +196,22 @@ impl BoardCanvas {
         })
     }
 
-    /// TICKET-026: the rail a lifted chip's centre is over, if it's not the
-    /// ticket's own: the topmost thing there, so a card over a rail isn't it.
-    fn rail_for_ticket(&self, ticket: &BoardTicket, chip: Rect) -> Option<String> {
+    /// What a ticket's chip at `chip` is over: the archive or the pad as a
+    /// note is (BOARD-061), else the topmost thing under its centre, so a
+    /// card over a rail isn't the rail. A loose one's own node isn't it,
+    /// nor anything dragged along with it (as `rail_at` skips them).
+    pub(crate) fn under(&self, ticket: &str, chip: Rect, dragged: &[(String, Point)]) -> Under {
+        let Some(board) = self.board.as_ref() else {
+            return Under::Away;
+        };
+        let (at, size) = (
+            Point { x: chip.x, y: chip.y },
+            nodus_board::geometry::Size { w: chip.w, h: chip.h },
+        );
+        let pad = super::layout::note_pad_rect(board.archive);
+        if super::layout::is_in_archive(at, self.zone(), size) || super::layout::is_on_pad(at, pad, size) {
+            return Under::Away;
+        }
         let c = Point {
             x: chip.x + chip.w / 2.0,
             y: chip.y + chip.h / 2.0,
@@ -162,9 +220,21 @@ impl BoardCanvas {
             .into_iter()
             .rev()
             .map(|i| &self.nodes[i])
-            .filter(|n| !n.hidden)
-            .find(|n| super::layout::contains_point(n.rect(), c))?;
-        (matches!(top.kind, NodeKind::Rail { .. }) && top.id != ticket.rail).then(|| top.id.clone())
+            .filter(|n| !n.hidden && n.id != ticket && !dragged.iter().any(|(id, _)| id == &n.id))
+            .find(|n| super::layout::contains_point(n.rect(), c));
+        match top {
+            Some(n) if matches!(n.kind, NodeKind::Rail { .. }) => Under::Rail(n.id.clone()),
+            _ => Under::Board,
+        }
+    }
+
+    /// TICKET-026: the rail a lifted chip's centre is over, if it's not the
+    /// ticket's own.
+    fn rail_for_ticket(&self, ticket: &BoardTicket, chip: Rect) -> Option<String> {
+        match self.under(&ticket.id, chip, &[]) {
+            Under::Rail(rail) if rail != ticket.rail => Some(rail),
+            _ => None,
+        }
     }
 
     /// The pointer moved while a chip is pressed or lifted.
@@ -232,7 +302,8 @@ impl BoardCanvas {
     }
 
     /// Let go: a click on a chip that didn't move (TICKET-021); a lifted
-    /// one moves to the rail under it (TICKET-027) or goes back (TICKET-028).
+    /// one moves to the rail under it (TICKET-027), sits loose over open
+    /// board (TICKET-030), or goes back (TICKET-028).
     pub(crate) fn ticket_pointer_up(&mut self, gesture: Gesture, cx: &mut Context<'_, Self>) {
         match gesture {
             Gesture::TicketPress { ticket, .. } => self.open_ticket(&ticket, cx),
@@ -278,41 +349,61 @@ impl BoardCanvas {
                 });
             }));
         }
-        let to = (!working).then(|| self.rail_for_ticket(&ticket, from)).flatten();
-        if let Some(rail) = &to {
-            self.move_ticket_to(&ticket, rail, cx);
+        let land = landing(&ticket, from, self.under(id, from, &[]));
+        self.land_ticket(&ticket, &land, cx);
+        // Over open board it's where it was let go already.
+        if !matches!(land, Landing::Board(_)) {
+            self.settle_ticket(id, from, land == Landing::Back, cx);
         }
+        cx.notify();
+    }
+
+    /// TICKET-027, TICKET-028: a let-go chip glides from `from` into its
+    /// place: back where it was, or in the rail it moved to.
+    pub(crate) fn settle_ticket(&mut self, id: &str, from: Rect, back: bool, cx: &mut Context<'_, Self>) {
         self.rails.settle = Some(Settle {
             ticket: id.to_owned(),
-            back: to.is_none(),
+            back,
             from,
             start: Instant::now(),
             duration: motion::duration(cx, Duration::from_millis(SETTLE_MS)),
         });
-        cx.notify();
     }
 
-    /// TICKET-027: the ticket on another rail, here at once and then in the
-    /// core; a failure says why and the board as the core has it comes back.
-    fn move_ticket_to(&mut self, ticket: &BoardTicket, rail: &str, cx: &mut Context<'_, Self>) {
+    /// TICKET-027, TICKET-030, TICKET-034: the ticket on another rail
+    /// (`rails:move-ticket`) or loose on the board (`rails:ticket-to-board`),
+    /// here at once and then in the core; a failure says why and the board
+    /// as the core has it comes back.
+    pub(crate) fn land_ticket(&mut self, ticket: &BoardTicket, land: &Landing, cx: &mut Context<'_, Self>) {
         let now = crate::parity::now_ms(cx);
-        self.moments.carried(&ticket.id, rail);
-        let to = rail.to_owned();
-        self.patch_ticket_here(&ticket.id, move |t| outputs::moved_on(t, &to, now), cx);
-        let (nodus, rt) = (self.nodus(cx), crate::board::core_rt(cx));
-        let (project_id, id, to, back) = (
-            self.project_id.clone(),
-            ticket.id.clone(),
-            rail.to_owned(),
-            ticket.rail.clone(),
+        // The rail it goes to, or the spot on the board with no rail.
+        let (to, spot) = match land {
+            Landing::Rail(rail) => (rail.clone(), None),
+            Landing::Board(at) => (String::new(), Some(*at)),
+            Landing::Back => return,
+        };
+        // It rides no arrow: it glides there itself (RAIL-110).
+        self.moments.carried(&ticket.id, &to);
+        let here = to.clone();
+        self.patch_ticket_here(
+            &ticket.id,
+            move |t| match spot {
+                Some(at) => outputs::went_loose(t, at.x, at.y),
+                None => outputs::moved_on(t, &here, now),
+            },
+            cx,
         );
+        let (nodus, rt) = (self.nodus(cx), crate::board::core_rt(cx));
+        let (project_id, id, back) = (self.project_id.clone(), ticket.id.clone(), ticket.rail.clone());
         cx.spawn(async move |this, cx| {
             let pid = project_id.clone();
             let ticket_id = id.clone();
-            let done = crate::board::on_core(
-                &rt,
-                async move { nodus.rails().move_ticket(&pid, &ticket_id, &to).await },
-            )
+            let done = crate::board::on_core(&rt, async move {
+                match spot {
+                    Some(at) => nodus.rails().ticket_to_board(&pid, &ticket_id, at).await,
+                    None => nodus.rails().move_ticket(&pid, &ticket_id, &to).await,
+                }
+            })
             .await;
             if let Err(err) = done {
                 let _ = this.update(cx, |c, cx| {
@@ -437,6 +528,80 @@ mod tests {
         assert!(x < 0.0 && y > 0.0 && x.hypot(y) < HELD_GIVE);
         // Pulled further, it gives more, never less.
         assert!(held_give(60.0, 0.0).0 > held_give(30.0, 0.0).0);
+    }
+
+    fn ticket(rail: &str, status: &str) -> BoardTicket {
+        serde_json::from_value(serde_json::json!({
+            "id": "t", "number": 41, "title": "Export", "brief": "Export it.", "source": { "kind": "you" },
+            "rail": rail, "status": status, "since": 0, "createdAt": 0,
+        }))
+        .unwrap()
+    }
+
+    const CHIP: Rect = Rect {
+        x: 612.4,
+        y: -40.6,
+        w: CHIP_W,
+        h: CHIP_H,
+    };
+
+    #[test]
+    fn ticket_030_let_go_over_open_board_it_lands_loose_where_it_is() {
+        let t = ticket("code", "waiting");
+        assert_eq!(
+            landing(&t, CHIP, Under::Board),
+            Landing::Board(Point { x: 612.0, y: -41.0 })
+        );
+        // Done or needing the user, it goes too: the same ticket, as it is.
+        for status in ["done", "needsYou"] {
+            assert!(matches!(
+                landing(&ticket("code", status), CHIP, Under::Board),
+                Landing::Board(_)
+            ));
+        }
+        // Its own rail, the archive and the pad send it back (TICKET-028).
+        assert_eq!(landing(&t, CHIP, Under::Rail("code".into())), Landing::Back);
+        assert_eq!(landing(&t, CHIP, Under::Away), Landing::Back);
+        // Another rail takes it (TICKET-027).
+        assert_eq!(
+            landing(&t, CHIP, Under::Rail("review".into())),
+            Landing::Rail("review".into())
+        );
+    }
+
+    #[test]
+    fn ticket_028_a_working_ticket_always_goes_back() {
+        let t = ticket("code", "working");
+        for under in [Under::Board, Under::Away, Under::Rail("review".into())] {
+            assert_eq!(landing(&t, CHIP, under), Landing::Back);
+        }
+    }
+
+    #[test]
+    fn ticket_038_a_loose_ticket_working_where_it_is_moves_only_on_the_board() {
+        let t = ticket("", "working");
+        assert_eq!(
+            landing(&t, CHIP, Under::Board),
+            Landing::Board(Point { x: 612.0, y: -41.0 })
+        );
+        for under in [Under::Away, Under::Rail("code".into())] {
+            assert_eq!(landing(&t, CHIP, under), Landing::Back);
+        }
+    }
+
+    #[test]
+    fn ticket_034_a_loose_ticket_goes_onto_any_rail() {
+        let t = ticket("", "waiting");
+        // Into the queue of the rail it came from, or another.
+        for rail in ["code", "review"] {
+            assert_eq!(landing(&t, CHIP, Under::Rail(rail.into())), Landing::Rail(rail.into()));
+        }
+        // Moved on the board, it stays loose where it's let go.
+        assert_eq!(
+            landing(&t, CHIP, Under::Board),
+            Landing::Board(Point { x: 612.0, y: -41.0 })
+        );
+        assert_eq!(landing(&t, CHIP, Under::Away), Landing::Back);
     }
 
     #[test]

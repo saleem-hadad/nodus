@@ -16,6 +16,7 @@ mod clipboard;
 mod commands;
 mod coordinator;
 pub(crate) mod coordinator_dialog;
+pub(crate) mod doc_dialog;
 pub(crate) mod docs;
 pub mod edges;
 mod frames;
@@ -134,10 +135,10 @@ pub fn loading(spinning: bool, cx: &App) -> AnyElement {
 
 /// BOARD-147: the title bar's `New session` (spec 09 § Title-bar actions),
 /// a split button whose chevron drops the rest as tiles in three groups:
-/// a terminal and the coordinator (COORD-010); a rail (RAIL-146) and a goal
-/// (GOAL-014); a view and an automation (SCHED-045). Under them, the
-/// project's worktree switch on a board in the app (SESS-217), or Add from
-/// GitHub on a server's (SRV-120).
+/// a terminal and the coordinator (COORD-010); a doc (DOC-060), a rail
+/// (RAIL-146) and a goal (GOAL-014); a view and an automation (SCHED-045).
+/// Under them, the project's worktree switch on a board in the app
+/// (SESS-217), or Add from GitHub on a server's (SRV-120).
 pub fn new_button(
     board: &Entity<canvas::BoardCanvas>,
     menus: &Entity<MenuLayer>,
@@ -183,6 +184,8 @@ enum Make {
     Coordinator,
     /// The board's coordinator, once it has one (COORD-010).
     OpenCoordinator,
+    /// The New doc dialog (DOC-060).
+    Doc,
     Rail,
     Goal,
     View,
@@ -190,8 +193,8 @@ enum Make {
 }
 
 /// BOARD-147: the New grid's groups, Sessions, Work and Watch. A server's
-/// or read-only board has no rail (RAIL-010) and can't start a coordinator
-/// (COORD-010).
+/// or read-only board has no doc (DOC-006) or rail (RAIL-010) and can't
+/// start a coordinator (COORD-010).
 fn new_grid(on_server: bool, has_coordinator: bool) -> [Vec<Make>; 3] {
     let coordinator = if has_coordinator {
         Some(Make::OpenCoordinator)
@@ -200,10 +203,14 @@ fn new_grid(on_server: bool, has_coordinator: bool) -> [Vec<Make>; 3] {
     };
     [
         [Some(Make::Terminal), coordinator].into_iter().flatten().collect(),
-        [(!on_server).then_some(Make::Rail), Some(Make::Goal)]
-            .into_iter()
-            .flatten()
-            .collect(),
+        [
+            (!on_server).then_some(Make::Doc),
+            (!on_server).then_some(Make::Rail),
+            Some(Make::Goal),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         vec![Make::View, Make::Automation],
     ]
 }
@@ -214,6 +221,7 @@ impl Make {
             Make::Terminal => ("Terminal", Icon::SquareTerminal, "A shell in the project folder"),
             Make::Coordinator => ("Coordinator…", Icon::Network, "Runs other sessions for you"),
             Make::OpenCoordinator => ("Open coordinator", Icon::Network, "Runs other sessions for you"),
+            Make::Doc => ("Doc…", Icon::FileText, "An intent or a blank page"),
             Make::Rail => ("Rail", Icon::TrainTrack, "A work queue that runs tickets"),
             Make::Goal => ("Goal…", Icon::Target, "Works until a number is met"),
             Make::View => ("View…", Icon::LayoutDashboard, "A live dashboard Claude builds"),
@@ -237,6 +245,8 @@ impl Make {
             Make::Terminal => b.create_session(None, SessionKind::Terminal, cx),
             Make::Coordinator => b.open_coordinator_dialog(cx),
             Make::OpenCoordinator => b.show_coordinator(cx),
+            // DOC-062: the New doc dialog, its card to go mid-view.
+            Make::Doc => b.open_doc_dialog(None, cx),
             Make::Rail => b.new_rail(None, cx),
             Make::Goal => b.open_goal_dialog(None, None, cx),
             // BOARD-144: the New view dialog (spec 04), centred in view.
@@ -286,12 +296,16 @@ mod tests {
     use super::Make::*;
     use super::*;
 
-    // BOARD-147, RAIL-010, COORD-010
+    // BOARD-147, DOC-060, RAIL-010, COORD-010
     #[test]
     fn the_new_grid_hides_what_a_server_board_cannot_make() {
         assert_eq!(
             new_grid(false, false),
-            [vec![Terminal, Coordinator], vec![Rail, Goal], vec![View, Automation]]
+            [
+                vec![Terminal, Coordinator],
+                vec![Doc, Rail, Goal],
+                vec![View, Automation]
+            ]
         );
         assert_eq!(new_grid(false, true)[0], [Terminal, OpenCoordinator]);
         assert_eq!(

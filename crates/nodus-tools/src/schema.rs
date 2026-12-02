@@ -50,8 +50,8 @@ pub const COMMON_TOOL_NAMES: [&str; 13] = [
     "create_rail",
 ];
 
-/// Every session's rail tools, after the drawing tools (RAIL-130).
-pub const RAIL_TOOL_NAMES: [&str; 2] = ["list_rails", "add_tickets"];
+/// Every session's rail tools, after the drawing tools (RAIL-130, RAIL-150).
+pub const RAIL_TOOL_NAMES: [&str; 3] = ["list_rails", "add_tickets", "delete_ticket"];
 
 /// Every session's doc tools, after the rail tools (DOC-136).
 pub const DOC_TOOL_NAMES: [&str; 2] = ["create_doc", "open_doc"];
@@ -61,6 +61,9 @@ pub const TICKET_TOOL_NAMES: [&str; 1] = ["finish_ticket"];
 
 /// A rail's brain's own tools, at the end of its list (RAIL-130, RAIL-134).
 pub const BRAIN_TOOL_NAMES: [&str; 5] = ["set_needs", "split_ticket", "let_through", "set_pace", "retry_ticket"];
+
+/// A doc's Claude's own tool, at the end of its list (DOC-115, DOC-136).
+pub const DOC_CLAUDE_TOOL_NAMES: [&str; 1] = ["reply_to_comment"];
 
 /// Every session's view tools.
 pub const VIEW_TOOL_NAMES: [&str; 4] = ["create_view", "update_view", "get_view", "list_views"];
@@ -80,7 +83,7 @@ pub const COORDINATOR_TOOL_NAMES: [&str; 2] = ["start_session", "message_session
 /// Allow rules that let a session use every board tool it has without asking
 /// (TOOL-003): `--allowedTools`, one argument each, in the order the tools
 /// are listed.
-pub const BOARD_TOOL_RULES: [&str; 36] = [
+pub const BOARD_TOOL_RULES: [&str; 38] = [
     "mcp__nodus__create_note",
     "mcp__nodus__update_note",
     "mcp__nodus__list_notes",
@@ -96,6 +99,7 @@ pub const BOARD_TOOL_RULES: [&str; 36] = [
     "mcp__nodus__create_rail",
     "mcp__nodus__list_rails",
     "mcp__nodus__add_tickets",
+    "mcp__nodus__delete_ticket",
     "mcp__nodus__create_doc",
     "mcp__nodus__open_doc",
     "mcp__nodus__create_view",
@@ -117,6 +121,7 @@ pub const BOARD_TOOL_RULES: [&str; 36] = [
     "mcp__nodus__let_through",
     "mcp__nodus__set_pace",
     "mcp__nodus__retry_ticket",
+    "mcp__nodus__reply_to_comment",
 ];
 
 fn color_property(description: &str) -> Value {
@@ -807,7 +812,7 @@ fn coordinator_tools() -> Vec<Value> {
     ]
 }
 
-/// Every session's rail tools (RAIL-131, RAIL-132).
+/// Every session's rail tools (RAIL-131, RAIL-132, RAIL-150).
 fn rail_tools() -> Vec<Value> {
     vec![
         json!({
@@ -840,6 +845,18 @@ fn rail_tools() -> Vec<Value> {
                     }
                 },
                 "required": ["tickets"]
+            }
+        }),
+        json!({
+            "name": "delete_ticket",
+            "description": "Takes a ticket off a rail on this session’s Nodus board, at once and for good: a duplicate, one that’s no longer needed, or one added by mistake. A session working on it is stopped and goes to the archive, and tickets that waited for it no longer do. Not for the ticket you’re working on: report on that one instead.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "rail": { "type": "string", "description": "The rail’s id or name, from list_rails. Leave out when the board has one rail." },
+                    "ticket": { "type": "string", "description": "The ticket on that rail, as T-41, by its id, or by its title." }
+                },
+                "required": ["ticket"]
             }
         }),
     ]
@@ -978,9 +995,25 @@ fn brain_tools() -> Vec<Value> {
     ]
 }
 
+/// A doc's Claude's own tool (DOC-115).
+fn doc_claude_tools() -> Vec<Value> {
+    vec![json!({
+        "name": "reply_to_comment",
+        "description": "Replies in a comment thread on the doc you look after, on the user's Nodus board. Use it to answer a comment that mentions @Claude; Nodus sends you the thread and its id. Keep it short: what you found, or what you changed in the doc.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "comment_id": { "type": "string", "description": "The thread’s id, from Nodus’s message." },
+                "text": { "type": "string", "description": "Your reply, in plain words." }
+            },
+            "required": ["comment_id", "text"]
+        }
+    })]
+}
+
 /// The `tools/list` answers: an ordinary session's tools, an action run's,
-/// a goal's session's, the board coordinator's, a ticket's session's and a
-/// rail's brain's.
+/// a goal's session's, the board coordinator's, a ticket's session's, a
+/// rail's brain's and a doc's Claude's.
 #[derive(Debug, Clone)]
 pub(crate) struct ToolLists {
     pub(crate) session: Value,
@@ -989,6 +1022,7 @@ pub(crate) struct ToolLists {
     pub(crate) coordinator: Value,
     pub(crate) ticket: Value,
     pub(crate) brain: Value,
+    pub(crate) doc_claude: Value,
 }
 
 impl ToolLists {
@@ -1011,6 +1045,8 @@ impl ToolLists {
         ticket.extend(ticket_tools());
         let mut brain = session.clone();
         brain.extend(brain_tools());
+        let mut doc_claude = session.clone();
+        doc_claude.extend(doc_claude_tools());
         Self {
             session: Value::Array(session),
             run: Value::Array(run),
@@ -1018,6 +1054,7 @@ impl ToolLists {
             coordinator: Value::Array(coordinator),
             ticket: Value::Array(ticket),
             brain: Value::Array(brain),
+            doc_claude: Value::Array(doc_claude),
         }
     }
 }

@@ -454,8 +454,8 @@ impl NodeRenderers for CardRenderers {
 
     fn doc(&self, node: DocNode<'_>, board: &BoardCx, window: &mut Window, cx: &mut App) -> AnyElement {
         let env = env(board, node.node.zoom, window, cx);
-        // DOC-130, DOC-132: a doc a session asked for again flashes as a
-        // search jump's card does (BOARD-036).
+        // DOC-071, DOC-130, DOC-132: a doc a drop or a session asked for
+        // again flashes as a search jump's card does (BOARD-036).
         let flash = board
             .flash
             .as_ref()

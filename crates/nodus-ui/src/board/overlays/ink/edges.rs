@@ -170,12 +170,17 @@ impl BoardCanvas {
     }
 
     /// Frames, tiles and goals show no dots; nor do rails, whose ports
-    /// draw their links (RAIL-024).
+    /// draw their links (RAIL-024), nor loose tickets, which links don't
+    /// hold yet (TICKET-030).
     fn has_no_dots(&self, id: &str) -> bool {
         self.node(id).is_some_and(|n| {
             matches!(
                 n.kind,
-                NodeKind::Section { .. } | NodeKind::Tile { .. } | NodeKind::Goal { .. } | NodeKind::Rail { .. }
+                NodeKind::Section { .. }
+                    | NodeKind::Tile { .. }
+                    | NodeKind::Goal { .. }
+                    | NodeKind::Rail { .. }
+                    | NodeKind::Ticket { .. }
             )
         })
     }

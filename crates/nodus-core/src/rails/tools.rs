@@ -1,7 +1,7 @@
-//! The board tools' rail tools, as the core backs them (RAIL-130…RAIL-134):
-//! the board does their work, and tickets put on a rail step it, so the
-//! ready ones start at once (RAIL-053); a rail's brain's tools step it too,
-//! and its retries are delivered (`brain.rs`).
+//! The board tools' rail tools, as the core backs them (RAIL-130…RAIL-134,
+//! RAIL-150): the board does their work, and tickets put on a rail or taken
+//! off step it, so the ready ones start at once (RAIL-053); a rail's
+//! brain's tools step it too, and its retries are delivered (`brain.rs`).
 
 use std::sync::Weak;
 
@@ -16,7 +16,7 @@ use crate::nodus::Inner;
 pub(crate) struct CoreRailTools(pub(crate) Weak<Inner>);
 
 impl nodus_tools::RailTools for CoreRailTools {
-    fn tickets_added(&self, project_id: &str) {
+    fn tickets_changed(&self, project_id: &str) {
         if let Some(core) = self.0.upgrade() {
             core.poke_rails(project_id);
         }

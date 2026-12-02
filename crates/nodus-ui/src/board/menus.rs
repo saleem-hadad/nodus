@@ -97,8 +97,9 @@ impl BoardCanvas {
         let p = self.to_flow(at);
         let in_archive = self.in_dock(p);
         let in_section = self.in_section(p);
+        let on_server = self.on_server(cx);
         let me = cx.entity().downgrade();
-        let items = vec![
+        let mut items = vec![
             disabled(
                 item(&me, "New session here", Icon::Plus, move |c, cx| {
                     c.create_session_centred(p, SessionKind::Claude, cx);
@@ -153,6 +154,26 @@ impl BoardCanvas {
                 }),
                 in_archive || self.read_only(),
             ),
+        ];
+        if !on_server {
+            // TICKET-035: a ticket made here, loose, through its card; not
+            // on a server's board, which has no rails (RAIL-136).
+            items.push(disabled(
+                item(&me, "New ticket here…", Icon::Ticket, move |c, cx| {
+                    c.new_ticket_here(p, cx);
+                }),
+                in_archive || self.read_only(),
+            ));
+            // DOC-061: the New doc dialog, the card's top left at p. Docs
+            // aren't on a server's board yet (DOC-006).
+            items.push(disabled(
+                item(&me, "New doc here…", Icon::FileText, move |c, cx| {
+                    c.open_doc_dialog(Some(p), cx);
+                }),
+                in_archive || self.read_only(),
+            ));
+        }
+        items.extend([
             MenuItem::Separator,
             item(
                 &me,
@@ -166,7 +187,7 @@ impl BoardCanvas {
             item(&me, "Show everything", Icon::Maximize, |c, cx| {
                 c.fit_nodes(None, 0.12, 2.0, 320.0, cx);
             }),
-        ];
+        ]);
         self.open_menu(at, items, cx);
     }
 
@@ -210,6 +231,15 @@ impl BoardCanvas {
             // RAIL-030: a rail's menu; a read-only board's has none.
             NodeKind::Rail { index } => {
                 let items = self.rail_menu(&board.rails[*index], &me);
+                if items.is_empty() {
+                    return;
+                }
+                items
+            }
+            // TICKET-031: a loose ticket's menu is a ticket's (TICKET-022).
+            NodeKind::Ticket { index } => {
+                self.rails.hover = None;
+                let items = self.ticket_menu(&board.tickets[*index], &me);
                 if items.is_empty() {
                     return;
                 }
@@ -584,8 +614,8 @@ impl BoardCanvas {
         ]
     }
 
-    /// DOC-025: a doc's menu: `Open`, `Open in the session window`, then
-    /// where its file is, then taking it off; its Claude comes with Part 3.
+    /// DOC-025: a doc's menu: `Open`, `Open in the session window`, `Its
+    /// Claude`, then where its file is, then taking it off.
     /// Remove acts on the selected docs when this one is among them. A
     /// read-only board's has `Open` and `Copy path` only.
     fn doc_menu(&self, doc: &nodus_domain::BoardDoc, folder: &str, me: &WeakEntity<BoardCanvas>) -> Vec<MenuItem> {
@@ -594,6 +624,10 @@ impl BoardCanvas {
         let window_id = doc.id.clone();
         let in_window = item(me, "Open in the session window", Icon::Maximize2, move |c, cx| {
             c.doc_to_window(&window_id, cx);
+        });
+        let claude_id = doc.id.clone();
+        let its_claude = item(me, "Its Claude", Icon::Sparkles, move |c, cx| {
+            c.toggle_doc_claude(&claude_id, cx);
         });
         let copy = doc.path.clone();
         let copy_path = MenuItem::Item {
@@ -629,14 +663,13 @@ impl BoardCanvas {
         } else {
             vec![doc.id.clone()]
         };
-        [open, in_window, MenuItem::Separator, reveal, copy_path]
+        [open, in_window, its_claude, MenuItem::Separator, reveal, copy_path]
             .into_iter()
             .chain(self.thing_items(&doc.id, me))
             .chain([
                 MenuItem::Separator,
                 item(me, "Remove from board", Icon::Trash2, move |c, cx| {
-                    let ids = ids.clone();
-                    c.state.update(cx, |s, cx| s.remove_docs(ids, cx));
+                    c.remove_docs_asking(ids.clone(), cx);
                 })
                 .hint(keys("⌫"))
                 .danger(),

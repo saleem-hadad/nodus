@@ -406,8 +406,12 @@ fn merge(
 /// SESS-160
 fn stats(board: &BoardState, disk: &IndexMap<String, DiscoveredSession>, sessions: &dyn BoardSessions) -> ProjectStats {
     let hidden: HashSet<&str> = board.hidden.iter().map(String::as_str).collect();
-    // A view's brain isn't on the board.
-    let nodes: Vec<_> = board.nodes.values().filter(|n| !set(n.view_of.as_deref())).collect();
+    // A view's brain isn't on the board, nor is a doc's Claude (DOC-083).
+    let nodes: Vec<_> = board
+        .nodes
+        .values()
+        .filter(|n| !set(n.view_of.as_deref()) && n.doc_of().is_none())
+        .collect();
     let undiscovered = disk
         .iter()
         .filter(|(id, found)| found.eligible && !board.nodes.contains_key(*id) && !hidden.contains(id.as_str()))
@@ -429,7 +433,7 @@ fn stats(board: &BoardState, disk: &IndexMap<String, DiscoveredSession>, session
         if !sessions.is_live(&node.session_id) {
             continue;
         }
-        if set(node.view_of.as_deref()) || set(node.run_of.as_deref()) {
+        if set(node.view_of.as_deref()) || set(node.run_of.as_deref()) || node.doc_of().is_some() {
             running.background += 1;
         } else if node.kind == Some(SessionKind::Terminal) {
             running.terminals += 1;

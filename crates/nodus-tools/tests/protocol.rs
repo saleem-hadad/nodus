@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 const RUN: &str = "run-session";
 const TICKET: &str = "ticket-session";
 const BRAIN: &str = "brain-session";
+const DOC_CLAUDE: &str = "doc-claude-session";
 
 /// Every call the server made, as `[name, args…]`, and what to answer.
 #[derive(Default)]
@@ -57,6 +58,13 @@ impl BoardToolHandlers for Mock {
     }
     fn is_rail_brain(&self, session_id: &str) -> bool {
         session_id == BRAIN
+    }
+    fn is_doc_claude(&self, session_id: &str) -> bool {
+        session_id == DOC_CLAUDE
+    }
+    fn reply_to_comment(&self, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        self.record(json!(["replyToComment", self_id, args]));
+        Ok(json!({ "ok": true }))
     }
     fn create_doc(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
         self.record(json!(["createDoc", project_id, self_id, args]));
@@ -325,6 +333,8 @@ async fn protocol_gives_every_session_the_note_and_view_tools_and_action_runs_th
         // RAIL-130: rails, after the drawing tools.
         "list_rails",
         "add_tickets",
+        // RAIL-150
+        "delete_ticket",
         // DOC-136: docs, after the rail tools.
         "create_doc",
         "open_doc",
@@ -348,6 +358,45 @@ async fn protocol_gives_every_session_the_note_and_view_tools_and_action_runs_th
     let mut brain = common.to_vec();
     brain.extend(["set_needs", "split_ticket", "let_through", "set_pace", "retry_ticket"]);
     assert_eq!(tool_names(&server, BRAIN).await, brain);
+    // DOC-115: a doc's Claude answers comments, last.
+    let mut doc_claude = common.to_vec();
+    doc_claude.push("reply_to_comment");
+    assert_eq!(tool_names(&server, DOC_CLAUDE).await, doc_claude);
+}
+
+#[tokio::test]
+async fn tools_keep_reply_to_comment_to_a_docs_claude() {
+    // DOC-115
+    let server = server(Mock::default());
+    let args = json!({ "comment_id": "c1", "text": "Per seat." });
+    for other in ["s1", TICKET, BRAIN, RUN] {
+        let reply = call(&server, other, "reply_to_comment", Some(args.clone())).await;
+        assert_eq!(reply["result"]["isError"], true);
+        assert_eq!(text(&reply), "reply_to_comment is only for a doc’s Claude");
+    }
+    assert!(mock(&server).called("replyToComment").is_empty());
+    let reply = call(&server, DOC_CLAUDE, "reply_to_comment", Some(args.clone())).await;
+    assert_eq!(parsed(&reply), json!({ "ok": true }));
+    assert_eq!(
+        mock(&server).called("replyToComment"),
+        vec![json!(["replyToComment", DOC_CLAUDE, args])]
+    );
+    // Its description, word for word.
+    let listed = server
+        .answer(DOC_CLAUDE, &json!({ "id": 1, "method": "tools/list" }))
+        .await;
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "reply_to_comment")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        tool["description"],
+        "Replies in a comment thread on the doc you look after, on the user's Nodus board. Use it to answer a comment that mentions @Claude; Nodus sends you the thread and its id. Keep it short: what you found, or what you changed in the doc."
+    );
+    assert_eq!(tool["inputSchema"]["required"], json!(["comment_id", "text"]));
 }
 
 #[tokio::test]
@@ -395,6 +444,12 @@ async fn tools_keep_finish_ticket_to_a_ticket_session() {
     );
     let reply = call(&server, "s1", "add_tickets", Some(json!({ "tickets": [] }))).await;
     assert_eq!(text(&reply), "Rails aren’t on server boards yet");
+    // RAIL-150: nor can it delete one, from any session.
+    for session in ["s1", TICKET, BRAIN] {
+        let reply = call(&server, session, "delete_ticket", Some(json!({ "ticket": "T-1" }))).await;
+        assert_eq!(reply["result"]["isError"], true);
+        assert_eq!(text(&reply), "Rails aren’t on server boards yet");
+    }
 }
 
 #[test]
@@ -417,6 +472,7 @@ fn protocol_allows_every_tool_by_name_and_keeps_the_token_out_of_the_config() {
             "mcp__nodus__create_rail",
             "mcp__nodus__list_rails",
             "mcp__nodus__add_tickets",
+            "mcp__nodus__delete_ticket",
             "mcp__nodus__create_doc",
             "mcp__nodus__open_doc",
             "mcp__nodus__create_view",
@@ -438,6 +494,8 @@ fn protocol_allows_every_tool_by_name_and_keeps_the_token_out_of_the_config() {
             "mcp__nodus__let_through",
             "mcp__nodus__set_pace",
             "mcp__nodus__retry_ticket",
+            // DOC-136: a doc's Claude's.
+            "mcp__nodus__reply_to_comment",
         ]
     );
     let config: Value = serde_json::from_str(BOARD_MCP_CONFIG).unwrap();
@@ -687,7 +745,7 @@ async fn tools_say_the_board_isnt_there_before_handlers_are_given() {
     let reply = call_none(&server).await;
     assert_eq!(reply["result"]["content"][0]["text"], "The board is not available");
     let tools = server.answer(RUN, &json!({ "id": 1, "method": "tools/list" })).await;
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 24);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 25);
 }
 
 async fn call_none(server: &McpServer<Mock>) -> Value {

@@ -517,12 +517,13 @@ One split button (08 UI-172…UI-176) in the title bar's action slot, so the boa
 | --- | --- | --- | --- | --- |
 | Sessions | `Terminal`, hint `⌘T` / `Ctrl+T` | `SquareTerminal` | `A shell in the project folder` | a terminal at the default spot |
 | Sessions | `Coordinator…`, hint `Beta`; `Open coordinator` on a board that has one | `Network` | `Runs other sessions for you` | 22 COORD-010 |
+| Work | `Doc…` | `FileText` | `An intent or a blank page` | the New doc dialog (24 DOC-060) |
 | Work | `Rail` | `TrainTrack` | `A work queue that runs tickets` | 23 RAIL-010 |
 | Work | `Goal…` | `Target` | `Works until a number is met` | 21 GOAL-014 |
 | Watch | `View…` | `LayoutDashboard` | `A live dashboard Claude builds` | the New view dialog (BOARD-144) |
 | Watch | `Automation…` | `Clock` | `Runs a prompt on a schedule` | 20 SCHED-045 |
 
-A server's board has no `Rail` and no coordinator tile, and a read-only board has no `New session` at all (18 SRV-028). The arrow keys move between the tiles and Return picks one; Escape closes the grid (08 UI-342, UI-160). On a board in the app (not a server's), a separator and `Own worktree per session` follow the tiles as an ordinary row, a checkbox for the project (`Square` when off, `SquareCheck` when on; off by default) that toggles its `worktrees` (03 SESS-217). On a server's board, while its server is connected, a separator and `Add from GitHub on <server>…` (`FolderPlus`) follow instead, opening that server's Add from GitHub dialog (08 UI-329, 18 SRV-120), as the grid's New Project menu does (08 UI-308). Changed after 1.0.39: this was a menu button, `New` (08 UI-339), whose menu had `New session`, `New terminal`, `New view…`, then `New automation…`, `New goal…`, `New rail` and the coordinator's item as rows.
+A server's board has no `Doc…` (24 DOC-006), no `Rail` and no coordinator tile, and a read-only board has no `New session` at all (18 SRV-028). The arrow keys move between the tiles and Return picks one; Escape closes the grid (08 UI-342, UI-160). On a board in the app (not a server's), a separator and `Own worktree per session` follow the tiles as an ordinary row, a checkbox for the project (`Square` when off, `SquareCheck` when on; off by default) that toggles its `worktrees` (03 SESS-217). On a server's board, while its server is connected, a separator and `Add from GitHub on <server>…` (`FolderPlus`) follow instead, opening that server's Add from GitHub dialog (08 UI-329, 18 SRV-120), as the grid's New Project menu does (08 UI-308). Changed after 1.0.39: this was a menu button, `New` (08 UI-339), whose menu had `New session`, `New terminal`, `New view…`, then `New automation…`, `New goal…`, `New rail` and the coordinator's item as rows. Changed after 1.0.40: the Work group gained `Doc…`, before `Rail`.
 
 ### Selection bar wiring (content and look: 11)
 

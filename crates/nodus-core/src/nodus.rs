@@ -286,6 +286,8 @@ pub(crate) struct Inner {
     pub(crate) rails: crate::rails::Rails,
     /// Docs' files as last read, followed on disk (spec 24, DOC-050).
     pub(crate) docs: Arc<crate::docs::DocFiles>,
+    /// Docs' Claudes' idle timers and turns (DOC-081, DOC-100).
+    pub(crate) doc_claudes: crate::docs::DocClaudes,
 }
 
 impl Nodus {
@@ -488,6 +490,7 @@ impl Nodus {
                 drawers: crate::drawer::Drawers::default(),
                 rails: crate::rails::Rails::default(),
                 docs,
+                doc_claudes: crate::docs::DocClaudes::default(),
             }
         });
         config
@@ -869,10 +872,12 @@ impl Inner {
         // COORD-030, COORD-031, COORD-040: the board's coordinator starts
         // with its playbook and ask rules, and its members with a note.
         let coordination = self.coordination(&opts.project_id, &opts.session_id);
-        // RAIL-122: and a rail's brain with its playbook.
+        // RAIL-122: and a rail's brain with its playbook, DOC-082: and a
+        // doc's Claude with its.
         let note = coordination
             .note
-            .or_else(|| self.rail_note(&opts.project_id, &opts.session_id));
+            .or_else(|| self.rail_note(&opts.project_id, &opts.session_id))
+            .or_else(|| self.doc_note(&opts.project_id, &opts.session_id));
         if let Some(note) = note {
             opts.extra_args
                 .get_or_insert_with(Vec::new)
@@ -1010,6 +1015,7 @@ async fn follow_status(core: Weak<Inner>, mut changes: mpsc::UnboundedReceiver<S
             }
         }
         core.views.brain_status(&session_id, status, live);
+        core.doc_claude_status(&session_id, status, live);
     }
 }
 

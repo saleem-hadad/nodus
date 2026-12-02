@@ -80,11 +80,10 @@ impl BoardCanvas {
         let over_link = !over && self.overlays.ink.hitbox.as_ref().is_some_and(|h| h.is_hovered(window)) && {
             let p = self.ink_point(e.position);
             let measure = links::link_label_measure(window);
-            // RAIL-102: a chip that can't be switched keeps the arrow cursor.
-            match self.transfer_chip_at(pt(p), window) {
-                Some((_, switchable)) => switchable,
-                None => self.link_label_at(p, &measure).is_some() || self.link_at(pt(p)).is_some(),
-            }
+            // RAIL-102: a transfer chip switches.
+            self.transfer_chip_at(pt(p), window, cx).is_some()
+                || self.link_label_at(p, &measure).is_some()
+                || self.link_at(pt(p)).is_some()
         };
         if over != self.overlays.ink.hover || over_link != self.overlays.ink.hover_link {
             self.overlays.ink.hover = over;
@@ -309,9 +308,9 @@ impl BoardCanvas {
         }
         // RAIL-102: an arrow's transfer chip switches, and the arrow isn't
         // selected.
-        if let Some((id, switchable)) = self.transfer_chip_at(pt(p), window) {
+        if let Some(id) = self.transfer_chip_at(pt(p), window, cx) {
             self.ink_take(window, cx);
-            if switchable && !self.read_only() {
+            if !self.read_only() {
                 self.switch_transfer(&id, cx);
             }
             cx.notify();

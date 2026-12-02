@@ -7,6 +7,7 @@
 //! {"cmd":"parity","frozen":true,"now":1792508400000} hold infinite animations, freeze "now"
 //! {"cmd":"core","method":"settings.update","args":[{"theme":"dark"}]}
 //! {"cmd":"core","method":"sessions.deliver","args":["<project>","<session>","text"]}   Queued | Sent
+//! {"cmd":"core","method":"sessions.write","args":["<session>","\r"]}   keys into its terminal
 //! {"cmd":"menu","command":"settings"}               a menu command, as the menu sends it
 //! {"cmd":"action","name":"nodus::ZoomIn"}            a GPUI action by name (a menu item's)
 //! {"cmd":"key","keystroke":"cmd-o"}                 a keystroke through GPUI
@@ -35,7 +36,13 @@
 //!                                                  (points): {x, y, w, h, z, open, selected}
 //! {"cmd":"doc-editor","id":"…"}                  a doc's editor as last drawn: {text, sel,
 //!                                                  rows: [{start, end, marks, x, y, w, h}], save,
-//!                                                  message, focused, raw}
+//!                                                  message, focused, raw, ask: {kind: bar |
+//!                                                  selection | write, x, y} (what floats over the
+//!                                                  text), claude (its turn under way), claudeId,
+//!                                                  bar: [Ask Claude…, Comment] boxes, comments:
+//!                                                  {words: [{id, start, end}], cards: [{id, x, y,
+//!                                                  w, h}] (`draft` the one being written),
+//!                                                  drafting, ringed, awaiting}}
 //! {"cmd":"pick","label":"Restore to board"}       the open context menu's row or tile, chosen
 //! {"cmd":"wait","ms":300}
 //! {"cmd":"idle"}                                    until the window stops drawing
@@ -635,6 +642,12 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
             with_window(cx, move |window, cx| {
                 let editor = crate::doc_editor::find(&id, cx).ok_or_else(|| format!("no editor for {id}"))?;
                 let e = editor.read(cx);
+                let rect = |b: &gpui::Bounds<gpui::Pixels>| {
+                    json!({
+                        "x": f32::from(b.origin.x), "y": f32::from(b.origin.y),
+                        "w": f32::from(b.size.width), "h": f32::from(b.size.height),
+                    })
+                };
                 let rows: Vec<Value> = e
                     .rows()
                     .into_iter()
@@ -647,8 +660,40 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
                     })
                     .collect();
                 let sel = e.selection();
+                let comments = {
+                    let margin = crate::doc_editor::comments::find(&id, cx).map(|m| m.read(cx));
+                    let words: Vec<Value> = e
+                        .comment_spots(cx)
+                        .iter()
+                        .map(|(cid, at)| {
+                            json!({ "id": cid, "start": at.as_ref().map(|r| r.start), "end": at.as_ref().map(|r| r.end) })
+                        })
+                        .collect();
+                    let cards: Option<Vec<Value>> = margin.map(|m| {
+                        m.drawn()
+                            .into_iter()
+                            .map(|(cid, b)| {
+                                let mut r = rect(&b);
+                                r["id"] = json!(cid);
+                                r
+                            })
+                            .collect()
+                    });
+                    let awaiting: Option<Vec<String>> = margin.map(|m| {
+                        let mut ids: Vec<String> = m.awaiting().into_iter().collect();
+                        ids.sort();
+                        ids
+                    });
+                    json!({
+                        "words": words,
+                        "cards": cards,
+                        "drafting": margin.is_some_and(crate::doc_editor::comments::CommentMargin::drafting),
+                        "ringed": margin.and_then(|m| m.ringed().map(str::to_owned)),
+                        "awaiting": awaiting,
+                    })
+                };
                 // The message line: the editor's own news, else who changed the file.
-                let message = e.message().or_else(|| {
+                let message = e.message().map(|m| m.text).or_else(|| {
                     let state = window::main_shell(cx)?.read(cx).state.clone();
                     let s = state.read(cx);
                     let board = s.board.as_ref()?;
@@ -671,6 +716,16 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
                     "message": message,
                     "focused": e.focus.is_focused(window),
                     "raw": crate::doc_editor::shows_raw(&id, cx),
+                    // DOC-090…DOC-094: what floats over the text, and its Claude.
+                    "ask": e.ask_float().map(|(kind, p)| json!({
+                        "kind": kind, "x": f32::from(p.x), "y": f32::from(p.y),
+                    })),
+                    "claude": e.claude_working(),
+                    "claudeId": e.claude_id(cx),
+                    // DOC-090, DOC-111…DOC-114: the bar's buttons, the
+                    // threads' words in the text and their cards in the margin.
+                    "bar": e.bar_buttons().iter().map(rect).collect::<Vec<_>>(),
+                    "comments": comments,
                 }))
             })?
         }
@@ -1014,6 +1069,11 @@ async fn core(nodus: &nodus_core::Nodus, command: &Value) -> Result<Value, Strin
             Ok(Value::String(format!("{delivery:?}")))
         }
         "sessions.queue" => serde_json::to_value(nodus.sessions().queue(&text(0))).map_err(|e| e.to_string()),
+        // Keys typed into a running session's terminal, as the user types them.
+        "sessions.write" => {
+            nodus.sessions().write(&text(0), &text(1));
+            Ok(Value::Null)
+        }
         "updates.status" => serde_json::to_value(nodus.updates().status().await).map_err(|e| e.to_string()),
         "voice.keySource" => serde_json::to_value(nodus.voice().key_source().await).map_err(|e| e.to_string()),
         "servers.list" => serde_json::to_value(nodus.servers().list().await).map_err(|e| e.to_string()),

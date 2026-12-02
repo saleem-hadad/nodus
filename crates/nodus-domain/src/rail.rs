@@ -300,8 +300,14 @@ pub struct BoardTicket {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<String>,
     pub source: TicketSource,
-    /// The rail it's on.
+    /// The rail it's on; empty while it's loose on the board (TICKET-030).
     pub rail: String,
+    /// TICKET-030: where a loose ticket's chip sits on the board, its
+    /// top-left in board units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
     pub status: TicketStatus,
     /// When it came onto its rail (ms).
     pub since: f64,
@@ -369,6 +375,17 @@ impl BoardTicket {
         self.status == TicketStatus::Done
     }
 
+    /// TICKET-030: off every rail, sitting loose on the board.
+    pub fn is_loose(&self) -> bool {
+        self.rail.is_empty()
+    }
+
+    /// TICKET-030: where a loose ticket's chip sits: its top-left.
+    pub fn loose_at(&self) -> Option<(f64, f64)> {
+        self.is_loose()
+            .then(|| (self.x.unwrap_or_default(), self.y.unwrap_or_default()))
+    }
+
     /// The session that worked on it last.
     pub fn latest_session(&self) -> Option<&str> {
         self.sessions.last().map(String::as_str)
@@ -410,9 +427,10 @@ impl BoardNode {
     }
 
     /// RAIL-140: kept in the board's cards but not drawn there: inside the
-    /// coordinator (COORD-004) or working for a rail.
+    /// coordinator (COORD-004), working for a rail, or a doc's Claude
+    /// (DOC-083).
     pub fn off_board(&self) -> bool {
-        self.inside() || self.rail().is_some()
+        self.inside() || self.rail().is_some() || self.doc_of().is_some()
     }
 }
 
@@ -519,6 +537,27 @@ mod tests {
         zeros["results"] = json!({});
         let ticket: BoardTicket = serde_json::from_value(zeros).unwrap();
         assert_eq!(text(&ticket), text(&raw));
+    }
+
+    #[test]
+    fn ticket_030_a_loose_ticket_has_no_rail_and_a_spot_on_the_board() {
+        let raw = json!({
+            "id": "t1", "number": 41, "title": "T", "brief": "B", "source": { "kind": "you" },
+            "rail": "", "x": 120, "y": -40, "status": "waiting", "since": 2.0, "createdAt": 1.0
+        });
+        let ticket: BoardTicket = serde_json::from_value(raw.clone()).unwrap();
+        assert!(ticket.is_loose());
+        assert_eq!(ticket.loose_at(), Some((120.0, -40.0)));
+        // `rail` is still written, so a copy of Nodus from before keeps it.
+        assert_eq!(text(&ticket), text(&raw));
+        let on = BoardTicket {
+            rail: "r1".into(),
+            x: None,
+            y: None,
+            ..ticket
+        };
+        assert!(!on.is_loose() && on.loose_at().is_none());
+        assert!(!text(&on).contains("\"x\""));
     }
 
     #[test]

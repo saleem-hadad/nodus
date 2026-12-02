@@ -38,7 +38,8 @@ pub(crate) fn groupable(n: &FlowNode) -> bool {
             NodeKind::Note { index } => index.is_some(),
             NodeKind::View { .. } | NodeKind::Shape { .. } | NodeKind::Doc { .. } => true,
             // SCHED-033: a tile stays where it is put. RAIL-020: a rail
-            // isn't put in frames or groups, nor a loose ticket yet.
+            // isn't glued into groups (a frame holds it, `frameable`), nor
+            // a loose ticket put in either yet.
             NodeKind::Archive { .. }
             | NodeKind::Pad
             | NodeKind::Section { .. }
@@ -47,6 +48,32 @@ pub(crate) fn groupable(n: &FlowNode) -> bool {
             | NodeKind::Rail { .. }
             | NodeKind::Ticket { .. } => false,
         }
+}
+
+/// FRAME-010: what a frame holds when its centre is in it: what can be
+/// glued, and a rail (RAIL-020), drawn.
+pub(crate) fn frameable(n: &FlowNode) -> bool {
+    groupable(n) || (!n.hidden && matches!(n.kind, NodeKind::Rail { .. }))
+}
+
+/// FRAME-012: what's in the frame `frame_id` as `nodes` are drawn: the
+/// things whose centre is in it, and the frames wholly inside it.
+fn inside_frame(nodes: &[FlowNode], frame_id: &str) -> Vec<String> {
+    let Some(frame) = nodes.iter().find(|n| n.id == frame_id).map(FlowNode::rect) else {
+        return Vec::new();
+    };
+    nodes
+        .iter()
+        .filter(|n| n.id != frame_id)
+        .filter(|n| match n.kind {
+            NodeKind::Section { .. } => {
+                let r = n.rect();
+                r.x >= frame.x && r.y >= frame.y && r.x + r.w <= frame.x + frame.w && r.y + r.h <= frame.y + frame.h
+            }
+            _ => frameable(n) && holds_centre(frame, n.rect()),
+        })
+        .map(|n| n.id.clone())
+        .collect()
 }
 
 /// FRAME-030: whether a thing gives Claude something to name a frame
@@ -231,23 +258,7 @@ impl BoardCanvas {
     /// FRAME-012: what a frame holds as drawn now: the things whose centre is
     /// in it, the frames wholly inside it, and whatever is glued to them.
     pub(crate) fn frame_contents(&self, frame_id: &str) -> Vec<String> {
-        let Some(frame) = self.node(frame_id).map(FlowNode::rect) else {
-            return Vec::new();
-        };
-        let inside: Vec<String> = self
-            .nodes
-            .iter()
-            .filter(|n| n.id != frame_id)
-            .filter(|n| match n.kind {
-                NodeKind::Section { .. } => {
-                    let r = n.rect();
-                    r.x >= frame.x && r.y >= frame.y && r.x + r.w <= frame.x + frame.w && r.y + r.h <= frame.y + frame.h
-                }
-                _ => groupable(n) && holds_centre(frame, n.rect()),
-            })
-            .map(|n| n.id.clone())
-            .collect();
-        self.with_groups(&inside)
+        self.with_groups(&inside_frame(&self.nodes, frame_id))
     }
 
     /// FRAME-003: a frame saved before frames had a size gets the size it's
@@ -286,7 +297,7 @@ impl BoardCanvas {
 
     /// Things moved to these spots, saved each by its kind: cards in one
     /// patch, then notes, views, frames, and shapes as one change ⌘Z takes
-    /// back (FRAME-014, FRAME-021).
+    /// back, then rails (FRAME-014, FRAME-021).
     pub(crate) fn move_things(&mut self, moved: &[(String, Point)], cx: &mut Context<'_, Self>) {
         let Some(board) = self.board.clone() else { return };
         let mut cards = Vec::new();
@@ -297,6 +308,7 @@ impl BoardCanvas {
         let mut tiles = Vec::new();
         let mut goals = Vec::new();
         let mut docs = Vec::new();
+        let mut rails = Vec::new();
         for (id, to) in moved {
             let Some(n) = self.node(id) else { continue };
             let (x, y) = (js::round(to.x), js::round(to.y));
@@ -332,11 +344,9 @@ impl BoardCanvas {
                 NodeKind::Tile { .. } => tiles.push((id.clone(), Point { x, y })),
                 NodeKind::Goal { .. } => goals.push((id.clone(), Point { x, y })),
                 NodeKind::Doc { .. } => docs.push((id.clone(), Point { x, y })),
-                NodeKind::Rail { .. }
-                | NodeKind::Ticket { .. }
-                | NodeKind::Archive { .. }
-                | NodeKind::Pad
-                | NodeKind::Note { index: None } => {}
+                NodeKind::Rail { .. } => rails.push((id.clone(), Point { x, y })),
+                NodeKind::Ticket { .. } | NodeKind::Archive { .. } | NodeKind::Pad | NodeKind::Note { index: None } => {
+                }
             }
         }
         self.state.update(cx, |s, cx| {
@@ -359,6 +369,7 @@ impl BoardCanvas {
         if !shapes.is_empty() {
             self.move_shapes(&shapes, cx);
         }
+        self.move_rails(&rails, cx);
     }
 
     // ---- resizing a frame (FRAME-013) --------------------------------------------------
@@ -543,5 +554,65 @@ impl BoardCanvas {
         }
         self.held.remove(id);
         self.rebuild(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &str, kind: NodeKind, x: f64, y: f64, w: f64, h: f64) -> FlowNode {
+        FlowNode {
+            id: id.into(),
+            kind,
+            position: Point { x, y },
+            size: Size { w, h },
+            hidden: false,
+            z: 0,
+            draggable: true,
+            selectable: true,
+            selected: false,
+            dragging: false,
+            clip: None,
+        }
+    }
+
+    fn rail(id: &str, index: usize, x: f64, y: f64) -> FlowNode {
+        node(id, NodeKind::Rail { index }, x, y, 286.0, 470.0)
+    }
+
+    #[test]
+    fn frame_012_a_rail_in_a_frame_goes_with_it() {
+        let frame = NodeKind::Section {
+            index: 0,
+            count: 0,
+            status: None,
+        };
+        let card = NodeKind::Card {
+            index: 0,
+            stack: None,
+            matched: None,
+        };
+        let nodes = vec![
+            node("f", frame, 0.0, 0.0, 800.0, 900.0),
+            rail("in", 0, 100.0, 100.0),
+            // Its centre (743, 335) is in, though it runs past the edge.
+            rail("across", 1, 600.0, 100.0),
+            rail("out", 2, 1000.0, 100.0),
+            node("c", card, 400.0, 500.0, 214.0, 160.0),
+        ];
+        assert_eq!(inside_frame(&nodes, "f"), ["in", "across", "c"]);
+    }
+
+    #[test]
+    fn rail_020_a_frame_holds_a_rail_and_a_group_doesnt() {
+        let r = rail("r", 0, 0.0, 0.0);
+        assert!(frameable(&r));
+        // GROUP-002: ⌘G still leaves it out.
+        assert!(!groupable(&r));
+        let hidden = FlowNode { hidden: true, ..r };
+        assert!(!frameable(&hidden));
+        let ticket = node("t", NodeKind::Ticket { index: 0 }, 0.0, 0.0, 124.0, 44.0);
+        assert!(!frameable(&ticket) && !groupable(&ticket));
     }
 }

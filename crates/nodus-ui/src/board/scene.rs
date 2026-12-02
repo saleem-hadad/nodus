@@ -284,13 +284,25 @@ pub fn build_nodes(input: BuildInput<'_>) -> Vec<FlowNode> {
 
     // BOARD-020, FRAME-001: frames, oldest first.
     let (free_notes, _) = split_notes(&board.notes, &board.cards);
+    let tickets = Tickets::new(&board.tickets);
+    let rails: Vec<Rect> = board
+        .rails
+        .iter()
+        .map(|r| Rect {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: diagram::drawn_height(r, &diagram::layout(r, &tickets)),
+        })
+        .collect();
     for (index, view) in section_views(&board.sections, &board.cards).into_iter().enumerate() {
         let id = view.section.id.clone();
         let p = prev_by_id.get(id.as_str());
         let live = held.get(&id);
         let held_here = p.is_some_and(|p| p.dragging || busy.contains(&id));
         let status = section_status(view.members.iter().map(|&i| &board.cards[i]));
-        // FRAME-011: everything in it, cards with notes, views and shapes.
+        // FRAME-011: everything in it, cards with notes, views, shapes,
+        // docs and rails.
         let inside = |r: Rect| super::layout::holds_centre(view.frame, r);
         let count = view.members.len()
             + free_notes
@@ -303,7 +315,8 @@ pub fn build_nodes(input: BuildInput<'_>) -> Vec<FlowNode> {
                 .filter(|v| inside(super::layout::rect_at(Point { x: v.x, y: v.y }, view_size(v))))
                 .count()
             + board.shapes.iter().filter(|s| inside(s.rect())).count()
-            + board.docs.iter().filter(|d| inside(d.rect())).count();
+            + board.docs.iter().filter(|d| inside(d.rect())).count()
+            + rails.iter().filter(|r| inside(**r)).count();
         out.push(FlowNode {
             kind: NodeKind::Section { index, count, status },
             position: match (live, p) {
@@ -335,7 +348,6 @@ pub fn build_nodes(input: BuildInput<'_>) -> Vec<FlowNode> {
     // RAIL-020, RAIL-029: rails, areas over the frames and under the cards,
     // each as tall as its diagram needs at the width it's drawn (live while
     // it's resized, RAIL-028).
-    let tickets = Tickets::new(&board.tickets);
     for (index, rail) in board.rails.iter().enumerate() {
         let p = prev_by_id.get(rail.id.as_str());
         let live = held.get(&rail.id);
@@ -345,8 +357,11 @@ pub fn build_nodes(input: BuildInput<'_>) -> Vec<FlowNode> {
             h: r.h,
             ..rail.clone()
         });
+        let h = match &shown {
+            Some(shown) => diagram::drawn_height(shown, &diagram::layout(shown, &tickets)),
+            None => rails[index].h,
+        };
         let shown = shown.as_ref().unwrap_or(rail);
-        let h = diagram::drawn_height(shown, &diagram::layout(shown, &tickets));
         out.push(FlowNode {
             id: rail.id.clone(),
             kind: NodeKind::Rail { index },
@@ -1189,6 +1204,27 @@ mod tests {
         let order = paint_order(&next);
         let at = |id: &str| order.iter().position(|&i| next[i].id == id).unwrap();
         assert!(at("r") < at("a"), "{} under {}", r.id, a.id);
+    }
+
+    #[test]
+    fn frame_011_frames_count_the_rails_in_them() {
+        let mut b = board(vec![card("a", 1300.0, 100.0, false, 0.0)]);
+        b.sections.push(BoardSection {
+            id: "s".into(),
+            name: String::new(),
+            color: FolderColor::Blue,
+            x: 1000.0,
+            y: 0.0,
+            w: Some(800.0),
+            h: Some(900.0),
+            created_at: 0.0,
+            extra: Map::new(),
+        });
+        b.rails.push(BoardRail::new("in", "Build", 1050.0, 300.0, 0.0));
+        b.rails.push(BoardRail::new("out", "Ship", 2000.0, 300.0, 0.0));
+        let stack = closed_stack(&b);
+        let nodes = build(&b, &[], &stack, &mut HashMap::new(), 0.0);
+        assert!(matches!(get(&nodes, "s").kind, NodeKind::Section { count: 2, .. }));
     }
 
     #[test]

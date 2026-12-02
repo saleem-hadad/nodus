@@ -1394,6 +1394,15 @@ impl BoardCanvas {
             .filter(|n| !is_bounced(&n.id))
             .map(|n| (n.id.clone(), n.position))
             .collect();
+        // FRAME-016: what's let go of in a frame partly past its edges grows
+        // it, judged where it landed; not what goes onto a rail, back where
+        // it was, or into the archive.
+        let landed: Vec<(String, Rect, Rect)> = moved
+            .iter()
+            .filter(|n| !is_bounced(&n.id) && !on_rail(&n.id) && !taking(&n.id))
+            .filter(|n| !patches.iter().any(|p| p.session_id == n.id && p.archived == Some(true)))
+            .map(|n| (n.id.clone(), n.rect(), n.rect()))
+            .collect();
         // TICKET-014, TICKET-015: notes going onto a rail stay where they
         // were let go until they're its tickets, and a card until it's put
         // on it or goes back.
@@ -1432,6 +1441,7 @@ impl BoardCanvas {
                 c.land_ticket(&ticket, &land, cx).detach();
                 c.after_landing(&ticket.id, &land, from, cx);
             }
+            c.grow_frames_round(&landed, cx);
         };
         // BOARD-064: archiving a running session asks first.
         if !running.is_empty() {

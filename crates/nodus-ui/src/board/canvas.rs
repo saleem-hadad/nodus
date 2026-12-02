@@ -242,6 +242,9 @@ pub struct BoardCanvas {
     pub(crate) last_archive_pos: Option<Point>,
     pub(crate) section_drag: Option<SectionDrag>,
     pub(crate) held: HashMap<String, Rect>,
+    /// Where each thing a resize holds was before it, which says the frame
+    /// it's in when it's let go of (FRAME-016).
+    pub(crate) resize_from: HashMap<String, Rect>,
     /// Shapes held at the height their words need while they're written in
     /// (SHAPE-050), apart from ones held by a resize.
     pub(crate) fitting: HashSet<String>,
@@ -397,6 +400,7 @@ impl BoardCanvas {
             last_archive_pos: None,
             section_drag: None,
             held: HashMap::new(),
+            resize_from: HashMap::new(),
             fitting: HashSet::new(),
             guides: Vec::new(),
             raised: HashSet::new(),
@@ -1446,10 +1450,16 @@ impl BoardCanvas {
     pub fn hold_rect(&mut self, id: String, rect: Option<Rect>, cx: &mut Context<'_, Self>) {
         match rect {
             Some(rect) => {
+                if !self.held.contains_key(&id)
+                    && let Some(was) = self.node(&id).map(FlowNode::rect)
+                {
+                    self.resize_from.insert(id.clone(), was);
+                }
                 self.held.insert(id, rect);
             }
             None => {
                 self.held.remove(&id);
+                self.resize_from.remove(&id);
             }
         }
         self.rebuild(cx);

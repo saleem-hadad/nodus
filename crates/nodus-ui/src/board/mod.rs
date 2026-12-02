@@ -59,7 +59,7 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Entity, IntoElement, ParentElement, Styled, Transformation, Window,
     div, percentage,
 };
-use nodus_domain::{ProjectPatch, SessionKind};
+use nodus_domain::SessionKind;
 
 use crate::components::context_menu::{MenuItem, MenuLayer, Tile};
 use crate::components::icon::{Icon, icon};
@@ -137,8 +137,7 @@ pub fn loading(spinning: bool, cx: &App) -> AnyElement {
 /// a split button whose chevron drops the rest as tiles in three groups:
 /// a terminal and the coordinator (COORD-010); a doc (DOC-060), a rail
 /// (RAIL-146) and a goal (GOAL-014); a view and an automation (SCHED-045).
-/// Under them, the project's worktree switch on a board in the app
-/// (SESS-217), or Add from GitHub on a server's (SRV-120).
+/// Under them, Add from GitHub on a server's board (SRV-120).
 pub fn new_button(
     board: &Entity<canvas::BoardCanvas>,
     menus: &Entity<MenuLayer>,
@@ -158,7 +157,6 @@ pub fn new_button(
             group.into_iter().map(|make| make.tile(board)).collect(),
         ));
     }
-    items.extend(worktree_switch(board, cx).into_iter().flatten());
     items.extend(add_from_github(board, cx).into_iter().flatten());
     SplitButton {
         id: "new-session".into(),
@@ -265,30 +263,6 @@ fn add_from_github(board: &Entity<canvas::BoardCanvas>, cx: &App) -> Option<[Men
     let project = s.projects.iter().find(|p| p.id == canvas.project_id)?;
     let item = crate::servers::add_from_github(&state, s.server_of(project)?)?;
     Some([MenuItem::Separator, item])
-}
-
-/// SESS-217: `Own worktree per session`, a checkbox for the board's project,
-/// off until it's ticked. None on a server's board, whose cards have theirs
-/// anyway (SRV-122).
-fn worktree_switch(board: &Entity<canvas::BoardCanvas>, cx: &App) -> Option<[MenuItem; 2]> {
-    let canvas = board.read(cx);
-    if canvas.on_server(cx) {
-        return None;
-    }
-    let state = canvas.state.clone();
-    let project = state.read(cx).projects.iter().find(|p| p.id == canvas.project_id)?;
-    let (id, on) = (project.id.clone(), project.worktrees == Some(true));
-    let check = if on { Icon::SquareCheck } else { Icon::Square };
-    Some([
-        MenuItem::Separator,
-        MenuItem::item("Own worktree per session", check, move |_, cx| {
-            let patch = ProjectPatch {
-                worktrees: Some(!on),
-                ..ProjectPatch::default()
-            };
-            state.update(cx, |s, cx| s.update_project(id.clone(), patch, cx));
-        }),
-    ])
 }
 
 #[cfg(test)]

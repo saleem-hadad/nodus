@@ -24,6 +24,13 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
+        version: "1.0.47",
+        title: "Coordinators on servers",
+        text: "A coordinator works on server boards too, and your whole team’s sessions report to it.",
+        light: shot!("1.0.47-server-coordinator-light"),
+        dark: shot!("1.0.47-server-coordinator-dark"),
+    },
+    Slide {
         version: "1.0.46",
         title: "Talk to add a ticket",
         text: "Click the mic in a rail’s Add ticket field and say what needs doing, then send it.",

@@ -16,6 +16,7 @@
 use std::time::Duration;
 
 use nodus_domain::TranscribeResult;
+use nodus_domain::js::trim;
 use nodus_voice::Recording;
 use nodus_voice::call::Call;
 use nodus_voice::stt;
@@ -52,12 +53,22 @@ async fn speak(key: &str, what: &str) -> TranscribeResult {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "uses the real microphone and xAI, with your key"]
 async fn speak_a_prompt_with_and_without_a_call() {
+    // Trimmed, as the app takes the shell's key (VOICE-001).
     let key = std::env::var("XAI_API_KEY").expect("XAI_API_KEY holds your xAI key");
-    let alone = speak(&key, "1. A voice prompt, no call").await;
-    assert!(matches!(alone, TranscribeResult::Text { ref text } if !text.is_empty()));
+    let key = trim(&key);
+    eprintln!(
+        "the key: {} characters, starting with \"xai-\": {}",
+        key.chars().count(),
+        key.starts_with("xai-")
+    );
+    let alone = speak(key, "1. A voice prompt, no call").await;
 
     let call = Call::start().expect("the call's audio starts");
-    let during = speak(&key, "2. A voice prompt during a call").await;
+    let during = speak(key, "2. A voice prompt during a call").await;
     eprintln!("the call meanwhile: {:?}", call.status());
-    assert!(matches!(during, TranscribeResult::Text { ref text } if !text.is_empty()));
+    drop(call);
+
+    for result in [alone, during] {
+        assert!(matches!(result, TranscribeResult::Text { ref text } if !text.is_empty()));
+    }
 }

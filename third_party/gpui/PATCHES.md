@@ -226,6 +226,10 @@ A hover schedules a tooltip, and when the delay runs out GPUI shows it if the po
 
 Measured on the parity world's storefront board with one new session (`bench.py` in the idle-redraw PR; release build, M4, 60 Hz): working and expanded with a spinner line every 100 ms, 111% CPU at 57 frames/s → about 28% at 27 frames/s; collapsed and working or waiting, 101–102% at 49 frames/s → about 15–25% at 20 frames/s (the ambient clock, `components::ambient`). Screenshots of four seeded boards with every node forced through its cache matched the unpatched build pixel for pixel.
 
+### 23. A file dragged in from the OS is the pointer's (Nodus)
+
+The window keeps the last input's modality, and while it's the keyboard, no hitbox is hovered (hover is suppressed under keyboard navigation). A file dragged in from Finder arrives as `FileDropEvent`s, which GPUI turns into mouse moves and a mouse up, but the modality was read from the event before it was turned, so it stayed the keyboard's. While a drag lasts, macOS sends the window no mouse moves of its own. So a file dropped after any key pressed in the window found no drop target: pictures (SHAPE-008) and markdown files (spec 24, DOC-070) dropped on the board did nothing. `Entered`, `Pending` and `Submit` now set the mouse modality, as the moves they become would (`dispatch_event` in `window.rs`, in both copies). Checked with the test driver: Esc, then a drop of a picture and two markdown files on the board, went up where it landed; before, nothing did.
+
 ## Verification
 
 - `crates/nodus-ui/examples/effects.rs` (see `git show 85fc86a:migration/tracks/gpui-fork.md`): frosted panels at blur 30/saturate 1.8 and 20/1.6 over moving cards, a note rotated 3–7° with CoreText-rendered text, a 3° sticker, the pad's sheet turning about its top edge, `group_opacity` beside `.opacity`, hit testing through the rotation (synthetic mouse moves; the window never takes focus), and a capture written to PNG. `EFFECTS_STRICT=1` exits 1 if a check fails; CI runs it on macOS and Windows.

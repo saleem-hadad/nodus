@@ -234,6 +234,9 @@ impl AppState {
             } => {
                 self.set_status(&session_id, status, live, cx);
                 self.schedule_stats_refresh(cx);
+                // DOC-094, DOC-101: a doc whose Claude it is follows its turn
+                // (its editor reads the board, so once this update is done).
+                cx.defer(move |cx| crate::doc_editor::claude_status(&session_id, status, cx));
             }
             Event::PtyExit { .. } => self.schedule_stats_refresh(cx),
             Event::AgentStatus {

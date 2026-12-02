@@ -1,6 +1,7 @@
-//! What the board tools do with rails (RAIL-130…RAIL-133), on the board:
-//! `list_rails`, `add_tickets` from any session, and `finish_ticket` from a
-//! session working on a ticket. Errors are the words Claude reads.
+//! What the board tools do with rails (RAIL-130…RAIL-133, RAIL-150), on the
+//! board: `list_rails`, `add_tickets` and `delete_ticket` from any session,
+//! and `finish_ticket` from a session working on a ticket. Errors are the
+//! words Claude reads.
 
 use std::collections::HashMap;
 
@@ -11,11 +12,11 @@ use nodus_domain::{
 use nodus_store::BoardState;
 use serde_json::{Map, Value, json};
 
-use super::NewTicket;
-use super::order::{Tickets, takes_a_place};
+use super::order::Tickets;
 use super::outputs::{outputs_of, rails_after};
-use crate::BoardError;
+use super::{NewTicket, delete_ticket};
 use crate::board::Board;
+use crate::{BoardError, Effects};
 
 /// RAIL-132: at most this many tickets in one call.
 const MAX_AT_ONCE: usize = 50;
@@ -24,6 +25,8 @@ pub const NOT_ON_A_TICKET: &str = "finish_ticket is only for a session working o
 /// RAIL-148: what `finish_ticket` says to a `send_to` that isn't a list of
 /// names.
 pub const SEND_TO_NAMES: &str = "send_to lists rails by name, as list_rails gives them in after";
+/// RAIL-150: what `delete_ticket` says when it isn't told which ticket.
+pub const SAY_WHICH_TICKET: &str = "Say which ticket in ticket: T-41, its id or its title, as list_rails gives them";
 
 /// A text field of a tool's arguments, trimmed; None when it isn't a string.
 pub(super) fn text<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -196,6 +199,78 @@ fn find_need(board: &BoardState, need: &str, keys: &HashMap<String, String>) -> 
         .map(|t| t.id.clone())
 }
 
+/// RAIL-150: the ticket `delete_ticket` names on `rail`: `T-41` or its id
+/// anywhere on the board, or its title (case and spaces at the ends aside)
+/// among the rail's own tickets. One on another rail, or off the rails, is
+/// refused, saying where it is.
+fn ticket_on<'a>(board: &'a BoardState, rail: &BoardRail, asked: &str) -> Result<&'a BoardTicket, String> {
+    let named = board.tickets.get(asked).or_else(|| {
+        let number = parse_label(asked)?;
+        board.tickets.values().find(|t| t.number == number)
+    });
+    if let Some(ticket) = named {
+        if ticket.rail == rail.id {
+            return Ok(ticket);
+        }
+        return Err(match board.rails.get(&ticket.rail) {
+            Some(on) => format!("{} isn’t on “{}”. It’s on “{}”.", ticket.label(), rail.name, on.name),
+            None => format!("{} isn’t on “{}”. It isn’t on a rail.", ticket.label(), rail.name),
+        });
+    }
+    if parse_label(asked).is_some() {
+        return Err(format!("There’s no ticket {asked} on this board"));
+    }
+    let lower = asked.to_lowercase();
+    let titled: Vec<&BoardTicket> = Tickets::new(board.tickets.values())
+        .on_rail(&rail.id)
+        .into_iter()
+        .filter(|t| trim(&t.title).to_lowercase() == lower)
+        .collect();
+    match titled.as_slice() {
+        [one] => Ok(one),
+        [] => Err(format!(
+            "There’s no ticket “{asked}” on “{}”. Name it as list_rails gives it: T-41, its id or its title.",
+            rail.name
+        )),
+        many => {
+            let labels: Vec<String> = many.iter().map(|t| t.label()).collect();
+            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+            Err(format!(
+                "More than one ticket on “{}” is called “{asked}”: {}. Name the one to delete by its number.",
+                rail.name,
+                super::text::joined(&labels, "and")
+            ))
+        }
+    }
+}
+
+/// RAIL-150 `delete_ticket`, on the board: the ticket a call names, on a
+/// rail the call names (as `add_tickets` finds it), taken off as `Delete
+/// ticket` takes it (TICKET-025). The one `self_id` works on is refused:
+/// deleting it would stop the very turn asking.
+fn delete_from(
+    board: &mut BoardState,
+    self_id: &str,
+    args: &Value,
+    now: f64,
+    effects: &mut Effects,
+) -> Result<Value, String> {
+    let asked = text(args, "ticket").filter(|t| !t.is_empty()).ok_or(SAY_WHICH_TICKET)?;
+    let rail = find_rail(&rails_of(board), text(args, "rail"))?;
+    let ticket = ticket_on(board, rail, asked)?;
+    let working_on = board.nodes.get(self_id).and_then(nodus_domain::BoardNode::ticket);
+    if working_on.as_deref() == Some(ticket.id.as_str()) {
+        return Err(format!(
+            "{} is the ticket you’re working on. Report on it instead of deleting it.",
+            ticket.label()
+        ));
+    }
+    let id = ticket.id.clone();
+    let answer = json!({ "ok": true, "rail": rail.name, "ticket": ticket.label(), "title": ticket.title });
+    delete_ticket(board, &id, now, effects);
+    Ok(answer)
+}
+
 impl Board {
     /// RAIL-131 `list_rails`: the board's rails, oldest first, each with
     /// where its arrows lead and its tickets in its order.
@@ -282,6 +357,20 @@ impl Board {
         Ok(json!({ "rail": rail.name, "tickets": listed }))
     }
 
+    /// RAIL-150 `delete_ticket`: a ticket off a rail of the session's board,
+    /// at once, as `Delete ticket` does (TICKET-025): its sessions stopped
+    /// and archived, and tickets that needed it no longer needing it.
+    pub fn delete_ticket_from(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, String> {
+        let now = self.now();
+        let mut effects = Effects::default();
+        let deleted = self
+            .store
+            .update(|state| delete_from(state.board_mut(project_id), self_id, args, now, &mut effects))?;
+        self.apply(effects);
+        self.rails_changed(project_id);
+        Ok(deleted)
+    }
+
     /// RAIL-130: whether a session works on a ticket it was started for,
     /// and so has `finish_ticket`. A session dropped on a rail wasn't
     /// (RAIL-137).
@@ -310,7 +399,9 @@ impl Board {
         let Some((project_id, ticket)) = self.ticket_of_session(session_id) else {
             return Err(NOT_ON_A_TICKET.into());
         };
-        if ticket.latest_session() != Some(session_id) || !takes_a_place(&ticket) {
+        // TICKET-037: a loose ticket's ▶ session reports as a rail's does.
+        let at_work = self.read_board(&project_id, |_, board| super::loose::at_work(board, &ticket));
+        if ticket.latest_session() != Some(session_id) || !at_work {
             return Err(NOT_ON_A_TICKET.into());
         }
         let summary = slice_utf16(text(args, "summary").unwrap_or_default(), 0, BoardTicket::SUMMARY_MAX);
@@ -360,6 +451,7 @@ impl Board {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::ticket;
     use super::*;
 
     #[test]
@@ -386,5 +478,149 @@ mod tests {
             find_rail(&[], None).unwrap_err(),
             "This board has no rails yet. The user can add one from New › New rail."
         );
+    }
+
+    /// Code (with its brain) and Review; T-1 and T-2 on Code, T-2 needing
+    /// T-1 and T-1 worked on by `worker`; T-3 on Review.
+    fn two_rails() -> BoardState {
+        let mut board = BoardState::default();
+        let mut code = BoardRail::new("code", "Code", 0.0, 0.0, 1.0);
+        code.brain_id = Some("brain".into());
+        board.rails.insert("code".into(), code);
+        board
+            .rails
+            .insert("review".into(), BoardRail::new("review", "Review", 0.0, 0.0, 2.0));
+        let mut one = ticket("t1", 1, "code");
+        one.status = nodus_domain::TicketStatus::Working;
+        one.sessions = vec!["worker".into()];
+        let mut two = ticket("t2", 2, "code");
+        two.needs = vec!["t1".into()];
+        for t in [one, two, ticket("t3", 3, "review")] {
+            board.tickets.insert(t.id.clone(), t);
+        }
+        for id in ["planner", "brain", "worker"] {
+            board
+                .nodes
+                .insert(id.into(), crate::archive::bare_node(id, 0.0, 0.0, false, 0.0));
+        }
+        let worker = board.nodes.get_mut("worker").unwrap();
+        worker.set_rail(Some("code"));
+        worker.set_ticket(Some("t1"));
+        board
+    }
+
+    /// A ticket on `rail` called `title`.
+    fn titled(id: &str, number: u32, rail: &str, title: &str) -> BoardTicket {
+        BoardTicket {
+            title: title.into(),
+            ..ticket(id, number, rail)
+        }
+    }
+
+    #[test]
+    fn rail_150_a_session_or_a_brain_deletes_a_ticket_on_a_rail() {
+        let mut board = two_rails();
+        let mut effects = Effects::default();
+        let mut delete =
+            |board: &mut BoardState, by: &str, args: Value| delete_from(board, by, &args, 5.0, &mut effects);
+
+        // An ordinary session, naming it as T-2.
+        assert_eq!(
+            delete(&mut board, "planner", json!({ "rail": "code", "ticket": "T-2" })).unwrap(),
+            json!({ "ok": true, "rail": "Code", "ticket": "T-2", "title": "Ticket 2" })
+        );
+        assert!(!board.tickets.contains_key("t2"));
+
+        // The rail's brain, naming it by its title: its session is stopped
+        // and archived, as Delete ticket does.
+        assert_eq!(
+            delete(&mut board, "brain", json!({ "rail": " CODE ", "ticket": " ticket 1 " })).unwrap()["ticket"],
+            "T-1"
+        );
+        assert!(!board.tickets.contains_key("t1"));
+        let worker = &board.nodes["worker"];
+        assert!(worker.archived && worker.ticket().is_none());
+
+        // By its id, and the only rail left needs no naming.
+        board.rails.shift_remove("code");
+        delete(&mut board, "planner", json!({ "ticket": "t3" })).unwrap();
+        assert!(board.tickets.is_empty());
+        assert_eq!(effects.stop, vec!["worker".to_owned()]);
+    }
+
+    #[test]
+    fn rail_150_a_ticket_that_needed_a_deleted_one_no_longer_does() {
+        let mut board = two_rails();
+        let mut effects = Effects::default();
+        delete_from(
+            &mut board,
+            "planner",
+            &json!({ "rail": "Code", "ticket": "T-1" }),
+            5.0,
+            &mut effects,
+        )
+        .unwrap();
+        assert!(board.tickets.get("t2").unwrap().needs.is_empty());
+    }
+
+    #[test]
+    fn rail_150_delete_ticket_refuses_what_isnt_its_rails_to_delete() {
+        let mut board = two_rails();
+        for t in [
+            titled("t4", 4, "code", "Same"),
+            titled("t5", 5, "code", "same"),
+            titled("t6", 6, "", "Loose"),
+        ] {
+            board.tickets.insert(t.id.clone(), t);
+        }
+        let mut effects = Effects::default();
+        let mut refused = |by: &str, args: Value| {
+            let mut board = board.clone();
+            delete_from(&mut board, by, &args, 5.0, &mut effects).unwrap_err()
+        };
+        let cases = [
+            ("planner", json!({ "rail": "code" }), SAY_WHICH_TICKET),
+            ("planner", json!({ "rail": "code", "ticket": " " }), SAY_WHICH_TICKET),
+            ("planner", json!({ "ticket": "T-1" }), "Say which rail: Code or Review"),
+            (
+                "planner",
+                json!({ "rail": "Ship", "ticket": "T-1" }),
+                "There’s no rail called “Ship”. Its rails: Code, Review.",
+            ),
+            (
+                "planner",
+                json!({ "rail": "code", "ticket": "T-3" }),
+                "T-3 isn’t on “Code”. It’s on “Review”.",
+            ),
+            (
+                "brain",
+                json!({ "rail": "code", "ticket": "t6" }),
+                "T-6 isn’t on “Code”. It isn’t on a rail.",
+            ),
+            (
+                "planner",
+                json!({ "rail": "code", "ticket": "T-99" }),
+                "There’s no ticket T-99 on this board",
+            ),
+            (
+                "planner",
+                json!({ "rail": "review", "ticket": "Ticket 1" }),
+                "There’s no ticket “Ticket 1” on “Review”. Name it as list_rails gives it: T-41, its id or its title.",
+            ),
+            (
+                "planner",
+                json!({ "rail": "code", "ticket": "SAME" }),
+                "More than one ticket on “Code” is called “SAME”: T-4 and T-5. Name the one to delete by its number.",
+            ),
+            (
+                "worker",
+                json!({ "rail": "code", "ticket": "T-1" }),
+                "T-1 is the ticket you’re working on. Report on it instead of deleting it.",
+            ),
+        ];
+        for (by, args, said) in cases {
+            assert_eq!(refused(by, args), said);
+        }
+        assert!(effects.is_empty(), "nothing was stopped");
     }
 }

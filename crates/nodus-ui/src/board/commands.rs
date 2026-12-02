@@ -1484,9 +1484,10 @@ impl BoardCanvas {
         self.fly_and_flash(session_id, card.node.x + size.w / 2.0, card.node.y + size.h / 2.0, cx);
     }
 
-    /// DOC-130, DOC-132: a node on the board a session asked for again
-    /// (a doc's card), centred, selected and flashed as BOARD-036's jump
-    /// shows a card. One that isn't drawn does nothing.
+    /// DOC-071, DOC-130, DOC-132: a node on the board asked for again (a
+    /// dropped file's doc card, or one a session asked for), centred,
+    /// selected and flashed as BOARD-036's jump shows a card. One that
+    /// isn't drawn does nothing.
     pub(crate) fn jump_to_node(&mut self, id: &str, cx: &mut Context<'_, Self>) {
         let Some(rect) = self.node(id).filter(|n| !n.hidden).map(FlowNode::rect) else {
             return;

@@ -7,16 +7,16 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Div, ElementId, FontWeight, IntoElement, ParentElement, PathBuilder, PathStyle, Pixels, Rgba,
-    Styled, Window, canvas, div, point, px,
+    AnyElement, App, Div, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, PathBuilder,
+    PathStyle, Pixels, Rgba, StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
 };
 use lyon::tessellation::StrokeOptions;
-use nodus_board::rails::diagram::{CHIP_H, CHIP_W};
+use nodus_board::rails::diagram::{CHIP_H, CHIP_W, PLACE_H, PLACE_W};
 use nodus_board::rails::order::{self, Tickets};
 use nodus_domain::{BoardRail, BoardTicket, PauseWhy, RailMode, SessionStatus, TicketSourceKind, TicketStatus, label};
 
-use super::Z;
 use super::status_dot::status_dot;
+use super::{Shade, Shadow, Z, anim};
 use crate::board::units::fu;
 use crate::components::icon::{Icon, icon};
 use crate::theme::fonts;
@@ -26,9 +26,9 @@ use crate::theme::tokens::Tokens;
 pub const STUB_W: f32 = 44.0;
 const PERF_FROM: f32 = 6.0;
 const PERF_TO: f32 = 38.0;
-/// RAIL-110: the ID pill a chip folds down to.
-pub const PILL_W: f32 = 40.0;
-pub const PILL_H: f32 = 20.0;
+/// RAIL-110: the ID pill a chip folds down to, which its place is (RAIL-048).
+pub const PILL_W: f32 = PLACE_W as f32;
+pub const PILL_H: f32 = PLACE_H as f32;
 /// RAIL-044: the title's room: 8 in from the perforation and the right edge.
 const TITLE_W: f32 = CHIP_W as f32 - STUB_W - 16.0;
 /// RAIL-044: its font size, and how many lines it may take.
@@ -238,10 +238,13 @@ pub enum Tone {
     NeedsYou,
 }
 
+/// TICKET-031, TICKET-036: what a loose ticket that's waiting says it's doing.
+pub const NOT_ON_A_RAIL: &str = "Not on a rail. ▶ runs it here, or drop it on one to queue it.";
+
 /// TICKET-020: what a ticket is doing: `Waiting for T-40` (`… and 2
 /// more`), `Waiting for the brain`, `Waiting for its turn`, `Working`
 /// (`Working · second try`), `Done`, `Needs you: <reason>`, or `Paused at
-/// the usage limit`.
+/// the usage limit`; loose and waiting, [`NOT_ON_A_RAIL`] (TICKET-031).
 pub fn state_line(
     ticket: &BoardTicket,
     rail: Option<&BoardRail>,
@@ -260,6 +263,7 @@ pub fn state_line(
         TicketStatus::Working if limited => ("Paused at the usage limit".to_owned(), Tone::Plain),
         TicketStatus::Working if ticket.tries >= 2 => ("Working · second try".to_owned(), Tone::Plain),
         TicketStatus::Working => ("Working".to_owned(), Tone::Plain),
+        TicketStatus::Waiting if ticket.is_loose() => (NOT_ON_A_RAIL.to_owned(), Tone::Plain),
         TicketStatus::Waiting => {
             let unmet = order::unmet_needs(tickets, ticket);
             if let Some(first) = unmet.first() {
@@ -300,8 +304,15 @@ pub fn pr_label(url: &str) -> String {
     }
 }
 
-/// RAIL-048: a place's words: `T-41 → Review`.
+/// RAIL-048: what a place says when the pointer rests on it: `T-41 →
+/// Review`, or `T-41 → the board` when it went from here to sit loose
+/// there (TICKET-030), the name of no rail.
 pub fn place_text(ticket: &BoardTicket, to: &str) -> String {
+    let to = if to.is_empty() && ticket.is_loose() {
+        "the board"
+    } else {
+        to
+    };
     format!("{} → {to}", label(ticket.number))
 }
 
@@ -340,6 +351,11 @@ pub struct ChipLook {
     pub fold: f32,
     /// TICKET-026: lifted off its rail, with the large shadow.
     pub lifted: bool,
+    /// TICKET-031: loose on the board, with the small shadow a thing on the
+    /// board has.
+    pub loose: bool,
+    /// TICKET-031: a loose one selected, ringed in `accent`.
+    pub selected: bool,
 }
 
 /// RAIL-044: a ticket's chip, 124×44, at the top-left of its slot.
@@ -353,8 +369,13 @@ pub fn chip(ticket: &BoardTicket, look: ChipLook, z: f32, t: &Tokens, window: &m
     let label_cx = lerp(STUB_W / 2.0, cw / 2.0);
     let label_top = lerp(22.0, (ch - 14.0) / 2.0);
     let rest = (1.0 - 2.0 * e).max(0.0);
-    let ring = look.ring.map(|p| {
-        let a = 1.0 - crate::theme::motion::ease_out(p);
+    // RAIL-048's ring fades out over its second; a selected chip's stays.
+    let ring_alpha = if look.selected {
+        Some(1.0)
+    } else {
+        look.ring.map(|p| 1.0 - crate::theme::motion::ease_out(p))
+    };
+    let ring = ring_alpha.map(|a| {
         div()
             .absolute()
             .left(fu(-3.))
@@ -394,6 +415,7 @@ pub fn chip(ticket: &BoardTicket, look: ChipLook, z: f32, t: &Tokens, window: &m
                 .bg(t.bg_elevated)
                 .border(fu(1.))
                 .border_color(t.border)
+                .when(look.loose && !look.lifted, |d| d.shadow(t.sm()))
                 .when(look.lifted, |d| d.shadow(t.lg())),
         )
         .children(ring)
@@ -459,7 +481,7 @@ pub fn chip(ticket: &BoardTicket, look: ChipLook, z: f32, t: &Tokens, window: &m
 }
 
 /// The lane's own colour in a chip's box, so arrows passing under a faded
-/// chip or a place don't show through it.
+/// chip don't show through it.
 pub fn underlay(t: &Tokens) -> Div {
     div()
         .absolute()
@@ -472,57 +494,44 @@ pub fn underlay(t: &Tokens) -> Div {
         .child(div().size_full().rounded(fu(8.)).bg(t.bg_sunken))
 }
 
-/// RAIL-048: where a ticket that moved on was: the chip's box, no fill, a
-/// dashed edge, `T-41 → Review`.
+/// RAIL-048: where a ticket that moved on was: the ID pill its chip folded
+/// down to (RAIL-110), no fill, a dashed edge, `T-41`.
 pub fn place(text: String, opacity: f32, z: f32, t: &Tokens) -> Div {
     let color = t.border_strong;
     div()
         .absolute()
         .left_0()
         .top_0()
-        .w(fu(CHIP_W as f32))
-        .h(fu(CHIP_H as f32))
-        .child(underlay(t))
+        .w(fu(PILL_W))
+        .h(fu(PILL_H))
+        .opacity(opacity)
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let w = f32::from(bounds.size.width);
+                    let h = f32::from(bounds.size.height);
+                    dashed_rect(bounds.origin, w, h, h / 2.0, z, (4.0 * z, 3.0 * z), color, window);
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
         .child(
             div()
                 .absolute()
                 .inset_0()
-                .opacity(opacity)
-                .child(
-                    canvas(
-                        |_, _, _| {},
-                        move |bounds, _, window, _| {
-                            let w = f32::from(bounds.size.width);
-                            let h = f32::from(bounds.size.height);
-                            dashed_rect(bounds.origin, w, h, 8.0 * z, z, (4.0 * z, 3.0 * z), color, window);
-                        },
-                    )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .px(fu(8.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(fu(11.))
-                        .line_height(fu(14.))
-                        .font_features(fonts::tabular())
-                        .text_color(t.text_tertiary)
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(text),
-                        ),
-                ),
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(fu(11.))
+                .line_height(fu(14.))
+                .font_features(fonts::tabular())
+                .text_color(t.text_tertiary)
+                .whitespace_nowrap()
+                .child(text),
         )
 }
 
@@ -570,6 +579,170 @@ pub fn dashed_rect(
         window.paint_path(path, color);
     }
 }
+
+impl crate::board::canvas::BoardCanvas {
+    /// TICKET-030, TICKET-031: a loose ticket's chip, as its node draws it:
+    /// ringed while selected, with the large shadow while it's dragged, and
+    /// its card when the pointer rests on it (TICKET-020). Its node takes
+    /// presses, clicks and right-clicks as any thing on the board's does.
+    pub(crate) fn render_loose_ticket(
+        &mut self,
+        ticket: &BoardTicket,
+        selected: bool,
+        dragging: bool,
+        zoom: f32,
+        window: &mut Window,
+        cx: &mut gpui::Context<'_, Self>,
+    ) -> AnyElement {
+        let t = crate::theme::tokens(cx);
+        let look = ChipLook {
+            ring: self.rails.ring(&ticket.id, std::time::Instant::now()),
+            lifted: dragging,
+            loose: true,
+            selected,
+            ..ChipLook::default()
+        };
+        if look.ring.is_some() {
+            window.request_animation_frame();
+        }
+        let id = ticket.id.clone();
+        // TICKET-036: its ▶, while the pointer is over it.
+        let over = window.use_keyed_state(anim::key(&ticket.id, "loose-over"), cx, |_, _| false);
+        let play = self
+            .can_start_here(ticket)
+            .then(|| self.play(&ticket.id, *over.read(cx) && !dragging, zoom, &t, window, cx));
+        div()
+            .id(ElementId::Name(format!("loose-ticket-{}", ticket.id).into()))
+            .relative()
+            .size_full()
+            .when(!dragging, |d| d.cursor(gpui::CursorStyle::PointingHand))
+            .child(chip(ticket, look, zoom, &t, window, cx))
+            .children(play)
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                over.update(cx, |s, _| *s = *hovered);
+                window.refresh();
+                this.ticket_hover(&id, *hovered, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// TICKET-036: ▶ on a loose ticket's chip, as a note's (NOTEUI-022,
+    /// NOTEUI-023): a 22-unit circle over the chip's right end, centred
+    /// down it, in `text_primary` at 82% with a `bg_elevated` ▶; `accent`
+    /// with `text_on_accent` on hover, 0.92 pressed. It shows while the
+    /// pointer is over the chip (`shown`) and starts a session on it.
+    fn play(
+        &self,
+        ticket: &str,
+        shown: bool,
+        z: f32,
+        t: &Tokens,
+        window: &mut Window,
+        cx: &mut gpui::Context<'_, Self>,
+    ) -> AnyElement {
+        use crate::components::tween::transition;
+        use crate::theme::motion;
+        use std::time::Duration;
+        let hover = window.use_keyed_state(anim::key(ticket, "play-hover"), cx, |_, _| false);
+        let pressed = window.use_keyed_state(anim::key(ticket, "play-press"), cx, |_, _| false);
+        let (on, down) = (*hover.read(cx), *pressed.read(cx));
+        let ms = Duration::from_millis;
+        let opacity = transition(
+            window,
+            cx,
+            anim::key(ticket, "play-o"),
+            if shown { 1.0 } else { 0.0 },
+            ms(120),
+            motion::ease,
+        );
+        let scale = transition(
+            window,
+            cx,
+            anim::key(ticket, "play-s"),
+            if down && on {
+                0.92
+            } else if shown {
+                1.0
+            } else {
+                0.85
+            },
+            ms(220),
+            motion::ease_spring,
+        );
+        let ink = Rgba {
+            a: t.text_primary.a * 0.82,
+            ..t.text_primary
+        };
+        let bg = transition(
+            window,
+            cx,
+            anim::key(ticket, "play-bg"),
+            if on { t.accent } else { ink },
+            ms(120),
+            motion::ease,
+        );
+        let mark = if on { t.text_on_accent } else { t.bg_elevated };
+        let shadow = Shadow::of(&[Shade {
+            y: 2.0,
+            blur: 6.0,
+            color: Rgba {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.18,
+            },
+            ..Shade::NONE
+        }])
+        .gpui(Z(z));
+        let (h2, p_down, p_up) = (hover.clone(), pressed.clone(), pressed);
+        let id = ticket.to_owned();
+        div()
+            .id(anim::key(ticket, "play"))
+            .aria_label(START_HERE)
+            .absolute()
+            .right(fu(6.))
+            .top(fu((CHIP_H as f32 - 22.0) / 2.0))
+            .size(fu(22.))
+            .pl(fu(2.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(bg)
+            .shadow(shadow)
+            .opacity(opacity)
+            .when(scale != 1.0, |d| d.scale(scale))
+            .cursor(gpui::CursorStyle::Arrow)
+            .tooltip(crate::components::tooltip::native_tooltip(START_HERE.into()))
+            .on_hover(move |h, window, cx| {
+                h2.update(cx, |s, _| *s = *h);
+                window.refresh();
+            })
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                p_down.update(cx, |s, _| *s = true);
+                window.refresh();
+            })
+            .on_mouse_up(gpui::MouseButton::Left, move |_, window, cx| {
+                p_up.update(cx, |s, _| *s = false);
+                window.refresh();
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.start_ticket_here(&id, cx);
+            }))
+            .child(super::icons::card_icon(
+                super::icons::CardIcon::PlayFilled,
+                10.0 * z,
+                2.5,
+                mark,
+            ))
+            .into_any_element()
+    }
+}
+
+/// TICKET-036: ▶'s tooltip and accessible name.
+pub const START_HERE: &str = "Start a Claude session on this ticket";
 
 #[cfg(test)]
 mod tests {
@@ -697,6 +870,38 @@ mod tests {
             state_line(&stuck, None, &tickets, false),
             ("Needs you: Checks failed: the export test".to_owned(), Tone::NeedsYou)
         );
+    }
+
+    #[test]
+    fn ticket_031_a_loose_ticket_says_it_isnt_on_a_rail() {
+        let a = ticket("a", 40, "code");
+        let loose = BoardTicket {
+            needs: vec!["a".into()],
+            ..ticket("t", 41, "")
+        };
+        let all = [a.clone(), loose.clone()];
+        let tickets = Tickets::new(&all);
+        assert_eq!(
+            state_line(&loose, None, &tickets, false),
+            (NOT_ON_A_RAIL.to_owned(), Tone::Plain)
+        );
+        let done = BoardTicket {
+            status: TicketStatus::Done,
+            ..loose.clone()
+        };
+        assert_eq!(state_line(&done, None, &tickets, false).0, "Done");
+        // RAIL-048: a place it left where it was done says where it went.
+        let went = BoardTicket {
+            passed: vec!["code".into()],
+            ..loose.clone()
+        };
+        assert_eq!(place_text(&went, ""), "T-41 → the board");
+        let on = BoardTicket {
+            passed: vec!["code".into(), "review".into()],
+            ..loose
+        };
+        assert_eq!(place_text(&on, "Review"), "T-41 → Review");
+        assert_eq!(place_text(&a, "Review"), "T-40 → Review");
     }
 
     #[test]

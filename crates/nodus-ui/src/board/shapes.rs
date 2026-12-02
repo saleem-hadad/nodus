@@ -54,11 +54,13 @@ pub(crate) fn attachable(node: &FlowNode) -> bool {
             NodeKind::Note { index } => index.is_some(),
             // RAIL-020: links hold a rail as a whole box.
             NodeKind::View { .. } | NodeKind::Shape { .. } | NodeKind::Rail { .. } | NodeKind::Doc { .. } => true,
+            // TICKET-030: not a loose ticket, for now.
             NodeKind::Archive { .. }
             | NodeKind::Pad
             | NodeKind::Section { .. }
             | NodeKind::Tile { .. }
-            | NodeKind::Goal { .. } => false,
+            | NodeKind::Goal { .. }
+            | NodeKind::Ticket { .. } => false,
         }
 }
 

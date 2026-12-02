@@ -556,8 +556,15 @@ mod tests {
         assert!(empty.get("docs").is_none());
         let mut board = empty.clone();
         board["lastTicket"] = json!(3);
+        // DOC-110: a doc's comments are kept with it.
+        let thread = json!({
+            "id": "c1",
+            "anchor": { "text": "teams", "before": "", "after": "", "line": 1 },
+            "text": "Which teams?",
+            "at": 1
+        });
         board["docs"] = json!({
-            "d1": { "id": "d1", "path": "docs/intent.md", "x": 1, "y": 2, "createdAt": 1, "comments": [] },
+            "d1": { "id": "d1", "path": "docs/intent.md", "x": 1, "y": 2, "comments": [thread], "createdAt": 1 },
             "d2": { "id": "d2", "path": 7 }
         });
         let read: BoardState = serde_json::from_value(board.clone()).unwrap();

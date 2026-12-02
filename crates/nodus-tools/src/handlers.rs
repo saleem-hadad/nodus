@@ -1041,7 +1041,8 @@ impl BoardToolHandlers for StoreHandlers {
     }
 
     /// TOOL-117: another Claude session, started by this one, beside its
-    /// card. Not on a Nodus server, whose sessions its members start.
+    /// card. On a Nodus server, whose sessions its members start, only the
+    /// board's coordinator may (SRV-243, COORD-064).
     fn create_session<'a>(
         &'a self,
         project_id: &'a str,
@@ -1049,8 +1050,13 @@ impl BoardToolHandlers for StoreHandlers {
         args: &'a Value,
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
+            let may = !self.on_server
+                || self
+                    .board
+                    .coordinator_of_session(self_id)
+                    .is_some_and(|(board, _)| board == project_id);
             match &self.starter {
-                Some(starter) if !self.on_server => starter
+                Some(starter) if may => starter
                     .start_session(project_id, self_id, args)
                     .await
                     .map_err(ToolError::from),

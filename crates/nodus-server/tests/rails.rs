@@ -1332,7 +1332,7 @@ async fn an_app_refuses_rail_commands_for_a_server_without_rails() {
     let added = app.servers().add(&server.url, ALICE_TOKEN).await.unwrap();
     let info = connected(&app, &added.id).await;
     app.servers().link(&added.id, &project.id).await.unwrap();
-    assert_eq!(info.features, vec!["rails".to_owned()]);
+    assert!(info.features.contains(&"rails".to_owned()), "{:?}", info.features);
     let made = app.rails().create(&project.id, Some(at), None).await.unwrap();
     let ticket = app
         .rails()

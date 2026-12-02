@@ -44,13 +44,17 @@ pub struct ServerInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_id: Option<u64>,
     /// What its core does on its boards beyond what the protocol says,
-    /// from its hello (SRV-222): `rails`. Empty for a server from before.
+    /// from its hello (SRV-222): `rails`, `coordinators`. Empty for a
+    /// server from before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
 }
 
 /// SRV-222: a server's hello says its boards have rails.
 pub const FEATURE_RAILS: &str = "rails";
+
+/// SRV-222, SRV-241: a server's hello says its boards have coordinators.
+pub const FEATURE_COORDINATORS: &str = "coordinators";
 
 impl ServerInfo {
     /// Whether its hello says it does `feature` (SRV-222).

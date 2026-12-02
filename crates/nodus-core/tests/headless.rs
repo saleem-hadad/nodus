@@ -1510,6 +1510,8 @@ async fn a_coordinator_starts_with_its_playbook_and_hears_from_its_members() {
     assert!(has_pair(argv, "--permission-mode", "auto"), "{argv:?}");
     let playbook = arg_after(argv, "--append-system-prompt").unwrap();
     assert!(playbook.contains("[Nodus] Board report"), "{playbook}");
+    // COORD-063 is a server board's alone.
+    assert!(!playbook.contains("Nodus server"), "{playbook}");
     let settings: Value = serde_json::from_str(arg_after(argv, "--settings").unwrap()).unwrap();
     assert!(
         settings["permissions"]["ask"]

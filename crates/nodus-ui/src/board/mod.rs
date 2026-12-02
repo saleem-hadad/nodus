@@ -145,12 +145,17 @@ pub fn new_button(
     cx: &mut App,
 ) -> AnyElement {
     let session = board.downgrade();
+    let canvas = board.read(cx);
+    let on_server = canvas.read_only() || canvas.on_server(cx);
+    let rails = !canvas.rails_locked();
     // COORD-010: one coordinator a board; once it has one, this opens it.
-    let has_coordinator = board.read(cx).coordinator_id().is_some();
-    let on_server = board.read(cx).read_only() || board.read(cx).on_server(cx);
-    let rails = !board.read(cx).rails_locked();
+    let coordinator = coordinator_tile(
+        canvas.coordinator_id().is_some(),
+        !canvas.coordinators_off,
+        canvas.read_only(),
+    );
     let mut items = Vec::new();
-    for group in new_grid(on_server, rails, has_coordinator) {
+    for group in new_grid(on_server, rails, coordinator) {
         if !items.is_empty() {
             items.push(MenuItem::Separator);
         }
@@ -191,16 +196,23 @@ enum Make {
     Automation,
 }
 
-/// BOARD-147: the New grid's groups, Sessions, Work and Watch. A server's
-/// or read-only board has no doc (DOC-006) and can't start a coordinator
-/// (COORD-010). A rail (RAIL-010) is there while `rails`: on a board that
-/// can change, a local one or a server's that says it has rails (RAIL-161).
-fn new_grid(on_server: bool, rails: bool, has_coordinator: bool) -> [Vec<Make>; 3] {
-    let coordinator = if has_coordinator {
-        Some(Make::OpenCoordinator)
-    } else {
-        (!on_server).then_some(Make::Coordinator)
-    };
+/// COORD-010, COORD-061, SRV-241: the coordinator's tile, while the board
+/// `offers` coordinators (a local board, or a server's that says it has
+/// them): `Open coordinator` once it has one, else `Coordinator…`, which a
+/// read-only board has none of.
+fn coordinator_tile(has_coordinator: bool, offers: bool, read_only: bool) -> Option<Make> {
+    match (offers, has_coordinator) {
+        (false, _) => None,
+        (true, true) => Some(Make::OpenCoordinator),
+        (true, false) => (!read_only).then_some(Make::Coordinator),
+    }
+}
+
+/// BOARD-147: the New grid's groups, Sessions, Work and Watch, with the
+/// `coordinator`'s tile. A server's or read-only board has no doc
+/// (DOC-006). A rail (RAIL-010) is there while `rails`: on a board that can
+/// change, a local one or a server's that says it has rails (RAIL-161).
+fn new_grid(on_server: bool, rails: bool, coordinator: Option<Make>) -> [Vec<Make>; 3] {
     [
         [Some(Make::Terminal), coordinator].into_iter().flatten().collect(),
         [
@@ -275,24 +287,40 @@ mod tests {
     #[test]
     fn the_new_grid_hides_what_a_server_board_cannot_make() {
         assert_eq!(
-            new_grid(false, true, false),
+            new_grid(false, true, Some(Coordinator)),
             [
                 vec![Terminal, Coordinator],
                 vec![Doc, Rail, Goal],
                 vec![View, Automation]
             ]
         );
-        assert_eq!(new_grid(false, true, true)[0], [Terminal, OpenCoordinator]);
-        // A server that says it has rails.
         assert_eq!(
-            new_grid(true, true, false),
-            [vec![Terminal], vec![Rail, Goal], vec![View, Automation]]
+            new_grid(false, true, Some(OpenCoordinator))[0],
+            [Terminal, OpenCoordinator]
+        );
+        // A server that says it has rails and coordinators.
+        assert_eq!(
+            new_grid(true, true, Some(Coordinator)),
+            [vec![Terminal, Coordinator], vec![Rail, Goal], vec![View, Automation]]
         );
         // One from before, or a read-only board.
         assert_eq!(
-            new_grid(true, false, false),
+            new_grid(true, false, None),
             [vec![Terminal], vec![Goal], vec![View, Automation]]
         );
-        assert_eq!(new_grid(true, false, true)[0], [Terminal, OpenCoordinator]);
+    }
+
+    // COORD-010, COORD-061, SRV-241, SRV-245
+    #[test]
+    fn the_coordinators_tile_needs_a_board_that_offers_one() {
+        // A local board, or a server's that says `coordinators`.
+        assert_eq!(coordinator_tile(false, true, false), Some(Coordinator));
+        assert_eq!(coordinator_tile(true, true, false), Some(OpenCoordinator));
+        // Read-only: no dialog, but the board still moves to its card.
+        assert_eq!(coordinator_tile(false, true, true), None);
+        assert_eq!(coordinator_tile(true, true, true), Some(OpenCoordinator));
+        // A server from before (b).
+        assert_eq!(coordinator_tile(false, false, false), None);
+        assert_eq!(coordinator_tile(true, false, false), None);
     }
 }

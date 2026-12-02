@@ -107,6 +107,14 @@ impl MenuItem {
         }
         self
     }
+
+    /// Shown, but off: it can't be picked.
+    pub fn disabled(mut self) -> Self {
+        if let Self::Item { disabled, .. } = &mut self {
+            *disabled = true;
+        }
+        self
+    }
 }
 
 /// An open menu.

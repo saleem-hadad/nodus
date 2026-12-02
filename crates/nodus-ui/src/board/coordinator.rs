@@ -117,8 +117,11 @@ impl BoardCanvas {
     }
 
     /// COORD-051: the members menu, opened from the coordinator's dots.
+    /// SRV-245: on a read-only board a card's row still moves the board to
+    /// it, and an inside session's row and `Show on board` are off.
     pub(crate) fn open_members(&mut self, at: GPoint<Pixels>, cx: &mut Context<'_, Self>) {
         let me = cx.entity().downgrade();
+        let read_only = self.read_only();
         let members: Vec<(String, String, SessionStatus, bool)> = self
             .members()
             .into_iter()
@@ -151,21 +154,23 @@ impl BoardCanvas {
             };
             let icon = if *inside { Icon::Eye } else { Icon::Maximize2 };
             let id = id.clone();
-            items.push(item(&me, title.clone(), icon, move |c, cx| c.show_member(&id, cx)).hint(hint));
+            let row = item(&me, title.clone(), icon, move |c, cx| c.show_member(&id, cx)).hint(hint);
+            items.push(if *inside && read_only { row.disabled() } else { row });
         }
         let inside: Vec<&(String, String, SessionStatus, bool)> = members.iter().filter(|m| m.3).collect();
         if !inside.is_empty() {
             items.push(MenuItem::Separator);
             for (id, title, _, _) in inside {
                 let id = id.clone();
-                items.push(item(
+                let show = item(
                     &me,
                     format!("Show “{title}” on board"),
                     Icon::Maximize,
                     move |c, cx| {
                         c.set_coordinator_inside(&id, false, cx);
                     },
-                ));
+                );
+                items.push(if read_only { show.disabled() } else { show });
             }
         }
         self.open_menu(at, items, cx);
@@ -180,7 +185,7 @@ impl BoardCanvas {
         cx.spawn(async move |this, cx| {
             let done = crate::board::on_core(&rt, {
                 let session = session.clone();
-                async move { nodus.coordinator().set_inside(&project_id, &session, inside) }
+                async move { nodus.coordinator().set_inside(&project_id, &session, inside).await }
             })
             .await;
             let _ = this.update(cx, |c, cx| match done {
@@ -198,7 +203,7 @@ impl BoardCanvas {
         let (project_id, session) = (self.project_id.clone(), id.to_owned());
         cx.spawn(async move |this, cx| {
             let done = crate::board::on_core(&rt, async move {
-                nodus.coordinator().set_member(&project_id, &session, member)
+                nodus.coordinator().set_member(&project_id, &session, member).await
             })
             .await;
             if let Err(err) = done {
@@ -213,7 +218,7 @@ impl BoardCanvas {
         let (nodus, rt) = (self.nodus(cx), crate::board::core_rt(cx));
         let project_id = self.project_id.clone();
         cx.spawn(async move |this, cx| {
-            let done = crate::board::on_core(&rt, async move { nodus.coordinator().stop(&project_id) }).await;
+            let done = crate::board::on_core(&rt, async move { nodus.coordinator().stop(&project_id).await }).await;
             if let Err(err) = done {
                 let _ = this.update(cx, |c, cx| c.show_toast(crate::views::reason(&err.ipc_message()), cx));
             }
@@ -227,7 +232,8 @@ impl BoardCanvas {
             return Vec::new();
         };
         let id = card.node.session_id.clone();
-        if card.node.archived || self.read_only() {
+        // SRV-241: and only while a server board's server says it has them.
+        if card.node.archived || self.coordinators_locked() {
             return Vec::new();
         }
         if id == c {

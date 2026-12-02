@@ -1373,6 +1373,15 @@ async fn a_coordinator_hears_from_its_members_and_starts_sessions_inside() {
         ("Release notes", "#65 Notes · opened")
     );
     assert!(f.board.due_reports(NOW + 40_000.0).is_empty(), "each goes once");
+    // SRV-244: a coordinator held for a Claude account keeps its events,
+    // uncounted, until it goes on.
+    f.board
+        .coordinator_heard(&member, CoordinatorEventKind::Turn, "ended its turn: held");
+    let held = |id: &str| id == c;
+    assert!(f.board.due_reports_but(NOW + 60_000.0, &held).is_empty());
+    assert_eq!(f.board.coordinator("p").unwrap().pending.len(), 1);
+    let due = f.board.due_reports_but(NOW + 60_000.0, &|_| false);
+    assert!(due[0].2.contains("ended its turn: held"), "{due:?}");
     // COORD-054: tucked in and shown again, beside the coordinator.
     f.board.set_inside("p", &member, true).unwrap();
     assert!(f.node(&member).unwrap().inside());

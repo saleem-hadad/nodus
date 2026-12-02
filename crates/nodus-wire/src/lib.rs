@@ -83,5 +83,8 @@ pub struct Hello {
 /// SRV-222: a server's boards have rails, which its core steps.
 pub const RAILS: &str = nodus_domain::FEATURE_RAILS;
 
+/// SRV-241: a server's boards have coordinators, whose loop its core runs.
+pub const COORDINATORS: &str = nodus_domain::FEATURE_COORDINATORS;
+
 /// What this version's server says it does, in its hello (SRV-222).
-pub const FEATURES: &[&str] = &[RAILS];
+pub const FEATURES: &[&str] = &[RAILS, COORDINATORS];

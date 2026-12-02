@@ -323,6 +323,9 @@ pub struct BoardCanvas {
     /// SRV-222: the board is a server's whose hello doesn't say `rails`, so
     /// its rails can't be changed from here.
     pub(crate) rails_off: bool,
+    /// SRV-241: the board is a server's whose hello doesn't say
+    /// `coordinators`, so it can't start or change a coordinator from here.
+    pub(crate) coordinators_off: bool,
     /// The pane the keyboard was last in (SPLIT-022).
     pub(crate) last_focused: Option<String>,
     pub(crate) run_ids: HashSet<String>,
@@ -439,6 +442,7 @@ impl BoardCanvas {
             last_with_claude: HashSet::new(),
             last_drafting: HashSet::new(),
             rails_off: false,
+            coordinators_off: false,
             last_focused: None,
             run_ids: HashSet::new(),
             view_starts: HashMap::new(),
@@ -478,6 +482,13 @@ impl BoardCanvas {
         self.read_only() || self.rails_off
     }
 
+    /// COORD-061, SRV-241, SRV-245: whether the board's coordinator can't
+    /// be started or changed from here: it's read-only, or a server's
+    /// whose hello doesn't say `coordinators`.
+    pub(crate) fn coordinators_locked(&self) -> bool {
+        self.read_only() || self.coordinators_off
+    }
+
     /// The board is a server project's (SRV-160): others may be on it.
     pub(crate) fn on_server(&self, cx: &App) -> bool {
         self.state
@@ -494,13 +505,16 @@ impl BoardCanvas {
         let (snapshot, in_modal, with_claude, drafting) = {
             let s = self.state.read(cx);
             let snapshot = s.board.clone().filter(|b| b.project.id == self.project_id);
-            // SRV-222: a server board has rails while its server says so.
-            self.rails_off = s
+            // SRV-222: a server board has rails while its server says so,
+            // and SRV-241 coordinators.
+            let server = s
                 .projects
                 .iter()
                 .find(|p| p.id == self.project_id)
-                .and_then(|p| p.server.is_some().then(|| s.server_of(p)))
-                .is_some_and(|server| !server.is_some_and(|server| server.has(nodus_domain::FEATURE_RAILS)));
+                .and_then(|p| p.server.is_some().then(|| s.server_of(p)));
+            let lacks = |feature: &str| server.is_some_and(|server| !server.is_some_and(|server| server.has(feature)));
+            self.rails_off = lacks(nodus_domain::FEATURE_RAILS);
+            self.coordinators_off = lacks(nodus_domain::FEATURE_COORDINATORS);
             (
                 snapshot,
                 (

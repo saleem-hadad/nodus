@@ -224,6 +224,15 @@ impl<'a> By<'a> {
             by: self.member,
         }
     }
+
+    /// [`Nodus::coordinator`], for the member: the coordinator's first
+    /// words are theirs (SRV-242).
+    pub fn coordinator(&self) -> crate::CoordinatorApi<'a> {
+        crate::CoordinatorApi {
+            nodus: self.nodus,
+            by: self.member,
+        }
+    }
 }
 
 /// The user chose Quit when sessions from another version were running: the
@@ -289,6 +298,8 @@ pub(crate) struct Inner {
     pub(crate) model_restarts: Mutex<HashMap<String, String>>,
     /// COORD-020: members waiting for the user, for their coordinator.
     pub(crate) coordinator_waits: crate::coordinator::Waits,
+    /// SRV-244: on a server, turns the pool holds for another account.
+    pub(crate) coordinator_held: crate::coordinator::Held,
     /// The servers sessions started, for their cards' drawers (DRAWER-021).
     pub(crate) drawers: crate::drawer::Drawers,
     /// Rails' steps, and what their sessions did since (spec 23).
@@ -497,6 +508,7 @@ impl Nodus {
                     .map(|hosting| crate::hosting::Hosted::new(hosting, &config.home)),
                 model_restarts: Mutex::new(HashMap::new()),
                 coordinator_waits: crate::coordinator::Waits::default(),
+                coordinator_held: crate::coordinator::Held::default(),
                 drawers: crate::drawer::Drawers::default(),
                 rails: crate::rails::Rails::default(),
                 docs,

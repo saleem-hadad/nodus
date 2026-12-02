@@ -147,7 +147,7 @@ The server reuses what the app already has: `nodus-core`'s headless config (`Nod
   - GitHub: `github:installations`, `github:repos`, `github:replace-key`, `projects:add-github`;
   - Claude accounts: `accounts:list`, `accounts:add`, `accounts:rename`, `accounts:remove`.
   A setup token may make only `setup:status`, `setup:name` and `github:installations`; every other call needs a device token. Every member may make every call (SRV-040).
-- **SRV-025** **What the server answers:** everything about its projects, which is projects, groups, board, sessions, views, git, actions, goals and rails (SRV-221). What stays on the app: settings, zoom, local storage, capture, voice, the app's own updates, menus, Report a Problem and revealing a folder. A call the server doesn't answer fails with `Not available on a server`.
+- **SRV-025** **What the server answers:** everything about its projects, which is projects, groups, board, sessions, views, git, actions, goals, rails (SRV-221) and the coordinator (SRV-241). What stays on the app: settings, zoom, local storage, capture, voice, the app's own updates, menus, Report a Problem and revealing a folder. A call the server doesn't answer fails with `Not available on a server`.
 - **SRV-026** **Who gets which events.** A connection gets a project's events only after `watch { projects: [ids] }`, and each `watch` replaces the last. It gets a session's `pty-data` only between `session:open` and `session:close`, or until it disconnects. Status, agents, usage, `queue` and `board-changed` go to every connection watching the project; `projects-changed`, `accounts-changed` and `server-update` go to every connection. `watch`, `session:open` and `session:close` take effect at exactly their place in the stream of events.
 - **SRV-027** `protocol` is an integer, `PROTOCOL` in `nodus-wire`: 2 (1 until presence, `pty-size` and ink by the stroke came; SRV-144). It isn't the session host's protocol (02). The app reads the hello first and doesn't talk to a server of another protocol. Its status then says `This server runs Nodus <v>. Update it in Settings → Servers.`, or `This server runs a newer Nodus. Update the app.` for a newer one (UI-309, UI-315). `server:update` is the one call it makes across protocols (UPD-095).
 - **SRV-028** **Dropped connection.** The app keeps showing the last board, read-only, under a `Reconnecting…` pill (UI-313, UI-314), from the snapshot it keeps in `server-boards/<projectId>.json` (01). Calls fail at once meanwhile with `Not connected to the server`. It tries again after 1, 2, 4… seconds, at most every 30. Once back it sends `watch` before anything else, reloads the boards it shows, and opens the terminals that were open again, which replay from the host's buffer (TERM-111).
@@ -412,7 +412,7 @@ So rebuilding `nodus-run`'s side and replacing every Claude token recovers the s
 
 ## 14 · Rails and coordinators on a server's board
 
-Designed after 1.0.44 (T-63). Part (a), rails, is built (T-64); part (b), coordinators, isn't yet. Up to 1.0.44 a server's board had neither: the New grid hides `Rail` and `Coordinator…`, the app refuses every `rails:*` command for a server project with `Rails aren’t on server boards yet` and every `coordinator:*` one with `Coordinators aren’t on a Nodus server yet`, and a server's own core steps no rails (`rails/mod.rs` returns early when `hosted()` is set).
+Designed after 1.0.44 (T-63). Part (a), rails, is built (T-64), and part (b), coordinators, after it (T-65). Up to 1.0.44 a server's board had neither: the New grid hides `Rail` and `Coordinator…`, the app refuses every `rails:*` command for a server project with `Rails aren’t on server boards yet` and every `coordinator:*` one with `Coordinators aren’t on a Nodus server yet`, and a server's own core steps no rails (`rails/mod.rs` returns early when `hosted()` is set).
 
 Both run on the server, in `serve`'s core, beside its session pool. The board and its sessions live there, so the rails and the coordinator keep working while every member's laptop is shut. Members' apps show them and send changes over the WebSocket.
 
@@ -520,6 +520,8 @@ Built after 1.0.44 (T-64). Code and tests: 23's `On a Nodus server's board`.
 
 ### (b) Coordinators on a server's board
 
+Built after 1.0.45 (T-65). Code and tests: 22's `On a Nodus server's board`.
+
 - **SRV-240** **Where it runs.** A server board's coordinator (22 COORD-001) is kept in the server's `state.json`. Its loop runs in `serve`'s core beside the rails:
   - events from members' status (COORD-020) and pull requests (SRV-224);
   - the 5 s report loop, which delivers reports into its session through the host's queue (COORD-021).
@@ -541,9 +543,10 @@ Built after 1.0.44 (T-64). Code and tests: 23's `On a Nodus server's board`.
 - **SRV-244** **Reports and limits.**
   - Pull request events (COORD-020's `pr`) come from SRV-224.
   - A member's turn that the pool moves to another account (SRV-104) hasn't ended, so it sends no `turn` event. Its `StopFailure` and the move's `Continue.` are one turn.
-  - A report delivered while the coordinator waits for a Claude account waits in its queue, and is read when the coordinator goes on.
+  - A report due while the coordinator waits for a Claude account waits with its events, uncounted, and goes once the coordinator goes on (into its queue, while the resumed turn works), so the pool's restart of its process can't lose it.
+  - Built as: the server holds a session whose turn ended on its account (`rate_limit`, or the account failing, SRV-103) from that hook until it works again. A held member's `done`, and its process stopping for the move, send nothing.
 - **SRV-245** **A read-only board** draws the coordinator's card, its member dots and `N sessions` as the snapshot has them.
-  - The members menu still moves the board to a card. An inside session's row and `Show on board` are off.
+  - The members menu still moves the board to a card, and `Open coordinator` to the coordinator's. An inside session's row and `Show on board` are off.
   - COORD-054's menu items aren't there, as on any read-only board.
 - **SRV-246** **Security.** A coordinator types into other members' sessions (`message_session`) and starts sessions, so content that steers it, such as a pull request's text or a member's words in a report, reaches those sessions too. That's no more than a member can do (§13):
   - each session keeps its own token and credentials bound to its repository (SRV-143, SRV-084);

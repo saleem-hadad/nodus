@@ -18,6 +18,7 @@ Sources:
 - `crates/nodus-tools/src/schema.rs`, `server.rs`, `handlers.rs`: `start_session` and `message_session`, and `list_sessions` and `archive_sessions` for a coordinator.
 - `crates/nodus-capture/src/targets.rs`, `submit.rs`.
 - `crates/nodus-ui/src/board/coordinator.rs`, `coordinator_dialog.rs`, `cards/coordinator.rs`, `cards/install.rs`, `cards/session_card.rs`, `cards/expanded_card.rs`, `canvas.rs`, `menus.rs`, `mod.rs` (the New grid), `chat/entries.rs` (quiet rows).
+- On a Nodus server's board (COORD-060…COORD-066): `crates/nodus-wire/src/call.rs` (`coordinator:*`), `crates/nodus-server/src/dispatch.rs`, `crates/nodus-core/src/coordinator.rs` (routing, `Held`), `prompts.rs` (`first_prompt_by`), `crates/nodus-tools/src/handlers.rs` (`create_session`); tests in `crates/nodus-server/tests/coordinator.rs`.
 
 ## Data
 
@@ -34,7 +35,7 @@ Sources:
 
 ## Starting one
 
-- **COORD-010** The board's New grid (09 BOARD-147) has a `Coordinator…` tile (the `Network` icon, `Runs other sessions for you`) in its Sessions group, after `Terminal`, which opens the New coordinator dialog. On a board that has a coordinator it's `Open coordinator` instead, which moves the board to its card (⌘K's jump). A server's or read-only board has neither. Changed after 1.0.39: it was `New coordinator…` at the end of the `New` menu, after `New rail`. Changed after 1.0.44: the tile no longer has a `Beta` hint.
+- **COORD-010** The board's New grid (09 BOARD-147) has a `Coordinator…` tile (the `Network` icon, `Runs other sessions for you`) in its Sessions group, after `Terminal`, which opens the New coordinator dialog. On a board that has a coordinator it's `Open coordinator` instead, which moves the board to its card (⌘K's jump). A read-only board has no `Coordinator…`, and a server's board has either only while its server says `coordinators` (COORD-061). Changed after 1.0.45: a server's board had neither. Changed after 1.0.39: it was `New coordinator…` at the end of the `New` menu, after `New rail`. Changed after 1.0.44: the tile no longer has a `Beta` hint.
 - **COORD-011** The dialog:
   - Its title is `New coordinator` (changed after 1.0.44: it had a `Beta` tag), then `It looks after this board’s sessions: they report to it when they finish, and it can start sessions of its own. Tell it what to look after.`
   - A field, placeholder `For example: when a good batch of work has landed on main, cut a release.`
@@ -118,7 +119,7 @@ Sources:
 
 ## On a Nodus server's board
 
-Designed after 1.0.44 (T-63), not built yet: part (b) of 18 §14, with the server's side in SRV-240…SRV-247, built after rails on server boards (part (a), 23 RAIL-160…RAIL-170). Everything above holds on a server's board, except what these items change.
+Designed after 1.0.44 (T-63) and built after 1.0.45 (T-65): part (b) of 18 §14, with the server's side in SRV-240…SRV-247, on top of rails on server boards (part (a), 23 RAIL-160…RAIL-170). Everything above holds on a server's board, except what these items change.
 
 - **COORD-060** **On the server.** A server board's coordinator runs on its server: its record, its events and its reports (SRV-240). Members' apps send the `coordinator:*` commands to the server (SRV-241), and draw the card, its dots and its members menu from the board the server gives.
 - **COORD-061** **Starting one.** On a server's board whose server says `coordinators` in its hello (SRV-222), the New grid has the `Coordinator…` tile, or `Open coordinator` (COORD-010), and the dialog is the one COORD-011 describes.
@@ -135,7 +136,7 @@ Designed after 1.0.44 (T-63), not built yet: part (b) of 18 §14, with the serve
   - pull request events come from the server's own look at GitHub (SRV-224);
   - a member's turn that the pool moves to another account isn't reported until it really ends (SRV-244);
   - the 100 reports a day count by the server's day.
-- **COORD-066** **A read-only board** (SRV-245) draws the card and its dots as they last were. Its inside sessions can't be opened.
+- **COORD-066** **A read-only board** (SRV-245) draws the card and its dots as they last were. Its inside sessions can't be opened: their rows in the members menu, and `Show on board`, are off.
 
 ## Not covered yet
 
@@ -144,4 +145,3 @@ Designed after 1.0.44 (T-63), not built yet: part (b) of 18 §14, with the serve
 - Making an existing session the coordinator: a session's tools are fixed when it starts.
 - `Show on board` in an inside session's own window. The members menu has it.
 - A failed turn told apart from one that ended.
-- Boards on a Nodus server are designed (COORD-060…COORD-066, 18 SRV-240…SRV-247) but not built.

@@ -35,6 +35,15 @@ use crate::{CommandError, CommandResult, Nodus};
 pub const TOKEN_VAR: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 /// What a moved session is sent once it's back mid-turn (SRV-104).
 pub const CONTINUE: &str = "Continue.";
+/// SRV-103, SRV-104: the errors a turn ends on that the pool moves its
+/// session for, or holds it till an account is free: its account's limit,
+/// or the account failing.
+pub(crate) const ACCOUNT_STOPS: [&str; 4] = [
+    "rate_limit",
+    "authentication_failed",
+    "account_on_hold",
+    "billing_error",
+];
 /// How long checking a new token may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(90);
 /// What a check run may print.

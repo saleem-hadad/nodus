@@ -217,6 +217,11 @@ fn doc_kept(before: Option<&BoardDoc>, after: Option<&BoardDoc>) -> bool {
     matches!((before, after), (Some(_), None)) || changed(before, after, |d: &BoardDoc| (d.x, d.y, d.w, d.h))
 }
 
+/// A rail kept in a step: moved, resized or renamed.
+fn rail_kept(before: Option<&BoardRail>, after: Option<&BoardRail>) -> bool {
+    changed(before, after, |r: &BoardRail| (r.x, r.y, r.w, r.h, r.name.clone()))
+}
+
 impl Change {
     pub fn is_empty(&self) -> bool {
         self.shapes.is_empty()
@@ -325,9 +330,7 @@ impl Change {
             goals: differ(&before.goals, &after.goals, |b, a| {
                 changed(b, a, |g: &BoardGoal| (g.x, g.y))
             }),
-            rails: differ(&before.rails, &after.rails, |b, a| {
-                changed(b, a, |r: &BoardRail| (r.x, r.y, r.w, r.h, r.name.clone()))
-            }),
+            rails: differ(&before.rails, &after.rails, rail_kept),
             consultants: differ(&before.consultants, &after.consultants, |b, a| {
                 changed(b, a, |c: &ConsultantCard| (c.x, c.y))
             }),
@@ -337,7 +340,7 @@ impl Change {
 
     /// What a session's board tool changed on a stored board, from
     /// `before` to `after` (BOARD-196): shapes, links, notes, frames and
-    /// groups, whatever happened to them; cards, views and docs as
+    /// groups, whatever happened to them; cards, views, docs and rails as
     /// [`Change::between`] keeps them.
     pub fn between_states(before: &BoardState, after: &BoardState) -> Self {
         Self {
@@ -349,6 +352,7 @@ impl Change {
             docs: differ(before.docs.values(), after.docs.values(), doc_kept),
             frames: differ(before.sections.values(), after.sections.values(), always),
             groups: differ(before.groups.values(), after.groups.values(), always),
+            rails: differ(before.rails.values(), after.rails.values(), rail_kept),
             ..Self::default()
         }
     }
@@ -367,6 +371,7 @@ impl Change {
         left(&self.views, &mut out);
         left(&self.docs, &mut out);
         left(&self.frames, &mut out);
+        left(&self.rails, &mut out);
         out
     }
 
@@ -478,6 +483,8 @@ pub struct BoardHistory {
     /// mark of the step its changes make; and the last mark given.
     turns: HashMap<String, u64>,
     last_turn: u64,
+    /// Goes up each time the history changes (ASK-087).
+    version: u64,
 }
 
 impl BoardHistory {
@@ -525,6 +532,7 @@ impl BoardHistory {
         if step.is_empty() {
             return;
         }
+        self.version += 1;
         self.past.push(step);
         if self.past.len() > HISTORY {
             self.past.remove(0);
@@ -560,6 +568,7 @@ impl BoardHistory {
         if self.writing.as_ref() == Some(&key)
             && let Some(last) = self.past.last_mut()
         {
+            self.version += 1;
             last.join(step);
             if last.is_empty() {
                 self.past.pop();
@@ -624,6 +633,7 @@ impl BoardHistory {
         }
         let mark = self.turns.get(session).copied();
         if let Some(i) = mark.and_then(|mark| self.past.iter().rposition(|s| s.turn == Some(mark))) {
+            self.version += 1;
             self.past[i].change.join(change);
             if self.past[i].is_empty() {
                 self.past.remove(i);
@@ -645,12 +655,57 @@ impl BoardHistory {
         self.turns.remove(session);
     }
 
+    /// The mark of the session's turn going on, once its board tools
+    /// changed something (BOARD-197): what [`BoardHistory::turn_change`]
+    /// and [`BoardHistory::take_back`] know the turn's step by (ASK-085).
+    pub fn turn_of(&self, session: &str) -> Option<u64> {
+        self.turns.get(session).copied()
+    }
+
+    /// What the turn `mark`'s step changed, while it's on the board (in the
+    /// history and not taken back).
+    pub fn turn_change(&self, mark: u64) -> Option<&Change> {
+        self.past.iter().rfind(|s| s.turn == Some(mark)).map(|s| &s.change)
+    }
+
+    /// ASK-088: the turn `mark`'s step taken out of the history wherever it
+    /// is, whatever the user did since: the step to apply to take it back
+    /// (as [`BoardHistory::undo`] gives one), or none when it's been taken
+    /// back already (it's dropped from the redo list then, so ⇧⌘Z doesn't
+    /// make it again) or isn't there. The turn's later changes, if any,
+    /// make a new step.
+    pub fn take_back(&mut self, mark: u64) -> Option<Step> {
+        self.turns.retain(|_, m| *m != mark);
+        if let Some(i) = self.future.iter().rposition(|s| s.turn == Some(mark)) {
+            self.future.remove(i);
+            self.version += 1;
+            return None;
+        }
+        let i = self.past.iter().rposition(|s| s.turn == Some(mark))?;
+        let step = self.past.remove(i);
+        self.writing = None;
+        self.version += 1;
+        Some(Step {
+            ink: None,
+            ink_change: None,
+            change: step.change.reversed(),
+            turn: step.turn,
+        })
+    }
+
+    /// Goes up each time a step goes into the history, joins one, or is
+    /// taken back or made again (ASK-087: an ask's pill goes then).
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
     /// ⌘Z from `ink` as it stands: the step to apply (its ink to set, its
     /// change turned back, to put onto the board with [`Change::onto`]),
     /// if there's anything to undo. A batch still open isn't in the
     /// history yet.
     pub fn undo(&mut self, ink: &[InkStroke]) -> Option<Step> {
         let step = self.past.pop()?;
+        self.version += 1;
         self.writing = None;
         self.future.push(Step {
             ink: step.ink.as_ref().map(|_| ink.to_vec()),
@@ -670,6 +725,7 @@ impl BoardHistory {
     /// without trimming it, as 0.9.4's ink did.
     pub fn redo(&mut self, ink: &[InkStroke]) -> Option<Step> {
         let step = self.future.pop()?;
+        self.version += 1;
         self.writing = None;
         self.past.push(Step {
             ink: step.ink.as_ref().map(|_| ink.to_vec()),
@@ -687,6 +743,7 @@ impl BoardHistory {
         self.writing = None;
         self.batch_writing = None;
         self.turns.clear();
+        self.version += 1;
     }
 
     pub fn can_undo(&self) -> bool {

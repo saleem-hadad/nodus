@@ -10,6 +10,7 @@
 //!   `notes.ts`).
 
 mod answer;
+mod ask_change;
 pub mod bar;
 pub mod canvas;
 pub mod cards;

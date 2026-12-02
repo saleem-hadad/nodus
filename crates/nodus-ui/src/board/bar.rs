@@ -90,8 +90,9 @@ pub struct Picked {
 pub enum AskOutcome {
     /// The text, sent into the one live session picked alone.
     Into { session_id: String, text: String },
-    /// ASK-040: Claude picks whether it's an answer in a bubble or a new
-    /// session, its card at `at`, and the chip shows the pick.
+    /// ASK-040, ASK-080: Claude picks whether it's an answer in a bubble, a
+    /// change to the board or a new session, its card at `at`, and the chip
+    /// shows the pick.
     Pick { text: String, at: Point },
     /// ASK-069: a new session on the text, given what's picked, its card at
     /// `at`, where Claude can't answer in a bubble (a server board).
@@ -100,8 +101,8 @@ pub enum AskOutcome {
 
 /// ASK-030, ASK-040: what an ask becomes, from its text and what's picked:
 /// the one live session picked alone gets the text; anything else goes to
-/// Claude's pick, Answer or Session (Change comes in part 6), or straight
-/// to a new session beside the selection where there's no Answer.
+/// Claude's pick, Answer, Change or Session, or straight to a new session
+/// beside the selection where there's no Answer or Change (ASK-069).
 pub fn ask_outcome(text: &str, picked: &Picked) -> AskOutcome {
     let text = text.to_owned();
     match &picked.into {

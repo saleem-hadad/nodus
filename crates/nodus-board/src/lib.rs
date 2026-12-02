@@ -17,6 +17,7 @@ pub mod answers;
 pub mod archive;
 mod board;
 pub mod cards;
+pub mod change_words;
 pub mod compose;
 pub mod consult_review;
 pub mod consultants;

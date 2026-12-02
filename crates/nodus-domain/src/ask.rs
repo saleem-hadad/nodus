@@ -1,32 +1,35 @@
 //! Selection asks (spec 26): what Claude picks an ask from the selection
-//! bar to become (ASK-040), the session behind an answer bubble, kept off
-//! the board (ASK-050), the note it starts with, and the answers its
-//! transcript holds (ASK-055).
+//! bar to become (ASK-040, ASK-080), the session behind an answer bubble or
+//! a change, kept off the board (ASK-050, ASK-082), the notes they start
+//! with, and the answers a transcript holds (ASK-055).
 
 use crate::board::BoardNode;
 use crate::chat::ChatEntry;
 use crate::hosted::{read, write};
 use crate::session::SessionModel;
 
-/// ASK-040: what an ask from the selection bar becomes. Change, which
-/// changes the board itself, comes with part 6.
+/// ASK-040, ASK-080: what an ask from the selection bar becomes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AskKind {
     /// A short answer in a bubble beside what's picked, from a session kept
     /// off the board.
     Answer,
+    /// Claude changes the board at once with its board tools, from a
+    /// session kept off the board (ASK-082).
+    Change,
     /// A session card beside what's picked (ASK-031).
     Session,
 }
 
 impl AskKind {
-    /// The chip's segments, left to right (ASK-043).
-    pub const ALL: [AskKind; 2] = [AskKind::Answer, AskKind::Session];
+    /// The chip's segments, left to right (ASK-043, ASK-081).
+    pub const ALL: [AskKind; 3] = [AskKind::Answer, AskKind::Change, AskKind::Session];
 
     /// Its segment's label.
     pub fn label(self) -> &'static str {
         match self {
             Self::Answer => "Answer",
+            Self::Change => "Change",
             Self::Session => "Session",
         }
     }
@@ -52,10 +55,24 @@ impl BoardNode {
     pub fn set_answer_bubble(&mut self, on: bool) {
         write(&mut self.extra, "answerBubble", on.then_some(&true));
     }
+
+    /// ASK-082: kept off the board, it changes the board for an ask instead
+    /// of answering one, so it starts with [`CHANGE_NOTE`]. Read only while
+    /// it's off the board ([`BoardNode::answer_bubble`]).
+    pub fn ask_change(&self) -> bool {
+        read::<bool>(&self.extra, "askChange").unwrap_or(false)
+    }
+
+    pub fn set_ask_change(&mut self, on: bool) {
+        write(&mut self.extra, "askChange", on.then_some(&true));
+    }
 }
 
 /// ASK-051: what an answer bubble's session reads after its system prompt.
 pub const ANSWER_NOTE: &str = "You're answering in a bubble on the user's Nodus board. They picked some things on the board and asked about them: the first prompt has what they picked, each with its id (the one list_board gives and the Nodus board tools take), then their ask. Your reply shows in a small bubble beside what they picked, so answer in a few short sentences or a short list, in Markdown, with no headings and no preamble. Look before you answer: read what was picked, and use the board tools (list_board, look_at_board, list_notes, get_view…) and the repository when you need more. Look for yourself, in the foreground: no subagents, background agents or background tasks, since only your last words show. Change nothing: no edits, no commands that change things, no changes to the board, no new sessions or views. When the ask needs work done, say so in a sentence; the user can open this as a session. Don't ask with forms (ask, AskUserQuestion); if you must ask, ask in words. The user may follow up in the bubble.";
+
+/// ASK-083: what a change's session reads after its system prompt.
+pub const CHANGE_NOTE: &str = "You're changing the user's Nodus board for them. They picked some things on the board and asked for a change: the first prompt has what they picked, each with its id (the one list_board gives and the Nodus board tools take), then their ask. Make the change now with the Nodus board tools: change_board moves, resizes, lines up, recolours, restyles, links, groups, frames and removes things, update_note rewrites a note, and create_note, draw_on_board and create_frame add things. Change what they picked, or anything else on the board their ask names; look first with list_board or look_at_board when you need to. Don't ask before you change things: what you change glows, and one ⌘Z takes it all back. Change only the board: no edits to files, no commands that change things, no new sessions or views. Work in the foreground: no subagents, background agents or background tasks. When you've changed it, stop without describing it: a line on the board says what changed. If the ask can't be done on the board, or it's a question, answer instead in a few short sentences in Markdown, with no headings: your words then show in a bubble beside what they picked. Don't ask with forms (ask, AskUserQuestion); if you must ask, ask in words.";
 
 /// ASK-055: Claude's answer to each prompt in a transcript's chat, oldest
 /// first: the words it ended that turn with (its text after its last tool

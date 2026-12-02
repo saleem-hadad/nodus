@@ -63,6 +63,8 @@ enum Glyph {
     Icon(OvIcon, bool),
     Swatch(Rgba, Rgba),
     Text(&'static str),
+    /// ASK-033: Claude's ✦.
+    Spark,
 }
 
 /// What a button does.
@@ -72,6 +74,8 @@ enum Act {
     Shape(fn(&mut BoardShape)),
     Link(fn(&mut BoardLink)),
     Label,
+    /// ASK-033: the bar becomes the selection bar's field.
+    Ask,
 }
 
 impl Item {
@@ -127,6 +131,10 @@ impl BoardCanvas {
             return None;
         }
         let shape = self.shape(&one.id)?;
+        // ASK-033: its ✦ turned it into the selection bar's field.
+        if self.overlays.ask.shape.as_ref() == Some(&shape.id) {
+            return None;
+        }
         shape.kind.has_text().then(|| Target::Shape(shape.clone()))
     }
 
@@ -231,6 +239,16 @@ impl BoardCanvas {
                     false,
                     Glyph::Icon(OvIcon::Bold, false),
                     Act::Shape(|s| s.style.bold = Some(!s.style.bold())),
+                ));
+                // ASK-033: last, Claude's ✦ asks about it.
+                items.push(Item::Sep);
+                items.push(button(
+                    "bar-ask",
+                    "Ask Claude (/)",
+                    false,
+                    false,
+                    Glyph::Spark,
+                    Act::Ask,
                 ));
                 items
             }
@@ -461,6 +479,7 @@ impl BoardCanvas {
                                         .border_color(if fill == edge { swatch_ring } else { edge }),
                                 ),
                                 Glyph::Text(s) => el.text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(s),
+                                Glyph::Spark => el.child(theme::ai::sparkle(15., 2., theme::ai::SPARKLE, 0.)),
                             };
                             if chevron {
                                 el.child(crate::components::icon::icon(Icon::ChevronDown, 10., 2., fg))
@@ -491,6 +510,7 @@ impl BoardCanvas {
                                             c.add_label(&l, window, cx);
                                         }
                                     }
+                                    Act::Ask => c.ask_about_shape(&target_id, cx),
                                 }
                                 cx.notify();
                             });
@@ -583,6 +603,7 @@ impl BoardCanvas {
                             .border_color(edge),
                     ),
                     Glyph::Text(s) => el.w_auto().px(px(8.)).text_size(px(12.)).child(s),
+                    Glyph::Spark => el,
                 },
                 move |_, cx| {
                     let act = act.clone();

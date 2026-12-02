@@ -1491,6 +1491,8 @@ impl Render for BoardCanvas {
         let shape_menu = self.render_shape_menu(window, cx);
         // SHAPE-070, LINK-030: the bar over the selected shape or link.
         let shape_bar = self.render_shape_bar(window, cx);
+        // SEL-001, ASK-020: the bar over what else is picked.
+        let selection_bar = self.render_selection_bar(window, cx);
         let mut spot = if read_only {
             Vec::new()
         } else {
@@ -1572,6 +1574,7 @@ impl Render for BoardCanvas {
             .children(hint)
             .children(ink_dock)
             .children(shape_bar)
+            .children(selection_bar)
             .children(shape_menu)
             .children(read_only_cover)
             .children(following)

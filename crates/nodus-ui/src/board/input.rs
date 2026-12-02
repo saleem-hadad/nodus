@@ -1820,9 +1820,13 @@ impl BoardCanvas {
                     self.bar_toggle_voice(cx);
                     true
                 }
-                // BAR-033: the bar takes the keyboard, with `/` typed.
+                // ASK-024: with something picked, the selection bar's field
+                // takes the keyboard; BAR-033: else the prompt bar, with `/`
+                // typed.
                 "/" => {
-                    self.bar_focus_from_board(Some("/".to_owned()), cx);
+                    if !self.ask_focus_from_board(cx) {
+                        self.bar_focus_from_board(Some("/".to_owned()), cx);
+                    }
                     true
                 }
                 "p" | "a" | "r" | "x" => {

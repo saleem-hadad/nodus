@@ -19,7 +19,7 @@ use super::layout::{
     NEW_CARD_SIZE, NOTE_SIZE, card_obstacles, card_size, card_title, find_free_spot, is_terminal, spot_below,
     spot_for_new_session, truncate,
 };
-use super::scene::NodeKind;
+use super::scene::{FlowNode, NodeKind};
 
 /// How much of the board around a bubble's spot a session is pointed at
 /// (BUBBLE-033), in board units.
@@ -53,20 +53,102 @@ pub struct MergeStart {
     pub parents: Vec<String>,
 }
 
-/// The selection bar's counts (spec 09 § Selection bar wiring, spec 17):
-/// the things selected, the Claude sessions among them, the active ones,
-/// and whether they're one group exactly.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The selection bar over what's picked (spec 11 SEL, spec 17, spec 26
+/// ASK-020…ASK-039): the box round it, and what its actions can do.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SelectionCounts {
-    pub count: usize,
-    pub session_count: usize,
+    /// The things a group or a frame takes (GROUP-021).
+    pub things: usize,
+    /// SEL-003: only session cards are picked, a Claude session among them,
+    /// so `New session from context` shows.
+    pub sessions_only: bool,
+    /// The live Claude sessions picked, which `Archive` archives.
     pub active_count: usize,
     /// GROUP-021: the selection is one group: its button takes it apart.
     pub one_group: bool,
+    /// ASK-033: the lone shape whose ✦ turned its style bar into the
+    /// field; the bar then has the field alone.
+    pub shape: Option<String>,
+    /// ASK-021: the box round what's picked, in board units.
+    pub bounds: Rect,
+}
+
+/// What's picked, as an ask from the selection bar reads it (ASK-030).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picked {
+    /// BOARD-131: the one live Claude session picked alone, with no written
+    /// note or view beside it.
+    pub into: Option<String>,
+    /// Where a new session's card goes: beside what's picked.
+    pub beside: Point,
+}
+
+/// What an ask from the selection bar becomes (ASK-030).
+#[derive(Debug, Clone, PartialEq)]
+pub enum AskOutcome {
+    /// The text, sent into the one live session picked alone.
+    Into { session_id: String, text: String },
+    /// A new session on the text, given what's picked, its card at `at`.
+    Session { text: String, at: Point },
+}
+
+/// ASK-030: what an ask becomes, from its text and what's picked: what the
+/// bottom bar's Return does with that selection, a new session's card
+/// beside the selection. Part 3 adds Claude's pick (Answer, Change or
+/// Session) here.
+pub fn ask_outcome(text: &str, picked: &Picked) -> AskOutcome {
+    match &picked.into {
+        Some(id) => AskOutcome::Into {
+            session_id: id.clone(),
+            text: text.to_owned(),
+        },
+        None => AskOutcome::Session {
+            text: text.to_owned(),
+            at: picked.beside,
+        },
+    }
+}
+
+/// Where a session the bars start goes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Place {
+    /// BAR-026: below the sessions picked, else in view.
+    Default,
+    /// ASK-031: beside what's picked.
+    Beside(Point),
+    /// BUBBLE-030: on the bubble's spot, which goes as context too; the
+    /// board stays where it is.
+    Spot(Point),
 }
 
 fn message(err: &nodus_core::CommandError) -> String {
     err.ipc_message()
+}
+
+/// ASK-020: a thing the selection bar is over when it's selected: a card
+/// (archived ones in the open stack too), a note, view, shape or picture,
+/// doc, rail or loose ticket; not a frame, tile, goal or consultant.
+fn pickable(n: &FlowNode) -> bool {
+    n.selected
+        && !n.hidden
+        && matches!(
+            n.kind,
+            NodeKind::Card { .. }
+                | NodeKind::Note { index: Some(_) }
+                | NodeKind::View { .. }
+                | NodeKind::Shape { .. }
+                | NodeKind::Doc { .. }
+                | NodeKind::Rail { .. }
+                | NodeKind::Ticket { .. }
+        )
+}
+
+/// ASK-021: the box round what's picked, the selected ink stroke's
+/// (`stroke`) included; `None` when nothing is, and the bar doesn't show.
+fn picked_box(nodes: &[FlowNode], stroke: Option<Rect>) -> Option<Rect> {
+    let mut rects: Vec<Rect> = nodes.iter().filter(|n| pickable(n)).map(FlowNode::rect).collect();
+    rects.extend(stroke);
+    (!rects.is_empty()).then(|| super::layout::bounds_of(&rects))
 }
 
 impl BoardCanvas {
@@ -94,6 +176,18 @@ impl BoardCanvas {
     /// each shape, picture and ink stroke counted.
     pub fn bar_context_count(&self) -> usize {
         self.bar_context(None).1.iter().map(ContextItem::count).sum()
+    }
+
+    /// ASK-023: the count `bar_context_count` gives, and the kind of the
+    /// thing counted when it's one, for the selection bar's placeholder.
+    pub(crate) fn ask_context_count(&self) -> (usize, Option<Kind>) {
+        let items = self.bar_context(None).1;
+        let count = items.iter().map(ContextItem::count).sum();
+        let one = items.iter().find(|i| i.count() > 0).and_then(|i| match i {
+            ContextItem::Area { things, .. } => things.first().map(|t| t.kind),
+            other => other.kind(),
+        });
+        (count, one.filter(|_| count == 1))
     }
 
     /// BAR-042, ASK-012: the shapes, pictures and ink stroke selected, as the
@@ -348,7 +442,7 @@ impl BoardCanvas {
             // MODEL-022: on the model and effort the bar's chip names.
             Submission::Session { text } => {
                 let choice = self.bar_model_choice(cx);
-                self.start_bar_session(&text, None, choice.model, choice.effort, cx)
+                self.start_bar_session(&text, Place::Default, choice.model, choice.effort, cx)
             }
             // BAR-042, ASK-016: what else is picked with it goes along.
             Submission::Into { session_id, text } => {
@@ -382,8 +476,8 @@ impl BoardCanvas {
         cx: &mut Context<'_, Self>,
     ) -> Task<bool> {
         match route {
-            Some(BubbleRoute::Session(model)) => self.start_bar_session(&text, Some(at), Some(model), None, cx),
-            None => self.start_bar_session(&text, Some(at), None, None, cx),
+            Some(BubbleRoute::Session(model)) => self.start_bar_session(&text, Place::Spot(at), Some(model), None, cx),
+            None => self.start_bar_session(&text, Place::Spot(at), None, None, cx),
             Some(BubbleRoute::Note) => {
                 self.put_note(text, FolderColor::Yellow, at, false, cx);
                 Task::ready(true)
@@ -438,31 +532,38 @@ impl BoardCanvas {
     /// `startBarSession` (BOARD-133, BOARD-134): a Claude session on the
     /// prompt, expanded and in auto mode, below the selected sessions or in
     /// view; the prompt rides on it as a note, or stays as one if it can't
-    /// start. With `at` (the bubble's spot), its top left is there and the
-    /// board stays where it is; `model` and `effort` are those it runs on.
+    /// start. Beside the selection (ASK-031), its top left is where it was
+    /// told; on the bubble's spot too, and the board stays where it is.
+    /// `model` and `effort` are those it runs on.
     fn start_bar_session(
         &mut self,
         text: &str,
-        at: Option<Point>,
+        place: Place,
         model: Option<SessionModel>,
         effort: Option<SessionEffort>,
         cx: &mut Context<'_, Self>,
     ) -> Task<bool> {
         let (sources, mut context) = self.bar_context(Some(&self.state.read(cx).docs));
         let had_context = !context.is_empty();
-        context.extend(at.and_then(|at| self.bubble_spot(at)));
-        let follow = at.is_none();
-        let spot = at.unwrap_or_else(|| {
-            let dock = self.dock();
-            let preferred = if sources.is_empty() {
-                self.viewport_centre(NEW_CARD_SIZE)
-            } else {
-                spot_below(&sources.iter().collect::<Vec<_>>(), dock, NEW_CARD_SIZE)
-            };
-            let mut obstacles = card_obstacles(self.cards(), &[]);
-            obstacles.extend(self.notes_in_the_way());
-            find_free_spot(preferred, &obstacles, Some(dock), NEW_CARD_SIZE)
-        });
+        let follow = !matches!(place, Place::Spot(_));
+        let spot = match place {
+            Place::Spot(at) => {
+                context.extend(self.bubble_spot(at));
+                at
+            }
+            Place::Beside(at) => at,
+            Place::Default => {
+                let dock = self.dock();
+                let preferred = if sources.is_empty() {
+                    self.viewport_centre(NEW_CARD_SIZE)
+                } else {
+                    spot_below(&sources.iter().collect::<Vec<_>>(), dock, NEW_CARD_SIZE)
+                };
+                let mut obstacles = card_obstacles(self.cards(), &[]);
+                obstacles.extend(self.notes_in_the_way());
+                find_free_spot(preferred, &obstacles, Some(dock), NEW_CARD_SIZE)
+            }
+        };
         let pos = Point {
             x: js::round(spot.x),
             y: js::round(spot.y),
@@ -585,30 +686,120 @@ impl BoardCanvas {
         })
     }
 
-    /// BOARD-143, GROUP-021: the selection bar shows with these counts
-    /// while a card, or two or more things, are selected and the merge
-    /// dialog is closed (`None` otherwise). Its buttons call
-    /// [`Self::start_merge`] and `archive_cards` with
+    /// SEL-001, ASK-020: the selection bar shows over what's picked, one
+    /// thing too: cards (archived ones in the open stack included), notes,
+    /// views, shapes, pictures, docs, rails, loose tickets and an ink
+    /// stroke. Not while something is dragged, a marquee or a pan is under
+    /// way, a tool other than the Pointer is out, words are being written,
+    /// the merge dialog is open, a link is selected (LINK-030's bar is up)
+    /// or the board is read-only; nor over a lone shape with words, which
+    /// has its own bar (SHAPE-070) until its ✦ asks (ASK-033). `None` then.
+    /// Its buttons call [`Self::start_merge`] and `archive_cards` with
     /// [`Self::selected_cards`], `group_things` (or `ungroup_things`) and
-    /// `frame_things` with `selected_things`, and `clear_selection`.
+    /// `frame_things` with `selected_things`.
     pub fn selection_bar(&self) -> Option<SelectionCounts> {
-        let selected = self.selected_cards();
-        let things = self.selected_things();
-        if (selected.is_empty() && things.len() < 2) || self.merge.is_some() {
+        let counts = self.selection_picked()?;
+        // SHAPE-070: a lone shape with words keeps its style bar, until its
+        // ✦ turns it into the field.
+        (counts.shape.is_none() || counts.shape == self.overlays.ask.shape).then_some(counts)
+    }
+
+    /// What the selection bar would be over, while it can show, a lone
+    /// shape with words included (`shape`).
+    pub(crate) fn selection_picked(&self) -> Option<SelectionCounts> {
+        let ink = &self.overlays.ink;
+        if self.merge.is_some()
+            || self.read_only()
+            || self.renaming.is_some()
+            || ink.tool != crate::board::overlays::ink::InkTool::Select
+            || ink.busy()
+            || ink.menu.is_some()
+            || ink.link.is_some()
+            || self.gesture_under_way()
+        {
             return None;
         }
+        let picked: Vec<&FlowNode> = self.nodes.iter().filter(|n| pickable(n)).collect();
+        let stroke = ink
+            .selected
+            .as_ref()
+            .and_then(|id| self.ink_strokes().into_iter().find(|s| &s.id == id));
+        let stroke_rect = stroke.as_ref().map(|s| {
+            let b = stroke_box(s, &fallback_width);
+            Rect {
+                x: b.x,
+                y: b.y,
+                w: b.w,
+                h: b.h,
+            }
+        });
+        let bounds = picked_box(&self.nodes, stroke_rect)?;
+        let lone_shape = match (picked.as_slice(), &stroke) {
+            ([one], None) if matches!(one.kind, NodeKind::Shape { .. }) => {
+                self.shape(&one.id).filter(|s| s.kind.has_text()).map(|s| s.id.clone())
+            }
+            _ => None,
+        };
+        let selected = self.selected_cards();
+        let things = self.selected_things();
         let cards: Vec<&nodus_domain::SessionCard> = self
             .cards()
             .iter()
             .filter(|c| selected.contains(&c.node.session_id))
             .collect();
-        let archived = cards.iter().filter(|c| c.node.archived).count();
         Some(SelectionCounts {
-            count: things.len() + archived,
-            session_count: cards.iter().filter(|c| !is_terminal(c)).count(),
+            things: things.len(),
+            sessions_only: stroke.is_none()
+                && picked.iter().all(|n| matches!(n.kind, NodeKind::Card { .. }))
+                && cards.iter().any(|c| !is_terminal(c)),
             active_count: cards.iter().filter(|c| !c.node.archived && !is_terminal(c)).count(),
             one_group: self.exactly_one_group(&things).is_some(),
+            shape: lone_shape,
+            bounds,
         })
+    }
+
+    /// ASK-030: what's picked, as an ask reads it: the session it would
+    /// send into, and where a new session's card would go, beside `bounds`
+    /// (what's picked) and clear of what's on the board.
+    pub(crate) fn picked(&self, bounds: Rect) -> Picked {
+        let obstacles: Vec<Rect> = self
+            .nodes
+            .iter()
+            .filter(|n| {
+                !n.hidden
+                    && !matches!(
+                        n.kind,
+                        NodeKind::Section { .. } | NodeKind::Archive { .. } | NodeKind::Pad
+                    )
+            })
+            .map(FlowNode::rect)
+            .collect();
+        let beside = nodus_board::geometry::find_spot_beside(
+            bounds,
+            NEW_CARD_SIZE,
+            &obstacles,
+            Some(self.dock()),
+            nodus_board::geometry::GAP,
+        );
+        Picked {
+            into: self.bar_into(),
+            beside,
+        }
+    }
+
+    /// ASK-030, ASK-031: Return in the selection bar's field. True when
+    /// its text should clear.
+    pub fn submit_ask(&mut self, text: &str, bounds: Rect, cx: &mut Context<'_, Self>) -> Task<bool> {
+        match ask_outcome(text, &self.picked(bounds)) {
+            AskOutcome::Into { session_id, text } => self.submit_from_bar(Submission::Into { session_id, text }, cx),
+            AskOutcome::Session { text, at } => {
+                let settings = self.state.read(cx).settings.as_ref();
+                let model = settings.and_then(nodus_domain::AppSettings::session_model);
+                let effort = settings.and_then(nodus_domain::AppSettings::session_effort);
+                self.start_bar_session(&text, Place::Beside(at), model, effort, cx)
+            }
+        }
     }
 
     // ---- the merge dialog ------------------------------------------------------------
@@ -732,5 +923,121 @@ impl BoardCanvas {
     pub fn close_view_dialog(&mut self, cx: &mut Context<'_, Self>) {
         self.view_dialog = None;
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nodus_board::geometry::Size;
+
+    use super::*;
+
+    fn node(id: &str, kind: NodeKind, (x, y, w, h): (f64, f64, f64, f64), selected: bool) -> FlowNode {
+        FlowNode {
+            id: id.into(),
+            kind,
+            position: Point { x, y },
+            size: Size { w, h },
+            hidden: false,
+            z: 0,
+            draggable: true,
+            selectable: true,
+            selected,
+            dragging: false,
+            clip: None,
+        }
+    }
+
+    fn note(id: &str, x: f64, y: f64, selected: bool) -> FlowNode {
+        node(id, NodeKind::Note { index: Some(0) }, (x, y, 216.0, 216.0), selected)
+    }
+
+    #[test]
+    fn ask_020_the_bar_shows_for_one_thing_picked() {
+        let nodes = vec![note("a", 100.0, 50.0, true), note("b", 900.0, 50.0, false)];
+        assert_eq!(
+            picked_box(&nodes, None),
+            Some(Rect {
+                x: 100.0,
+                y: 50.0,
+                w: 216.0,
+                h: 216.0
+            })
+        );
+        // A lone ink stroke too.
+        let stroke = Rect {
+            x: 10.0,
+            y: 20.0,
+            w: 30.0,
+            h: 40.0,
+        };
+        assert_eq!(picked_box(&[note("b", 900.0, 50.0, false)], Some(stroke)), Some(stroke));
+    }
+
+    #[test]
+    fn ask_020_nothing_picked_no_bar() {
+        let tile = node("t", NodeKind::Tile { index: 0 }, (0.0, 0.0, 200.0, 100.0), true);
+        let pad = node("p", NodeKind::Note { index: None }, (0.0, 0.0, 216.0, 216.0), true);
+        let mut hidden = note("h", 0.0, 0.0, true);
+        hidden.hidden = true;
+        assert_eq!(picked_box(&[note("a", 0.0, 0.0, false)], None), None);
+        assert_eq!(
+            picked_box(&[tile, pad, hidden], None),
+            None,
+            "a tile, the pad, a hidden note"
+        );
+    }
+
+    #[test]
+    fn ask_021_the_box_is_round_all_that_is_picked() {
+        let card = NodeKind::Card {
+            index: 0,
+            stack: None,
+            matched: None,
+        };
+        let nodes = vec![
+            note("a", 100.0, 50.0, true),
+            node("c", card, (400.0, 300.0, 320.0, 200.0), true),
+            node("r", NodeKind::Rail { index: 0 }, (-200.0, 0.0, 100.0, 100.0), false),
+        ];
+        assert_eq!(
+            picked_box(&nodes, None),
+            Some(Rect {
+                x: 100.0,
+                y: 50.0,
+                w: 620.0,
+                h: 450.0
+            })
+        );
+    }
+
+    #[test]
+    fn ask_030_one_live_session_alone_gets_the_text() {
+        let picked = Picked {
+            into: Some("s1".into()),
+            beside: Point { x: 10.0, y: 20.0 },
+        };
+        assert_eq!(
+            ask_outcome("why red?", &picked),
+            AskOutcome::Into {
+                session_id: "s1".into(),
+                text: "why red?".into()
+            }
+        );
+    }
+
+    #[test]
+    fn ask_031_else_a_new_session_beside_what_is_picked() {
+        let picked = Picked {
+            into: None,
+            beside: Point { x: 10.0, y: 20.0 },
+        };
+        assert_eq!(
+            ask_outcome("tidy these", &picked),
+            AskOutcome::Session {
+                text: "tidy these".into(),
+                at: Point { x: 10.0, y: 20.0 }
+            }
+        );
     }
 }

@@ -247,6 +247,11 @@ pub(crate) async fn answer(nodus: Nodus, member: Option<String>, request: Reques
             board_changed(&nodus, &project_id);
             done(channel, removed)
         }
+        Request::ViewsRestore { project_id, view_id } => {
+            let restored = nodus.views().restore(&project_id, &view_id).await;
+            board_changed(&nodus, &project_id);
+            done(channel, restored)
+        }
         Request::ViewsCall {
             project_id,
             view_id,

@@ -162,6 +162,7 @@ impl CardActions for CanvasActions {
             return;
         }
         let (x, y, w, h) = (f64::from(x), f64::from(y), f64::from(w), f64::from(h));
+        self.0.begin_step(cx);
         self.0.grow_frame_round(&id, Rect { x, y, w, h }, cx);
         match node {
             Resized::Card(id) => self.0.patch_cards(
@@ -187,9 +188,12 @@ impl CardActions for CanvasActions {
             ),
             Resized::Shape(id) => self.0.resize_shape(id, Rect { x, y, w, h }, cx),
             // It lets go of its live box itself, once the board has its new one.
-            Resized::Doc(id) => return self.0.resize_doc(id, Rect { x, y, w, h }, cx),
+            Resized::Doc(id) => self.0.resize_doc(id, Rect { x, y, w, h }, cx),
         }
-        self.0.hold_rect(&id, None, cx);
+        self.0.end_step(cx);
+        if !matches!(node, Resized::Doc(_)) {
+            self.0.hold_rect(&id, None, cx);
+        }
     }
     fn press_title(&self) {
         self.0.press_title();

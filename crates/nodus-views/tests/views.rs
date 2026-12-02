@@ -573,6 +573,39 @@ async fn serving_and_removing_take_a_view_off_the_board_with_its_files_and_its_b
     );
 }
 
+/// VIEW-181
+#[tokio::test]
+async fn a_removed_view_comes_back_with_its_files_and_its_brain() {
+    let f = Fixture::new();
+    let id = create_id(&f, json!({ "title": "A", "html": HTML })).await;
+    let mut brain = node("brain", 0.0);
+    brain.view_of = Some(id.clone());
+    f.add_node(brain.clone());
+    f.store
+        .update(|s| s.board_mut(P).views[&id].session_id = Some("brain".into()));
+    let view = f.view(&id).unwrap();
+    f.views.remove(P, &id).unwrap();
+    assert!(!f.views_dir(&id).exists());
+    // Not from another board.
+    assert_eq!(err(f.views.restore("other", &id)), "That view can’t come back");
+
+    assert_eq!(f.views.restore(P, &id).unwrap(), view);
+    assert_eq!(f.view(&id), Some(view));
+    assert_eq!(f.node("brain"), Some(brain));
+    assert!(
+        !f.store
+            .read(|s| s.board(P).unwrap().hidden.contains(&"brain".to_owned()))
+    );
+    assert!(f.views_dir(&id).join("index.html").exists());
+    // Once.
+    assert_eq!(err(f.views.restore(P, &id)), "That view can’t come back");
+    // Gone with the app.
+    f.views.remove(P, &id).unwrap();
+    f.views.flush();
+    assert_eq!(err(f.views.restore(P, &id)), "That view can’t come back");
+    assert!(!f.views_dir(&id).exists());
+}
+
 // ---------------------------------------------------------------------------
 // More than views.test.ts covers
 

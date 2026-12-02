@@ -91,6 +91,18 @@ impl ViewsApi<'_> {
             .await
     }
 
+    /// `views:restore` (VIEW-181): a view removed from this board, back as
+    /// it was, for ⌘Z (BOARD-194).
+    pub async fn restore(&self, project_id: &str, view_id: &str) -> CommandResult<BoardView> {
+        if let Some(route) = self.nodus.route_project(project_id) {
+            let (project_id, view_id) = (project_id.to_owned(), view_id.to_owned());
+            return route.call(Request::ViewsRestore { project_id, view_id }).await;
+        }
+        self.nodus
+            .on_core(async { self.nodus.inner.views.restore(project_id, view_id).on("views:restore") })
+            .await
+    }
+
     /// `views:call` (VIEW-060…071): a request from a view's page
     /// (`window.nodus`), answered for that view only.
     /// A server view's calls go only to its server (SRV-163).

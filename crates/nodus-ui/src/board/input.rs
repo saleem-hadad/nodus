@@ -439,15 +439,18 @@ impl BoardCanvas {
                     }
                 }
             }
-            Gesture::Drag(drag) => self.end_drag(&drag, cx),
+            // BOARD-192: what one drag or resize changed is one step.
+            Gesture::Drag(drag) => self.recorded(cx, |c, cx| c.end_drag(&drag, cx)),
             Gesture::FrameResize { id, edges, start, rect } => {
-                self.end_frame_resize(&id, edges, start, rect, e.position, cx);
+                let at = e.position;
+                self.recorded(cx, |c, cx| c.end_frame_resize(&id, edges, start, rect, at, cx));
             }
             Gesture::RailResize { id, start, rect } => {
-                self.end_rail_resize(&id, start, rect, e.position, cx);
+                let at = e.position;
+                self.recorded(cx, |c, cx| c.end_rail_resize(&id, start, rect, at, cx));
             }
             ticket @ (Gesture::TicketPress { .. } | Gesture::TicketDrag { .. }) if e.button == MouseButton::Left => {
-                self.ticket_pointer_up(ticket, cx);
+                self.recorded(cx, |c, cx| c.ticket_pointer_up(ticket, cx));
             }
             other => self.gesture = other,
         }
@@ -1450,7 +1453,7 @@ impl BoardCanvas {
                 let ok = ask.await.unwrap_or(false);
                 let _ = this.update(cx, |c, cx| {
                     if ok {
-                        apply(c, cx);
+                        c.recorded(cx, apply);
                     } else {
                         let starts = c.drag_start.clone();
                         for n in &mut c.nodes {
@@ -1469,7 +1472,7 @@ impl BoardCanvas {
             .detach();
             return;
         }
-        apply(self, cx);
+        self.recorded(cx, apply);
         for id in &released {
             self.busy.remove(id);
         }
@@ -1602,7 +1605,17 @@ impl BoardCanvas {
 
     /// The board's key listener (BOARD-156…BOARD-170). `typing`: focus is in
     /// a text field (or a terminal). True when the key was the board's.
+    /// What a key changes on the board is one step ⌘Z takes back
+    /// (BOARD-191), but for ⌘Z's and ⇧⌘Z's own changes.
     pub fn on_key_down(&mut self, e: &KeyDownEvent, typing: bool, cx: &mut Context<'_, Self>) -> bool {
+        let undo = e.keystroke.key.eq_ignore_ascii_case("z") && Platform::CURRENT.mod_key(&e.keystroke.modifiers);
+        if typing || undo {
+            return self.board_key(e, typing, cx);
+        }
+        self.recorded(cx, |c, cx| c.board_key(e, typing, cx))
+    }
+
+    fn board_key(&mut self, e: &KeyDownEvent, typing: bool, cx: &mut Context<'_, Self>) -> bool {
         let platform = Platform::CURRENT;
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.to_lowercase();
@@ -1646,9 +1659,9 @@ impl BoardCanvas {
         if !cover.shortcuts() {
             return false;
         }
-        // BOARD-159: only ink has an undo (spec 11, INKUI-021).
+        // BOARD-159: the board's undo, for everything on it.
         if key == "z" && modk && !m.alt && !other {
-            return if m.shift { self.ink_redo(cx) } else { self.ink_undo(cx) };
+            return if m.shift { self.redo(cx) } else { self.undo(cx) };
         }
         let sel = self.selected_cards();
         let note_sel = self.selected_notes();

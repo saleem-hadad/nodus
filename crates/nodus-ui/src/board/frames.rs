@@ -213,7 +213,8 @@ impl BoardCanvas {
             created_at: crate::parity::now_ms(cx),
             extra: serde_json::Map::new(),
         };
-        self.state.update(cx, |s, cx| s.save_groups(vec![group], cx));
+        // BOARD-191: a step ⌘Z takes back, however it was asked for.
+        self.recorded(cx, |c, cx| c.state.update(cx, |s, cx| s.save_groups(vec![group], cx)));
         for n in &mut self.nodes {
             n.selected = members.contains(&n.id);
         }
@@ -236,7 +237,7 @@ impl BoardCanvas {
         if gone.is_empty() {
             return;
         }
-        self.state.update(cx, |s, cx| s.remove_groups(gone, cx));
+        self.recorded(cx, |c, cx| c.state.update(cx, |s, cx| s.remove_groups(gone, cx)));
         cx.notify();
     }
 

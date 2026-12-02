@@ -535,7 +535,8 @@ impl BoardCanvas {
             created_at: crate::parity::now_ms(cx),
             extra: serde_json::Map::new(),
         };
-        self.state.update(cx, |s, cx| s.save_note(note, cx));
+        // BOARD-191: a note put up is a step ⌘Z takes back.
+        self.recorded(cx, |c, cx| c.state.update(cx, |s, cx| s.save_note(note, cx)));
         if follow {
             self.ensure_visible(spot, NOTE_SIZE, cx);
         }

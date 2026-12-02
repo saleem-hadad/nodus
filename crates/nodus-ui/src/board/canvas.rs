@@ -342,6 +342,10 @@ pub struct BoardCanvas {
     pub(crate) clock: Instant,
     /// The prompt bar, search, the merge dialog and the ink (spec 11).
     pub(crate) overlays: super::overlays::Overlays,
+    /// ⌘Z's history (BOARD-159, BOARD-191), and the board as it was when
+    /// each step being recorded began (BOARD-192).
+    pub(crate) history: nodus_board::drawing::BoardHistory,
+    pub(crate) recording: Vec<Option<BoardSnapshot>>,
     /// A link whose label the menu asked to write, opened when next drawn.
     pub(crate) pending_link_label: Option<String>,
     /// The board was read-only when last drawn (SRV-028).
@@ -460,6 +464,8 @@ impl BoardCanvas {
             section_field_sub: None,
             clock: Instant::now(),
             overlays: super::overlays::Overlays::default(),
+            history: nodus_board::drawing::BoardHistory::default(),
+            recording: Vec::new(),
             pending_link_label: None,
             read_only_seen: false,
             presence: super::presence::PresenceOut::default(),
@@ -1374,22 +1380,24 @@ impl BoardCanvas {
 
     // ---- what nodes ask for (nodes.rs) ------------------------------------------
 
-    /// BOARD-148.
+    /// BOARD-148. BOARD-192: what's written in a thing, from opening it
+    /// to leaving it, is one step ⌘Z takes back.
     pub fn set_renaming(&mut self, id: Option<String>, cx: &mut Context<'_, Self>) {
+        if self.renaming != id {
+            self.history.seal();
+        }
         self.renaming = id;
         cx.notify();
     }
 
-    /// BOARD-149.
+    /// BOARD-149. Renames are steps ⌘Z takes back (BOARD-191).
     pub fn rename_card(&mut self, session_id: &str, title: &str, cx: &mut Context<'_, Self>) {
-        self.patch_cards(
-            vec![NodePatch {
-                session_id: session_id.to_owned(),
-                title: Some(title.to_owned()),
-                ..NodePatch::default()
-            }],
-            cx,
-        );
+        let patch = NodePatch {
+            session_id: session_id.to_owned(),
+            title: Some(title.to_owned()),
+            ..NodePatch::default()
+        };
+        self.recorded(cx, |c, cx| c.patch_cards(vec![patch], cx));
     }
 
     pub fn rename_section(&mut self, section_id: &str, name: &str, cx: &mut Context<'_, Self>) {
@@ -1401,24 +1409,24 @@ impl BoardCanvas {
             return;
         };
         let name = name.to_owned();
-        self.state.update(cx, |s, cx| {
-            s.save_section(nodus_domain::BoardSection { name, ..section }, cx);
+        self.recorded_as(section_id, cx, |c, cx| {
+            c.state.update(cx, |s, cx| {
+                s.save_section(nodus_domain::BoardSection { name, ..section }, cx);
+            });
         });
     }
 
     pub fn rename_view(&mut self, view_id: &str, title: &str, cx: &mut Context<'_, Self>) {
-        self.patch_view(
-            ViewPatch {
-                id: view_id.to_owned(),
-                x: None,
-                y: None,
-                w: None,
-                h: None,
-                title: Some(title.to_owned()),
-                starts_sessions: None,
-            },
-            cx,
-        );
+        let patch = ViewPatch {
+            id: view_id.to_owned(),
+            x: None,
+            y: None,
+            w: None,
+            h: None,
+            title: Some(title.to_owned()),
+            starts_sessions: None,
+        };
+        self.recorded(cx, |c, cx| c.patch_view(patch, cx));
     }
 
     pub fn patch_cards(&mut self, patches: Vec<NodePatch>, cx: &mut Context<'_, Self>) {

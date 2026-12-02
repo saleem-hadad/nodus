@@ -353,7 +353,7 @@ Connections (`nodesConnectable={false}`), edge selection/focus, React Flow's del
 - **BOARD-156** The board listens to `keydown` on the window for its whole lifetime (one listener; current handlers read through refs).
 - **BOARD-157** ⌘K (Ctrl+K off Mac; no Shift/Alt/other modifier): ignored when already handled (`defaultPrevented`) or the target is inside a terminal (`.xterm`), or when the terminal modal, agents viewer, diff panel or a board overlay is open; otherwise prevents default, closes the transcript preview if open, and opens search.
 - **BOARD-158** Every other board key is ignored while the terminal modal, transcript preview, agents viewer, diff panel or a board overlay is open, or when the target is inside an input, textarea, select or `[contenteditable="true"]`.
-- **BOARD-159** ⌘Z / ⇧⌘Z (mod, no Alt, no other modifier) ask the ink layer to undo / redo, and prevent default only when it did something; nothing else on the board has undo.
+- **BOARD-159** ⌘Z / ⇧⌘Z (mod, no Alt, no other modifier) undo / redo the last step of the board's history, whatever it changed (§ Undo and redo, BOARD-191…BOARD-195), and prevent default only when there was a step to take. Undo first finishes an ink label being typed (INKUI-013); undo and redo let go of the selected stroke. Up to 100 steps are kept, the oldest dropped; a new step clears the redo list; redo pushes onto the undo list without trimming it (INKUI-021). The history is the board's own: another board, or the grid, starts a new one. Until 1.0.46 only ink, shapes and links had undo (INKUI-021, SHAPE-040).
 - **BOARD-160** Escape: first lets the ink layer put its tool down or drop its selected stroke (and stops there if it did); otherwise closes the stack if open, and clears the selection if any card, note or view (or rail, 23 RAIL-020) is selected. Default not prevented.
 - **BOARD-161** ⌘A (mod+A, no Shift/Alt): prevents default and selects all active cards.
 - **BOARD-162** ⌘G (mod+G, no Shift/Alt): with at least one card selected, prevents default and groups the selected cards; otherwise nothing.
@@ -367,6 +367,16 @@ Connections (`nodesConnectable={false}`), edge selection/focus, React Flow's del
 - **BOARD-170** Letter keys are compared by `event.key` lower-cased (not by key code), so on non-Latin layouts N/T/V/E/P/A/X/⌘A/⌘G/⌘K/⌘Z do not fire.
 - **BOARD-171** App-menu commands (`ev:menu`) are ignored while a board overlay, the diff panel or the agents viewer is open — but not while the terminal modal or preview is open; `new-session` / `new-terminal` create at the default spot; `search` closes the terminal modal and preview and opens search.
 - **BOARD-178** ⌘C / ⌘V (mod, no Shift/Alt/other modifier), and Edit › Copy / Paste with the board focused: ⌘C with any free note selected puts the selected notes on the clipboard (prevents default): their texts top to bottom, a blank line between, as plain text, with the notes themselves as clipboard metadata. ⌘V with copied notes on the clipboard (prevents default) pastes them, from any board: copies with new ids and the same text, colour, size and arrangement, made now, from no session and on no card, centred as a group on the pointer when it is over the board (else the middle of the view), moved to the nearest spot clear of cards, notes, views and the dock (`findFreeSpot`), shown (`ensureVisible`) and made the selection. Other clipboard contents leave both keys to the rest of the app, and so does ⌘C with no free note selected or with text selected in a chat, which it copies (CHAT-009). Added after 1.0.0: 0.9.4 had no copy and paste on the board.
+
+### Undo and redo
+
+Added after 1.0.46 (feedback #22, `Selection asks`): ⌘Z takes back what the user changed on the board, whatever they changed, so it works the same whoever changed something. The history is `nodus_board::drawing`'s `BoardHistory`; the canvas records each gesture (`board::history`).
+
+- **BOARD-191** Every change the user makes to the board is a step: notes added (the pad, New note here, the ring, ⌘V, the prompt bar), written in, recoloured, moved, resized or deleted (stickers too); session and terminal cards moved, resized, archived (⌘Z restores the card, BOARD-194), restored, renamed, or moved out of a frame; views moved, resized, renamed or deleted; doc cards moved, resized or taken off the board; pictures, shapes, links and ink, as before (SHAPE-040, INKUI-021); frames made, renamed, recoloured, resized, moved with what's inside or removed; groups made (⌘G) or taken apart (⇧⌘G); loose tickets moved about the board; tiles, goals and consultants' cards moved; rails moved, resized or renamed; and the archive moved. What isn't a step: a card that comes or goes (a session started, removed, or one BOARD-111 takes off at once), a view made, a doc put on the board, a card or doc opened, expanded or folded (each person's own, SRV-164), tickets onto, off or between rails and into views, rails made or deleted, and what runs change (tiles, goals, rails at work). Nor, for now, is what sessions change with their board tools.
+- **BOARD-192** One gesture is one step, whatever it changed: a drag of several things, with what frames take along (FRAME-014) and the frames it grows (FRAME-016); a resize let go, with the frame it grows; a key (⌫, ⌘G, ⌥⌘G, ⌘V…), one menu row or swatch; a question's answer (BOARD-121, BOARD-064, BOARD-127, DOC-027) with what it lets go ahead; and writing in a thing, from opening it to leaving it, with the thing when it was new (a note peeled and written in is one step, a frame and the name first typed on it another). ⌘Z's and ⇧⌘Z's own changes aren't steps.
+- **BOARD-193** A step keeps each thing it changed as it was before and after (`Change`). Taking it back, or making it again, puts onto each thing as it is now only what the step changed on it, field by field (`rebase`): what a session, or someone else on a server board, changed meanwhile, on other things or on another field of the same thing, stays. A thing the step changed that has gone meanwhile stays gone; one the step took off comes back as it was; one it added goes, however it is now.
+- **BOARD-194** Each kind goes back as the user's own gesture saves it: notes, frames and groups whole (`saveNote`, `saveSection`, `saveGroups`, their removals), shapes and links as SHAPE-040's, cards in one `patchCards` (where, size, archived, title, frame: an archived card comes back active where it was, in its frame, as the archive's Restore makes it active), views and docs patched (`views:save`, `docs:change`), loose tickets as a drop on the board (TICKET-030), tiles, goals, rails, consultants and the archive as their drags save them. A deleted view comes back with its page, its data and its brain's card, stopped, from where the core put them aside (`views:restore`, VIEW-181); a doc card taken off comes back with its comments and its Claude (`docs:restore`, DOC-139). Links and groups holding one wait until it's back. One that can't come back says `Couldn’t bring the view back: <message>` (or `the doc`) in a toast.
+- **BOARD-195** Several changes can be recorded as one step: `BoardHistory::begin` opens a batch and `end` closes it; batches nest, and the outermost one's changes go into the history as one step when it ends, if they changed anything (none while it's open: ⌘Z meanwhile takes back the step before it). The canvas's `begin_step`/`end_step` and `recorded` use it for its gestures (BOARD-192), comparing the board as the store has it before and after (`Change::between`); a Claude turn's changes will use it too.
 
 ### Context menus
 
@@ -558,7 +568,7 @@ Guard **G** (applies unless noted): no terminal modal, transcript preview, agent
 | Key / gesture | Condition / guard | Effect |
 | --- | --- | --- |
 | mod+K | no Shift/Alt/other mod; not handled already; target not in a terminal; no terminal modal, agents viewer, diff or overlay (preview allowed) | close preview if open; open ⌘K search |
-| mod+Z / mod+Shift+Z | G; no Alt/other mod | ink undo / redo (prevent default only if it acted) |
+| mod+Z / mod+Shift+Z | G; no Alt/other mod | undo / redo the board's last step (prevent default only if it acted, BOARD-159) |
 | Esc | G | ink escape, else close stack (if open) + clear selection (if any) |
 | mod+A | G; no Shift/Alt | select all active cards |
 | mod+G | G; no Shift/Alt; ≥1 card selected | group selected cards into a new section |
@@ -961,7 +971,7 @@ New Rust tests to add in `nodus-board` (pure functions, ported from layout.ts/se
 - [x] BOARD-156 The board listens to `keydown` on the window for its whole lifetime (one listener; current handlers read through refs).
 - [x] BOARD-157 ⌘K (Ctrl+K off Mac; no Shift/Alt/other modifier): ignored when already handled (`defaultPrevented`) or the target is…
 - [x] BOARD-158 Every other board key is ignored while the terminal modal, transcript preview, agents viewer, diff panel or a board…
-- [x] BOARD-159 ⌘Z / ⇧⌘Z (mod, no Alt, no other modifier) ask the ink layer to undo / redo, and prevent default only when it did…
+- [x] BOARD-159 ⌘Z / ⇧⌘Z undo / redo the board's last step, whatever it changed (after 1.0.46; ink, shapes and links before)
 - [x] BOARD-160 Escape: first lets the ink layer put its tool down or drop its selected stroke (and stops there if it did)…
 - [x] BOARD-161 ⌘A (mod+A, no Shift/Alt): prevents default and selects all active cards.
 - [x] BOARD-162 ⌘G (mod+G, no Shift/Alt): with at least one card selected, prevents default and groups the selected cards; otherwise…
@@ -975,6 +985,11 @@ New Rust tests to add in `nodus-board` (pure functions, ported from layout.ts/se
 - [x] BOARD-170 Letter keys are compared by `event.key` lower-cased (not by key code), so on non-Latin layouts…
 - [x] BOARD-171 App-menu commands (`ev:menu`) are ignored while a board overlay, the diff panel or the agents viewer is open — but…
 - [x] BOARD-178 ⌘C / ⌘V copy the selected free notes and paste them at the pointer, from any board (added after 1.0.0).
+- [x] BOARD-191 Every change the user makes to the board is a step; what isn't (added after 1.0.46)
+- [x] BOARD-192 One gesture is one step: a drag of several things, a resize, a key, a menu row, writing in a thing
+- [x] BOARD-193 Each thing's before and after; only what the step changed goes back, so others' changes meanwhile stay
+- [x] BOARD-194 Each kind goes back as its gesture saves it; deleted views and removed docs come back from the core
+- [x] BOARD-195 Batches: begin/end, nested, one step when the outermost ends
 - [x] BOARD-172 Every menu opens at the pointer's client position (clamped on screen by ContextMenu, 08) and replaces any open menu…
 - [x] BOARD-173 Right-clicking the pane (including inside a section frame) shows the pane menu (§ Context menus › Pane), with…
 - [x] BOARD-174 Right-clicking the pad or its top sheet shows the pad menu; a free note the note menu; a view the view menu; a…

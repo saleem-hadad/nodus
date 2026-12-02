@@ -101,9 +101,10 @@ impl Board {
                     if archived && !node.archived {
                         effects.stop.push(node.session_id.clone());
                         node.archived_at = Some(now);
-                        // RAIL-142: an ordinary card in the archive.
+                        // RAIL-142, ASK-062: an ordinary card in the archive.
                         node.set_rail(None);
                         node.set_ticket(None);
+                        node.set_answer_bubble(false);
                     }
                     node.archived = archived;
                 }

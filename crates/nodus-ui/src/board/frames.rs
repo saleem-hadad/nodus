@@ -78,6 +78,25 @@ fn inside_frame(nodes: &[FlowNode], frame_id: &str) -> Vec<String> {
         .collect()
 }
 
+/// ASK-010: the frames picked whole as `nodes` are drawn: those that hold
+/// something and all of whose things are selected (`Select what’s in it`,
+/// FRAME-026, or a marquee round it), each with what it holds (FRAME-012).
+fn picked_frames(nodes: &[FlowNode]) -> Vec<(String, Vec<String>)> {
+    nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::Section { .. }))
+        .filter_map(|f| {
+            let holds = inside_frame(nodes, &f.id);
+            let mut things = holds
+                .iter()
+                .filter_map(|id| nodes.iter().find(|n| &n.id == id))
+                .filter(|n| frameable(n));
+            let first = things.next()?;
+            (first.selected && things.all(|n| n.selected)).then(|| (f.id.clone(), holds))
+        })
+        .collect()
+}
+
 /// FRAME-030: whether a thing gives Claude something to name a frame
 /// after: a Claude session with a title or a transcript, a note with words,
 /// a titled view, a shape with words in it.
@@ -262,6 +281,11 @@ impl BoardCanvas {
     /// in it, the frames wholly inside it, and whatever is glued to them.
     pub(crate) fn frame_contents(&self, frame_id: &str) -> Vec<String> {
         self.with_groups(&inside_frame(&self.nodes, frame_id))
+    }
+
+    /// ASK-010: the frames picked whole, each with what it holds.
+    pub(crate) fn picked_frames(&self) -> Vec<(String, Vec<String>)> {
+        picked_frames(&self.nodes)
     }
 
     /// FRAME-003: a frame saved before frames had a size gets the size it's
@@ -664,6 +688,47 @@ mod tests {
             node("c", card, 400.0, 500.0, 214.0, 160.0),
         ];
         assert_eq!(inside_frame(&nodes, "f"), ["in", "across", "c"]);
+    }
+
+    #[test]
+    fn ask_010_a_frame_is_picked_when_all_it_holds_is() {
+        let frame = |id: &str, x: f64| {
+            node(
+                id,
+                NodeKind::Section {
+                    index: 0,
+                    count: 0,
+                    status: None,
+                },
+                x,
+                0.0,
+                800.0,
+                900.0,
+            )
+        };
+        let note = |id: &str, x: f64, selected: bool| FlowNode {
+            selected,
+            ..node(id, NodeKind::Note { index: Some(0) }, x, 100.0, 216.0, 216.0)
+        };
+        let ticket = |id: &str, x: f64| node(id, NodeKind::Ticket { index: 0 }, x, 400.0, 124.0, 44.0);
+        let nodes = vec![
+            frame("whole", 0.0),
+            note("a", 100.0, true),
+            rail("r", 0, 400.0, 100.0),
+            // A loose ticket isn't held, so it needn't be picked.
+            ticket("t", 100.0),
+            frame("part", 1000.0),
+            note("b", 1100.0, true),
+            note("c", 1400.0, false),
+            frame("empty", 2000.0),
+        ];
+        assert!(picked_frames(&nodes).is_empty());
+        let mut nodes = nodes;
+        nodes[2].selected = true;
+        assert_eq!(
+            picked_frames(&nodes),
+            [("whole".to_owned(), vec!["a".to_owned(), "r".to_owned()])]
+        );
     }
 
     #[test]

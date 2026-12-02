@@ -54,7 +54,7 @@ Sources:
 - **GROUP-010** Selecting a thing selects what's glued to it: a click, a marquee that touches it, a drag that starts on it. ⇧ or ⌘ on a selected thing takes it and its group out of the selection. So a click on a grouped card still opens it (BOARD-043) and also selects its group, and dragging any member moves them all.
 - **GROUP-011** Each group something selected is in shows a dashed accent outline, 1.5 px, radius 10, 8 units round its things as they're drawn, over the nodes.
 - **GROUP-020** Every thing's menu (card, terminal, note, view, shape) acts on the selection it's in, or the thing with whatever is glued to it: `Group` (⌘G) when that's two or more things that aren't already one group, `Ungroup` (⇧⌘G) when any of them is in a group, and `Put in a frame` (⌥⌘G).
-- **GROUP-021** The selection bar (SEL-001) shows while a card, or two or more things, are selected. `N selected` counts the things (archived cards selected in the open stack included). After `New session from context`: `Group` (disabled for fewer than two) or, when the selection is exactly one group, `Ungroup`; then `Frame` (tooltip `Put in a frame Claude names (⌥⌘G)`); then `Archive`.
+- **GROUP-021** The selection bar (SEL-001) shows over what's picked, one thing too (26 ASK-020). After its field and, when only sessions are picked, `New session from context`: `Group` (disabled for fewer than two) or, when the selection is exactly one group, `Ungroup`; then `Frame` (tooltip `Put in a frame Claude names (⌥⌘G)`, disabled when nothing picked can be framed); then `Archive`. Until 1.0.46 it showed while a card, or two or more things, were selected, and read `N selected`, counting the things (archived cards selected in the open stack included).
 
 ## Claude's board tools
 

@@ -576,6 +576,10 @@ impl BoardCanvas {
             if first && let Some(board) = &self.board {
                 self.viewport = viewport::initial(board.viewport);
             }
+            // ASK-064: an answer bubble's session left off the board goes.
+            if first {
+                self.archive_left_answers(cx);
+            }
             self.rebuild(cx);
             self.settle_frames(cx);
             self.join_taken_over_runs(cx);
@@ -800,6 +804,16 @@ impl BoardCanvas {
 
     pub(crate) fn node_mut(&mut self, id: &str) -> Option<&mut FlowNode> {
         self.nodes.iter_mut().find(|n| n.id == id)
+    }
+
+    /// Something is being dragged, a marquee drawn, the board panned,
+    /// something resized, or the ring is up: not a press that may still
+    /// be a click (ASK-020).
+    pub(crate) fn gesture_under_way(&self) -> bool {
+        !matches!(
+            self.gesture,
+            Gesture::Idle | Gesture::Press { .. } | Gesture::PanePress { .. } | Gesture::TicketPress { .. }
+        )
     }
 
     pub(crate) fn selected_ids(&self, kind: fn(&NodeKind) -> bool) -> Vec<String> {

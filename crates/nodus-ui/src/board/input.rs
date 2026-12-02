@@ -1689,6 +1689,10 @@ impl BoardCanvas {
                 if self.stop_following(cx) {
                     return true;
                 }
+                // ASK-063: then the answer bubble closes.
+                if self.close_answer(cx) {
+                    return true;
+                }
                 // INKUI-023: the ink puts its tool down or lets go of its stroke first.
                 if self.ink_escape(cx) {
                     return false;
@@ -1833,9 +1837,13 @@ impl BoardCanvas {
                     self.bar_toggle_voice(cx);
                     true
                 }
-                // BAR-033: the bar takes the keyboard, with `/` typed.
+                // ASK-024: with something picked, the selection bar's field
+                // takes the keyboard; BAR-033: else the prompt bar, with `/`
+                // typed.
                 "/" => {
-                    self.bar_focus_from_board(Some("/".to_owned()), cx);
+                    if !self.ask_focus_from_board(cx) {
+                        self.bar_focus_from_board(Some("/".to_owned()), cx);
+                    }
                     true
                 }
                 "p" | "a" | "r" | "x" => {

@@ -17,8 +17,11 @@ mod syntax;
 mod view;
 pub mod visual;
 
+/// The Markdown look and code colours, for answer bubbles on the board too (ASK-054).
+pub(crate) use entries::markdown_style;
 /// The theme's purple, for merged pull requests in cards' drawers too (DRAWER-033).
 pub(crate) use look::purple;
+pub(crate) use syntax::highlighter;
 pub use view::{ChatView, ChatViews};
 
 /// CHAT-029: whether a card of `kind` on `project_id`'s board shows its

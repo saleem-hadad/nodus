@@ -1,10 +1,12 @@
 //! The board's overlays (spec 11): the ink layer and its dock, the prompt
-//! bar with the selection bar and toast stacked above it, the ring a long
+//! bar with the toast stacked above it, the selection bar over what's
+//! picked and the answer bubble beside it (spec 26), the ring a long
 //! press opens and speaking to Claude on the spot from it, ⌘K search and
 //! the merge dialog. The canvas holds their state in [`Overlays`] and draws
 //! them from its render; the board's side of what they do is in
 //! `board/bar.rs`.
 
+mod answer;
 pub mod bar;
 pub mod icons;
 pub mod ink;
@@ -46,6 +48,15 @@ pub struct Overlays {
     /// The toast and the selection bar, sinking away once gone (MOTION-011).
     pub(crate) toast: crate::components::presence::Presence<(String, u64)>,
     pub(crate) selection_bar: crate::components::presence::Presence<crate::board::bar::SelectionCounts>,
+    /// The selection bar's field (ASK-022).
+    pub(crate) ask: selection::Ask,
+    /// The last ask that went to Claude's pick, while its chip is live
+    /// (ASK-043), and the answer bubble (ASK-050).
+    pub(crate) ask_run: Option<crate::board::answer::AskRun>,
+    pub(crate) ask_seq: u64,
+    pub(crate) answer: Option<crate::board::answer::AnswerBubble>,
+    /// The bubble's reply line, kept from one bubble to the next (ASK-058).
+    pub(crate) answer_field: Option<gpui::Entity<gpui::component::input::InputState>>,
     /// The search as it closed, sinking away (MOTION-011).
     pub(crate) search_leaving: Option<crate::components::presence::Leaving<search::Search>>,
     pub(crate) merge: Option<merge::MergeDialog>,

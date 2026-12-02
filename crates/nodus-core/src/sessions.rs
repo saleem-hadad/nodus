@@ -43,12 +43,17 @@ pub enum Delivery {
 
 impl crate::nodus::Inner {
     /// ASK-051: an answer bubble's note, after `--append-system-prompt`
-    /// every time its session starts, while it's kept off the board;
-    /// nothing for any other session.
+    /// every time its session starts, while it's kept off the board, or
+    /// ASK-083 a change's; nothing for any other session.
     pub(crate) fn answer_note(&self, project_id: &str, session_id: &str) -> Option<String> {
         self.store.read(|state| {
             let node = state.board(project_id)?.nodes.get(session_id)?;
-            node.answer_bubble().then(|| nodus_domain::ANSWER_NOTE.to_owned())
+            let note = if node.ask_change() {
+                nodus_domain::CHANGE_NOTE
+            } else {
+                nodus_domain::ANSWER_NOTE
+            };
+            node.answer_bubble().then(|| note.to_owned())
         })
     }
 }
@@ -100,9 +105,15 @@ impl SessionsApi<'_> {
 
     /// `session:answer` (ASK-050): the session behind an answer bubble, kept
     /// off the board, on `opts.initial_prompt` and `opts.model`, its spot
-    /// `opts.x`, `opts.y` for when it's shown. Not on a server board yet
-    /// (ASK-069): it fails with `Not available on a server` there.
-    pub async fn create_answer(&self, project_id: &str, opts: &CreateSessionOptions) -> CommandResult<SessionCard> {
+    /// `opts.x`, `opts.y` for when it's shown; with `change`, the session
+    /// that changes the board for an ask (ASK-082). Not on a server board
+    /// yet (ASK-069): it fails with `Not available on a server` there.
+    pub async fn create_answer(
+        &self,
+        project_id: &str,
+        opts: &CreateSessionOptions,
+        change: bool,
+    ) -> CommandResult<SessionCard> {
         const CHANNEL: &str = "session:answer";
         if self.nodus.route_project(project_id).is_some() {
             return Err(CommandError::new(CHANNEL, NOT_AVAILABLE));
@@ -114,7 +125,7 @@ impl SessionsApi<'_> {
                 self.nodus
                     .inner
                     .board
-                    .start_answer(project_id, opts, &launcher)
+                    .start_answer(project_id, opts, change, &launcher)
                     .await
                     .on(CHANNEL)
             })

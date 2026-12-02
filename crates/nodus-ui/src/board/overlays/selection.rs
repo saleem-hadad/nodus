@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::component::input::{Input, InputEvent, InputState, Redo, Undo};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, CursorStyle, Entity, EntityInputHandler as _, Focusable as _, FontWeight,
@@ -143,9 +143,9 @@ fn chip_width(widths: &[f32]) -> f32 {
     widths.iter().sum::<f32>() + CHIP_PAD * (widths.len() as f32 + 1.0)
 }
 
-/// ASK-043…ASK-045: the chip, `Answer · Session`: unlit while Claude picks,
-/// then lit on what the ask ran as. Clicking the other runs it again that
-/// way; the field keeps the keyboard.
+/// ASK-043…ASK-045, ASK-081: the chip, `Answer · Change · Session`: unlit
+/// while Claude picks, then lit on what the ask ran as. Clicking another
+/// runs it again that way; the field keeps the keyboard.
 fn ask_chip(
     run: &AskRun,
     widths: &[f32],
@@ -221,11 +221,71 @@ fn ask_chip(
         .into_any_element()
 }
 
-/// `an answer`, `a session`.
+/// `an answer`, `a change`, `a session`.
 fn article(kind: AskKind) -> &'static str {
     match kind {
         AskKind::Answer => "an answer",
+        AskKind::Change => "a change",
         AskKind::Session => "a session",
+    }
+}
+
+/// ASK-087: an ask's pill in the toast's place: ✦ in Claude's colour, the
+/// line (cut with … when it's too long) and its shortcut hint (never cut),
+/// on one line; it pops in from 8px below over 300ms, and sinks away as the
+/// toast does.
+fn ask_pill(
+    message: String,
+    hint: &str,
+    seq: u64,
+    leaving: Option<f32>,
+    col_w: f32,
+    window: &mut Window,
+    cx: &mut Context<'_, BoardCanvas>,
+) -> AnyElement {
+    let t = theme::tokens(cx);
+    let rise = leaving.unwrap_or_else(|| {
+        enter(
+            window,
+            cx,
+            ("ask-pill", seq as usize),
+            Duration::from_millis(300),
+            motion::ease_out,
+        )
+    });
+    let pill = div()
+        .id(("ask-pill", seq as usize))
+        .occlude()
+        .max_w(px(560f32.min(col_w - 48.)))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .py(px(6.))
+        .px(px(12.))
+        .rounded_full()
+        .bg(t.bg_elevated)
+        .border_1()
+        .border_color(t.border_strong)
+        .shadow(t.lg())
+        .text_size(TEXT_SM)
+        .line_height(px(16.8))
+        .text_color(t.text_secondary)
+        .whitespace_nowrap()
+        .group_opacity(rise)
+        .translate(px(0.), px(8. * (1. - rise)))
+        .child(
+            div()
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ai::SPARKLE)
+                .child("✦"),
+        )
+        .child(div().min_w_0().overflow_hidden().text_ellipsis().child(message))
+        .child(div().flex_none().child(format!("· {hint}")));
+    if leaving.is_some() {
+        inert(pill).into_any_element()
+    } else {
+        pill.into_any_element()
     }
 }
 
@@ -327,10 +387,24 @@ impl BoardCanvas {
         out
     }
 
-    /// BAR-032: the board's toast, at the top of the column.
+    /// BAR-032: the board's toast, at the top of the column. ASK-087: an
+    /// ask's pill goes once anything else goes into the board's history.
     fn render_bar_toast(&mut self, col_w: f32, window: &mut Window, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
+        let version = self.history.version();
+        if self
+            .toast
+            .as_ref()
+            .and_then(|t| t.pill.as_ref())
+            .is_some_and(|(_, at)| *at != version)
+        {
+            self.toast = None;
+        }
         let open = self.toast.clone();
-        let ((message, seq), leaving) = self.overlays.toast.frame("bar-toast-drawn", open, window, cx)?;
+        let (toast, leaving) = self.overlays.toast.frame("bar-toast-drawn", open, window, cx)?;
+        let (message, seq) = (toast.message, toast.seq);
+        if let Some((hint, _)) = toast.pill {
+            return Some(ask_pill(message, &hint, seq, leaving, col_w, window, cx));
+        }
         let t = theme::tokens(cx);
         let rise = leaving.unwrap_or_else(|| enter(window, cx, ("bar-toast", seq as usize), DUR_MED, motion::ease_out));
         let toast = div()
@@ -424,6 +498,19 @@ impl BoardCanvas {
             }
             _ => false,
         }
+    }
+
+    /// ASK-087: the field keeps the keyboard after an ask, so ⌘Z and ⇧⌘Z
+    /// in it while it's empty are the board's: they take back a change and
+    /// make it again. True when the board took it.
+    fn ask_history_key(&mut self, redo: bool, cx: &mut Context<'_, Self>) -> bool {
+        let empty = self
+            .overlays
+            .ask
+            .field
+            .as_ref()
+            .is_none_or(|f| super::trimmed_empty(&f.read(cx).value()));
+        empty && if redo { self.redo(cx) } else { self.undo(cx) }
     }
 
     /// ASK-030: Return in the field: what's typed, asked about what's
@@ -522,8 +609,9 @@ impl BoardCanvas {
         if !actions.is_empty() {
             w += GAP + SEP + widths.iter().sum::<f32>() + GAP * actions.len() as f32;
         }
-        // ASK-041: ✦ twinkles while Claude picks.
-        let picking = run.as_ref().is_some_and(|r| r.picking);
+        // ASK-041: ✦ twinkles while Claude picks, ASK-084 and while its
+        // change is at work.
+        let picking = run.as_ref().is_some_and(|r| r.picking || self.changing(r.id));
         let tw = if picking && !crate::parity::frozen(cx) && !cx.reduce_motion() {
             let phase = crate::components::ambient::cycle(
                 window,
@@ -626,6 +714,17 @@ impl BoardCanvas {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if this.ask_key_down(e, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            // The field's own ⌘Z and ⇧⌘Z run before any key handler.
+            .capture_action(cx.listener(|this, _: &Undo, _, cx| {
+                if this.ask_history_key(false, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Redo, _, cx| {
+                if this.ask_history_key(true, cx) {
                     cx.stop_propagation();
                 }
             }))

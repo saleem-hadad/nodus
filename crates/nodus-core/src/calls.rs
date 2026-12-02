@@ -483,8 +483,8 @@ impl CallTask {
         }
     }
 
+    /// In: the state says so first, so whoever Join answers reads it.
     fn joined(&mut self, slot: u8) {
-        self.answer(Ok(()));
         if let Some(core) = self.core.upgrade() {
             core.calls.update(self.turn, |state| {
                 let changed = state.phase != CallPhase::In || state.slot != Some(slot);
@@ -493,6 +493,7 @@ impl CallTask {
                 changed
             });
         }
+        self.answer(Ok(()));
     }
 
     fn reconnecting(&self) {

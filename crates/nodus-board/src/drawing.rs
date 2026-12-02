@@ -8,7 +8,9 @@
 //! ([`Change`]), and put onto the board as it is when the step is taken
 //! back or done again ([`Change::onto`]): only what the step changed on
 //! each thing goes back, so what a session, or someone else on a server
-//! board, changed in the meantime is left alone (BOARD-193).
+//! board, changed in the meantime is left alone (BOARD-193). What a
+//! session's board tools change in one turn is one step too (BOARD-196,
+//! BOARD-197): [`BoardHistory::commit_turn`].
 
 use std::collections::HashMap;
 
@@ -16,8 +18,9 @@ use nodus_domain::{
     BoardDoc, BoardGoal, BoardGroup, BoardLink, BoardNode, BoardNote, BoardRail, BoardSection, BoardShape,
     BoardSnapshot, BoardTicket, BoardTile, BoardView, ConsultantCard, InkStroke, Rect,
 };
-use serde::Serialize;
+use nodus_store::BoardState;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::ink_draw::HISTORY;
@@ -59,8 +62,10 @@ pub type Edit<T> = (Option<T>, Option<T>);
 
 /// What a change did to the board, thing by thing (BOARD-191). A thing
 /// changed twice in one change is kept once: as it was first, and as it
-/// was left.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// was left. A board tool's goes to the window as JSON, in
+/// `ev:board-tool-change` (BOARD-196).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Change {
     pub shapes: Vec<Edit<BoardShape>>,
     pub links: Vec<Edit<BoardLink>>,
@@ -193,6 +198,25 @@ fn changed<T, K: PartialEq>(before: Option<&T>, after: Option<&T>, f: impl Fn(&T
     matches!((before, after), (Some(b), Some(a)) if f(b) != f(a))
 }
 
+/// A card kept in a step: moved, resized, archived or restored, renamed,
+/// or put in or out of a frame.
+fn card_kept(before: Option<&BoardNode>, after: Option<&BoardNode>) -> bool {
+    changed(before, after, |n: &BoardNode| {
+        (n.x, n.y, n.w, n.h, n.archived, n.title.clone(), n.section_id.clone())
+    })
+}
+
+/// A view kept in a step: moved, resized, renamed or taken off the board.
+fn view_kept(before: Option<&BoardView>, after: Option<&BoardView>) -> bool {
+    matches!((before, after), (Some(_), None))
+        || changed(before, after, |v: &BoardView| (v.x, v.y, v.w, v.h, v.title.clone()))
+}
+
+/// A doc card kept in a step: moved, resized or taken off the board.
+fn doc_kept(before: Option<&BoardDoc>, after: Option<&BoardDoc>) -> bool {
+    matches!((before, after), (Some(_), None)) || changed(before, after, |d: &BoardDoc| (d.x, d.y, d.w, d.h))
+}
+
 impl Change {
     pub fn is_empty(&self) -> bool {
         self.shapes.is_empty()
@@ -285,19 +309,10 @@ impl Change {
             cards: differ(
                 before.cards.iter().map(|c| &c.node),
                 after.cards.iter().map(|c| &c.node),
-                |b, a| {
-                    changed(b, a, |n: &BoardNode| {
-                        (n.x, n.y, n.w, n.h, n.archived, n.title.clone(), n.section_id.clone())
-                    })
-                },
+                card_kept,
             ),
-            views: differ(&before.views, &after.views, |b, a| {
-                matches!((b, a), (Some(_), None))
-                    || changed(b, a, |v: &BoardView| (v.x, v.y, v.w, v.h, v.title.clone()))
-            }),
-            docs: differ(&before.docs, &after.docs, |b, a| {
-                matches!((b, a), (Some(_), None)) || changed(b, a, |d: &BoardDoc| (d.x, d.y, d.w, d.h))
-            }),
+            views: differ(&before.views, &after.views, view_kept),
+            docs: differ(&before.docs, &after.docs, doc_kept),
             frames: differ(&before.sections, &after.sections, always),
             groups: differ(&before.groups, &after.groups, always),
             tickets: differ(&before.tickets, &after.tickets, |b, a| {
@@ -318,6 +333,41 @@ impl Change {
             }),
             archive: (before.archive != after.archive).then_some((before.archive, after.archive)),
         }
+    }
+
+    /// What a session's board tool changed on a stored board, from
+    /// `before` to `after` (BOARD-196): shapes, links, notes, frames and
+    /// groups, whatever happened to them; cards, views and docs as
+    /// [`Change::between`] keeps them.
+    pub fn between_states(before: &BoardState, after: &BoardState) -> Self {
+        Self {
+            shapes: differ(before.shapes.values(), after.shapes.values(), always),
+            links: differ(before.links.values(), after.links.values(), always),
+            notes: differ(before.notes.values(), after.notes.values(), always),
+            cards: differ(before.nodes.values(), after.nodes.values(), card_kept),
+            views: differ(before.views.values(), after.views.values(), view_kept),
+            docs: differ(before.docs.values(), after.docs.values(), doc_kept),
+            frames: differ(before.sections.values(), after.sections.values(), always),
+            groups: differ(before.groups.values(), after.groups.values(), always),
+            ..Self::default()
+        }
+    }
+
+    /// The ids of what the change leaves on the board: what a board tool's
+    /// change lights up (BOARD-196).
+    pub fn touched(&self) -> Vec<String> {
+        fn left<T: Thing>(edits: &[Edit<T>], out: &mut Vec<String>) {
+            out.extend(edits.iter().filter_map(|(_, a)| a.as_ref().map(|t| t.key().to_owned())));
+        }
+        let mut out = Vec::new();
+        left(&self.shapes, &mut out);
+        left(&self.links, &mut out);
+        left(&self.notes, &mut out);
+        left(&self.cards, &mut out);
+        left(&self.views, &mut out);
+        left(&self.docs, &mut out);
+        left(&self.frames, &mut out);
+        out
     }
 
     /// This change put onto `board` as it is now (BOARD-193): for each
@@ -388,6 +438,9 @@ pub struct Step {
     /// so strokes others drew meanwhile stay (SRV-184).
     pub ink_change: Option<(Vec<InkStroke>, Vec<InkStroke>)>,
     pub change: Change,
+    /// BOARD-197: the mark of the session's turn whose board tools made
+    /// it, which the turn's later changes join.
+    pub turn: Option<u64>,
 }
 
 impl Step {
@@ -421,6 +474,10 @@ pub struct BoardHistory {
     /// (BOARD-192), and the one written in by the open batch.
     writing: Option<String>,
     batch_writing: Option<String>,
+    /// BOARD-197: each session's turn going on, by session id, as the
+    /// mark of the step its changes make; and the last mark given.
+    turns: HashMap<String, u64>,
+    last_turn: u64,
 }
 
 impl BoardHistory {
@@ -444,6 +501,7 @@ impl BoardHistory {
             ink: ink_before,
             ink_change,
             change,
+            turn: None,
         };
         if step.is_empty() {
             return;
@@ -553,6 +611,40 @@ impl BoardHistory {
         self.open > 0
     }
 
+    /// BOARD-197: a change the session `session`'s board tools made, as
+    /// one step with the rest of its turn, from its first change to the
+    /// turn's end ([`BoardHistory::end_turn`]). The step goes into the
+    /// history with the first, so ⌘Z takes it back while the turn goes on;
+    /// later ones join it wherever it is in the history, whatever the user
+    /// did since, and make a new step once it's been taken back. It's never
+    /// part of a batch of the user's.
+    pub fn commit_turn(&mut self, session: &str, change: Change) {
+        if change.is_empty() {
+            return;
+        }
+        let mark = self.turns.get(session).copied();
+        if let Some(i) = mark.and_then(|mark| self.past.iter().rposition(|s| s.turn == Some(mark))) {
+            self.past[i].change.join(change);
+            if self.past[i].is_empty() {
+                self.past.remove(i);
+            }
+            return;
+        }
+        self.last_turn += 1;
+        self.turns.insert(session.to_owned(), self.last_turn);
+        self.push(Step {
+            change,
+            turn: Some(self.last_turn),
+            ..Step::default()
+        });
+    }
+
+    /// BOARD-197: the session's turn ended, so its next change is a new
+    /// step.
+    pub fn end_turn(&mut self, session: &str) {
+        self.turns.remove(session);
+    }
+
     /// ⌘Z from `ink` as it stands: the step to apply (its ink to set, its
     /// change turned back, to put onto the board with [`Change::onto`]),
     /// if there's anything to undo. A batch still open isn't in the
@@ -564,11 +656,13 @@ impl BoardHistory {
             ink: step.ink.as_ref().map(|_| ink.to_vec()),
             ink_change: step.ink_change.clone(),
             change: step.change.clone(),
+            turn: step.turn,
         });
         Some(Step {
             ink: step.ink,
             ink_change: step.ink_change.map(|(before, after)| (after, before)),
             change: step.change.reversed(),
+            turn: step.turn,
         })
     }
 
@@ -581,6 +675,7 @@ impl BoardHistory {
             ink: step.ink.as_ref().map(|_| ink.to_vec()),
             ink_change: step.ink_change.clone(),
             change: step.change.clone(),
+            turn: step.turn,
         });
         Some(step)
     }
@@ -591,6 +686,7 @@ impl BoardHistory {
         self.batch = None;
         self.writing = None;
         self.batch_writing = None;
+        self.turns.clear();
     }
 
     pub fn can_undo(&self) -> bool {

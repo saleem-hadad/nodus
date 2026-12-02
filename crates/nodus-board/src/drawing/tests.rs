@@ -696,3 +696,114 @@ fn board_192_what_is_written_in_a_thing_while_it_is_written_in_is_one_step() {
     undo(&mut history, &mut b);
     assert_eq!(sorted(b), sorted(board()));
 }
+
+// ---- a session's board tools (BOARD-196, BOARD-197) -----------------------------------
+
+/// What a session's board tool changed, as the window takes it in: the
+/// board before and after, into the session's turn.
+fn tool(history: &mut BoardHistory, session: &str, b: &mut BoardSnapshot, f: impl FnOnce(&mut BoardSnapshot)) {
+    let before = b.clone();
+    f(b);
+    history.commit_turn(session, Change::between(&before, b));
+}
+
+#[test]
+fn board_196_a_tools_change_is_read_off_the_stored_board_and_goes_as_json() {
+    let mut before = BoardState::default();
+    before.notes.insert("n1".into(), note("n1", 0.0, "hello"));
+    before.notes.insert("n2".into(), note("n2", 300.0, ""));
+    before.shapes.insert("a".into(), shape("a", 0.0));
+    before.views.insert("v1".into(), view("v1", 0.0));
+    before.nodes.insert("s1".into(), from(card("s1", 0.0)));
+    let mut after = before.clone();
+    after.notes.get_mut("n1").unwrap().x = 500.0;
+    after.notes.get_mut("n2").unwrap().color = nodus_domain::FolderColor::Green;
+    after.shapes.get_mut("a").unwrap().color = InkColor::Green;
+    after.views.shift_remove("v1");
+    after.nodes.get_mut("s1").unwrap().archived = true;
+    // A card coming or going isn't kept, as a view's brain going with it.
+    after.nodes.insert("brain".into(), from(card("brain", 0.0)));
+    let change = Change::between_states(&before, &after);
+    assert_eq!(change.notes.len(), 2);
+    assert_eq!(change.shapes.len(), 1);
+    assert_eq!(change.views, vec![(Some(view("v1", 0.0)), None)]);
+    assert_eq!(change.cards.len(), 1);
+    let mut touched = change.touched();
+    touched.sort();
+    assert_eq!(touched, ["a", "n1", "n2", "s1"]);
+    // ev:board-tool-change carries it as JSON, and it comes back the same.
+    let json = serde_json::to_value(&change).unwrap();
+    assert_eq!(serde_json::from_value::<Change>(json).unwrap(), change);
+    assert_eq!(serde_json::from_value::<Change>(json!({})).unwrap(), Change::default());
+}
+
+#[test]
+fn board_197_a_turns_changes_are_one_step_whatever_the_user_did_meanwhile() {
+    let mut history = BoardHistory::default();
+    let mut b = board();
+    let start = b.clone();
+    gesture(&mut history, &mut b, |b| note_mut(b, "n1").text = "mine".into());
+    let mine = b.clone();
+    tool(&mut history, "s1", &mut b, |b| note_mut(b, "n2").x = 900.0);
+    gesture(&mut history, &mut b, |b| node_mut(b, "s2").x = 50.0);
+    tool(&mut history, "s1", &mut b, |b| {
+        note_mut(b, "n2").color = nodus_domain::FolderColor::Green;
+        b.shapes[0].color = InkColor::Green;
+    });
+    // Another session's turn is its own step.
+    tool(&mut history, "s2", &mut b, |b| b.shapes[0].x = 77.0);
+    assert_eq!(history.past.len(), 4);
+    // ⌘Z: s2's, then the user's card move, then all of s1's turn at once.
+    undo(&mut history, &mut b);
+    assert_eq!(b.shapes[0].x, 0.0);
+    assert_eq!(b.shapes[0].color, InkColor::Green);
+    undo(&mut history, &mut b);
+    assert_eq!(node_mut(&mut b, "s2").x, 400.0);
+    undo(&mut history, &mut b);
+    assert_eq!(sorted(b.clone()), sorted(mine));
+    undo(&mut history, &mut b);
+    assert_eq!(sorted(b.clone()), sorted(start));
+    assert!(!history.can_undo());
+}
+
+#[test]
+fn board_197_a_turn_ends_and_what_is_taken_back_isnt_joined() {
+    let mut history = BoardHistory::default();
+    let mut b = board();
+    let start = b.clone();
+    tool(&mut history, "s1", &mut b, |b| note_mut(b, "n1").x = 100.0);
+    history.end_turn("s1");
+    let first = b.clone();
+    // The next turn is a new step.
+    tool(&mut history, "s1", &mut b, |b| note_mut(b, "n1").x = 200.0);
+    assert_eq!(history.past.len(), 2);
+    // Taken back while the turn goes on, its later changes are a new step.
+    undo(&mut history, &mut b);
+    assert_eq!(sorted(b.clone()), sorted(first.clone()));
+    tool(&mut history, "s1", &mut b, |b| note_mut(b, "n2").x = 50.0);
+    assert_eq!(history.past.len(), 2);
+    assert!(!history.can_redo(), "a new step clears the redo list");
+    undo(&mut history, &mut b);
+    assert_eq!(sorted(b.clone()), sorted(first));
+    undo(&mut history, &mut b);
+    assert_eq!(sorted(b.clone()), sorted(start));
+    // A turn's changes never join a batch the user has open.
+    let mut history = BoardHistory::default();
+    let mut b = board();
+    history.begin();
+    tool(&mut history, "s1", &mut b, |b| note_mut(b, "n1").x = 100.0);
+    assert!(history.can_undo());
+    history.end();
+    assert_eq!(history.past.len(), 1);
+    // One that puts things back as they were leaves nothing to take back.
+    let mut history = BoardHistory::default();
+    let mut b = board();
+    tool(&mut history, "s1", &mut b, |b| note_mut(b, "n1").x = 100.0);
+    tool(&mut history, "s1", &mut b, |b| note_mut(b, "n1").x = 0.0);
+    assert!(!history.can_undo());
+    // A cleared history forgets the turns going on.
+    tool(&mut history, "s1", &mut b, |b| note_mut(b, "n1").x = 100.0);
+    history.clear();
+    tool(&mut history, "s1", &mut b, |b| note_mut(b, "n1").x = 300.0);
+    assert_eq!(history.past.len(), 1);
+}

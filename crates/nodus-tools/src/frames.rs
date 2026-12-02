@@ -30,7 +30,7 @@ const AT: &str =
 /// Where something a frame can hold is: an active card, a free note, a
 /// view, a shape or a doc, drawn (GROUP-002, DOC-023). A rail isn't put in
 /// frames (RAIL-020).
-fn frameable(board: &BoardState, id: &str) -> Option<Rect> {
+pub(crate) fn frameable(board: &BoardState, id: &str) -> Option<Rect> {
     if board.rails.contains_key(id) {
         return None;
     }
@@ -38,7 +38,7 @@ fn frameable(board: &BoardState, id: &str) -> Option<Rect> {
 }
 
 /// Everything on the board a frame can hold, by id, where it is.
-fn things(board: &BoardState) -> Vec<(String, Rect)> {
+pub(crate) fn things(board: &BoardState) -> Vec<(String, Rect)> {
     let ids = board
         .nodes
         .keys()
@@ -50,7 +50,7 @@ fn things(board: &BoardState) -> Vec<(String, Rect)> {
 }
 
 /// The frames on the board, by id, where each is.
-fn frames(board: &BoardState) -> Vec<(String, Rect)> {
+pub(crate) fn frames(board: &BoardState) -> Vec<(String, Rect)> {
     board_frames(board)
         .into_iter()
         .map(|(s, r)| (s.id.clone(), r))
@@ -58,7 +58,7 @@ fn frames(board: &BoardState) -> Vec<(String, Rect)> {
 }
 
 /// GROUP-010: `ids` and whatever drawn is glued to any of them, each once.
-fn with_glued(board: &BoardState, ids: &[String]) -> Vec<String> {
+pub(crate) fn with_glued(board: &BoardState, ids: &[String]) -> Vec<String> {
     let mut out = ids.to_vec();
     for id in ids {
         for group in board.groups.values().filter(|g| g.members.contains(id)) {
@@ -79,7 +79,7 @@ fn wholly_in(outer: Rect, r: Rect) -> bool {
 /// FRAME-012: what the frame `id` at `frame` takes along when it moves:
 /// what has its centre in it, the frames wholly inside it, and whatever is
 /// glued to those.
-fn carried(
+pub(crate) fn carried(
     board: &BoardState,
     id: &str,
     frame: Rect,
@@ -95,9 +95,9 @@ fn carried(
     with_glued(board, &inside)
 }
 
-/// Moves a card, note, view, shape, doc or frame by (`dx`, `dy`), as
+/// Moves a card, note, view, shape, doc, frame or rail by (`dx`, `dy`), as
 /// dragging it would save it.
-fn move_by(board: &mut BoardState, id: &str, dx: f64, dy: f64) {
+pub(crate) fn move_by(board: &mut BoardState, id: &str, dx: f64, dy: f64) {
     let to = |x: f64, y: f64| (js::round(x + dx), js::round(y + dy));
     if let Some(n) = board.nodes.get_mut(id) {
         (n.x, n.y) = to(n.x, n.y);
@@ -111,6 +111,8 @@ fn move_by(board: &mut BoardState, id: &str, dx: f64, dy: f64) {
         (d.x, d.y) = to(d.x, d.y);
     } else if let Some(s) = board.sections.get_mut(id) {
         (s.x, s.y) = to(s.x, s.y);
+    } else if let Some(r) = board.rails.get_mut(id) {
+        (r.x, r.y) = to(r.x, r.y);
     }
 }
 

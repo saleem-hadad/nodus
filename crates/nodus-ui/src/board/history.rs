@@ -1,17 +1,24 @@
 //! ⌘Z and ⇧⌘Z on the board (BOARD-159, BOARD-191…BOARD-195): what the
 //! user changes is recorded as steps, the board as the store has it
 //! compared before and after each gesture, and a step is taken back, or
-//! made again, on the board as it is then.
+//! made again, on the board as it is then. What sessions change with their
+//! board tools glows, and each session's turn is a step of its own
+//! (BOARD-196, BOARD-197).
+
+use std::time::{Duration, Instant};
 
 use gpui::{App, Context};
 use nodus_board::docs::DocPatch;
 use nodus_board::drawing::{Change, Edit, Step, rebase_ink};
 use nodus_board::geometry::{EXPANDED_H, EXPANDED_W, Point, VIEW_H, VIEW_W};
 use nodus_board::rails::RailPatch;
-use nodus_domain::{BoardDoc, BoardNode, BoardSnapshot, BoardView, NodePatch, ViewPatch};
+use nodus_domain::{BoardDoc, BoardNode, BoardSnapshot, BoardView, CreatedBy as _, NodePatch, ViewPatch};
 
 use super::canvas::BoardCanvas;
 use super::ticket_drag::Landing;
+
+/// BOARD-196: how long what a session's board tool changed glows, in ms.
+pub(crate) const GLOW_MS: f64 = 1500.0;
 
 /// What a step leaves: the things to put on the board as they are to be,
 /// and the ids of those to take off.
@@ -142,6 +149,74 @@ impl BoardCanvas {
         if let Some(change) = change {
             self.history.commit_to(key, change);
         }
+    }
+
+    /// BOARD-196: what a session's board tool just changed on this board
+    /// lights up, and, for the person who started the session, goes into
+    /// ⌘Z's history as part of the session's turn (BOARD-197).
+    pub(crate) fn tool_changed(&mut self, session_id: &str, change: &serde_json::Value, cx: &mut Context<'_, Self>) {
+        let Ok(change) = serde_json::from_value::<Change>(change.clone()) else {
+            return;
+        };
+        self.light_up(change.touched(), cx);
+        if self.started_here(session_id, cx) {
+            self.history.commit_turn(session_id, change);
+        }
+    }
+
+    /// SRV-183: on a server board, a session's changes are its starter's
+    /// to take back, not every member's; on this machine's, they're all the
+    /// user's.
+    fn started_here(&self, session_id: &str, cx: &App) -> bool {
+        let state = self.state.read(cx);
+        let server = state
+            .projects
+            .iter()
+            .find(|p| p.id == self.project_id)
+            .and_then(|p| state.server_of(p));
+        let Some(server) = server else {
+            return true;
+        };
+        let starter = self
+            .cards()
+            .iter()
+            .find(|c| c.node.session_id == session_id)
+            .and_then(|c| c.node.created_by());
+        starter.is_some() && starter == server.login.as_deref()
+    }
+
+    /// BOARD-196: these things glow in Claude's colour, fading out over
+    /// [`GLOW_MS`].
+    fn light_up(&mut self, ids: Vec<String>, cx: &mut Context<'_, Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        for id in ids {
+            self.glows.insert(id, now);
+        }
+        cx.notify();
+        self.glow_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(GLOW_MS as u64 + 50))
+                .await;
+            let _ = this.update(cx, |c, cx| {
+                c.glows.retain(|_, at| at.elapsed().as_secs_f64() * 1000.0 < GLOW_MS);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// BOARD-196: how far through its glow `id` is, 0…1, while it glows.
+    pub(crate) fn glow_at(&self, id: &str, now: Instant) -> Option<f32> {
+        let at = self.glows.get(id)?;
+        let t = now.saturating_duration_since(*at).as_secs_f64() * 1000.0 / GLOW_MS;
+        (t < 1.0).then_some(t as f32)
+    }
+
+    /// Whether anything glows now.
+    pub(crate) fn glowing(&self, now: Instant) -> bool {
+        self.glows.keys().any(|id| self.glow_at(id, now).is_some())
     }
 
     /// BOARD-159 (INKUI-021, SHAPE-040): ⌘Z. False when there's nothing

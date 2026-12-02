@@ -26,6 +26,7 @@
 //! host client hands the server each relayed request and sends back what it
 //! answers (TOOL-014).
 
+mod change;
 mod chat;
 mod drawing;
 mod frames;

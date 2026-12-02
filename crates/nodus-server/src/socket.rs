@@ -371,7 +371,9 @@ impl Forwarder {
             | Event::Usage { session_id, .. }
             | Event::Queue { session_id, .. } => self.watches_session(session_id),
             Event::SummarizeProgress(progress) => self.watches_session(&progress.session_id),
-            Event::BoardChanged { project_id } | Event::View { project_id, .. } => self.watched.contains(project_id),
+            Event::BoardChanged { project_id }
+            | Event::BoardToolChange { project_id, .. }
+            | Event::View { project_id, .. } => self.watched.contains(project_id),
             Event::RunFinished(run) => self.watched.contains(&run.project_id),
             // SRV-105: the pool is the whole server's, so every member's.
             // SRV-200: so is an update.

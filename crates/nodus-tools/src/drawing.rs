@@ -78,7 +78,7 @@ fn list<'a>(args: &'a Value, key: &str) -> Result<&'a [Value], String> {
     }
 }
 
-fn number(item: &Value, key: &str, at: &str) -> Result<Option<f64>, String> {
+pub(crate) fn number(item: &Value, key: &str, at: &str) -> Result<Option<f64>, String> {
     match item.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v
@@ -89,7 +89,7 @@ fn number(item: &Value, key: &str, at: &str) -> Result<Option<f64>, String> {
     }
 }
 
-fn string<'a>(item: &'a Value, key: &str, at: &str) -> Result<Option<&'a str>, String> {
+pub(crate) fn string<'a>(item: &'a Value, key: &str, at: &str) -> Result<Option<&'a str>, String> {
     match item.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s)),
@@ -106,11 +106,11 @@ fn color(item: &Value, at: &str) -> Result<Option<InkColor>, String> {
     }
 }
 
-fn object<'a>(item: &'a Value, at: &str) -> Result<&'a Map<String, Value>, String> {
+pub(crate) fn object<'a>(item: &'a Value, at: &str) -> Result<&'a Map<String, Value>, String> {
     item.as_object().ok_or_else(|| format!("{at} must be an object"))
 }
 
-fn flag(item: &Value, key: &str, at: &str) -> Result<Option<bool>, String> {
+pub(crate) fn flag(item: &Value, key: &str, at: &str) -> Result<Option<bool>, String> {
     match item.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Bool(b)) => Ok(Some(*b)),
@@ -119,7 +119,7 @@ fn flag(item: &Value, key: &str, at: &str) -> Result<Option<bool>, String> {
 }
 
 /// `a, b or c`.
-fn either(names: &[&str]) -> String {
+pub(crate) fn either(names: &[&str]) -> String {
     match names.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
         Some((last, _)) => (*last).to_owned(),
@@ -158,7 +158,7 @@ fn body_kinds() -> String {
 /// A shape's fill, edge and words as given (TOOL-115), each none when it's
 /// left out, checked against what a shape of `kind` has: words on their own
 /// have no fill or edge, and a picture none of them.
-fn shape_style(item: &Value, kind: ShapeKind, at: &str) -> Result<ShapeStyle, String> {
+pub(crate) fn shape_style(item: &Value, kind: ShapeKind, at: &str) -> Result<ShapeStyle, String> {
     let style = ShapeStyle {
         fill: choice(item, "fill", at, ShapeFill::ALL, ShapeFill::as_str)?,
         edge: choice(item, "edge", at, ShapeEdge::ALL, ShapeEdge::as_str)?,
@@ -243,7 +243,7 @@ fn link_labels(item: &Value, at: &str) -> Result<Option<Vec<LinkLabel>>, String>
 }
 
 /// A shape's side, kept within what the board keeps.
-fn side(n: f64) -> f64 {
+pub(crate) fn side(n: f64) -> f64 {
     js::round(n.clamp(SHAPE_MIN, SHAPE_MAX))
 }
 
@@ -291,7 +291,7 @@ fn center(rect: Rect) -> Point {
 }
 
 /// A link's end on something drawn on the board, at its middle for now.
-fn end_on(id: &str, rect: Rect) -> LinkEnd {
+pub(crate) fn end_on(id: &str, rect: Rect) -> LinkEnd {
     let Point { x, y } = center(rect);
     LinkEnd {
         node: Some(id.to_owned()),
@@ -302,7 +302,7 @@ fn end_on(id: &str, rect: Rect) -> LinkEnd {
 
 /// What a link's end names on the board: `"self"` for the calling session's
 /// card, or the id of a card, note, view or shape that's drawn there.
-fn board_end(board: &BoardState, self_id: &str, name: &str, at: &str) -> Result<(String, Rect), String> {
+pub(crate) fn board_end(board: &BoardState, self_id: &str, name: &str, at: &str) -> Result<(String, Rect), String> {
     let id = if name == SELF { self_id } else { name };
     if let Some(rect) = item_rect(board, id) {
         return Ok((id.to_owned(), rect));
@@ -1312,7 +1312,7 @@ fn only_moves(item: &Value, what: &str, id: &str, elsewhere: &str, at: &str) -> 
 
 /// The kind a shape changes to in update_drawing (TOOL-115): one outline
 /// for another. Words on their own and pictures keep theirs.
-fn new_kind(from: ShapeKind, name: &str, at: &str) -> Result<ShapeKind, String> {
+pub(crate) fn new_kind(from: ShapeKind, name: &str, at: &str) -> Result<ShapeKind, String> {
     let to = ShapeKind::parse(name);
     if to == Some(from) {
         return Ok(from);

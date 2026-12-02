@@ -54,6 +54,15 @@ pub enum Event {
     Usage { session_id: String, usage: SessionUsage },
     /// `ev:board-changed`: transcripts or board state changed on disk.
     BoardChanged { project_id: String },
+    /// `ev:board-tool-change`: what a session's board tool just changed on
+    /// a board, each thing before and after (nodus-board's `Change`, as
+    /// JSON), for the window to light up and take back with the rest of the
+    /// session's turn (BOARD-196, BOARD-197). `ev:board-changed` follows.
+    BoardToolChange {
+        project_id: String,
+        session_id: String,
+        change: Value,
+    },
     /// `ev:projects-changed`: a project was added from outside the window.
     ProjectsChanged,
     /// `ev:summarize-progress`.
@@ -235,6 +244,14 @@ mod tests {
                     project_id: "p1".into(),
                 },
                 r#"{"ev":"board-changed","p":{"projectId":"p1"}}"#,
+            ),
+            (
+                Event::BoardToolChange {
+                    project_id: "p1".into(),
+                    session_id: "s1".into(),
+                    change: serde_json::json!({ "notes": [] }),
+                },
+                r#"{"ev":"board-tool-change","p":{"projectId":"p1","sessionId":"s1","change":{"notes":[]}}}"#,
             ),
             (Event::ProjectsChanged, r#"{"ev":"projects-changed"}"#),
             (Event::Menu(MenuCommand::Settings), r#"{"ev":"menu","p":"settings"}"#),

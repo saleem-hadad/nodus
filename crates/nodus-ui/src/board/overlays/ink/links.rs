@@ -140,6 +140,11 @@ impl BoardCanvas {
             if erasing.contains(&link.id) {
                 color.a *= 0.25;
             }
+            // BOARD-196: one a session's board tool just changed glows in
+            // Claude's colour, fading back to its own.
+            if let Some(glow) = self.glow_at(&link.id, now) {
+                color = theme::ai::lerp(color, theme::ai::SPARKLE, 1.0 - motion::ease_in_out(glow));
+            }
             out.push(LinkPaint {
                 line,
                 color,

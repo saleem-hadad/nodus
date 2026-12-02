@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use nodus_actions::Actions;
 use nodus_board::Board;
-use nodus_domain::{AppSettings, BoardNode, Event, EventSink, OpenCardRequest, SessionStatus};
+use nodus_domain::{AppSettings, BoardNode, Event, EventSink, OpenCardRequest, SessionKind, SessionStatus};
 use nodus_git::Git;
 use nodus_platform::Env;
 use nodus_platform::runner::{LocalRunner, Runner};
@@ -887,9 +887,7 @@ impl Inner {
             .or_else(|| self.rail_note(&opts.project_id, &opts.session_id))
             .or_else(|| self.doc_note(&opts.project_id, &opts.session_id));
         if let Some(note) = note {
-            opts.extra_args
-                .get_or_insert_with(Vec::new)
-                .extend(["--append-system-prompt".to_owned(), note]);
+            launch::append_system_prompt(&mut opts.extra_args, &note);
         }
         let ask_rules = coordination.ask_rules;
         let env = self.env().await;
@@ -897,7 +895,15 @@ impl Inner {
         let powershell = hooks::uses_powershell(&env);
         let endpoint = Arc::clone(&self.endpoint);
         let rules = self.board_tool_rules.clone();
-        let plugin = self.claude_plugin.clone();
+        // CONS-010: a project with consultants has a plugin of its own, with
+        // an agent for each, and their folder and a note (CONS-020, CONS-021).
+        let (plugin, consultants) = match self.project_plugin(&opts) {
+            Some(project) => (
+                Some(project.plugin_dir.to_string_lossy().into_owned()),
+                Some((project.consultants_dir.to_string_lossy().into_owned(), project.note)),
+            ),
+            None => (self.claude_plugin.clone(), None),
+        };
         let spawned = self
             .host
             .spawn_session(&opts, move |opts, host| {
@@ -912,6 +918,9 @@ impl Inner {
                     mcp_config: nodus_tools::BOARD_MCP_CONFIG,
                     allowed_tools: &rules,
                     plugin_dir: plugin.as_deref(),
+                    consultants: consultants
+                        .as_ref()
+                        .map(|(dir, note)| launch::Consultants { dir, note }),
                 });
                 let mut command = launch::command_for(
                     opts,
@@ -935,6 +944,24 @@ impl Inner {
                 Err(QuitAtOnce.to_string())
             }
         }
+    }
+
+    /// CONS-010, CONS-016, CONS-017: the plugin of a session's project when
+    /// the project has consultants, written for it as it starts, since Claude
+    /// Code reads agents only then. A terminal has no Claude to give it to,
+    /// and a server's sessions can't read the app's data folder (SRV-005).
+    /// When it can't be written, the session starts with the shared plugin.
+    fn project_plugin(&self, opts: &SpawnOptions) -> Option<nodus_views::ProjectPlugin> {
+        if opts.kind == Some(SessionKind::Terminal) || self.hosted().is_some() {
+            return None;
+        }
+        nodus_views::write_project_plugin(&self.user_data, &opts.project_id, crate::VERSION).unwrap_or_else(|err| {
+            tracing::warn!(
+                "[consultants] couldn’t write the plugin of project {}: {err}",
+                opts.project_id
+            );
+            None
+        })
     }
 
     /// A view's brain's extra arguments, every time it starts (SESS-133).

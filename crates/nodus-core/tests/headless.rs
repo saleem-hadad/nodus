@@ -1077,6 +1077,119 @@ async fn remote_control_starts_the_cards_but_not_a_brain() {
     world.stop(nodus).await;
 }
 
+#[test]
+fn a_consultants_board_tools_are_board_tools() {
+    // CONS-012: allowed like every board tool, so a copy never stops to ask.
+    let board: Vec<&str> = nodus_views::CONSULTANT_TOOLS
+        .into_iter()
+        .filter(|tool| tool.starts_with("mcp__"))
+        .collect();
+    assert_eq!(board.len(), 3);
+    for tool in board {
+        assert!(nodus_tools::BOARD_TOOL_RULES.contains(&tool), "{tool}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_projects_consultants_reach_its_sessions_and_never_its_repository() {
+    // CONS-010, CONS-016, CONS-020, CONS-021
+    let world = World::new().await;
+    let nodus = world.start().await;
+    let repo = world.repo("consulted").await;
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]).await;
+    let add = |repo: &Path| {
+        let path = repo.to_string_lossy().into_owned();
+        let projects = nodus.projects();
+        async move { projects.add(Some(path)).await.unwrap().unwrap() }
+    };
+    let project = add(&repo).await;
+    let other = add(&world.repo("plain").await).await;
+    let mut events = Events::new(&nodus);
+    let sessions = nodus.sessions();
+    let value = |argv: &[String], flag: &str| argv.iter().position(|a| a == flag).map(|at| argv[at + 1].clone());
+    let shared = world.user_data.join("claude-plugin").to_string_lossy().into_owned();
+
+    // The owner writes a UX consultant into Nodus's data folder.
+    let folder = world.user_data.join("consultants").join(&project.id).join("ux");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("brain.md"),
+        "Owner: Saleem\nAsk me about: how the app looks and reads\n\nNeutral first.\n",
+    )
+    .unwrap();
+    std::fs::write(folder.join("lessons.md"), "- 2026-11-14: Colour only for meaning.\n").unwrap();
+
+    let card = sessions
+        .create(&project.id, &CreateSessionOptions::default())
+        .await
+        .unwrap();
+    let id = card.node.session_id.clone();
+    events.printed(&id, "stand-in ready").await;
+    let argv = &world.argvs(&id)[0];
+    let plugin = world.user_data.join("claude-plugin").join(&project.id);
+    assert_eq!(value(argv, "--plugin-dir"), Some(plugin.to_string_lossy().into_owned()));
+    assert_eq!(
+        value(argv, "--add-dir"),
+        Some(folder.parent().unwrap().to_string_lossy().into_owned())
+    );
+    let note = value(argv, "--append-system-prompt").expect("the consultants' note");
+    assert!(
+        note.contains("- ux (the nodus:consult-ux agent): how the app looks and reads\n"),
+        "{note}"
+    );
+    let agent = std::fs::read_to_string(plugin.join("agents/consult-ux.md")).unwrap();
+    assert!(agent.contains("Ask me about: how the app looks and reads."));
+    assert!(plugin.join("skills/views/SKILL.md").exists());
+
+    // A view's brain in that project hears of them after its own prompt.
+    let view = nodus
+        .views()
+        .create(
+            &project.id,
+            &CreateViewOptions {
+                description: "Show the open issues".into(),
+                x: 0.0,
+                y: 400.0,
+            },
+        )
+        .await
+        .unwrap();
+    let brain = view.session_id.clone().expect("a brain");
+    events.printed(&brain, "stand-in ready").await;
+    let brain_argv = &world.argvs(&brain)[0];
+    assert_eq!(brain_argv.iter().filter(|a| *a == "--append-system-prompt").count(), 1);
+    let prompt = value(brain_argv, "--append-system-prompt").unwrap();
+    assert!(prompt.starts_with("You are the brain of"), "{prompt}");
+    assert!(prompt.ends_with(&note), "{prompt}");
+
+    // Another project's sessions load the shared plugin, as before.
+    let plain = sessions
+        .create(&other.id, &CreateSessionOptions::default())
+        .await
+        .unwrap();
+    events.printed(&plain.node.session_id, "stand-in ready").await;
+    let plain_argv = &world.argvs(&plain.node.session_id)[0];
+    assert_eq!(value(plain_argv, "--plugin-dir"), Some(shared.clone()));
+    assert_eq!(value(plain_argv, "--add-dir"), None);
+    assert_eq!(value(plain_argv, "--append-system-prompt"), None);
+
+    // The consultant gone: its agent goes, and the next session is back on the shared plugin.
+    std::fs::remove_dir_all(&folder).unwrap();
+    let after = sessions
+        .create(&project.id, &CreateSessionOptions::default())
+        .await
+        .unwrap();
+    events.printed(&after.node.session_id, "stand-in ready").await;
+    let after_argv = &world.argvs(&after.node.session_id)[0];
+    assert_eq!(value(after_argv, "--plugin-dir"), Some(shared));
+    assert!(!plugin.join("agents/consult-ux.md").exists());
+
+    // Nothing of it went into the repository.
+    assert_eq!(git(&repo, &["status", "--porcelain", "--ignored"]).await, "");
+
+    world.stop(nodus).await;
+}
+
 /// git in `dir`, as nobody's config sees it, failing the test when it fails.
 async fn git(dir: &Path, args: &[&str]) -> String {
     let out = tokio::process::Command::new("git")

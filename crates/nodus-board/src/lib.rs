@@ -17,6 +17,7 @@ pub mod archive;
 mod board;
 pub mod cards;
 pub mod compose;
+pub mod consult_review;
 pub mod consultants;
 pub mod coordinator;
 mod create;

@@ -272,9 +272,10 @@ mod tests {
         )));
         assert!(agent.contains("Every point says where it came from"));
         assert!(agent.contains("\n<consultation>\nsettled: yes\nlesson: "));
-        // Read when a copy starts, never written in (CONS-011).
+        // The brain is read when a copy starts, never written in (CONS-011);
+        // the lessons are both (CONS-089).
         assert!(!agent.contains("Neutral first"));
-        assert!(!agent.contains("tertiary text colour"));
+        assert!(agent.contains("lessons.md is the latest: where it differs, it wins.\n\n- 2026-11-14: Ambient motion stays at about 30% of the tertiary text colour.\n\nHow you work:"));
         // Nothing left half written.
         let names: Vec<String> = std::fs::read_dir(dir.join("agents"))
             .unwrap()
@@ -285,7 +286,7 @@ mod tests {
 
     #[test]
     fn an_unchanged_consultant_isnt_rewritten() {
-        // CONS-015
+        // CONS-015, CONS-089
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path();
         write_consultant(
@@ -300,12 +301,12 @@ mod tests {
         let (agent_at, skill_at) = (modified(&agent), modified(&skill));
         std::thread::sleep(std::time::Duration::from_millis(20));
 
-        // Started again, and with new thinking and a new lesson, which copies read themselves.
+        // Started again, and with new thinking, which copies read themselves.
         write_consultant(
             data,
             "ux",
             "Owner: Saleem\nAsk me about: colour\n\nNeutral, always.\n",
-            "- a lesson\n",
+            "",
         );
         assert_eq!(
             write_project_plugin(data, PROJECT, "1.0.0").unwrap(),
@@ -313,6 +314,19 @@ mod tests {
         );
         assert_eq!(modified(&agent), agent_at);
         assert_eq!(modified(&skill), skill_at);
+
+        // A new lesson is written in too (CONS-089).
+        write_consultant(
+            data,
+            "ux",
+            "Owner: Saleem\nAsk me about: colour\n\nNeutral, always.\n",
+            "- a lesson\n",
+        );
+        write_project_plugin(data, PROJECT, "1.0.0").unwrap();
+        assert_ne!(modified(&agent), agent_at);
+        assert!(std::fs::read_to_string(&agent).unwrap().contains("\n- a lesson\n"));
+        let agent_at = modified(&agent);
+        std::thread::sleep(std::time::Duration::from_millis(20));
 
         // A new "Ask me about" line is a new description.
         write_consultant(data, "ux", "Owner: Saleem\nAsk me about: colour and motion\n", "");

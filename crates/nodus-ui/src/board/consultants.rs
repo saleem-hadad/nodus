@@ -5,8 +5,9 @@
 use std::time::Duration;
 
 use gpui::{Context, Task, WeakEntity};
+use nodus_board::consult_review::ReviewDone;
 use nodus_board::geometry::{Point, Size};
-use nodus_domain::{BoardConsultant, BoardDoc, ConsultantCard, consultant_title};
+use nodus_domain::{BoardConsultant, BoardDoc, ConsultantCard, Review, consultant_title};
 
 use super::canvas::BoardCanvas;
 use super::moments::POP_MS;
@@ -16,6 +17,9 @@ use crate::components::icon::Icon;
 /// CONS-052: the brain opens with the caret at the start of the line that
 /// says what to write, its sixth (`brain_text`).
 const BRAIN_CARET_LINE: usize = 5;
+
+/// CONS-085: the menu's row that opens the review.
+pub const REVIEW_ITEM: &str = "Review lessons…";
 
 /// What a menu row does to the canvas.
 type Command = Box<dyn Fn(&mut BoardCanvas, &mut Context<'_, BoardCanvas>)>;
@@ -168,6 +172,56 @@ impl BoardCanvas {
         }
     }
 
+    /// CONS-085: a consultant's review, opened from its `2 to review` or
+    /// its menu.
+    pub(crate) fn open_consultant_review(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        self.consultant_review = Some(id.to_owned());
+        cx.notify();
+    }
+
+    pub(crate) fn close_consultant_review(&mut self, cx: &mut Context<'_, Self>) {
+        self.consultant_review = None;
+        cx.notify();
+    }
+
+    /// CONS-086…CONS-088: the owner's review of one line, sent to the core.
+    /// The board's reload takes it off the list.
+    pub(crate) fn review_consultant_line(
+        &mut self,
+        id: &str,
+        line: &str,
+        review: Review,
+        cx: &mut Context<'_, Self>,
+    ) -> Task<Result<ReviewDone, String>> {
+        let (nodus, rt) = (self.nodus(cx), crate::board::core_rt(cx));
+        let (project_id, id, line) = (self.project_id.clone(), id.to_owned(), line.to_owned());
+        cx.spawn(async move |this, cx| {
+            let done = crate::board::on_core(&rt, async move {
+                nodus.consultants().review(&project_id, &id, &line, &review).await
+            })
+            .await;
+            match done {
+                Ok(done) => {
+                    // CONS-087: the ticket Correct made, on the board at once.
+                    if let Some(ticket) = done.ticket.clone() {
+                        let _ = this.update(cx, |c, cx| {
+                            c.state.update(cx, |s, cx| {
+                                if let Some(board) = s.board.as_mut()
+                                    && !board.tickets.iter().any(|t| t.id == ticket.id)
+                                {
+                                    board.tickets.push(ticket);
+                                }
+                                cx.notify();
+                            });
+                        });
+                    }
+                    Ok(done)
+                }
+                Err(err) => Err(err.message().to_owned()),
+            }
+        })
+    }
+
     /// CONS-058: Delete consultant…, asked first.
     fn delete_consultant(&mut self, id: &str, cx: &mut Context<'_, Self>) {
         let Some(card) = self
@@ -208,7 +262,7 @@ impl BoardCanvas {
             })
         };
         let id = card.id.clone();
-        let (ask, edit, delete) = (id.clone(), id.clone(), id);
+        let (ask, edit, review, delete) = (id.clone(), id.clone(), id.clone(), id);
         vec![
             item(
                 format!("Ask {}…", consultant_title(&card.name)),
@@ -219,6 +273,11 @@ impl BoardCanvas {
                 "Edit brain".to_owned(),
                 Icon::FileText,
                 Box::new(move |c, cx| c.edit_brain(&edit, cx)),
+            ),
+            item(
+                REVIEW_ITEM.to_owned(),
+                Icon::SquareCheck,
+                Box::new(move |c, cx| c.open_consultant_review(&review, cx)),
             ),
             MenuItem::Separator,
             item(

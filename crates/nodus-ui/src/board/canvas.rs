@@ -282,6 +282,8 @@ pub struct BoardCanvas {
     pub coordinator_dialog: bool,
     /// The New consultant dialog is up (CONS-051).
     pub consultant_dialog: bool,
+    /// The consultant whose review is up, by its card's id (CONS-085).
+    pub consultant_review: Option<String>,
     /// Rails' fields, cards and dialogs (spec 23).
     pub(crate) rails: super::rails::RailsUi,
 
@@ -417,6 +419,7 @@ impl BoardCanvas {
             doc_dialog: None,
             coordinator_dialog: false,
             consultant_dialog: false,
+            consultant_review: None,
             rails: super::rails::RailsUi::default(),
             flash: None,
             flash_timer: None,
@@ -1237,6 +1240,7 @@ impl BoardCanvas {
             || self.doc_dialog.is_some()
             || self.coordinator_dialog
             || self.consultant_dialog
+            || self.consultant_review.is_some()
             || self.rails.dialog_open()
             || self.search_open
             // ACT-053: the actions rail's dialog, menu or delete confirmation.

@@ -261,7 +261,7 @@ impl Board {
         });
         let (snapshot, nodes) = snapshot?;
         // SESS-079: every node, in the board's order.
-        let cards = nodes
+        let cards: Vec<SessionCard> = nodes
             .iter()
             .map(|node| {
                 let found = disk.get(&node.session_id);
@@ -285,12 +285,18 @@ impl Board {
         let talks = nodus_transcripts::peers::talks(&peers, || {
             nodus_transcripts::peers::Registry::read(self.transcripts.home())
         });
-        // CONS-060: and the consultations going on now.
-        let consults = self.live_consults(&nodes, &repo_path, &snapshot.consultants);
+        // CONS-060: and the consultations going on now; CONS-080: those that
+        // got an answer go into their consultants' logs, and each card shows
+        // what's to review and its week (CONS-084, CONS-090).
+        let (consults, answered) = self.live_consults(&cards, &snapshot.tickets, &repo_path, &snapshot.consultants);
+        self.record_consultations(project_id, &answered);
+        let mut consultants = snapshot.consultants;
+        self.fill_reviews(project_id, &mut consultants);
         Ok(BoardSnapshot {
             cards,
             talks,
             consults,
+            consultants,
             ..snapshot
         })
     }

@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nodus_core::domain::{
-    CreateSessionOptions, CreateViewOptions, Event, Project, QueuedPrompt, SessionKind, SessionStatus, SettingsPatch,
-    ViewEvent,
+    CreateSessionOptions, CreateViewOptions, Event, Project, QueuedPrompt, Review, SessionKind, SessionStatus,
+    SettingsPatch, ViewEvent,
 };
 use nodus_core::{AppShell, BoxFuture, EnvSource, HostLauncher, Nodus, NodusConfig, ReplaceChoice};
 use nodus_host_proto::HostPaths;
@@ -1184,6 +1184,114 @@ async fn a_projects_consultants_reach_its_sessions_and_never_its_repository() {
     assert_eq!(value(after_argv, "--plugin-dir"), Some(shared));
     assert!(!plugin.join("agents/consult-ux.md").exists());
 
+    // Nothing of it went into the repository.
+    assert_eq!(git(&repo, &["status", "--porcelain", "--ignored"]).await, "");
+
+    world.stop(nodus).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owners_review_writes_lessons_and_rewrites_the_agent() {
+    // CONS-086…CONS-089
+    let world = World::new().await;
+    let nodus = world.start().await;
+    let repo = world.repo("reviewed").await;
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]).await;
+    let project = nodus
+        .projects()
+        .add(Some(repo.to_string_lossy().into_owned()))
+        .await
+        .unwrap()
+        .unwrap();
+    let card = nodus
+        .consultants()
+        .create(&project.id, "UX", "Saleem", "UI, copy", 0.0, 0.0)
+        .await
+        .unwrap()
+        .card;
+    let folder = world.user_data.join("consultants").join(&project.id).join("ux");
+    // Three lines a settled consultation put on its list (CONS-081).
+    let line = |id: &str, kind: &str, text: &str| {
+        serde_json::json!({ "id": id, "kind": kind, "text": text, "consult": "s1/t1",
+            "session": "s1", "asker": "T-61 Settings sheet", "at": 1.0 })
+    };
+    std::fs::write(
+        folder.join("review.json"),
+        serde_json::json!([
+            line("l1", "lesson", "Every empty state offers the next step."),
+            line("l2", "assumption", "Captions at 11px are fine."),
+            line("l3", "assumption", "Grey 500 for hints."),
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let board = nodus.board().load(&project.id).await.unwrap();
+    assert_eq!(board.consultants[0].review.len(), 3);
+    // The project's agent, as a session starting there writes it.
+    nodus_views::write_project_plugin(&world.user_data, &project.id, nodus_core::VERSION).unwrap();
+    let agent = world
+        .user_data
+        .join("claude-plugin")
+        .join(&project.id)
+        .join("agents/consult-ux.md");
+    let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+    let modified = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
+    assert!(!read(&agent).contains("Every empty state"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let day = nodus_board::consult_review::lesson_day(now.as_millis() as f64);
+    let consultants = nodus.consultants();
+
+    // Accept: the line into lessons.md, and the agent has it.
+    std::thread::sleep(Duration::from_millis(20));
+    let at = modified(&agent);
+    consultants
+        .review(&project.id, &card.id, "l1", &Review::Accept)
+        .await
+        .unwrap();
+    assert_eq!(
+        read(&folder.join("lessons.md")),
+        format!("- {day}: Every empty state offers the next step.\n")
+    );
+    assert_ne!(modified(&agent), at, "the agent is written again");
+    assert!(read(&agent).contains(&format!("\n- {day}: Every empty state offers the next step.\n")));
+
+    // Skip: nothing written, the agent left alone.
+    std::thread::sleep(Duration::from_millis(20));
+    let at = modified(&agent);
+    consultants
+        .review(&project.id, &card.id, "l3", &Review::Skip)
+        .await
+        .unwrap();
+    assert_eq!(read(&folder.join("lessons.md")).lines().count(), 1);
+    assert_eq!(modified(&agent), at);
+
+    // Correct: the owner's line instead, a ticket to fix what followed, and the agent has it.
+    let correct = Review::Correct {
+        text: "Captions are 12px; 11px only for times.".into(),
+        ticket: true,
+    };
+    let done = consultants.review(&project.id, &card.id, "l2", &correct).await.unwrap();
+    assert_eq!(
+        read(&folder.join("lessons.md")),
+        format!("- {day}: Every empty state offers the next step.\n- {day}: Captions are 12px; 11px only for times.\n")
+    );
+    assert_ne!(modified(&agent), at);
+    assert!(read(&agent).contains(&format!("\n- {day}: Captions are 12px; 11px only for times.\n")));
+    assert!(!read(&agent).contains("Captions at 11px are fine."));
+    let ticket = done.ticket.expect("a loose ticket");
+    let board = nodus.board().load(&project.id).await.unwrap();
+    assert!(board.tickets.iter().any(|t| t.id == ticket.id && t.is_loose()));
+    assert!(board.consultants[0].review.is_empty());
+    assert_eq!(board.consultants[0].week.lessons, 2);
+
+    // A line reviewed already says so.
+    let err = consultants
+        .review(&project.id, &card.id, "l2", &Review::Skip)
+        .await
+        .unwrap_err();
+    assert_eq!(err.message(), "That line was reviewed already");
     // Nothing of it went into the repository.
     assert_eq!(git(&repo, &["status", "--porcelain", "--ignored"]).await, "");
 

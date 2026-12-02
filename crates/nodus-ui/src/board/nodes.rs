@@ -403,6 +403,12 @@ impl BoardActions {
         self.with(cx, move |c, cx| c.show_consulting(&id, cx));
     }
 
+    /// CONS-084: a consultant's `2 to review`, to open its review.
+    pub fn review_consultant(&self, id: &str, cx: &mut App) {
+        let id = id.to_owned();
+        self.with(cx, move |c, cx| c.open_consultant_review(&id, cx));
+    }
+
     /// TOOL-117: moves the board to the card of the session that started
     /// one, as BOARD-036's jump does.
     pub fn show_starter(&self, session_id: &str, cx: &mut App) {

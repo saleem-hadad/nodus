@@ -63,6 +63,16 @@ pub struct ConsultantCard {
     pub topics: Option<String>,
     /// Its brain, the file its owner writes (CONS-001).
     pub brain: String,
+    /// CONS-081: the lines its consultations proposed, for its owner to
+    /// review, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review: Vec<ReviewLine>,
+    /// CONS-090: this week's numbers.
+    #[serde(default, skip_serializing_if = "ConsultWeek::is_empty")]
+    pub week: ConsultWeek,
+    /// CONS-091: its last consultations, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<LoggedConsult>,
 }
 
 impl ConsultantCard {
@@ -90,6 +100,120 @@ pub struct BoardConsult {
     pub session: String,
     /// The consultant's name: `ux`.
     pub consultant: String,
+}
+
+/// What a line to review is (CONS-081): a closing block's `lesson:` line,
+/// or its `assumption:` line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReviewKind {
+    Lesson,
+    Assumption,
+}
+
+/// A line on a consultant's To review list (CONS-081), with where it came
+/// from (CONS-082).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewLine {
+    /// A lowercase v4 UUID.
+    pub id: String,
+    pub kind: ReviewKind,
+    pub text: String,
+    /// The consultation it came from, by its log key (CONS-080).
+    pub consult: String,
+    /// The asking session.
+    pub session: String,
+    /// The asking card's title when it consulted: `T-61 Settings sheet`.
+    pub asker: String,
+    /// When the consultation was asked, in ms.
+    pub at: f64,
+}
+
+/// What the owner does with a line (CONS-086…CONS-088).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "camelCase")]
+pub enum Review {
+    /// `Accept` (`Right` for an assumption): the line goes into lessons.md.
+    Accept,
+    /// `Correct` (`Wrong…`): the owner's line goes in instead, and a
+    /// loose ticket is made to fix the work that followed when `ticket`.
+    Correct { text: String, ticket: bool },
+    /// `Skip`: it goes, and nothing is written.
+    Skip,
+}
+
+/// One consultation in a consultant's log (CONS-080).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoggedConsult {
+    /// `<session id>/<block id>`: the asking session, and the call that
+    /// started its block in the chat (CONS-034).
+    pub key: String,
+    pub session: String,
+    /// The asking card's title when it consulted.
+    pub asker: String,
+    /// Its first ask's first line, cut to 120.
+    pub question: String,
+    /// When it was asked, in ms.
+    pub at: f64,
+    /// Its last answer said `settled: yes`.
+    pub settled: bool,
+    /// Its different assumptions (CONS-037).
+    pub assumptions: usize,
+    /// What its answers cite most, file names shortened: `brain.md`,
+    /// `lessons.md`, `15-motion.md`, `T-41`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// How many of its rounds were answered when it was logged.
+    pub rounds: usize,
+    /// How many of its rounds' lines went to the review: a later round's
+    /// are new (CONS-081).
+    #[serde(default)]
+    pub taken: usize,
+}
+
+/// CONS-090: a consultant's numbers over the last seven days.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsultWeek {
+    /// Consultations answered.
+    pub consultations: usize,
+    /// Those with no assumptions: answered from what's written.
+    pub from_written: usize,
+    /// Their assumptions.
+    pub assumptions: usize,
+    /// Lines the owner accepted or corrected into lessons.md.
+    pub lessons: usize,
+}
+
+impl ConsultWeek {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// CONS-084: the card's `2 to review`.
+pub fn to_review_line(count: usize) -> String {
+    format!("{count} to review")
+}
+
+/// CONS-091: what a recent consultation's row says on its right: its
+/// assumptions (in orange), else where its answer came from, and whether
+/// it's still open.
+pub fn recent_note(consult: &LoggedConsult) -> (String, bool) {
+    match consult.assumptions {
+        0 if !consult.settled => ("not settled".to_owned(), false),
+        0 => (
+            match &consult.source {
+                Some(source) => format!("from {source}"),
+                None => "from what’s written".to_owned(),
+            },
+            false,
+        ),
+        1 => ("1 assumption".to_owned(), true),
+        n => (format!("{n} assumptions"), true),
+    }
 }
 
 /// CONS-055: the badge's letters: the first letter of each of its first two
@@ -139,6 +263,47 @@ mod tests {
         assert_eq!(consultant_initials("a11y"), "A1");
         assert_eq!(consultant_initials("x"), "X");
         assert_eq!(consultant_initials(""), "");
+    }
+
+    #[test]
+    fn cons_084_091_the_card_and_its_recent_rows() {
+        assert_eq!(to_review_line(2), "2 to review");
+        let mut logged = LoggedConsult {
+            key: "s/t1".into(),
+            session: "s".into(),
+            asker: "T-61 Settings sheet".into(),
+            question: "Button or text?".into(),
+            at: 1.0,
+            settled: true,
+            assumptions: 0,
+            source: Some("brain.md".into()),
+            rounds: 1,
+            taken: 1,
+        };
+        assert_eq!(recent_note(&logged), ("from brain.md".to_owned(), false));
+        logged.source = None;
+        assert_eq!(recent_note(&logged), ("from what’s written".to_owned(), false));
+        logged.settled = false;
+        assert_eq!(recent_note(&logged), ("not settled".to_owned(), false));
+        logged.assumptions = 1;
+        assert_eq!(recent_note(&logged), ("1 assumption".to_owned(), true));
+        logged.assumptions = 3;
+        assert_eq!(recent_note(&logged), ("3 assumptions".to_owned(), true));
+    }
+
+    #[test]
+    fn cons_086_a_review_reads_as_the_command_sends_it() {
+        let accept: Review = serde_json::from_str(r#"{"outcome":"accept"}"#).unwrap();
+        assert_eq!(accept, Review::Accept);
+        let correct: Review =
+            serde_json::from_str(r#"{"outcome":"correct","text":"Links, not buttons","ticket":true}"#).unwrap();
+        assert_eq!(
+            correct,
+            Review::Correct {
+                text: "Links, not buttons".into(),
+                ticket: true
+            }
+        );
     }
 
     #[test]

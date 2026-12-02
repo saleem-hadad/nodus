@@ -487,6 +487,10 @@ pub trait CardActions {
     fn show_consulting(&self, id: &str, cx: &mut App) {
         let _ = (id, cx);
     }
+    /// CONS-084: opens a consultant's review.
+    fn review_consultant(&self, id: &str, cx: &mut App) {
+        let _ = (id, cx);
+    }
 }
 
 /// The board's coordinator as cards show it (spec 22): its card wears its

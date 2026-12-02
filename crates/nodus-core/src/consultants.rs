@@ -7,10 +7,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use nodus_board::consult_review::ReviewDone;
 use nodus_board::consultants::ConsultantError;
 use nodus_board::docs::{DocCard, PutDoc};
 use nodus_board::geometry::Point;
-use nodus_domain::{BoardDoc, ConsultantCard, SessionCard};
+use nodus_domain::{BoardDoc, ConsultantCard, Review, SessionCard};
 
 use crate::error::OnChannel;
 use crate::nodus::Inner;
@@ -103,6 +104,32 @@ impl ConsultantsApi<'_> {
         Ok(())
     }
 
+    /// `consultants:review { id, line, review }` (CONS-086…CONS-089): the
+    /// owner's review of one of a consultant's lines to review. Accept and
+    /// Correct write into its `lessons.md`, and its agent is written again
+    /// with the lesson, so the sessions started from now on have it too;
+    /// Correct can make a loose ticket to fix what followed. Skip writes
+    /// nothing.
+    pub async fn review(
+        &self,
+        project_id: &str,
+        id: &str,
+        line_id: &str,
+        review: &Review,
+    ) -> CommandResult<ReviewDone> {
+        const CHANNEL: &str = "consultants:review";
+        self.local(project_id, CHANNEL)?;
+        let inner = &self.nodus.inner;
+        let done = inner.board.review_consultant_line(project_id, id, line_id, review);
+        // Written whenever the lessons may have changed, a failed ticket
+        // after a written correction too; an agent that says the same is
+        // left alone (CONS-015).
+        if !matches!(review, Review::Skip) {
+            inner.write_project_plugin(project_id);
+        }
+        done.on(CHANNEL)
+    }
+
     /// `consultants:ask` (CONS-070): a chat for the user with a fresh copy
     /// of the consultant, a session beside its card.
     pub async fn ask(&self, project_id: &str, id: &str) -> CommandResult<SessionCard> {
@@ -124,6 +151,14 @@ impl ConsultantsApi<'_> {
 }
 
 impl Inner {
+    /// CONS-089: the project's plugin written again, as a session starting
+    /// in it would write it.
+    fn write_project_plugin(&self, project_id: &str) {
+        if let Err(err) = nodus_views::write_project_plugin(&self.user_data, project_id, crate::VERSION) {
+            tracing::warn!("[consultants] couldn’t write the plugin of project {project_id}: {err}");
+        }
+    }
+
     /// CONS-056: a consultant's brain's doc card, followed on disk as any
     /// doc's file is (DOC-050).
     fn brain_doc(&self, project_id: &str, id: &str) -> Result<PutDoc, ConsultantError> {

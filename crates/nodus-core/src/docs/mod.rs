@@ -2,20 +2,26 @@
 //! following those files as they change on disk. Docs aren't on a server's
 //! board yet (DOC-006).
 
+mod claude;
 mod files;
 mod tools;
 
+use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Weak};
 
-use nodus_board::docs::{DocCard, DocPatch, NOT_ON_SERVERS, PutDoc};
+use nodus_board::docs::{
+    AddedDocs, DocCard, DocError, DocPatch, NOT_ON_SERVERS, NewDocKind, PutDoc, doc_path, new_doc_path, new_doc_text,
+};
 use nodus_board::geometry::Point;
-use nodus_domain::{BoardDoc, DocFile, SessionStatus};
+use nodus_domain::{BoardDoc, DocAnchor, DocBy, DocComment, DocFile, SessionStatus, js};
 
 use crate::error::OnChannel;
 use crate::nodus::Inner;
 use crate::{CommandError, CommandResult, Nodus};
 
+pub use claude::DocAsked;
+pub(crate) use claude::DocClaudes;
 pub(crate) use files::DocFiles;
 pub(crate) use tools::CoreDocTools;
 
@@ -70,6 +76,67 @@ impl DocsApi<'_> {
             .await
     }
 
+    /// `docs:create` (DOC-062…DOC-064): New doc. Writes the new file, its
+    /// folders made, an intent's template or a blank page's title, at
+    /// `docs/work/<slug>/` (the slug stepping past files already there);
+    /// never commits it. Its card goes with its top left at `x`, `y`,
+    /// moved to the nearest free spot.
+    pub async fn create(
+        &self,
+        project_id: &str,
+        kind: NewDocKind,
+        name: &str,
+        x: f64,
+        y: f64,
+    ) -> CommandResult<BoardDoc> {
+        const CHANNEL: &str = "docs:create";
+        self.local(project_id, CHANNEL)?;
+        self.nodus
+            .on_core(async {
+                let inner = &self.nodus.inner;
+                if js::trim(name).is_empty() {
+                    return Err(DocError::NoName).on(CHANNEL);
+                }
+                let folder = inner.board.doc_folder(project_id).on(CHANNEL)?;
+                let held: Vec<String> = inner.board.docs(project_id).into_iter().map(|d| d.path).collect();
+                if held.len() >= BoardDoc::MAX {
+                    return Err(DocError::TooMany).on(CHANNEL);
+                }
+                let path = new_doc_path(kind, name, |p| {
+                    held.iter().any(|h| h == p) || folder.join(p).symlink_metadata().is_ok()
+                });
+                // Its folders may lead out of the project by a symbolic link.
+                let path = doc_path(&folder, &path).on(CHANNEL)?;
+                write_new(&folder.join(&path), &new_doc_text(kind, name))
+                    .map_err(|err| CommandError::new(CHANNEL, format!("Couldn’t write {path}: {err}")))?;
+                let put = inner
+                    .board
+                    .put_doc(project_id, &path, Point { x, y }, None)
+                    .on(CHANNEL)?;
+                inner.follow_docs(project_id);
+                Ok(put.doc)
+            })
+            .await
+    }
+
+    /// `docs:add` (DOC-070, DOC-071): files dropped on the board, the first
+    /// card's middle at `x`, `y`. Each markdown file in the project goes up
+    /// (or gives the card it has); the rest are left out, with why.
+    pub async fn add(&self, project_id: &str, paths: &[String], x: f64, y: f64) -> CommandResult<AddedDocs> {
+        const CHANNEL: &str = "docs:add";
+        self.local(project_id, CHANNEL)?;
+        self.nodus
+            .on_core(async {
+                let inner = &self.nodus.inner;
+                let added = inner.board.add_docs(project_id, paths, Point { x, y }).on(CHANNEL)?;
+                if added.docs.iter().any(|d| d.card == DocCard::New) {
+                    inner.follow_docs(project_id);
+                }
+                Ok(added)
+            })
+            .await
+    }
+
     /// `docs:read` (DOC-004): the doc's file as the core last read it.
     pub async fn read(&self, project_id: &str, doc_id: &str) -> CommandResult<DocFile> {
         self.local(project_id, "docs:read")?;
@@ -100,10 +167,58 @@ impl DocsApi<'_> {
             .doc(project_id, doc_id)
             .ok_or_else(|| CommandError::new(CHANNEL, GONE))?;
         let folder = inner.board.doc_folder(project_id).on(CHANNEL)?;
-        inner
+        let saved = inner
             .docs
             .save(project_id, &folder, &doc, text, base)
-            .map_err(|why| CommandError::new(CHANNEL, why))
+            .map_err(|why| CommandError::new(CHANNEL, why))?;
+        // DOC-114: its threads' lines kept where their words are now.
+        if matches!(saved, DocSave::Saved { .. }) {
+            inner.board.place_comments(project_id, doc_id, text);
+        }
+        Ok(saved)
+    }
+
+    /// `docs:comment` (DOC-110, DOC-112): a new thread on the words
+    /// `anchor` holds, kept with the board, never in the file.
+    pub async fn comment(
+        &self,
+        project_id: &str,
+        doc_id: &str,
+        anchor: &DocAnchor,
+        text: &str,
+    ) -> CommandResult<DocComment> {
+        self.local(project_id, "docs:comment")?;
+        self.nodus
+            .inner
+            .board
+            .add_comment(project_id, doc_id, anchor, text)
+            .on("docs:comment")
+    }
+
+    /// `docs:reply` (DOC-112): the user's reply at the end of a thread.
+    pub async fn reply(
+        &self,
+        project_id: &str,
+        doc_id: &str,
+        comment_id: &str,
+        text: &str,
+    ) -> CommandResult<DocComment> {
+        self.local(project_id, "docs:reply")?;
+        self.nodus
+            .inner
+            .board
+            .reply_to_comment(project_id, doc_id, comment_id, DocBy::You, text)
+            .on("docs:reply")
+    }
+
+    /// `docs:resolve` (DOC-116): the thread goes.
+    pub async fn resolve(&self, project_id: &str, doc_id: &str, comment_id: &str) -> CommandResult<()> {
+        self.local(project_id, "docs:resolve")?;
+        self.nodus
+            .inner
+            .board
+            .resolve_comment(project_id, doc_id, comment_id)
+            .on("docs:resolve")
     }
 
     /// DOC-052: whether git lists the doc's file as changed or untracked,
@@ -149,11 +264,13 @@ impl DocsApi<'_> {
     }
 
     /// `docs:remove` (DOC-027): the cards go, with their links and group
-    /// places; the files stay as they are.
+    /// places, and their Claudes stop; the files stay as they are, and so
+    /// do the Claudes' transcripts.
     pub async fn remove(&self, project_id: &str, doc_ids: &[String]) -> CommandResult<()> {
         self.local(project_id, "docs:remove")?;
         let inner = &self.nodus.inner;
-        inner.board.remove_docs(project_id, doc_ids);
+        let gone = inner.board.remove_docs(project_id, doc_ids);
+        inner.stop_doc_claudes(&gone);
         inner.follow_docs(project_id);
         Ok(())
     }
@@ -176,9 +293,13 @@ impl Inner {
         self.docs.follow(project_id, &folder, &self.board.docs(project_id));
     }
 
-    /// DOC-053: the working session on the board whose edits include this
-    /// file, if one is.
+    /// DOC-053: who's changing this file: its doc's Claude while it works
+    /// (`claude`, DOC-100), else the working session on the board whose
+    /// edits include it, if one is.
     fn session_editing(&self, project_id: &str, abs: &Path) -> Option<String> {
+        if self.doc_claude_writing(project_id, abs) {
+            return Some(nodus_domain::DOC_BY_CLAUDE.to_owned());
+        }
         let project = self.store.read(|state| state.project(project_id).cloned()).ok()?;
         let working: Vec<(String, String)> = self.store.read(|state| {
             state
@@ -205,6 +326,16 @@ impl Inner {
                 .then_some(session_id)
         })
     }
+}
+
+/// DOC-064: a new doc's file written, its folders made. One that appeared
+/// meanwhile is never written over.
+fn write_new(abs: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = abs.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(abs)?;
+    file.write_all(text.as_bytes())
 }
 
 /// Who changed a doc's file, for the files' events (DOC-053).

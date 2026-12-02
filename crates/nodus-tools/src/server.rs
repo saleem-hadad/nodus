@@ -18,6 +18,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 /// A boxed future, for trait methods.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// DOC-115: `reply_to_comment` from any session but a doc's Claude.
+pub const ONLY_FOR_DOC_CLAUDE: &str = "reply_to_comment is only for a doc’s Claude";
+
 /// Why a tool call failed: the message Claude reads (TOOL-024).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolError(pub String);
@@ -91,6 +94,10 @@ pub trait BoardToolHandlers: Send + Sync {
     fn add_tickets(&self, _project_id: &str, _self_id: &str, _args: &Value) -> Result<Value, ToolError> {
         Err(nodus_board::rails::NOT_ON_SERVERS.into())
     }
+    /// RAIL-150: `delete_ticket`.
+    fn delete_ticket(&self, _project_id: &str, _self_id: &str, _args: &Value) -> Result<Value, ToolError> {
+        Err(nodus_board::rails::NOT_ON_SERVERS.into())
+    }
     /// RAIL-133: `finish_ticket`.
     fn finish_ticket(&self, _self_id: &str, _args: &Value) -> Result<Value, ToolError> {
         Err(nodus_board::rails::NOT_ON_A_TICKET.into())
@@ -108,6 +115,15 @@ pub trait BoardToolHandlers: Send + Sync {
         _args: &'a Value,
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move { Err(nodus_board::rails::brain::only_for_brain(tool).into()) })
+    }
+    /// DOC-115: whether the session is a doc's Claude, which gets
+    /// `reply_to_comment`.
+    fn is_doc_claude(&self, _session_id: &str) -> bool {
+        false
+    }
+    /// DOC-115: `reply_to_comment`.
+    fn reply_to_comment(&self, _self_id: &str, _args: &Value) -> Result<Value, ToolError> {
+        Err(ONLY_FOR_DOC_CLAUDE.into())
     }
     /// DOC-130: `create_doc`.
     fn create_doc(&self, _project_id: &str, _self_id: &str, _args: &Value) -> Result<Value, ToolError> {
@@ -166,6 +182,30 @@ pub trait BoardToolHandlers: Send + Sync {
     fn update_drawing(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError>;
     /// Takes shapes and links off the board.
     fn erase_from_board(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError>;
+    /// FRAME-041: `create_frame`, a frame round things or an empty one.
+    fn create_frame(&self, _project_id: &str, _self_id: &str, _args: &Value) -> Result<Value, ToolError> {
+        Err("Frames can’t be made on this board".into())
+    }
+    /// RAIL-151: `create_rail`, a rail with its arrows, and its brain when
+    /// it's asked for one.
+    fn create_rail<'a>(
+        &'a self,
+        _project_id: &'a str,
+        _self_id: &'a str,
+        _args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async { Err(nodus_board::rails::NOT_ON_SERVERS.into()) })
+    }
+    /// TOOL-117: `create_session`, another session on the board, started by
+    /// this one.
+    fn create_session<'a>(
+        &'a self,
+        _project_id: &'a str,
+        _self_id: &'a str,
+        _args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async { Err(crate::handlers::NO_SESSIONS_STARTED.into()) })
+    }
 }
 
 impl<H: BoardToolHandlers + ?Sized> BoardToolHandlers for Arc<H> {
@@ -199,6 +239,9 @@ impl<H: BoardToolHandlers + ?Sized> BoardToolHandlers for Arc<H> {
     fn add_tickets(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
         (**self).add_tickets(project_id, self_id, args)
     }
+    fn delete_ticket(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        (**self).delete_ticket(project_id, self_id, args)
+    }
     fn finish_ticket(&self, self_id: &str, args: &Value) -> Result<Value, ToolError> {
         (**self).finish_ticket(self_id, args)
     }
@@ -212,6 +255,12 @@ impl<H: BoardToolHandlers + ?Sized> BoardToolHandlers for Arc<H> {
         args: &'a Value,
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
         (**self).brain_tool(self_id, tool, args)
+    }
+    fn is_doc_claude(&self, session_id: &str) -> bool {
+        (**self).is_doc_claude(session_id)
+    }
+    fn reply_to_comment(&self, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        (**self).reply_to_comment(self_id, args)
     }
     fn create_doc(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
         (**self).create_doc(project_id, self_id, args)
@@ -289,6 +338,25 @@ impl<H: BoardToolHandlers + ?Sized> BoardToolHandlers for Arc<H> {
     fn erase_from_board(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
         (**self).erase_from_board(project_id, self_id, args)
     }
+    fn create_frame(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        (**self).create_frame(project_id, self_id, args)
+    }
+    fn create_rail<'a>(
+        &'a self,
+        project_id: &'a str,
+        self_id: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        (**self).create_rail(project_id, self_id, args)
+    }
+    fn create_session<'a>(
+        &'a self,
+        project_id: &'a str,
+        self_id: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        (**self).create_session(project_id, self_id, args)
+    }
 }
 
 /// The board tools' MCP server, as the app runs it behind the session host.
@@ -360,6 +428,13 @@ impl<H: BoardToolHandlers> McpServer<H> {
                     && !coordinator
                     && !brain
                     && self.handlers.as_ref().is_some_and(|h| h.is_ticket_session(session_id));
+                // DOC-115: a doc's Claude answers comments.
+                let doc_claude = !run
+                    && !goal
+                    && !coordinator
+                    && !brain
+                    && !ticket
+                    && self.handlers.as_ref().is_some_and(|h| h.is_doc_claude(session_id));
                 let tools = if run {
                     &self.tools.run
                 } else if goal {
@@ -370,6 +445,8 @@ impl<H: BoardToolHandlers> McpServer<H> {
                     &self.tools.brain
                 } else if ticket {
                     &self.tools.ticket
+                } else if doc_claude {
+                    &self.tools.doc_claude
                 } else {
                     &self.tools.session
                 };
@@ -489,12 +566,19 @@ impl<H: BoardToolHandlers> McpServer<H> {
             "draw_on_board" => handlers.draw_on_board(&project_id, session_id, args),
             "update_drawing" => handlers.update_drawing(&project_id, session_id, args),
             "erase_from_board" => handlers.erase_from_board(&project_id, session_id, args),
-            // RAIL-131, RAIL-132: rails on this session's own board.
+            // RAIL-131, RAIL-132, RAIL-150: rails on this session's own board.
             "list_rails" => handlers.list_rails(&project_id),
             "add_tickets" => handlers.add_tickets(&project_id, session_id, args),
+            "delete_ticket" => handlers.delete_ticket(&project_id, session_id, args),
             // DOC-130, DOC-132: docs on this session's own board.
             "create_doc" => handlers.create_doc(&project_id, session_id, args),
             "open_doc" => handlers.open_doc(&project_id, session_id, args),
+            // FRAME-041: frames on this session's own board.
+            "create_frame" => handlers.create_frame(&project_id, session_id, args),
+            // RAIL-151: rails too.
+            "create_rail" => handlers.create_rail(&project_id, session_id, args).await,
+            // TOOL-117: and sessions.
+            "create_session" => handlers.create_session(&project_id, session_id, args).await,
             // RAIL-133
             "finish_ticket" => {
                 if !handlers.is_ticket_session(session_id) {
@@ -508,6 +592,13 @@ impl<H: BoardToolHandlers> McpServer<H> {
                     return Err(nodus_board::rails::brain::only_for_brain(tool).into());
                 }
                 handlers.brain_tool(session_id, tool, args).await
+            }
+            // DOC-115
+            "reply_to_comment" => {
+                if !handlers.is_doc_claude(session_id) {
+                    return Err(ONLY_FOR_DOC_CLAUDE.into());
+                }
+                handlers.reply_to_comment(session_id, args)
             }
             // TOOLCHAT-001…003: what shows in the session's chat.
             "show_visual" => crate::chat::show_visual(args),

@@ -28,19 +28,20 @@
 
 mod chat;
 mod drawing;
+mod frames;
 mod handlers;
 mod look;
 mod schema;
 mod server;
 
 pub use handlers::{
-    CoordinatorTools, DocTools, ProjectAdder, RailTools, SERVER_PROJECTS, StoreHandlers, StoreHandlersConfig,
-    ViewTools, expand_home, find_project, is_absolute,
+    CoordinatorTools, DocTools, NO_SESSIONS_STARTED, ProjectAdder, RailTools, SERVER_PROJECTS, SessionStarter,
+    StoreHandlers, StoreHandlersConfig, ViewTools, expand_home, find_project, is_absolute,
 };
 pub use look::Look;
 pub use schema::{
     BOARD_MCP_CONFIG, BOARD_SERVER, BOARD_TOOL_RULES, BRAIN_TOOL_NAMES, CHAT_TOOL_NAMES, COMMON_TOOL_NAMES,
-    COORDINATOR_TOOL_NAMES, DOC_TOOL_NAMES, INSTRUCTIONS, PROTOCOL_VERSION, RAIL_TOOL_NAMES, SESSION_TOOL_NAMES,
-    TICKET_TOOL_NAMES, VIEW_TOOL_NAMES,
+    COORDINATOR_TOOL_NAMES, DOC_CLAUDE_TOOL_NAMES, DOC_TOOL_NAMES, INSTRUCTIONS, PROTOCOL_VERSION, RAIL_TOOL_NAMES,
+    SESSION_TOOL_NAMES, TICKET_TOOL_NAMES, VIEW_TOOL_NAMES,
 };
-pub use server::{BoardToolHandlers, BoxFuture, McpRelay, McpServer, ToolError};
+pub use server::{BoardToolHandlers, BoxFuture, McpRelay, McpServer, ONLY_FOR_DOC_CLAUDE, ToolError};

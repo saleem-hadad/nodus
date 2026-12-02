@@ -342,8 +342,9 @@ impl BoardCanvas {
 
     /// What a ticket's chip at `chip` is over: the archive or the pad as a
     /// note is (BOARD-061), else the topmost thing under its centre, so a
-    /// card over a rail isn't the rail. A loose one's own node isn't it.
-    pub(crate) fn under(&self, ticket: &str, chip: Rect) -> Under {
+    /// card over a rail isn't the rail. A loose one's own node isn't it,
+    /// nor anything dragged along with it (as `rail_at` skips them).
+    pub(crate) fn under(&self, ticket: &str, chip: Rect, dragged: &[(String, Point)]) -> Under {
         let Some(board) = self.board.as_ref() else {
             return Under::Away;
         };
@@ -363,7 +364,7 @@ impl BoardCanvas {
             .into_iter()
             .rev()
             .map(|i| &self.nodes[i])
-            .filter(|n| !n.hidden && n.id != ticket)
+            .filter(|n| !n.hidden && n.id != ticket && !dragged.iter().any(|(id, _)| id == &n.id))
             .find(|n| super::layout::contains_point(n.rect(), c));
         match top {
             Some(n) if matches!(n.kind, NodeKind::Rail { .. }) => Under::Rail(n.id.clone()),
@@ -375,7 +376,7 @@ impl BoardCanvas {
     /// TICKET-026: the rail a lifted chip's centre is over, if it's not the
     /// ticket's own.
     fn rail_for_ticket(&self, ticket: &BoardTicket, chip: Rect) -> Option<String> {
-        match self.under(&ticket.id, chip) {
+        match self.under(&ticket.id, chip, &[]) {
             Under::Rail(rail) if rail != ticket.rail => Some(rail),
             _ => None,
         }
@@ -497,7 +498,7 @@ impl BoardCanvas {
                 });
             }));
         }
-        let land = landing(&ticket, from, self.under(id, from));
+        let land = landing(&ticket, from, self.under(id, from, &[]));
         let landed = self.land_ticket(&ticket, &land, cx);
         // Over open board it's where it was let go already.
         if !matches!(land, Landing::Board(_)) {

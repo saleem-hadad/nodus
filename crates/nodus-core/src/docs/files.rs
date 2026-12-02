@@ -465,6 +465,7 @@ mod tests {
             h: None,
             session_id: None,
             from: None,
+            comments: Vec::new(),
             created_at: 1.0,
             extra: Map::new(),
         }

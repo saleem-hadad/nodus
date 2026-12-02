@@ -12,12 +12,13 @@ use nodus_board::docs::{DocCard, DocError, NOT_ON_SERVERS, PutDoc};
 use nodus_board::notes::{self, AwayAuthor, NotePatch};
 use nodus_board::{Board, BoardSessions, Clock, Effects, to_card};
 use nodus_domain::{
-    BoardDoc, CreatedBy, DocFace, Event, EventSink, Project, SessionCard, SessionKind, SessionStatus, js,
+    BoardDoc, CreatedBy, DocBy, DocFace, Event, EventSink, Project, SessionCard, SessionKind, SessionStatus, js,
 };
 use nodus_store::{BoardState, Store};
 use serde_json::{Value, json};
 
 use crate::drawing::{self, Picture};
+use crate::frames;
 use crate::look::{self, Look};
 use crate::server::{BoardToolHandlers, BoxFuture, ToolError};
 
@@ -75,13 +76,32 @@ pub trait CoordinatorTools: Send + Sync {
     ) -> BoxFuture<'a, Result<Value, String>>;
 }
 
+/// What `create_session` asks of nodus-core (TOOL-117): a session that the
+/// session `by` starts on its board, as the coordinator's sessions start
+/// (COORD-033), with the core's launcher. It answers what the tool answers.
+pub trait SessionStarter: Send + Sync {
+    fn start_session<'a>(
+        &'a self,
+        project_id: &'a str,
+        by: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, String>>;
+}
+
+/// TOOL-117: what `create_session` answers where nothing starts sessions.
+pub const NO_SESSIONS_STARTED: &str = "Sessions can’t start other sessions here";
+
 /// What the rail tools ask of nodus-core (RAIL-053): a step of the board's
-/// rails once tickets were put on one, so they start at once; and a rail's
-/// brain's tools (RAIL-134), which step it too, and deliver a retry.
+/// rails once tickets were put on one or taken off, so the ready ones start
+/// at once; and a rail's brain's tools (RAIL-134), which step it too, and
+/// deliver a retry.
 pub trait RailTools: Send + Sync {
-    fn tickets_added(&self, project_id: &str);
+    fn tickets_changed(&self, project_id: &str);
     fn brain_tool<'a>(&'a self, brain: &'a str, tool: &'a str, args: &'a Value)
     -> BoxFuture<'a, Result<Value, String>>;
+    /// RAIL-151: a rail `create_rail` made gets its brain, as `Give it a
+    /// brain` gives one (RAIL-120); why it couldn't start, when it can't.
+    fn give_brain<'a>(&'a self, project_id: &'a str, rail_id: &'a str) -> BoxFuture<'a, Result<(), String>>;
 }
 
 /// What the doc tools ask of nodus-core, which follows docs' files on disk
@@ -108,6 +128,7 @@ pub struct StoreHandlers {
     projects: Arc<dyn ProjectAdder>,
     views: Arc<dyn ViewTools>,
     coordinators: Option<Arc<dyn CoordinatorTools>>,
+    starter: Option<Arc<dyn SessionStarter>>,
     rails: Option<Arc<dyn RailTools>>,
     docs: Option<Arc<dyn DocTools>>,
     clock: Clock,
@@ -127,6 +148,9 @@ pub struct StoreHandlersConfig {
     /// The coordinator's tools' work (spec 22); none where there are no
     /// coordinators.
     pub coordinators: Option<Arc<dyn CoordinatorTools>>,
+    /// What starts the sessions sessions start (TOOL-117); none where
+    /// nothing does.
+    pub starter: Option<Arc<dyn SessionStarter>>,
     /// What steps a board's rails (spec 23); none where nothing does.
     pub rails: Option<Arc<dyn RailTools>>,
     /// What follows docs' files (spec 24); none where nothing does.
@@ -155,6 +179,7 @@ impl StoreHandlers {
             projects: config.projects,
             views: config.views,
             coordinators: config.coordinators,
+            starter: config.starter,
             rails: config.rails,
             docs: config.docs,
             clock: config.clock,
@@ -427,9 +452,21 @@ impl BoardToolHandlers for StoreHandlers {
         }
         let added = self.board.add_tickets_from(project_id, self_id, args)?;
         if let Some(rails) = &self.rails {
-            rails.tickets_added(project_id);
+            rails.tickets_changed(project_id);
         }
         Ok(added)
+    }
+
+    /// RAIL-150, RAIL-136: as `Delete ticket` does, so the rail steps on.
+    fn delete_ticket(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        if self.on_server {
+            return Err(nodus_board::rails::NOT_ON_SERVERS.into());
+        }
+        let deleted = self.board.delete_ticket_from(project_id, self_id, args)?;
+        if let Some(rails) = &self.rails {
+            rails.tickets_changed(project_id);
+        }
+        Ok(deleted)
     }
 
     /// RAIL-133
@@ -517,6 +554,40 @@ impl BoardToolHandlers for StoreHandlers {
                 _ => Err(nodus_board::rails::brain::only_for_brain(tool).into()),
             }
         })
+    }
+
+    /// DOC-115: docs aren't on a server's board (DOC-006).
+    fn is_doc_claude(&self, session_id: &str) -> bool {
+        !self.on_server && self.board.doc_of_claude(session_id).is_some()
+    }
+
+    /// DOC-115: a reply from the doc's Claude in one of its threads, as
+    /// `docs:reply` adds the user's.
+    fn reply_to_comment(&self, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        let Some((project_id, doc)) = self.board.doc_of_claude(self_id).filter(|_| !self.on_server) else {
+            return Err(crate::server::ONLY_FOR_DOC_CLAUDE.into());
+        };
+        let comment_id = args
+            .get("comment_id")
+            .and_then(Value::as_str)
+            .map(js::trim)
+            .unwrap_or_default();
+        let no_comment = || ToolError(format!("There’s no comment {comment_id} on this doc"));
+        if doc.comment(comment_id).is_none() {
+            return Err(no_comment());
+        }
+        let text = args.get("text").and_then(Value::as_str).unwrap_or_default();
+        match self
+            .board
+            .reply_to_comment(&project_id, &doc.id, comment_id, DocBy::Claude, text)
+        {
+            Ok(_) => {
+                self.board_changed(&project_id);
+                Ok(serde_json::json!({ "ok": true }))
+            }
+            Err(nodus_board::BoardError::Doc(DocError::CommentGone)) => Err(no_comment()),
+            Err(err) => Err(ToolError::of(err)),
+        }
     }
 
     /// COORD-033
@@ -624,7 +695,11 @@ impl BoardToolHandlers for StoreHandlers {
             .unwrap_or_default();
         let items: Vec<_> = items
             .into_iter()
-            .filter(|i| nodes.get(&i.id).is_none_or(|n| n.rail().is_none()))
+            .filter(|i| {
+                nodes
+                    .get(&i.id)
+                    .is_none_or(|n| n.rail().is_none() && n.doc_of().is_none())
+            })
             .collect();
         let mut value = serde_json::to_value(items).map_err(ToolError::of)?;
         if self.board.coordinator_of_session(self_id).is_some() {
@@ -672,6 +747,8 @@ impl BoardToolHandlers for StoreHandlers {
                     Some(n) if n.view_of.as_deref().is_some_and(|v| !v.is_empty()) => {
                         Some("it is a view’s brain, which goes with its view")
                     }
+                    // DOC-083
+                    Some(n) if n.doc_of().is_some() => Some("it is a doc’s Claude, which goes with its doc"),
                     Some(n) if n.kind == Some(SessionKind::Terminal) => Some("terminals can’t be archived"),
                     Some(n) if n.archived => Some("already archived"),
                     Some(_) if status != SessionStatus::Done && !force => Some(if status == SessionStatus::Waiting {
@@ -731,6 +808,10 @@ impl BoardToolHandlers for StoreHandlers {
         }
         if node.view_of.as_deref().is_some_and(|v| !v.is_empty()) {
             return Err("A view’s brain stays with its view; deleting the view stops it".into());
+        }
+        // DOC-083
+        if node.doc_of().is_some() {
+            return Err("A doc’s Claude stays with its doc; removing the doc stops it".into());
         }
         // A run leaves the board when it finishes, with nothing to archive.
         if node.run_of.as_deref().is_some_and(|r| !r.is_empty()) {
@@ -912,5 +993,69 @@ impl BoardToolHandlers for StoreHandlers {
             self.board_changed(project_id);
         }
         Ok(erased)
+    }
+
+    /// FRAME-041
+    fn create_frame(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        self.project(project_id)?;
+        let now = (self.clock)();
+        let made = self
+            .store
+            .update(|state| frames::create(state.board_mut(project_id), self_id, args, now))?;
+        self.board_changed(project_id);
+        Ok(made)
+    }
+
+    /// RAIL-151, RAIL-136: a rail made as New › Rail makes one, with its
+    /// arrows. Asked for a brain, it gets one as `Give it a brain` gives it
+    /// (RAIL-120); one that can't start leaves it simple, and says why.
+    fn create_rail<'a>(
+        &'a self,
+        project_id: &'a str,
+        self_id: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            if self.on_server {
+                return Err(nodus_board::rails::NOT_ON_SERVERS.into());
+            }
+            let made = self.board.create_rail_from(project_id, self_id, args)?;
+            let mut answer = made.answer;
+            if made.brain {
+                let started = match &self.rails {
+                    Some(rails) => rails.give_brain(project_id, &made.rail_id).await,
+                    None => Err("Couldn’t start its brain: rails don’t run here".into()),
+                };
+                match started {
+                    Ok(()) => answer["mode"] = json!("brain"),
+                    Err(why) => {
+                        let why = why.trim_end_matches('.');
+                        answer["brain"] = json!(format!(
+                            "{why}. It’s a simple rail; the user can give it a brain from its menu."
+                        ));
+                    }
+                }
+            }
+            Ok(answer)
+        })
+    }
+
+    /// TOOL-117: another Claude session, started by this one, beside its
+    /// card. Not on a Nodus server, whose sessions its members start.
+    fn create_session<'a>(
+        &'a self,
+        project_id: &'a str,
+        self_id: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            match &self.starter {
+                Some(starter) if !self.on_server => starter
+                    .start_session(project_id, self_id, args)
+                    .await
+                    .map_err(ToolError::from),
+                _ => Err(NO_SESSIONS_STARTED.into()),
+            }
+        })
     }
 }

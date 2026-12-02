@@ -81,7 +81,7 @@ impl BoardCanvas {
             let p = self.ink_point(e.position);
             let measure = links::link_label_measure(window);
             // RAIL-102: a transfer chip switches.
-            self.transfer_chip_at(pt(p), window).is_some()
+            self.transfer_chip_at(pt(p), window, cx).is_some()
                 || self.link_label_at(p, &measure).is_some()
                 || self.link_at(pt(p)).is_some()
         };
@@ -308,7 +308,7 @@ impl BoardCanvas {
         }
         // RAIL-102: an arrow's transfer chip switches, and the arrow isn't
         // selected.
-        if let Some(id) = self.transfer_chip_at(pt(p), window) {
+        if let Some(id) = self.transfer_chip_at(pt(p), window, cx) {
             self.ink_take(window, cx);
             if !self.read_only() {
                 self.switch_transfer(&id, cx);

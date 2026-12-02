@@ -1,6 +1,7 @@
 //! A doc's undo history (DOC-046): its own, 100 steps, kept in memory while
 //! the app runs. Typing with less than 900 ms between keys is one step, and
-//! so is each other edit and each change read from the file (DOC-053).
+//! so is each other edit, each change read from the file (DOC-053), and
+//! everything its Claude changed in one turn (DOC-101).
 
 use std::ops::Range;
 
@@ -68,11 +69,14 @@ impl Edit {
     }
 }
 
-/// What kind of change a step is: typing joins the typing before it.
+/// What kind of change a step is: typing joins the typing before it, and
+/// a change its Claude made joins the one before it in the same turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Typing,
     Other,
+    /// Its Claude's, in turn `n` (DOC-101).
+    Claude(u64),
 }
 
 /// One step back: its edits in the order they were made, and the
@@ -101,10 +105,13 @@ impl History {
             return;
         }
         self.redo.clear();
-        if kind == Kind::Typing
-            && let Some(last) = self.undo.last_mut()
-            && last.kind == Kind::Typing
-            && now - last.at < TYPING_MS
+        let joins = |last: &Step| match kind {
+            Kind::Typing => last.kind == Kind::Typing && now - last.at < TYPING_MS,
+            Kind::Claude(_) => last.kind == kind,
+            Kind::Other => false,
+        };
+        if let Some(last) = self.undo.last_mut()
+            && joins(last)
         {
             last.edits.extend(edits);
             last.after = after;
@@ -197,6 +204,33 @@ mod tests {
         h.redo(&mut text);
         typed(&mut h, &mut text, "?", 20.0);
         assert_eq!(h.redo(&mut text), None, "a new edit ends what could be redone");
+    }
+
+    #[test]
+    fn doc_101_one_turn_of_its_claude_is_one_step() {
+        let mut h = History::default();
+        let mut text = String::from("a\nb");
+        let claude = |h: &mut History, text: &mut String, new: &str, turn: u64, now: f64| {
+            let edit = Edit::between(text, new).unwrap();
+            edit.apply(text);
+            h.record(vec![edit], 0..0, 0..0, Kind::Claude(turn), now);
+        };
+        claude(&mut h, &mut text, "a\nB", 1, 0.0);
+        // However long it takes between its edits.
+        claude(&mut h, &mut text, "A\nB\nc", 1, 60_000.0);
+        typed(&mut h, &mut text, "!", 61_000.0);
+        claude(&mut h, &mut text, "A\nB\nc!\nd", 2, 62_000.0);
+        h.undo(&mut text);
+        assert_eq!(text, "A\nB\nc!", "turn 2");
+        h.undo(&mut text);
+        assert_eq!(text, "A\nB\nc", "the typing");
+        h.undo(&mut text);
+        assert_eq!(text, "a\nb", "all of turn 1 at once");
+        // Redone, a turn doesn't take the next one in.
+        h.redo(&mut text);
+        claude(&mut h, &mut text, "A\nB\nc\nz", 1, 63_000.0);
+        h.undo(&mut text);
+        assert_eq!(text, "A\nB\nc");
     }
 
     #[test]

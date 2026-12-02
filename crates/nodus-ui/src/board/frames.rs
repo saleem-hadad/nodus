@@ -8,21 +8,18 @@ use gpui::{
     Point as GPoint, Styled, Window, div, px,
 };
 use nodus_board::frames::{FRAME_MIN_H, FRAME_MIN_W};
-use nodus_board::geometry::{EXPANDED_W, NEW_CARD_H, Point, Size};
+use nodus_board::geometry::{Point, Size};
 use nodus_domain::{BoardGroup, BoardNote, BoardSection, BoardSnapshot, NodePatch, Rect, ViewPatch, js};
 
 use super::canvas::{BoardCanvas, Gesture};
 use super::cards::present::{ResizeEdges, resize, rounded};
 use super::hud::rgba_mix;
-use super::layout::{SECTION_HEADER_H, SECTION_PAD, holds_centre, is_terminal, section_views};
+use super::layout::{holds_centre, is_terminal, section_views};
 use super::scene::{FlowNode, NodeKind};
 use crate::theme::tokens::Tokens;
 
 /// FRAME-005: a new empty frame holds one new session's card.
-pub const NEW_FRAME_SIZE: Size = Size {
-    w: EXPANDED_W + 2.0 * SECTION_PAD,
-    h: NEW_CARD_H + SECTION_HEADER_H + SECTION_PAD,
-};
+pub const NEW_FRAME_SIZE: Size = nodus_board::frames::NEW_FRAME_SIZE;
 /// How far round its things a selected group's outline runs, in board units.
 const GROUP_OUTLINE_PAD: f64 = 8.0;
 /// The grab zones along a frame's edges, and at its corners, in screen px.

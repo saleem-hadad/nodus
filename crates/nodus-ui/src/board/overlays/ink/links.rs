@@ -290,6 +290,52 @@ impl BoardCanvas {
         }
     }
 
+    /// A link's labels as they're drawn now: with a new one being written,
+    /// and one being slid where it is so far.
+    fn labels_drawn(&self, link: &BoardLink) -> Vec<LinkLabel> {
+        let mut labels = link.labels();
+        if let Some(d) = self.overlays.ink.link_label.as_ref().filter(|d| d.id == link.id)
+            && d.index >= labels.len()
+        {
+            labels.push(LinkLabel {
+                text: String::new(),
+                at: d.at,
+            });
+        }
+        if let Some(InkGesture::LabelMove { id, index, at, .. }) = &self.overlays.ink.gesture
+            && id == &link.id
+            && let Some(label) = labels.get_mut(*index)
+        {
+            label.at = *at;
+        }
+        labels
+    }
+
+    /// RAIL-102: the boxes of a link's labels on its line, as they're drawn
+    /// now (`render_link_label`): the one being written fits its words so
+    /// far, or `Label`, and 24 px more.
+    pub(crate) fn link_label_rects(&self, link: &BoardLink, line: &[Point], window: &Window, cx: &App) -> Vec<Rect> {
+        let measure = link_label_measure(window);
+        let draft = self.overlays.ink.link_label.as_ref().filter(|d| d.id == link.id);
+        self.labels_drawn(link)
+            .iter()
+            .enumerate()
+            .map(|(i, label)| {
+                let editing = draft.filter(|d| d.index == i);
+                let text = match editing {
+                    Some(d) => d.input.read(cx).value().to_string(),
+                    None => label.text.clone(),
+                };
+                let shown = if text.is_empty() { "Label" } else { text.as_str() };
+                let mut r = label_rect(line, shown, label.at, &measure);
+                if editing.is_some() {
+                    r.w += 24.0 / self.viewport.zoom;
+                }
+                r
+            })
+            .collect()
+    }
+
     /// The links' labels, and the one being written.
     pub(crate) fn render_link_labels(
         &self,
@@ -302,22 +348,8 @@ impl BoardCanvas {
         let mut out = Vec::new();
         let now = std::time::Instant::now();
         for link in self.links() {
-            let mut labels = link.labels();
+            let labels = self.labels_drawn(link);
             let draft = self.overlays.ink.link_label.as_ref().filter(|d| d.id == link.id);
-            if let Some(d) = draft
-                && d.index >= labels.len()
-            {
-                labels.push(LinkLabel {
-                    text: String::new(),
-                    at: d.at,
-                });
-            }
-            if let Some(InkGesture::LabelMove { id, index, at, .. }) = &self.overlays.ink.gesture
-                && id == &link.id
-                && let Some(label) = labels.get_mut(*index)
-            {
-                label.at = *at;
-            }
             if labels.is_empty() {
                 continue;
             }

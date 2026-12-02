@@ -967,7 +967,7 @@ impl BoardCanvas {
                 .any(|t| t.id == id && t.status == nodus_domain::TicketStatus::Working)
         };
         let rail = if node.is_ticket() {
-            match self.under(&node.id, node.rect()) {
+            match self.under(&node.id, node.rect(), &drag.items) {
                 super::ticket_drag::Under::Rail(rail) if !working(&node.id) => Some(rail),
                 _ => None,
             }
@@ -1108,7 +1108,7 @@ impl BoardCanvas {
             let Some(ticket) = board.tickets.get(index) else {
                 continue;
             };
-            match landing(ticket, n.rect(), self.under(&n.id, n.rect())) {
+            match landing(ticket, n.rect(), self.under(&n.id, n.rect(), &drag.items)) {
                 Landing::Back => tickets_back.push((
                     n.id.clone(),
                     Point {
@@ -1685,7 +1685,7 @@ impl BoardCanvas {
                                 c.delete_views(&view_sel, cx);
                                 // DOC-027: the cards go; their files stay.
                                 if !doc_sel.is_empty() {
-                                    c.state.update(cx, |s, cx| s.remove_docs(doc_sel, cx));
+                                    c.remove_docs_asking(doc_sel, cx);
                                 }
                                 // TICKET-031: as `Delete ticket` takes them.
                                 if !ticket_sel.is_empty() {

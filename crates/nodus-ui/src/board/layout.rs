@@ -28,10 +28,7 @@ pub const STACK_RESULTS_X: f64 = ARCHIVE_PAD + CARD_W + 40.0;
 /// A frame's header strip, its drag handle, and the room round what it holds.
 pub const SECTION_HEADER_H: f64 = nodus_board::frames::FRAME_HEADER_H;
 pub const SECTION_PAD: f64 = nodus_board::frames::FRAME_PAD;
-/// Framing tidies things at most this many to a row.
-const GROUP_MAX_COLS: f64 = 4.0;
-
-pub use nodus_board::frames::{frame_around, holds_centre};
+pub use nodus_board::frames::{frame_around, holds_centre, layout_frame, spot_in_section};
 
 /// Notes come off the pad this big, in classic yellow.
 pub const NOTE_SIZE: Size = Size { w: NOTE_W, h: NOTE_H };
@@ -318,103 +315,6 @@ pub fn section_status<'a>(members: impl IntoIterator<Item = &'a SessionCard> + C
     } else {
         None
     }
-}
-
-/// FRAME-020: the frame for a new frame round `items` (each by id, where it
-/// is), and where each one goes when they had to be tidied: when the frame
-/// round them would cross something else (`others`) or come near a `zone`,
-/// they're packed in rows, in reading order, at the nearest free spot. A
-/// row holds up to four, as `layoutGroup` laid cards out (BOARD-088).
-pub fn layout_frame(items: &[(String, Rect)], others: &[Rect], zones: &[Rect]) -> (Rect, Vec<(String, Point)>) {
-    let rects: Vec<Rect> = items.iter().map(|(_, r)| *r).collect();
-    let around = frame_around(Point { x: 0.0, y: 0.0 }, &rects);
-    let clear =
-        !others.iter().any(|o| intersects(*o, around, 0.0)) && !zones.iter().any(|z| intersects(*z, around, GAP));
-    if clear || items.is_empty() {
-        return (around, Vec::new());
-    }
-    let n = items.len() as f64;
-    let cols = GROUP_MAX_COLS.min(n.sqrt().ceil()) as usize;
-    let tallest = rects.iter().map(|r| r.h).fold(f64::NEG_INFINITY, f64::max);
-    // Reading order: rows top to bottom, then left to right (a stable sort).
-    let row = |r: &Rect| js::round(r.y / (tallest + GAP));
-    let mut sorted: Vec<&(String, Rect)> = items.iter().collect();
-    sorted.sort_by(|(_, a), (_, b)| {
-        let d = row(a) - row(b);
-        let d = if d != 0.0 { d } else { a.x - b.x };
-        d.partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal)
-    });
-    // Each row as wide as its things and as tall as its tallest.
-    let mut offsets: Vec<(String, Point)> = Vec::new();
-    let (mut y, mut width) = (0.0f64, 0.0f64);
-    for chunk in sorted.chunks(cols) {
-        let mut x = 0.0;
-        for (id, r) in chunk {
-            offsets.push((id.clone(), Point { x, y }));
-            x += r.w + GAP;
-        }
-        width = width.max(x - GAP);
-        y += chunk.iter().map(|(_, r)| r.h).fold(0.0, f64::max) + GAP;
-    }
-    let size = Size {
-        w: SECTION_PAD * 2.0 + width,
-        h: SECTION_HEADER_H + (y - GAP) + SECTION_PAD,
-    };
-    let mut obstacles = others.to_vec();
-    obstacles.extend_from_slice(zones);
-    let corner = find_free_spot(
-        Point {
-            x: around.x,
-            y: around.y,
-        },
-        &obstacles,
-        None,
-        size,
-    );
-    let positions = offsets
-        .into_iter()
-        .map(|(id, o)| {
-            (
-                id,
-                Point {
-                    x: js::round(corner.x + SECTION_PAD + o.x),
-                    y: js::round(corner.y + SECTION_HEADER_H + o.y),
-                },
-            )
-        })
-        .collect();
-    (
-        Rect {
-            x: corner.x,
-            y: corner.y,
-            w: size.w,
-            h: size.h,
-        },
-        positions,
-    )
-}
-
-/// `spotInSection` (BOARD-097, FRAME-024): where something of `size` goes in
-/// a frame: the first free slot of a grid from its top-left corner, rows on
-/// past its bottom when it's full (the frame then grows to hold it). Free
-/// is as `findFreeSpot` has it, so a card started there stays there.
-pub fn spot_in_section(frame: Rect, obstacles: &[Rect], avoid: Option<Rect>, size: Size) -> Point {
-    let step_x = size.w + GAP;
-    let step_y = size.h + GAP;
-    let cols = 1f64.max(((frame.w - SECTION_PAD * 2.0 + GAP) / step_x).floor()) as usize;
-    let at = |row: usize, col: usize| Point {
-        x: frame.x + SECTION_PAD + col as f64 * step_x,
-        y: frame.y + SECTION_HEADER_H + row as f64 * step_y,
-    };
-    let blocked = |p: Point| {
-        let r = rect_at(p, size);
-        avoid.is_some_and(|a| intersects(r, a, GAP)) || obstacles.iter().any(|o| intersects(r, *o, GAP / 2.0))
-    };
-    (0..40)
-        .flat_map(|row| (0..cols).map(move |col| (row, col)))
-        .map(|(row, col)| at(row, col))
-        .find(|p| !blocked(*p))
-        .unwrap_or_else(|| at(40, 0))
 }
 
 /// `createSectionAt`'s spot for a new empty frame of `size` with its header

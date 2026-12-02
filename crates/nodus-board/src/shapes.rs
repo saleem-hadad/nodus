@@ -546,7 +546,12 @@ pub fn drawing_obstacles(board: &BoardState) -> Vec<Rect> {
 /// for a view's brain, clear of the archive dock. A session without a card
 /// here (a run, an archived card) draws beside the rightmost card instead.
 pub fn place_drawing(board: &BoardState, by: &str, size: Size) -> Point {
-    let obstacles = drawing_obstacles(board);
+    place_beside_session(board, by, size, &drawing_obstacles(board))
+}
+
+/// [`place_drawing`], clear of `obstacles`: a session's new frame keeps
+/// clear of the frames there too (FRAME-041).
+pub fn place_beside_session(board: &BoardState, by: &str, size: Size, obstacles: &[Rect]) -> Point {
     let dock = dock_rect(board.archive);
     let view = board
         .nodes
@@ -558,13 +563,13 @@ pub fn place_drawing(board: &BoardState, by: &str, size: Size) -> Point {
         .or(view)
         .or_else(|| rightmost_card(board).and_then(|n| item_rect(board, &n.session_id)));
     match anchor {
-        Some(anchor) => find_spot_beside(anchor, size, &obstacles, Some(dock), GAP),
+        Some(anchor) => find_spot_beside(anchor, size, obstacles, Some(dock), GAP),
         None => find_free_spot(
             Point {
                 x: dock.x + dock.w + 80.0,
                 y: dock.y,
             },
-            &obstacles,
+            obstacles,
             Some(dock),
             size,
         ),

@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 const RUN: &str = "run-session";
 const TICKET: &str = "ticket-session";
 const BRAIN: &str = "brain-session";
+const DOC_CLAUDE: &str = "doc-claude-session";
 
 /// Every call the server made, as `[name, args…]`, and what to answer.
 #[derive(Default)]
@@ -57,6 +58,13 @@ impl BoardToolHandlers for Mock {
     }
     fn is_rail_brain(&self, session_id: &str) -> bool {
         session_id == BRAIN
+    }
+    fn is_doc_claude(&self, session_id: &str) -> bool {
+        session_id == DOC_CLAUDE
+    }
+    fn reply_to_comment(&self, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        self.record(json!(["replyToComment", self_id, args]));
+        Ok(json!({ "ok": true }))
     }
     fn create_doc(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
         self.record(json!(["createDoc", project_id, self_id, args]));
@@ -188,6 +196,47 @@ impl BoardToolHandlers for Mock {
         self.record(json!(["eraseFromBoard", project_id, self_id, args]));
         Ok(json!({ "erased": ["sh1"], "skipped": [] }))
     }
+    fn create_frame(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        self.record(json!(["createFrame", project_id, self_id, args]));
+        if args["around"] == json!(["nope"]) {
+            return Err(
+                "around[0]: there’s nothing with the id “nope” on this board; list_board lists what’s there".into(),
+            );
+        }
+        Ok(json!({ "frame_id": "f1", "x": 0, "y": 0, "w": 768, "h": 818 }))
+    }
+    fn create_rail<'a>(
+        &'a self,
+        project_id: &'a str,
+        self_id: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        self.record(json!(["createRail", project_id, self_id, args]));
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            if args["after"] == json!(["Ship"]) {
+                return Err("after[0]: there’s no rail called “Ship”. Its rails: Code.".into());
+            }
+            Ok(
+                json!({ "id": "r1", "name": args["name"], "mode": "simple", "pace": 2, "processor": "fresh", "after": [] }),
+            )
+        })
+    }
+    fn create_session<'a>(
+        &'a self,
+        project_id: &'a str,
+        self_id: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        self.record(json!(["createSession", project_id, self_id, args]));
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            if args.get("prompt").is_none() {
+                return Err("prompt is required: the new session’s first message, its whole brief".into());
+            }
+            Ok(json!({ "session_id": "s2", "x": 2352, "y": 0 }))
+        })
+    }
     fn look_at_board(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Look, ToolError> {
         self.record(json!(["lookAtBoard", project_id, self_id, args]));
         if args.get("around") == Some(&json!("nope")) {
@@ -292,9 +341,17 @@ async fn protocol_gives_every_session_the_note_and_view_tools_and_action_runs_th
         "draw_on_board",
         "update_drawing",
         "erase_from_board",
+        // TOOL-116: frames, after the drawing tools.
+        "create_frame",
+        // RAIL-151: making rails, after frames.
+        "create_rail",
+        // TOOL-117: starting sessions, after rails.
+        "create_session",
         // RAIL-130: rails, after the drawing tools.
         "list_rails",
         "add_tickets",
+        // RAIL-150
+        "delete_ticket",
         // DOC-136: docs, after the rail tools.
         "create_doc",
         "open_doc",
@@ -318,6 +375,45 @@ async fn protocol_gives_every_session_the_note_and_view_tools_and_action_runs_th
     let mut brain = common.to_vec();
     brain.extend(["set_needs", "split_ticket", "let_through", "set_pace", "retry_ticket"]);
     assert_eq!(tool_names(&server, BRAIN).await, brain);
+    // DOC-115: a doc's Claude answers comments, last.
+    let mut doc_claude = common.to_vec();
+    doc_claude.push("reply_to_comment");
+    assert_eq!(tool_names(&server, DOC_CLAUDE).await, doc_claude);
+}
+
+#[tokio::test]
+async fn tools_keep_reply_to_comment_to_a_docs_claude() {
+    // DOC-115
+    let server = server(Mock::default());
+    let args = json!({ "comment_id": "c1", "text": "Per seat." });
+    for other in ["s1", TICKET, BRAIN, RUN] {
+        let reply = call(&server, other, "reply_to_comment", Some(args.clone())).await;
+        assert_eq!(reply["result"]["isError"], true);
+        assert_eq!(text(&reply), "reply_to_comment is only for a doc’s Claude");
+    }
+    assert!(mock(&server).called("replyToComment").is_empty());
+    let reply = call(&server, DOC_CLAUDE, "reply_to_comment", Some(args.clone())).await;
+    assert_eq!(parsed(&reply), json!({ "ok": true }));
+    assert_eq!(
+        mock(&server).called("replyToComment"),
+        vec![json!(["replyToComment", DOC_CLAUDE, args])]
+    );
+    // Its description, word for word.
+    let listed = server
+        .answer(DOC_CLAUDE, &json!({ "id": 1, "method": "tools/list" }))
+        .await;
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "reply_to_comment")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        tool["description"],
+        "Replies in a comment thread on the doc you look after, on the user's Nodus board. Use it to answer a comment that mentions @Claude; Nodus sends you the thread and its id. Keep it short: what you found, or what you changed in the doc."
+    );
+    assert_eq!(tool["inputSchema"]["required"], json!(["comment_id", "text"]));
 }
 
 #[tokio::test]
@@ -365,6 +461,12 @@ async fn tools_keep_finish_ticket_to_a_ticket_session() {
     );
     let reply = call(&server, "s1", "add_tickets", Some(json!({ "tickets": [] }))).await;
     assert_eq!(text(&reply), "Rails aren’t on server boards yet");
+    // RAIL-150: nor can it delete one, from any session.
+    for session in ["s1", TICKET, BRAIN] {
+        let reply = call(&server, session, "delete_ticket", Some(json!({ "ticket": "T-1" }))).await;
+        assert_eq!(reply["result"]["isError"], true);
+        assert_eq!(text(&reply), "Rails aren’t on server boards yet");
+    }
 }
 
 #[test]
@@ -383,8 +485,12 @@ fn protocol_allows_every_tool_by_name_and_keeps_the_token_out_of_the_config() {
             "mcp__nodus__draw_on_board",
             "mcp__nodus__update_drawing",
             "mcp__nodus__erase_from_board",
+            "mcp__nodus__create_frame",
+            "mcp__nodus__create_rail",
+            "mcp__nodus__create_session",
             "mcp__nodus__list_rails",
             "mcp__nodus__add_tickets",
+            "mcp__nodus__delete_ticket",
             "mcp__nodus__create_doc",
             "mcp__nodus__open_doc",
             "mcp__nodus__create_view",
@@ -406,6 +512,8 @@ fn protocol_allows_every_tool_by_name_and_keeps_the_token_out_of_the_config() {
             "mcp__nodus__let_through",
             "mcp__nodus__set_pace",
             "mcp__nodus__retry_ticket",
+            // DOC-136: a doc's Claude's.
+            "mcp__nodus__reply_to_comment",
         ]
     );
     let config: Value = serde_json::from_str(BOARD_MCP_CONFIG).unwrap();
@@ -655,7 +763,7 @@ async fn tools_say_the_board_isnt_there_before_handlers_are_given() {
     let reply = call_none(&server).await;
     assert_eq!(reply["result"]["content"][0]["text"], "The board is not available");
     let tools = server.answer(RUN, &json!({ "id": 1, "method": "tools/list" })).await;
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 22);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 26);
 }
 
 async fn call_none(server: &McpServer<Mock>) -> Value {
@@ -777,10 +885,223 @@ async fn tools_describe_the_doc_tools_and_the_instructions_name_them() {
     let init = server.answer("s1", &json!({ "id": 2, "method": "initialize" })).await;
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(instructions.ends_with(
-        " Rails are work queues: list_rails shows them, add_tickets adds work. To write a spec, plan or doc, call create_doc instead of replying with it; it goes on the board. open_doc puts up a file."
+        " Rails are work queues (create_rail): list_rails shows them, add_tickets adds work. To write a spec, plan or doc, call create_doc instead of replying with it; it goes on the board. open_doc puts up a file."
     ));
-    assert!(instructions.contains("The board also holds shapes and links (arrows between things on it)"));
-    assert_eq!(instructions.encode_utf16().count(), 2037);
+    assert!(
+        instructions.contains("The board also holds shapes, frames (create_frame) and links (arrows between things)")
+    );
+    assert_eq!(instructions.encode_utf16().count(), 2047);
+}
+
+#[tokio::test]
+async fn tools_make_frames_on_this_sessions_own_board_passing_the_arguments_through() {
+    // TOOL-116: no project argument; the handlers check what Claude sent.
+    let server = server(Mock::default());
+    let args = json!({ "name": "Ideas", "around": ["n1", "n2"], "project": "p2" });
+    let made = call(&server, "s1", "create_frame", Some(args.clone())).await;
+    assert_eq!(parsed(&made)["frame_id"], "f1");
+    let failed = call(
+        &server,
+        TICKET,
+        "create_frame",
+        Some(json!({ "name": "X", "around": ["nope"] })),
+    )
+    .await;
+    assert_eq!(failed["result"]["isError"], true);
+    assert_eq!(
+        text(&failed),
+        "around[0]: there’s nothing with the id “nope” on this board; list_board lists what’s there"
+    );
+    assert_eq!(
+        mock(&server).calls(),
+        [
+            json!(["createFrame", "p1", "s1", args]),
+            json!(["createFrame", "p1", TICKET, { "name": "X", "around": ["nope"] }]),
+        ]
+    );
+    let gone = call(&server, "gone", "create_frame", Some(json!({ "name": "X" }))).await;
+    assert_eq!(text(&gone), "This session is no longer on a Nodus board");
+}
+
+#[tokio::test]
+async fn tools_describe_create_frame_and_the_instructions_name_it() {
+    // TOOL-116, FRAME-041
+    let server = server(Mock::default());
+    let reply = server.answer("s1", &json!({ "id": 1, "method": "tools/list" })).await;
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let frame = tools.iter().find(|t| t["name"] == "create_frame").unwrap();
+    assert!(
+        frame["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("Puts a frame on the user’s Nodus board: a named, tinted box")
+    );
+    let schema = &frame["inputSchema"];
+    assert_eq!(schema["required"], json!(["name"]));
+    let keys: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["name", "around", "at", "w", "h", "color"]);
+    assert_eq!(schema["properties"]["around"]["items"]["type"], "string");
+    // at is a point, or a frame's id from list_board.
+    let at = schema["properties"]["at"]["anyOf"].as_array().unwrap();
+    assert_eq!(at[0]["required"], json!(["x", "y"]));
+    assert_eq!(at[1]["type"], "string");
+    assert_eq!(
+        schema["properties"]["color"]["enum"],
+        json!(["blue", "purple", "pink", "red", "orange", "yellow", "green", "graphite"])
+    );
+    let init = server.answer("s1", &json!({ "id": 2, "method": "initialize" })).await;
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("frames (create_frame)"));
+    // The other tools' sentences keep their meaning.
+    assert!(instructions.contains("call show_page to put a page beside your card"));
+    assert!(instructions.contains("keep it small, near your card"));
+    assert!(instructions.contains("look when the user points at something there"));
+}
+
+#[tokio::test]
+async fn tools_make_rails_on_this_sessions_own_board_passing_the_arguments_through() {
+    // RAIL-151: no project argument; the handlers check what Claude sent.
+    let server = server(Mock::default());
+    let args = json!({ "name": "Review", "job": "Review the pull request.", "after": [{ "rail": "Release" }] });
+    let made = call(&server, "s1", "create_rail", Some(args.clone())).await;
+    assert_eq!(parsed(&made)["id"], "r1");
+    assert_eq!(parsed(&made)["name"], "Review");
+    let failed = call(
+        &server,
+        BRAIN,
+        "create_rail",
+        Some(json!({ "name": "X", "after": ["Ship"] })),
+    )
+    .await;
+    assert_eq!(failed["result"]["isError"], true);
+    assert_eq!(
+        text(&failed),
+        "after[0]: there’s no rail called “Ship”. Its rails: Code."
+    );
+    assert_eq!(
+        mock(&server).calls(),
+        [
+            json!(["createRail", "p1", "s1", args]),
+            json!(["createRail", "p1", BRAIN, { "name": "X", "after": ["Ship"] }]),
+        ]
+    );
+    let gone = call(&server, "gone", "create_rail", Some(json!({ "name": "X" }))).await;
+    assert_eq!(text(&gone), "This session is no longer on a Nodus board");
+}
+
+#[tokio::test]
+async fn tools_describe_create_rail_and_the_instructions_name_it() {
+    // RAIL-151
+    let server = server(Mock::default());
+    let reply = server.answer("s1", &json!({ "id": 1, "method": "tools/list" })).await;
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let rail = tools.iter().find(|t| t["name"] == "create_rail").unwrap();
+    assert!(
+        rail["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("Puts a new rail on the user’s Nodus board: a work queue")
+    );
+    let schema = &rail["inputSchema"];
+    assert_eq!(schema["required"], json!(["name"]));
+    let keys: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["name", "job", "processor", "pace", "brain", "after", "at"]);
+    assert_eq!(
+        schema["properties"]["processor"]["enum"],
+        json!(["fresh", "session", "none"])
+    );
+    assert_eq!(
+        (
+            &schema["properties"]["pace"]["minimum"],
+            &schema["properties"]["pace"]["maximum"]
+        ),
+        (&json!(1), &json!(8))
+    );
+    assert_eq!(schema["properties"]["brain"]["type"], "boolean");
+    let arrow = &schema["properties"]["after"]["items"];
+    assert_eq!(arrow["required"], json!(["rail"]));
+    assert_eq!(arrow["properties"]["transfer"]["enum"], json!(["move", "copy"]));
+    // at is a point, or a frame's id from list_board, as create_frame's is.
+    let at = schema["properties"]["at"]["anyOf"].as_array().unwrap();
+    assert_eq!(at[0]["required"], json!(["x", "y"]));
+    assert_eq!(at[1]["type"], "string");
+    let init = server.answer("s1", &json!({ "id": 2, "method": "initialize" })).await;
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("Rails are work queues (create_rail):"));
+    // The sentences tightened for it keep their meaning.
+    assert!(instructions.contains("use create_view, which hands the building to the view’s own session;"));
+    assert!(instructions.contains("look_at_board shows the board as a picture, with pictures and sketches"));
+}
+
+#[tokio::test]
+async fn tools_start_sessions_on_this_sessions_own_board_passing_the_arguments_through() {
+    // TOOL-117: no project argument; the handlers check what Claude sent.
+    let server = server(Mock::default());
+    let args = json!({ "prompt": "Write the release notes.", "title": "Notes", "model": "haiku" });
+    let started = call(&server, "s1", "create_session", Some(args.clone())).await;
+    assert_eq!(parsed(&started)["session_id"], "s2");
+    let failed = call(&server, RUN, "create_session", Some(json!({ "title": "X" }))).await;
+    assert_eq!(failed["result"]["isError"], true);
+    assert_eq!(
+        text(&failed),
+        "prompt is required: the new session’s first message, its whole brief"
+    );
+    assert_eq!(
+        mock(&server).calls(),
+        [
+            json!(["createSession", "p1", "s1", args]),
+            json!(["createSession", "p1", RUN, { "title": "X" }]),
+        ]
+    );
+    let gone = call(&server, "gone", "create_session", Some(json!({ "prompt": "x" }))).await;
+    assert_eq!(text(&gone), "This session is no longer on a Nodus board");
+}
+
+#[tokio::test]
+async fn tools_describe_create_session_and_the_instructions_name_it() {
+    // TOOL-117
+    let server = server(Mock::default());
+    let reply = server.answer("s1", &json!({ "id": 1, "method": "tools/list" })).await;
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let start = tools.iter().find(|t| t["name"] == "create_session").unwrap();
+    let description = start["description"].as_str().unwrap();
+    assert!(
+        description.starts_with("Starts another Claude Code session on the user’s Nodus board, as a card beside yours")
+    );
+    // It's the user's tokens: only when asked, and no waiting on it.
+    assert!(description.contains("never start one unasked"));
+    assert!(description.contains("you won’t hear from it"));
+    let schema = &start["inputSchema"];
+    assert_eq!(schema["required"], json!(["prompt"]));
+    let keys: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["prompt", "title", "model", "at"]);
+    assert_eq!(
+        schema["properties"]["model"]["enum"],
+        json!(["fable", "opus", "sonnet", "haiku"])
+    );
+    // at is a point, or a frame's id from list_board, as create_rail's is.
+    let at = schema["properties"]["at"]["anyOf"].as_array().unwrap();
+    assert_eq!(at[0]["required"], json!(["x", "y"]));
+    assert_eq!(at[1]["type"], "string");
+    let init = server.answer("s1", &json!({ "id": 2, "method": "initialize" })).await;
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    // A session the user asks for is a card, not one of Claude Code's subagents.
+    assert!(instructions.contains(
+        "Add a project (create_project), archive yourself (archive_self) or start a session or helper (create_session, a card, not a subagent) when the user asks."
+    ));
+    assert!(description.contains("Use it, not a subagent, when the user asks for another session"));
+    // The sentences tightened for it keep their meaning.
+    for kept in [
+        "call show_visual (or a ```visual block with the same JSON).",
+        "Prefer show_visual and ask; don't repeat in words what they show.",
+        "Besides session cards, the board holds sticky notes and views.",
+        "When the user asks you to put something on the board or note it, use create_note;",
+        "and write one unasked only to help them come back to something later.",
+        "For a view, dashboard, chart or other custom UI on the board, use create_view",
+        "Pass another project (list_projects) to note tools for its board.",
+    ] {
+        assert!(instructions.contains(kept), "{kept}");
+    }
 }
 
 #[tokio::test]

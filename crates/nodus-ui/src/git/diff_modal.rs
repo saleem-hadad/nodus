@@ -4,29 +4,57 @@
 //! the files that session changed (CARD-060, GIT-057).
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
-    KeyDownEvent, ListAlignment, ListState, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, list, px,
+    AnyElement, App, AppContext as _, Context, DispatchPhase, Entity, FocusHandle, FontWeight, HighlightStyle,
+    InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Task, WeakEntity, Window, canvas, div, list, px,
 };
 use nodus_domain::js::utf16_len;
-use nodus_domain::{GitFileChange, GitFileDiff, GitFileStatus, GitStatus};
+use nodus_domain::{GitFileChange, GitFileDiff, GitFileStatus, GitStatus, is_markdown};
 use nodus_git::labels::{self, DiffSelection, ListKey};
 use nodus_git::{DiffLine, DiffLineKind, ParsedDiff, parse_diff};
 
 use crate::actions::icons::{Glyph, glyph};
 use crate::board::cards::present;
 use crate::components::button;
+use crate::components::icon::{Icon, icon};
 use crate::components::modal::Modal;
 use crate::components::native_tooltip;
 use crate::components::selectable;
 use crate::git::{GIT_POLL, GitEvent, GitModel, close_diff, show_all_changes};
 use crate::state::AppState;
 use crate::theme::tokens::*;
-use crate::theme::{self, fonts};
+use crate::theme::{self, fonts, motion};
+
+/// DOC-072: how far the pointer goes from a press on a row before the
+/// file's lifted out (BOARD-186).
+const LIFT: f64 = 4.0;
+/// DOC-072: how long the window takes to fade away, and to come back.
+const FADE: Duration = Duration::from_millis(120);
+
+/// DOC-072: a markdown file's row dragged out of the window, for the board
+/// to put up as a doc card where it's dropped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraggedFile {
+    /// The file's place on disk.
+    pub abs: String,
+    /// Its name, on the chip.
+    pub name: SharedString,
+}
+
+/// DOC-072: a row's drag: where it was pressed, and since when the file is
+/// lifted out (past [`LIFT`]).
+#[derive(Debug, Clone, Copy)]
+struct RowDrag {
+    start: Point<Pixels>,
+    lifted: Option<Instant>,
+}
 
 /// A file's diff as read, or why it couldn't be.
 #[derive(Clone)]
@@ -75,6 +103,11 @@ pub struct DiffModal {
     /// What had focus before it opened, given back when it closes.
     previous_focus: Option<FocusHandle>,
     focused_once: bool,
+    /// DOC-072: where the last press on a row was, a file's row being
+    /// dragged out, and since when the window has been coming back after one.
+    press: Option<Point<Pixels>>,
+    drag: Option<RowDrag>,
+    back: Option<Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -118,6 +151,9 @@ impl DiffModal {
             list_focus: cx.focus_handle(),
             previous_focus: None,
             focused_once: false,
+            press: None,
+            drag: None,
+            back: None,
             _subscriptions: subscriptions,
         }
     }
@@ -249,6 +285,91 @@ impl DiffModal {
         }
         let state = self.git.read(cx).state.clone();
         close_diff(&state, cx);
+    }
+
+    /// DOC-072: the root of the repository whose changes it lists: the
+    /// project folder's, or the selected worktree card's (SESS-221). None
+    /// on a server's board, whose files aren't here and which takes no
+    /// docs yet (DOC-006).
+    fn files_root(&self, cx: &App) -> Option<PathBuf> {
+        let git = self.git.read(cx);
+        let state = git.state.read(cx);
+        let board = state.board.as_ref().filter(|b| b.project.server.is_none())?;
+        let worktree = git
+            .card
+            .as_deref()
+            .and_then(|id| board.cards.iter().find(|c| c.node.session_id == id))
+            .and_then(|c| c.node.worktree());
+        let folder = worktree.map_or_else(|| PathBuf::from(&board.project.repo_path), |w| PathBuf::from(w.path));
+        folder
+            .ancestors()
+            .find(|dir| dir.join(".git").exists())
+            .map(Path::to_path_buf)
+    }
+
+    /// DOC-072: a row's drag began (GPUI's, past 2 px); the file's lifted
+    /// out once the pointer is 4 px from the press.
+    fn start_drag(&mut self, at: Point<Pixels>, cx: &mut Context<'_, Self>) {
+        self.drag = Some(RowDrag {
+            start: self.press.unwrap_or(at),
+            lifted: None,
+        });
+        self.back = None;
+        cx.notify();
+    }
+
+    fn drag_moved(&mut self, at: Point<Pixels>, cx: &mut Context<'_, Self>) {
+        // A drag lost on the way (out of the window) ends here.
+        if !cx.has_active_drag() {
+            self.end_drag(cx);
+            return;
+        }
+        if let Some(drag) = &mut self.drag
+            && drag.lifted.is_none()
+            && (at - drag.start).magnitude() > LIFT
+        {
+            drag.lifted = Some(Instant::now());
+            cx.notify();
+        }
+    }
+
+    /// DOC-072: the drag's over. Dropped on the board, the window has
+    /// closed; anywhere else, or with Esc, it comes back as it was.
+    fn end_drag(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(drag) = self.drag.take() {
+            if drag.lifted.is_some() {
+                self.back = Some(Instant::now());
+            }
+            cx.notify();
+        }
+    }
+
+    /// DOC-072: whether a file is lifted out of it, for its chip.
+    pub fn lifted(&self) -> bool {
+        self.drag.is_some_and(|d| d.lifted.is_some())
+    }
+
+    /// DOC-072: how far the window has faded away, 0…1: out over 120 ms as
+    /// a file's lifted, so the board is under the pointer, and back again.
+    fn away(&mut self, window: &Window, cx: &App) -> f32 {
+        let fade = motion::duration(cx, FADE).as_secs_f32().max(1e-6);
+        let p = |at: Instant| (at.elapsed().as_secs_f32() / fade).min(1.0);
+        if let Some(lifted) = self.drag.and_then(|d| d.lifted) {
+            let p = p(lifted);
+            if p < 1.0 {
+                window.request_animation_frame();
+            }
+            return motion::ease_out(p);
+        }
+        if let Some(back) = self.back {
+            let p = p(back);
+            if p < 1.0 {
+                window.request_animation_frame();
+                return 1.0 - motion::ease_out(p);
+            }
+            self.back = None;
+        }
+        0.0
     }
 
     /// GIT-039: with the list focused, ↓/↑ move by one, Home/End jump.
@@ -438,10 +559,14 @@ impl Render for DiffModal {
             ),
             Some(_) => {
                 let focused = self.list_focus.is_focused(window);
+                let root = self.files_root(cx);
                 let rows: Vec<AnyElement> = files
                     .iter()
                     .enumerate()
-                    .map(|(i, f)| file_row(&this, i, f, index == Some(i), focused, &t))
+                    .map(|(i, f)| {
+                        let drag = root.as_deref().and_then(|root| dragged_file(root, f));
+                        file_row(&this, i, f, index == Some(i), focused, drag, &t)
+                    })
                     .collect();
                 let files_w = (panel_w * 0.26).clamp(px(220.), px(320.));
                 let list_key = this.clone();
@@ -478,9 +603,12 @@ impl Render for DiffModal {
 
         let on_close = this.clone();
         let esc = this.clone();
-        Modal::new("diff-modal", panel_w, move |window, cx| {
+        let away = self.away(window, cx);
+        let watch = self.drag.is_some().then(|| drag_watch(&this));
+        let modal = Modal::new("diff-modal", panel_w, move |window, cx| {
             on_close.update(cx, |m, cx| m.close(window, cx));
         })
+        .away(away)
         .render(
             div()
                 .id("diff-panel")
@@ -489,7 +617,15 @@ impl Render for DiffModal {
                 .on_key_down(move |e: &KeyDownEvent, window, cx| {
                     if e.keystroke.key == "escape" {
                         cx.stop_propagation();
-                        esc.update(cx, |m, cx| m.close(window, cx));
+                        // DOC-072: Esc mid-drag brings the window back.
+                        esc.update(cx, |m, cx| {
+                            if m.drag.is_some() {
+                                cx.stop_active_drag(window);
+                                m.end_drag(cx);
+                            } else {
+                                m.close(window, cx);
+                            }
+                        });
                     }
                 })
                 .flex()
@@ -500,7 +636,93 @@ impl Render for DiffModal {
                 .child(body),
             window,
             cx,
-        )
+        );
+        div().child(modal).children(watch)
+    }
+}
+
+/// DOC-072: what a row drags out: a markdown file that isn't deleted, as
+/// its place on disk under the repository's `root`.
+fn dragged_file(root: &Path, file: &GitFileChange) -> Option<DraggedFile> {
+    if file.status == GitFileStatus::Deleted || !is_markdown(&file.path) {
+        return None;
+    }
+    Some(DraggedFile {
+        abs: root.join(&file.path).to_string_lossy().into_owned(),
+        name: labels::split_path(&file.path).1.to_owned().into(),
+    })
+}
+
+/// DOC-072: while a row's dragged, the window's pointer: past 4 px the file
+/// is lifted out, and once it's let go (after the board's drop has had
+/// it), the drag's over.
+fn drag_watch(modal: &Entity<DiffModal>) -> AnyElement {
+    let modal = modal.clone();
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let m = modal.clone();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    m.update(cx, |m, cx| m.drag_moved(e.position, cx));
+                }
+            });
+            let m = modal.clone();
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    let m = m.clone();
+                    window.defer(cx, move |_, cx| m.update(cx, DiffModal::end_drag));
+                }
+            });
+        },
+    )
+    .size_0()
+    .into_any_element()
+}
+
+/// DOC-072: the chip that follows the pointer once a file is lifted out of
+/// the window: `FileText` and its name on a small card, at 90%.
+struct DragChip {
+    modal: WeakEntity<DiffModal>,
+    name: SharedString,
+    /// Where the row was grabbed, from its top left: the drag's view is
+    /// laid out from there, so the chip is moved back to the pointer.
+    offset: Point<Pixels>,
+}
+
+impl Render for DragChip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let lifted = self.modal.upgrade().is_some_and(|m| m.read(cx).lifted());
+        let t = theme::tokens(cx);
+        div().when(lifted, |d| {
+            d.child(
+                div()
+                    .relative()
+                    .left(self.offset.x - px(12.))
+                    .top(self.offset.y - px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(24.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .border(px(1.))
+                    .border_color(t.border_strong)
+                    .bg(t.bg_elevated)
+                    .shadow(t.sm())
+                    .opacity(0.9)
+                    .child(icon(Icon::FileText, 12., 2., t.text_secondary))
+                    .child(
+                        div()
+                            .font_family(fonts::mono())
+                            .text_size(px(11.))
+                            .line_height(px(14.))
+                            .text_color(t.text_primary)
+                            .whitespace_nowrap()
+                            .child(self.name.clone()),
+                    ),
+            )
+        })
     }
 }
 
@@ -763,12 +985,14 @@ fn file_row(
     file: &GitFileChange,
     selected: bool,
     focused: bool,
+    drag: Option<DraggedFile>,
     t: &Tokens,
 ) -> AnyElement {
     let (dir, name) = labels::split_path(&file.path);
     let lit = selected && focused;
     let text = if lit { t.text_on_accent } else { t.text_primary };
     let faint = |c: gpui::Rgba| if lit { alpha(t.text_on_accent, 0.85).into() } else { c };
+    let dragger = modal.clone();
     let modal = modal.clone();
     div()
         .id(("diff-file", i))
@@ -792,12 +1016,23 @@ fn file_row(
         })
         .tooltip(native_tooltip(SharedString::from(labels::file_title(file))))
         // GIT-039: a press selects.
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+        .on_mouse_down(MouseButton::Left, move |e, _, cx| {
             modal.update(cx, |m, cx| {
+                m.press = Some(e.position);
                 let files = m.files(cx);
                 m.selection.select(&files, i as isize);
                 cx.notify();
             });
+        })
+        // DOC-072: a markdown file's row drags out onto the board.
+        .when_some(drag, |d, file| {
+            d.on_drag(file, move |file, offset, window, cx| {
+                let at = window.mouse_position();
+                dragger.update(cx, |m, cx| m.start_drag(at, cx));
+                let modal = dragger.downgrade();
+                let name = file.name.clone();
+                cx.new(|_| DragChip { modal, name, offset })
+            })
         })
         .child(
             div()
@@ -959,5 +1194,22 @@ mod tests {
         // UTF-16 units in, bytes out.
         assert_eq!(expand_tabs("é = 1", Some((4, 5))), ("é = 1".into(), Some((5, 6))));
         assert_eq!(expand_tabs("ab", Some((2, 2))), ("ab".into(), Some((2, 2))));
+    }
+
+    #[test]
+    fn doc_072_markdown_rows_that_arent_deleted_drag_out() {
+        let row = |path: &str, status| GitFileChange {
+            path: path.into(),
+            old_path: None,
+            status,
+        };
+        let root = Path::new("/repo");
+        let plan = dragged_file(root, &row("docs/work/plan.md", GitFileStatus::Untracked)).unwrap();
+        // As a path: on Windows the join puts a `\` after the root.
+        assert_eq!(Path::new(&plan.abs), Path::new("/repo/docs/work/plan.md"));
+        assert_eq!(&*plan.name, "plan.md");
+        assert!(dragged_file(root, &row("README.markdown", GitFileStatus::Modified)).is_some());
+        assert_eq!(dragged_file(root, &row("docs/old.md", GitFileStatus::Deleted)), None);
+        assert_eq!(dragged_file(root, &row("notes.txt", GitFileStatus::Added)), None);
     }
 }

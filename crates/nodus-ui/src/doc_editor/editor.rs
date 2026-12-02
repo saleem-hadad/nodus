@@ -18,15 +18,16 @@ use gpui::{
     Point, Render, ScrollHandle, StatefulInteractiveElement, Styled, Task, UTF16Selection, Window, canvas, div, fill,
     point, px, size,
 };
-use nodus_core::{DocSave, Nodus};
+use nodus_core::{DocAsked, DocSave, Nodus};
 use nodus_domain::markdown::{MdKind, link_at, md_lines};
 use nodus_domain::merge::{changed_lines, merge3, moved_line};
-use nodus_domain::{DocFile, editor_text, file_name, js};
+use nodus_domain::{DOC_BY_CLAUDE, DocFile, SessionStatus, didnt_change, editor_text, file_name, js, turn_said};
 
+use super::asks::{AskAt, Asks};
 use super::history::{Edit, History, Kind};
 use super::keys::{self, Change, KEY_CONTEXT, line_index};
 use super::lines::{self, ITEM_IN, Words, item_indent};
-use super::{ABOVE, BELOW, COLUMN, OnRemove, SIDES, page, shows_raw};
+use super::{ABOVE, BELOW, COLUMN, Message, OnRemove, SIDES, page, shows_raw};
 use crate::board::docs::MESSAGE_FOR_MS;
 use crate::board::units::fu;
 use crate::state::AppState;
@@ -40,6 +41,11 @@ pub const RETRY_EVERY: Duration = Duration::from_secs(5);
 pub const GLOW_FOR: Duration = Duration::from_millis(2200);
 /// DOC-053: the glow, the accent at 10%.
 const GLOW: f32 = 0.10;
+/// DOC-101: its Claude's changes glow in its colour at 15%.
+const CLAUDE_GLOW: f32 = 0.15;
+/// DOC-100: a change read this soon after its Claude's turn ended is
+/// still the turn's (the core's own margin, with room for the event).
+const TURN_TAIL: Duration = Duration::from_millis(1600);
 /// The caret's width, in board units.
 const CARET_W: f32 = 1.5;
 /// Room kept between the caret and the text's edges as it scrolls.
@@ -91,6 +97,26 @@ struct Saving {
     uncommitted: Option<bool>,
 }
 
+/// Its Claude's turn, from an ask (or from it starting to work) to the
+/// end of its turn (DOC-094, DOC-101, DOC-102).
+#[derive(Debug, Clone)]
+struct ClaudeTurn {
+    /// Its history step's turn.
+    n: u64,
+    /// The text before it, which the message line counts from (DOC-101).
+    before: String,
+    /// The line the ask is about, where the flag sits (DOC-094).
+    line: Option<usize>,
+    /// From a selection's or a write's ask (DOC-102).
+    asked: bool,
+    /// The ask waits for the turn under way to end (DOC-081).
+    queued: bool,
+    /// Its Claude is at work on it.
+    working: bool,
+    /// The file changed during it.
+    changed: bool,
+}
+
 /// What the title bar says about saving (DOC-052).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveState {
@@ -132,12 +158,24 @@ pub struct DocEditor {
     marked: Option<Range<usize>>,
     history: History,
     save: Saving,
-    /// Changes read from the file while a save was being written.
-    queued: Vec<DocFile>,
-    /// DOC-053: the lines a change on disk touched, glowing since then.
-    glow: Option<(Vec<usize>, Instant)>,
-    /// DOC-054: what the message line says, since when.
-    message: Option<(String, Instant)>,
+    /// Changes read from the file while a save was being written, and who
+    /// made them.
+    queued: Vec<(DocFile, String)>,
+    /// DOC-053, DOC-101: the lines a change on disk touched, glowing since
+    /// then, in Claude's colour when its Claude made it.
+    glow: Option<(Vec<usize>, Instant, bool)>,
+    /// DOC-054, DOC-101: what the message line says, since when.
+    message: Option<(Message, Instant)>,
+    /// Its Claude's session, once known (DOC-080).
+    claude_id: Option<String>,
+    /// Its Claude's turn under way (DOC-094, DOC-101).
+    claude: Option<ClaudeTurn>,
+    /// Its Claude's turns so far, each one history step (DOC-101).
+    turns: u64,
+    /// The selection bar and the ask box (DOC-090…DOC-092).
+    pub(super) asks: Asks,
+    /// The selection bar was drawn last frame (for the test driver).
+    pub(super) bar_seen: bool,
     dragging: Option<(Unit, Range<usize>)>,
     frame: Rc<RefCell<Frame>>,
     scroll: ScrollHandle,
@@ -145,6 +183,21 @@ pub struct DocEditor {
     pub on_remove: Option<OnRemove>,
     /// A read-only board's doc can be read, selected and copied (DOC-048).
     pub editable: bool,
+    /// Counts the text's changes, so what's read from it is kept until it
+    /// changes again.
+    rev: u64,
+    /// DOC-111, DOC-114: where the threads' words are, as last found, for
+    /// the text at `rev` and those anchors.
+    spots: RefCell<Option<Spots>>,
+}
+
+/// DOC-114: the threads' words as found in the text: by thread id, in the
+/// order of their words, those gone last.
+#[derive(Debug, Clone, Default)]
+pub struct Spots {
+    rev: u64,
+    anchors: Vec<(String, nodus_domain::DocAnchor)>,
+    pub found: Rc<Vec<(String, Option<Range<usize>>)>>,
 }
 
 /// Real milliseconds, for the history's 900 ms (the parity clock is
@@ -184,12 +237,85 @@ impl DocEditor {
             queued: Vec::new(),
             glow: None,
             message: None,
+            claude_id: None,
+            claude: None,
+            turns: 0,
+            asks: Asks::default(),
+            bar_seen: false,
             dragging: None,
             frame: Rc::default(),
             scroll: ScrollHandle::new(),
             on_remove: None,
             editable: true,
+            rev: 0,
+            spots: RefCell::default(),
         }
+    }
+
+    /// DOC-111, DOC-114: where each of the doc's threads' words are in the
+    /// text now, in their order, those gone last; found again only when
+    /// the text or the threads changed.
+    pub fn comment_spots(&self, cx: &gpui::App) -> Rc<Vec<(String, Option<Range<usize>>)>> {
+        // Only the anchors are read: what's said in the threads doesn't
+        // move them.
+        let anchors: Vec<(String, nodus_domain::DocAnchor)> = self
+            .state
+            .read(cx)
+            .board
+            .as_ref()
+            .and_then(|b| b.docs.iter().find(|d| d.id == self.doc_id))
+            .map(|d| d.comments.iter().map(|c| (c.id.clone(), c.anchor.clone())).collect())
+            .unwrap_or_default();
+        let mut spots = self.spots.borrow_mut();
+        if let Some(s) = spots.as_ref()
+            && s.rev == self.rev
+            && s.anchors == anchors
+        {
+            return s.found.clone();
+        }
+        let mut found: Vec<(String, Option<Range<usize>>)> = anchors
+            .iter()
+            .map(|(id, anchor)| (id.clone(), nodus_domain::find_anchor(&self.text, anchor)))
+            .collect();
+        // DOC-111: in the order of their words, those gone last, oldest
+        // first among equals (a stable sort, as `threads_in_order` has it).
+        found.sort_by_key(|(_, at)| at.as_ref().map_or(usize::MAX, |r| r.start));
+        let found = Rc::new(found);
+        *spots = Some(Spots {
+            rev: self.rev,
+            anchors,
+            found: found.clone(),
+        });
+        found
+    }
+
+    /// DOC-090: the selection bar's buttons as last drawn, `Ask Claude…`
+    /// then `Comment` (for the test driver).
+    pub fn bar_buttons(&self) -> Vec<Bounds<Pixels>> {
+        self.asks.bar_buttons.borrow().clone()
+    }
+
+    /// DOC-111: a click on a thread selects its words, the text taking the
+    /// keyboard to show them.
+    pub fn select_words(&mut self, words: Range<usize>, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let words = clamp(&self.text, words);
+        self.set_sel(words, false);
+        // The selection bar waits for the next selection.
+        self.asks.hidden_for = Some(self.selection());
+        window.focus(&self.focus, cx);
+        self.moved(cx);
+    }
+
+    /// DOC-112: `Comment` in the selection bar: a new thread on the words
+    /// selected, written in the margin.
+    pub(super) fn comment_on_selection(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(anchor) = nodus_domain::DocAnchor::of_selection(&self.text, self.selection()) else {
+            return;
+        };
+        self.asks.hidden_for = Some(self.selection());
+        let margin = super::comments::margin(&self.doc_id, &self.project_id, &cx.entity(), &self.state, cx);
+        margin.update(cx, |m, cx| m.start_draft(anchor, window, cx));
+        cx.notify();
     }
 
     pub fn text(&self) -> &str {
@@ -229,6 +355,37 @@ impl DocEditor {
         self.editable && self.base.is_some()
     }
 
+    /// DOC-090: its Claude can be asked from the text; not on a read-only
+    /// board.
+    pub(super) fn can_ask(&self) -> bool {
+        self.can_edit()
+    }
+
+    pub(super) fn is_dragging(&self) -> bool {
+        self.dragging.is_some()
+    }
+
+    /// Pixels per board unit where it was last drawn.
+    pub(super) fn scale(&self) -> f32 {
+        let scale = self.frame.borrow().scale;
+        if scale > 0.0 { scale } else { 1.0 }
+    }
+
+    /// The text's scrolled view on screen, once drawn.
+    pub(super) fn view_bounds(&self) -> Option<Bounds<Pixels>> {
+        let view = self.scroll.bounds();
+        (view.size.height > px(0.)).then_some(view)
+    }
+
+    /// Line `i`'s row on screen, as last drawn.
+    pub(super) fn row_bounds(&self, i: usize) -> Option<Bounds<Pixels>> {
+        let frame = self.frame.borrow();
+        if !frame.ready || frame.rows.len() != frame.lines.len() {
+            return None;
+        }
+        frame.rows.get(i).copied()
+    }
+
     // ---- the file ----------------------------------------------------------------------------
 
     /// The file's text taken as the editor's, the caret at its end
@@ -239,6 +396,7 @@ impl DocEditor {
             return;
         }
         self.text = editor_text(&file.text);
+        self.rev += 1;
         self.base = Some(self.text.clone());
         let end = self.text.len();
         self.set_sel(end..end, false);
@@ -260,16 +418,17 @@ impl DocEditor {
             return;
         }
         if self.save.in_flight {
-            self.queued.push(file.clone());
+            self.queued.push((file.clone(), by.to_owned()));
             return;
         }
-        self.take_file(file, cx);
+        self.take_file(file, by, cx);
     }
 
     /// DOC-053, DOC-054: the file's text taken as one step, merged with
     /// edits not yet saved; the caret kept on its line and column, and the
-    /// lines that changed glowing.
-    fn take_file(&mut self, file: &DocFile, cx: &mut Context<'_, Self>) {
+    /// lines that changed glowing. Its Claude's changes in one turn are one
+    /// step, and the message line says what the turn did (DOC-101).
+    fn take_file(&mut self, file: &DocFile, by: &str, cx: &mut Context<'_, Self>) {
         if !self.loaded {
             self.load(file, cx);
             cx.notify();
@@ -296,6 +455,12 @@ impl DocEditor {
         };
         self.base = Some(theirs);
         if new != self.text {
+            let claude = by == DOC_BY_CLAUDE;
+            let kind = if claude {
+                Kind::Claude(self.claude_turn().n)
+            } else {
+                Kind::Other
+            };
             let old = std::mem::take(&mut self.text);
             let (anchor, head) = (self.anchor(), self.head());
             let place = |at: usize, new: &str| keep_place(&old, new, at);
@@ -303,13 +468,21 @@ impl DocEditor {
             if let Some(edit) = Edit::between(&old, &new) {
                 let after = anchor.min(head)..anchor.max(head);
                 self.history
-                    .record(vec![edit], self.sel.clone(), after, Kind::Other, wall_ms());
+                    .record(vec![edit], self.sel.clone(), after, kind, wall_ms());
             }
-            self.glow(changed_lines(&old, &new), cx);
+            self.glow(changed_lines(&old, &new), claude, cx);
+            if let Some(turn) = self.claude.as_mut() {
+                turn.line = turn.line.map(|l| moved_line(&old, &new, l));
+            }
             self.text = new;
+            self.rev += 1;
             self.sel = anchor.min(head)..anchor.max(head);
             self.reversed = head < anchor;
             self.marked = None;
+            if claude {
+                self.claude_changed(cx);
+            }
+            self.check_slash(cx);
         }
         if conflict {
             let name = file_name(&self.path).to_owned();
@@ -320,16 +493,17 @@ impl DocEditor {
         cx.notify();
     }
 
-    /// DOC-053: these lines glow for 2.2 s.
-    fn glow(&mut self, lines: Vec<usize>, cx: &mut Context<'_, Self>) {
+    /// DOC-053, DOC-101: these lines glow for 2.2 s, fading out; in
+    /// Claude's colour when its Claude changed them.
+    fn glow(&mut self, lines: Vec<usize>, claude: bool, cx: &mut Context<'_, Self>) {
         if lines.is_empty() {
             return;
         }
-        self.glow = Some((lines, Instant::now()));
+        self.glow = Some((lines, Instant::now(), claude));
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(GLOW_FOR).await;
             let _ = this.update(cx, |e, cx| {
-                if e.glow.as_ref().is_some_and(|(_, at)| at.elapsed() >= GLOW_FOR) {
+                if e.glow.as_ref().is_some_and(|(_, at, _)| at.elapsed() >= GLOW_FOR) {
                     e.glow = None;
                     cx.notify();
                 }
@@ -340,6 +514,18 @@ impl DocEditor {
 
     /// DOC-033: the message line says this for 6 s.
     fn say(&mut self, message: String, cx: &mut Context<'_, Self>) {
+        self.say_message(Message::plain(message), cx);
+    }
+
+    /// DOC-033: the message line says this for 6 s (the comment margin's
+    /// news: a post that failed).
+    pub(super) fn tell(&mut self, message: String, cx: &mut Context<'_, Self>) {
+        self.say(message, cx);
+        cx.notify();
+    }
+
+    /// DOC-033, DOC-101: the message line says this for 6 s.
+    fn say_message(&mut self, message: Message, cx: &mut Context<'_, Self>) {
         self.message = Some((message, Instant::now()));
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -351,7 +537,7 @@ impl DocEditor {
     }
 
     /// What the message line says, while it's said (DOC-033).
-    pub fn message(&self) -> Option<String> {
+    pub fn message(&self) -> Option<Message> {
         self.message
             .as_ref()
             .filter(|(_, at)| at.elapsed().as_millis() < MESSAGE_FOR_MS as u128)
@@ -446,8 +632,8 @@ impl DocEditor {
                 }));
             }
         }
-        for file in std::mem::take(&mut self.queued) {
-            self.take_file(&file, cx);
+        for (file, by) in std::mem::take(&mut self.queued) {
+            self.take_file(&file, &by, cx);
         }
         if std::mem::take(&mut self.save.again) && self.save.failed.is_none() {
             self.save_now(cx);
@@ -512,6 +698,11 @@ impl DocEditor {
     }
 
     fn moved(&mut self, cx: &mut Context<'_, Self>) {
+        // DOC-090: the bar put away for a selection comes back for the
+        // next one, even the same words selected again.
+        if self.asks.hidden_for.as_ref() != Some(&self.sel) {
+            self.asks.hidden_for = None;
+        }
         self.marked = None;
         self.frame.borrow_mut().reveal = true;
         cx.notify();
@@ -534,10 +725,12 @@ impl DocEditor {
     }
 
     fn edited(&mut self, cx: &mut Context<'_, Self>) {
+        self.rev += 1;
         self.goal_x = None;
         self.marked = None;
         self.frame.borrow_mut().reveal = true;
         self.schedule_save(cx);
+        self.check_slash(cx);
         cx.notify();
     }
 
@@ -934,6 +1127,17 @@ impl DocEditor {
             crate::servers::open_url(&url, cx);
             return;
         }
+        // DOC-111: a click on a thread's words scrolls the margin to it and
+        // rings it; the caret goes there as any click puts it.
+        if e.click_count == 1 && !e.modifiers.modified() {
+            let spots = self.comment_spots(cx);
+            if let Some((id, _)) = spots
+                .iter()
+                .find(|(_, r)| r.as_ref().is_some_and(|r| r.start <= at && at < r.end))
+            {
+                super::comments::show_thread(&self.doc_id, id, cx);
+            }
+        }
         self.goal_x = None;
         let unit = match e.click_count {
             1 => Unit::Char,
@@ -994,13 +1198,26 @@ impl DocEditor {
     fn render_text(&mut self, raw: bool, window: &mut Window, cx: &mut Context<'_, Self>) -> gpui::AnyElement {
         let t = theme::tokens(cx);
         let focused = self.focus.is_focused(window);
+        // DOC-091: the words asked about stay selected under the ask box.
+        let asking = matches!(self.asks.open.as_ref().map(|o| &o.at), Some(AskAt::Selection(_)));
         let md = md_lines(&self.text);
         let marks = if raw { 0..0 } else { self.mark_lines(&md, focused) };
-        let glowing: &[usize] = self
-            .glow
-            .as_ref()
-            .filter(|(_, at)| at.elapsed() < GLOW_FOR)
-            .map_or(&[], |(l, _)| l.as_slice());
+        // DOC-053, DOC-101: fading out over its 2.2 s.
+        let (glowing, glow_color): (&[usize], gpui::Hsla) = match self.glow.as_ref() {
+            Some((lines, at, claude)) if at.elapsed() < GLOW_FOR => {
+                window.request_animation_frame();
+                let left = 1.0 - at.elapsed().as_secs_f32() / GLOW_FOR.as_secs_f32();
+                let (color, a) = if *claude {
+                    (theme::ai::SPARKLE, CLAUDE_GLOW)
+                } else {
+                    (t.accent, GLOW)
+                };
+                (lines.as_slice(), alpha(color, a * left))
+            }
+            _ => (&[], t.accent.into()),
+        };
+        // DOC-094: the line its Claude is working on.
+        let flag_line = self.claude.as_ref().and_then(|c| c.line);
         let mut drawn = Vec::with_capacity(md.len());
         let mut rows = Vec::with_capacity(md.len());
         for (i, l) in md.iter().enumerate() {
@@ -1022,7 +1239,8 @@ impl DocEditor {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .when(glowing.contains(&i), |d| d.bg(alpha(t.accent, GLOW)))
+                    .when(glowing.contains(&i), |d| d.bg(glow_color))
+                    .when(flag_line == Some(i), |d| d.relative().child(flag()))
                     .child(el),
             );
         }
@@ -1041,16 +1259,29 @@ impl DocEditor {
         let editable = self.can_edit();
 
         let collapsed = sel.is_empty();
-        // Under the text: the selection.
+        // DOC-111: the threads' words, in the yellow notes tone at 28%.
+        let commented: Vec<Range<usize>> = self
+            .comment_spots(cx)
+            .iter()
+            .filter_map(|(_, words)| words.clone())
+            .collect();
+        let comment_color = alpha(super::comments::NOTE_TONE, super::comments::WORDS_TINT);
+        // Under the text: the threads' words, then the selection.
         let under = {
             let me = me.clone();
             canvas(
                 |_, _, _| {},
                 move |_, _, window, cx| {
-                    if !focused || sel.is_empty() {
+                    let editor = me.read(cx);
+                    for words in &commented {
+                        for rect in editor.selection_rects(words) {
+                            window.paint_quad(fill(rect, comment_color));
+                        }
+                    }
+                    if !(focused || asking) || sel.is_empty() {
                         return;
                     }
-                    for rect in me.read(cx).selection_rects(&sel) {
+                    for rect in editor.selection_rects(&sel) {
                         window.paint_quad(fill(rect, selection_color));
                     }
                 },
@@ -1127,7 +1358,7 @@ impl DocEditor {
     }
 
     /// The selection's boxes, line by line, as last drawn.
-    fn selection_rects(&self, sel: &Range<usize>) -> Vec<Bounds<Pixels>> {
+    pub(super) fn selection_rects(&self, sel: &Range<usize>) -> Vec<Bounds<Pixels>> {
         let frame = self.frame.borrow();
         if !frame.ready || frame.rows.len() != frame.lines.len() {
             return Vec::new();
@@ -1198,6 +1429,194 @@ impl DocEditor {
     }
 }
 
+/// Its Claude (DOC-080…DOC-102): asking it, following its turns, and what
+/// its changes say.
+impl DocEditor {
+    /// The session of its Claude, once it has one: as an ask or `Its Claude`
+    /// gave it, else as the board has it.
+    pub fn claude_id(&self, cx: &gpui::App) -> Option<String> {
+        self.claude_id.clone().or_else(|| {
+            let board = self.state.read(cx).board.as_ref()?;
+            board.docs.iter().find(|d| d.id == self.doc_id)?.session_id.clone()
+        })
+    }
+
+    /// Its Claude's session as an ask or `Its Claude` gave it, without
+    /// reading the board (for code that's updating it).
+    pub fn known_claude_id(&self) -> Option<String> {
+        self.claude_id.clone()
+    }
+
+    /// Its Claude's session, as `docs:claude` gave it.
+    pub fn set_claude_id(&mut self, id: String) {
+        self.claude_id = Some(id);
+    }
+
+    /// The turn under way, or one begun now, counted from the text as it is.
+    fn claude_turn(&mut self) -> &mut ClaudeTurn {
+        if self.claude.is_none() {
+            self.turns += 1;
+            self.claude = Some(ClaudeTurn {
+                n: self.turns,
+                before: self.text.clone(),
+                line: None,
+                asked: false,
+                queued: false,
+                working: false,
+                changed: false,
+            });
+        }
+        self.claude.as_mut().expect("a turn")
+    }
+
+    /// DOC-101: its Claude changed the file: the message line says what
+    /// the turn has done so far, and how to take it back.
+    fn claude_changed(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(turn) = self.claude.as_mut() else { return };
+        turn.changed = true;
+        let Some(said) = turn_said(&turn.before, &self.text) else {
+            return;
+        };
+        let undo = if crate::platform::Platform::CURRENT.is_mac() {
+            "⌘Z"
+        } else {
+            "Ctrl+Z"
+        };
+        self.say_message(
+            Message {
+                text: format!("{said} · {undo} to undo"),
+                claude: true,
+                its_claude: false,
+            },
+            cx,
+        );
+    }
+
+    /// DOC-093, DOC-094: what's asked goes to its Claude through
+    /// `docs:ask`, any pending save written first so the file matches, and
+    /// the flag goes on the line it's about while it works.
+    pub(super) fn ask_claude(&mut self, at: &AskAt, asked: &str, cx: &mut Context<'_, Self>) {
+        let line = match at {
+            AskAt::Selection(sel) => self.text[..sel.start].matches('\n').count(),
+            AskAt::Write(line) => *line,
+        };
+        let ask = at.ask(&self.text, asked);
+        let (n, text) = self.begin_ask(Some(line), true, cx);
+        let (nodus, project_id, doc_id) = (self.nodus.clone(), self.project_id.clone(), self.doc_id.clone());
+        let rt = crate::board::core_rt(cx);
+        cx.spawn(async move |this, cx| {
+            let asked = crate::board::on_core(
+                &rt,
+                async move { nodus.docs().ask(&project_id, &doc_id, &ask, &text).await },
+            )
+            .await;
+            let _ = this.update(cx, |e, cx| e.asked(n, asked, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// DOC-093, DOC-094: an ask begins: any pending save written first, so
+    /// the file matches the text asked about, and a turn of its own, with
+    /// the flag on `line` (from 0) while its Claude works. `asked` for the
+    /// text's own asks, which say so when they change nothing (DOC-102).
+    /// Gives the turn and the text as it's asked.
+    pub(super) fn begin_ask(&mut self, line: Option<usize>, asked: bool, cx: &mut Context<'_, Self>) -> (u64, String) {
+        self.flush(cx);
+        self.claude = None;
+        let turn = self.claude_turn();
+        turn.line = line;
+        turn.asked = asked;
+        let n = turn.n;
+        cx.notify();
+        (n, self.text.clone())
+    }
+
+    /// What `docs:ask` answered for turn `n`: its Claude, or why it
+    /// couldn't be asked, on the message line (DOC-081).
+    pub(super) fn asked(
+        &mut self,
+        n: u64,
+        asked: Result<DocAsked, nodus_core::CommandError>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match asked {
+            Ok(asked) => {
+                self.claude_id = Some(asked.session_id);
+                if let Some(turn) = self.claude.as_mut().filter(|t| t.n == n) {
+                    turn.queued = asked.queued;
+                }
+            }
+            // DOC-081: `Couldn’t start its Claude: <why>`.
+            Err(err) => {
+                if self.claude.as_ref().is_some_and(|t| t.n == n) {
+                    self.claude = None;
+                }
+                self.say(err.message, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Its Claude's status changed: working, it has a turn (and the flag);
+    /// done, the turn ends once its last changes have been read (DOC-100),
+    /// saying why when an ask changed nothing (DOC-102).
+    pub fn claude_status(&mut self, status: SessionStatus, cx: &mut Context<'_, Self>) {
+        match status {
+            SessionStatus::Working => {
+                let turn = self.claude_turn();
+                turn.working = true;
+                turn.queued = false;
+            }
+            SessionStatus::Waiting => {}
+            SessionStatus::Done => {
+                let Some(turn) = self.claude.as_mut().filter(|t| !t.queued) else {
+                    return;
+                };
+                turn.working = false;
+                let n = turn.n;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(TURN_TAIL).await;
+                    let _ = this.update(cx, |e, cx| e.end_turn(n, cx));
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    fn end_turn(&mut self, n: u64, cx: &mut Context<'_, Self>) {
+        let Some(turn) = self.claude.take_if(|t| t.n == n && !t.working && !t.queued) else {
+            return;
+        };
+        cx.notify();
+        if !turn.asked || turn.changed {
+            return;
+        }
+        // DOC-102: in its last words.
+        let (nodus, project_id, doc_id) = (self.nodus.clone(), self.project_id.clone(), self.doc_id.clone());
+        let rt = crate::board::core_rt(cx);
+        cx.spawn(async move |this, cx| {
+            let words =
+                crate::board::on_core(&rt, async move { nodus.docs().claude_words(&project_id, &doc_id) }).await;
+            let _ = this.update(cx, |e, cx| {
+                let message = Message {
+                    text: didnt_change(words.as_deref()),
+                    claude: true,
+                    its_claude: true,
+                };
+                e.say_message(message, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// DOC-022, DOC-094: its Claude is at work on this doc.
+    pub fn claude_working(&self) -> bool {
+        self.claude.is_some()
+    }
+}
+
 /// Where byte `at` of `old` goes in `new`: its line moved by the lines
 /// added or removed above it, its column kept (DOC-053).
 fn keep_place(old: &str, new: &str, at: usize) -> usize {
@@ -1256,44 +1675,60 @@ impl Render for DocEditor {
                 ))
                 .into_any_element();
         }
+        // Placed from the text as last laid out, before it's laid out again.
+        let asks = self.render_asks(window, cx);
         let text = self.render_text(raw, window, cx);
+        // DOC-091: the ask box's field has the keys while it's open: the
+        // field passes on Return and the keys it doesn't use, which the text
+        // mustn't take.
+        let keys = self.asks.open.is_none();
         root.cursor_text()
-            .on_action(cx.listener(Self::backspace))
-            .on_action(cx.listener(Self::delete))
-            .on_action(cx.listener(Self::delete_word_left))
-            .on_action(cx.listener(Self::delete_to_line_start))
-            .on_action(cx.listener(Self::left))
-            .on_action(cx.listener(Self::right))
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::select_left))
-            .on_action(cx.listener(Self::select_right))
-            .on_action(cx.listener(Self::select_up))
-            .on_action(cx.listener(Self::select_down))
-            .on_action(cx.listener(Self::word_left))
-            .on_action(cx.listener(Self::word_right))
-            .on_action(cx.listener(Self::select_word_left))
-            .on_action(cx.listener(Self::select_word_right))
-            .on_action(cx.listener(Self::line_start))
-            .on_action(cx.listener(Self::line_end))
-            .on_action(cx.listener(Self::select_line_start))
-            .on_action(cx.listener(Self::select_line_end))
-            .on_action(cx.listener(Self::doc_start))
-            .on_action(cx.listener(Self::doc_end))
-            .on_action(cx.listener(Self::select_doc_start))
-            .on_action(cx.listener(Self::select_doc_end))
-            .on_action(cx.listener(Self::newline))
-            .on_action(cx.listener(Self::plain_newline))
-            .on_action(cx.listener(Self::indent))
-            .on_action(cx.listener(Self::outdent))
-            .on_action(cx.listener(Self::bold))
-            .on_action(cx.listener(Self::italic))
-            .on_action(cx.listener(Self::select_all))
-            .on_action(cx.listener(Self::copy))
-            .on_action(cx.listener(Self::cut))
-            .on_action(cx.listener(Self::paste))
-            .on_action(cx.listener(Self::undo))
-            .on_action(cx.listener(Self::redo))
+            // DOC-090: Esc puts the selection bar away, and doesn't fold the doc.
+            .on_key_down(cx.listener(|e, ev: &gpui::KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() && e.bar_shows(window) {
+                    cx.stop_propagation();
+                    e.asks.hidden_for = Some(e.selection());
+                    cx.notify();
+                }
+            }))
+            .when(keys, |d| {
+                d.on_action(cx.listener(Self::backspace))
+                    .on_action(cx.listener(Self::delete))
+                    .on_action(cx.listener(Self::delete_word_left))
+                    .on_action(cx.listener(Self::delete_to_line_start))
+                    .on_action(cx.listener(Self::left))
+                    .on_action(cx.listener(Self::right))
+                    .on_action(cx.listener(Self::up))
+                    .on_action(cx.listener(Self::down))
+                    .on_action(cx.listener(Self::select_left))
+                    .on_action(cx.listener(Self::select_right))
+                    .on_action(cx.listener(Self::select_up))
+                    .on_action(cx.listener(Self::select_down))
+                    .on_action(cx.listener(Self::word_left))
+                    .on_action(cx.listener(Self::word_right))
+                    .on_action(cx.listener(Self::select_word_left))
+                    .on_action(cx.listener(Self::select_word_right))
+                    .on_action(cx.listener(Self::line_start))
+                    .on_action(cx.listener(Self::line_end))
+                    .on_action(cx.listener(Self::select_line_start))
+                    .on_action(cx.listener(Self::select_line_end))
+                    .on_action(cx.listener(Self::doc_start))
+                    .on_action(cx.listener(Self::doc_end))
+                    .on_action(cx.listener(Self::select_doc_start))
+                    .on_action(cx.listener(Self::select_doc_end))
+                    .on_action(cx.listener(Self::newline))
+                    .on_action(cx.listener(Self::plain_newline))
+                    .on_action(cx.listener(Self::indent))
+                    .on_action(cx.listener(Self::outdent))
+                    .on_action(cx.listener(Self::bold))
+                    .on_action(cx.listener(Self::italic))
+                    .on_action(cx.listener(Self::select_all))
+                    .on_action(cx.listener(Self::copy))
+                    .on_action(cx.listener(Self::cut))
+                    .on_action(cx.listener(Self::paste))
+                    .on_action(cx.listener(Self::undo))
+                    .on_action(cx.listener(Self::redo))
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_up(
                 MouseButton::Left,
@@ -1310,8 +1745,39 @@ impl Render for DocEditor {
                     .track_scroll(&self.scroll)
                     .child(div().w_full().pt(fu(ABOVE)).px(fu(SIDES)).pb(fu(BELOW)).child(text)),
             )
+            .children(asks)
             .into_any_element()
     }
+}
+
+/// DOC-094: `✦ Claude` at the start of the line its Claude works on (10/14,
+/// white on its colour, corners 3 but the bottom left), with a 2-unit bar
+/// of the same colour down the line, as a second caret.
+fn flag() -> impl IntoElement {
+    let color = theme::ai::SPARKLE;
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(fu(-6.))
+        .w(fu(2.))
+        .bg(color)
+        .child(
+            div()
+                .absolute()
+                .bottom_full()
+                .left_0()
+                .px(fu(4.))
+                .rounded_t(fu(3.))
+                .rounded_br(fu(3.))
+                .bg(color)
+                .text_size(fu(10.))
+                .line_height(fu(14.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(gpui::white())
+                .whitespace_nowrap()
+                .child("✦ Claude"),
+        )
 }
 
 impl EntityInputHandler for DocEditor {
@@ -1346,7 +1812,7 @@ impl EntityInputHandler for DocEditor {
         &mut self,
         range: Option<Range<usize>>,
         text: &str,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let range = range
@@ -1355,6 +1821,10 @@ impl EntityInputHandler for DocEditor {
             .unwrap_or_else(|| self.sel.clone());
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         self.replace(range, &text, Kind::Typing, cx);
+        // DOC-092: `/` alone on a line asks its Claude to write there.
+        if text == "/" {
+            self.slash_typed(window, cx);
+        }
     }
 
     fn replace_and_mark_text_in_range(

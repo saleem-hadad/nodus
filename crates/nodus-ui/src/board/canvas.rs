@@ -276,6 +276,8 @@ pub struct BoardCanvas {
     pub view_dialog: Option<Option<Point>>,
     /// GOAL-010: the New goal dialog, while it's up.
     pub goal_dialog: Option<super::goals::GoalAsk>,
+    /// DOC-062: the New doc dialog, while it's up.
+    pub doc_dialog: Option<super::docs::NewDocAsk>,
     /// The New coordinator dialog is up (spec 22).
     pub coordinator_dialog: bool,
     /// Rails' fields, cards and dialogs (spec 23).
@@ -314,6 +316,10 @@ pub struct BoardCanvas {
     pub(crate) draft_id: String,
     pub(crate) starting_notes: HashSet<String>,
     pub(crate) last_in_modal: Vec<String>,
+    /// The docs whose Claude shows beside them, as last built (DOC-031).
+    pub(crate) last_with_claude: HashSet<String>,
+    /// The docs with a comment being written, as last built (DOC-111).
+    pub(crate) last_drafting: HashSet<String>,
     /// The pane the keyboard was last in (SPLIT-022).
     pub(crate) last_focused: Option<String>,
     pub(crate) run_ids: HashSet<String>,
@@ -400,6 +406,7 @@ impl BoardCanvas {
             search_query: String::new(),
             view_dialog: None,
             goal_dialog: None,
+            doc_dialog: None,
             coordinator_dialog: false,
             rails: super::rails::RailsUi::default(),
             flash: None,
@@ -426,6 +433,8 @@ impl BoardCanvas {
             draft_id: uuid::Uuid::new_v4().to_string(),
             starting_notes: HashSet::new(),
             last_in_modal: Vec::new(),
+            last_with_claude: HashSet::new(),
+            last_drafting: HashSet::new(),
             last_focused: None,
             run_ids: HashSet::new(),
             view_starts: HashMap::new(),
@@ -471,7 +480,7 @@ impl BoardCanvas {
     /// follows the store: the terminal modal closing on a card (BOARD-103)
     /// and runs taken over (BOARD-105).
     pub(crate) fn sync(&mut self, cx: &mut Context<'_, Self>) {
-        let (snapshot, in_modal) = {
+        let (snapshot, in_modal, with_claude, drafting) = {
             let s = self.state.read(cx);
             let snapshot = s.board.clone().filter(|b| b.project.id == self.project_id);
             (
@@ -480,8 +489,26 @@ impl BoardCanvas {
                     s.session_window.ids().to_vec(),
                     s.session_window.focused().map(str::to_owned),
                 ),
+                s.docs.claude_shown.clone(),
+                s.docs.drafting.clone(),
             )
         };
+        // DOC-031: an open doc is wider while its Claude shows, and while
+        // a comment is written in its margin (DOC-111).
+        if with_claude != self.last_with_claude || drafting != self.last_drafting {
+            let opened: Vec<String> = drafting.difference(&self.last_drafting).cloned().collect();
+            self.last_with_claude = with_claude;
+            self.last_drafting = drafting;
+            self.rebuild(cx);
+            // DOC-111: a margin opening beside an open doc: the board pans
+            // just enough to show it whole, as opening it does (DOC-030).
+            for id in opened {
+                if let Some(node) = self.nodes.iter().find(|n| n.id == id && n.z > 0) {
+                    let (p, size) = (node.position, node.size);
+                    self.ensure_visible(p, size, cx);
+                }
+            }
+        }
         if snapshot != self.source {
             let first = self.source.is_none();
             self.source = snapshot.clone();
@@ -646,6 +673,8 @@ impl BoardCanvas {
             now,
             draft_id: &self.draft_id,
             in_window: &self.last_in_modal,
+            with_claude: &self.last_with_claude,
+            drafting: &self.last_drafting,
         });
         for node in &mut self.nodes {
             if self.raised.contains(&node.id) {
@@ -1161,6 +1190,7 @@ impl BoardCanvas {
             || self.merge.is_some()
             || self.view_dialog.is_some()
             || self.goal_dialog.is_some()
+            || self.doc_dialog.is_some()
             || self.coordinator_dialog
             || self.rails.dialog_open()
             || self.search_open

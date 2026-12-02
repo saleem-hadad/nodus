@@ -276,7 +276,9 @@ impl SessionWindow {
         let can_stop = card.is_some_and(|c| !nodus_core::stoppable(std::slice::from_ref(c)).is_empty());
         let repo_path = self.state.read(cx).board.as_ref().map(|b| b.project.repo_path.clone());
         let branch = card.and_then(|c| c.meta.as_ref()).and_then(|m| m.git_branch.clone());
-        let view_of = card.and_then(|c| c.node.view_of.clone()).is_some_and(|v| !v.is_empty());
+        // A view's brain, or a doc's Claude (DOC-083), goes with what it's for.
+        let view_of =
+            card.is_some_and(|c| c.node.view_of.as_deref().is_some_and(|v| !v.is_empty()) || c.node.doc_of().is_some());
         // SPLIT-008: whether the keyboard is in this pane.
         let focused = !self.unfocused(cx);
         let rounded = self.outer_corners(cx);
@@ -723,6 +725,8 @@ pub fn split_picks(
     let mut picks: Vec<(f64, SplitPick)> = cards
         .iter()
         .filter(|c| !c.node.archived && c.node.run_of.is_none() && c.node.view_of.is_none())
+        // DOC-083: a doc's Claude opens from its doc.
+        .filter(|c| c.node.doc_of().is_none())
         .filter(|c| !shown(&c.node.session_id))
         .map(|c| {
             let pick = SplitPick::Card {

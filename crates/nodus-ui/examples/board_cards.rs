@@ -373,6 +373,7 @@ fn env(zoom: f32, stack: StackView, renaming: Option<&str>, archive_hot: bool) -
         actions: Rc::new(NoActions),
         terminals: None,
         coordinator: None,
+        starters: Rc::default(),
     })
 }
 

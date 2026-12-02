@@ -64,9 +64,51 @@ Before this, the bottom bar's context (BAR-025, BOARD-133) carried no ids, so a 
 - **ASK-018** `/view` and `/note` don't read the selection (BOARD-136, BOARD-137), and a bubble's ask (BUBBLE-030) builds its context as the bar does, with its spot last.
 - **ASK-019** Nothing else about the bar changes in part 1: its look, its tokens, its slash menu and its mic are spec 11's. The selection bar (SEL-001), the board tools and undo are later parts'.
 
+## Part 2 · The bar over the selection
+
+Before this, the selection bar (spec 11 SEL) sat in the prompt bar's column at the foot of the window and showed only for a card or two or more things: `N selected`, its actions and a ×. Now it's over what's picked, for one thing too, and opens with a field to ask Claude about them. The approved mocks are scenes 1 and 6 of "Selection asks: design".
+
+Sources: `crates/nodus-ui/src/board/overlays/selection.rs` (the bar: `bar_origin`, `placeholder`, its field and keys), `crates/nodus-ui/src/board/bar.rs` (`selection_bar`, what's picked and the box round it, `ask_outcome`, `submit_ask`), `crates/nodus-ui/src/board/overlays/ink/toolbar.rs` (the ✦ on a lone shape's style bar).
+
+### Where it shows
+
+- **ASK-020** The bar shows over what's picked, one thing or more: cards (archived ones selected in the open stack included), notes, views, shapes, pictures, docs, rails, loose tickets and the selected ink stroke. Frames, tiles, goals and consultants don't bring it up. It isn't up while something is dragged, a marquee drawn, the board panned, a frame or rail resized, or the ring up (a press that may still be a click leaves it up); while a tool other than the Pointer is out or ink is being drawn or written; while words are being written in a note or shape; while a link is selected (its own bar, LINK-030); while the merge dialog is open; or on a read-only board (SRV-028). A lone shape with words has its style bar instead (SHAPE-070) until ASK-033.
+- **ASK-021** It sits centred over the box round what's picked (the ink stroke's box included), 12px above it; when that's off the canvas or in the prompt bar's row, 12px under it; when neither fits (what's picked is taller than the room, or off the canvas), as near above it as fits. It always keeps 8px inside the canvas and clear of the prompt bar's row at its foot (96px, SHAPE-071), and follows pan and zoom.
+- **ASK-022** Left to right: ✦ (Claude's sparkle, still), the field, its send button, then a divider and the selection's actions (ASK-035). The look is spec 11's § UI details › Selection bar.
+- **ASK-023** The field's placeholder says what Return does with what's picked, counted as ASK-015 counts: `Reply to this session…` when one live Claude session is picked alone (BOARD-131); `Ask Claude about this <kind>…` for one thing (`note`, `view`, `doc`, `session`, `ticket`, `rail`, `shape`, `picture`, `ink mark`); `Ask Claude about these <n>…` for more; `Ask Claude to build, fix or explain…` when nothing that's picked goes to Claude (a lone terminal, an empty note).
+
+### Keys
+
+- **ASK-024** `/` on the board (BAR-033's guards) with something picked gives the bar's field the keyboard, with nothing typed (a lone shape's style bar turns into it, ASK-033). With nothing picked, `/` goes to the prompt bar as before.
+- **ASK-025** Return in the field (no ⇧, ⌘, Ctrl or ⌥), or a click on the send button, asks (ASK-030). Nothing happens when the field is empty (trimmed) or an ask from it is still going. The field is one line. While an input method composes, its keys are its own; ⌘K still opens search.
+- **ASK-026** Esc in the field lets go of the keyboard (the board has it), and a lone shape's field turns back into its style bar. The next Esc, on the board, clears the selection (BOARD-160).
+- **ASK-027** While the field has the keyboard, the board's letter shortcuts are off, as in any field. When the bar goes (nothing picked any more, a drag starts, an ask clears the selection) while its field has the keyboard, the board takes it back.
+- **ASK-028** What's typed stays in the field while the bar comes and goes, whatever is picked meanwhile, until it's asked.
+- **ASK-029** It rises in from 6px below over 220ms (`--ease-out`) and sinks back over 130ms as it goes (MOTION-011), drawn as it last was and taking no input meanwhile.
+
+### What an ask does
+
+- **ASK-030** One function decides what an ask becomes from its text and what's picked (`ask_outcome`): for now, what the prompt bar's Return does with that selection. One live Claude session picked alone (BOARD-131) gets the text (ASK-032); anything else starts a new session with ASK-003's first prompt (ASK-017), its card beside the selection (ASK-031). Part 3 adds Claude's pick (Answer, Change or Session) there.
+- **ASK-031** The new session's card (720×750, expanded, auto mode) goes beside the box round what's picked, 32 units away: to its right when there's room, else below it, to its left or above it, lined up with it where it can be, clear of everything on the board but frames and the archive, and out of the dock (as SESS-202 places things beside). It runs on the model and effort Settings give new sessions (MODEL-022); `parents`, its name and the prompt's sticker note are BAR-027's, and the selection clears when there was context. The board pans to show it (BOARD-133). If it can't start, the prompt is a note there (BAR-028).
+- **ASK-032** Sent into the one session picked, the text goes as BAR-029 and ASK-016 say: what else is picked goes ahead of it; a session waiting on a question is opened instead.
+
+### A lone shape
+
+- **ASK-033** A lone shape with words keeps its style bar (SHAPE-070), with a separator and ✦ (`Ask Claude (/)`) as its last button. ✦, or `/` on the board, turns that bar into the selection bar's field in place: the style buttons go, the field comes with the keyboard, over the shape as ASK-021 places it. This field has no actions after it.
+- **ASK-034** Esc in it turns it back into the style bar (ASK-026), as picking anything else does. The two bars never show at once.
+
+### The actions, after an ask, and the prompt bar
+
+- **ASK-035** The actions after the field are SEL-003…SEL-005's, with their tooltips and shortcuts: `New session from context` only while what's picked is all session cards with a Claude session among them, `Group` or `Ungroup`, `Frame`, `Archive`. There's no ×: Esc clears the selection (SEL-006).
+- **ASK-036** Once an ask went, the field empties. The selection stays when the text went into a session (the field keeps the keyboard), and clears when a new session got context. When it couldn't go (a toast says why), what's typed stays.
+- **ASK-037** The prompt bar stays as it was (spec 11 BAR): it still takes what's picked as context (BAR-024, ASK-015…ASK-017), and its `/view` and `/note` work as before; only `/` typed on the board with something picked goes to the selection bar now (ASK-024).
+- **ASK-038** The send button's tooltip says what Return does: `Send to “<title>” (Return)` into a session, else `Start session (Return)`.
+- **ASK-039** Nothing in this part asks Claude to pick an outcome, answers in a bubble or changes the board: those are parts 3, 5 and 6.
+
 ## Not covered yet
 
-- Parts 2 to 7 above.
+- Parts 3 to 7 above.
+- **The pick chip** (`Answer · Change · Session`) isn't in the bar yet (part 3).
 - **Tickets on a rail** can't be picked, so they don't go (ASK-008).
 - **A link selected on its own** (LINK-012) isn't sent (ASK-011).
 - **Frames the picked things are in** but that aren't picked whole don't go (ASK-010).

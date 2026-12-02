@@ -11,7 +11,7 @@ Sources:
 
 ## Summary
 
-The board is one project's infinite, pannable, zoomable canvas. It draws, back to front: a dotted background; section frames; the archive frame (a stack of archived cards that opens into a searchable panel) and the note pad under it; lineage edges; session cards (compact or expanded with a live terminal), views and sticky notes; then HUD chrome (zoom pill bottom-left, minimap bottom-right, the empty-board hint at the top, the prompt bar with toasts and the selection bar at the bottom centre, the actions rail on the right). It is built on React Flow today; the Rust port re-implements every React Flow mechanic it relies on: wheel/trackpad pan, pinch and modifier-wheel zoom, middle-drag and Space-drag pan, marquee selection with partial overlap, Shift/⌘ multi-select, a 4px click tolerance (BOARD-186; React Flow's was 1px), selection elevation, auto-pan at the edges, fit-view maths, the minimap and the post-marquee selection rectangle.
+The board is one project's infinite, pannable, zoomable canvas. It draws, back to front: a dotted background; section frames; the archive frame (a stack of archived cards that opens into a searchable panel) and the note pad under it; lineage edges; session cards (compact or expanded with a live terminal), views and sticky notes; then HUD chrome (zoom pill bottom-left, minimap bottom-right, the empty-board hint at the top, the prompt bar with toasts at the bottom centre, the selection bar over what's picked, the actions rail on the right). It is built on React Flow today; the Rust port re-implements every React Flow mechanic it relies on: wheel/trackpad pan, pinch and modifier-wheel zoom, middle-drag and Space-drag pan, marquee selection with partial overlap, Shift/⌘ multi-select, a 4px click tolerance (BOARD-186; React Flow's was 1px), selection elevation, auto-pan at the edges, fit-view maths, the minimap and the post-marquee selection rectangle.
 
 On top of that the board orchestrates: where new cards, notes, views and sections go (free-spot search), drag-and-drop resolution (into/out of sections, into/out of the archive, bounce-backs), every context menu, every board shortcut and its guards, viewport persistence (400ms debounce), the archive stack's open/close/scroll/flight state, the confirm dialog, toasts, and the wiring of overlays owned by 11 (prompt bar, ⌘K search, merge dialog, ink, selection bar) and nodes owned by 10 (cards, notes, archive) and 04 (views).
 
@@ -320,7 +320,7 @@ Connections (`nodesConnectable={false}`), edge selection/focus, React Flow's del
 - **BOARD-135** An `into` submission: if the card is gone or archived toast `That session is no longer on the board.` (false); if it is waiting toast `“<title>” is waiting for your answer. Answer it, then send this.` and open it (false); else send the text; on failure toast `Couldn't send it: <message>` (false); on success pan to the card (true).
 - **BOARD-136** A `view` submission creates a view from the text in the middle of the view (true); failure toasts `Couldn't create the view: <message>` (false).
 - **BOARD-137** A `note` submission saves a note with the submitted colour at the nearest free 216×216 spot to the middle of the view and pans to it (true).
-- **BOARD-138** Toasts and the selection bar render stacked above the prompt bar (its `above` slot), toast first.
+- **BOARD-138** Toasts render stacked above the prompt bar (its `above` slot). Until 1.0.46 the selection bar did too, under the toast; it's over what's picked now (11 SEL-001).
 
 ### Overlays, toasts and dialogs
 
@@ -328,7 +328,7 @@ Connections (`nodesConnectable={false}`), edge selection/focus, React Flow's del
 - **BOARD-140** Confirms are one at a time, shown in the confirm dialog; the board awaits the answer (true = confirm).
 - **BOARD-141** The confirm dialog focuses its confirm button when it opens, so Enter (or Space) confirms; Escape, a pointer-down on the backdrop or `Cancel` resolve false.
 - **BOARD-142** "Overlay open" (which blocks board shortcuts and menu commands) = a context menu, confirm, merge dialog, actions-rail dialog/menu, New view dialog, or ⌘K search is up.
-- **BOARD-143** The selection bar shows while at least one card is selected and the merge dialog is closed; counts/disabled rules and actions per § UI details › Selection bar wiring.
+- **BOARD-143** The selection bar shows over what's picked, one thing too, while the merge dialog is closed (11 SEL-001, 26 ASK-020); disabled rules and actions per § UI details › Selection bar wiring. Until 1.0.46 it showed while at least one card was selected.
 - **BOARD-144** The New view dialog (04) opens from the pane menu with a point (the view is centred there) or from the title bar's New grid with none (centred in view); it closes via its own close.
 - **BOARD-145** ⌘K search (11) receives the non-terminal cards (active and archived) and a query that persists between openings; `onStart(ids)` closes search and starts a merge with the query as focus.
 - **BOARD-146** The empty-board hint shows while the board has no active cards (terminals count as active) and no rails or tickets (23 RAIL-147).
@@ -527,7 +527,7 @@ A server's board has no `Doc…` (24 DOC-006), and `Rail` and the coordinator's 
 
 ### Selection bar wiring (content and look: 11)
 
-Props from the board: `count` = selected cards (store selection: active, results and terminals); `sessionCount` = non-terminal among them; `activeCount` = non-archived non-terminal; `groupCount` = non-archived. Actions: `New session from context` → start merge with all selected ids (merge drops terminals); `Group` → group all selected ids (archived dropped); `Archive` → archive all selected ids; clear (×) → clear selection. Disabled: merge when `sessionCount` = 0; Group when `groupCount` = 0; Archive when `activeCount` = 0. Tooltips `Group into a section (⌘G)`, `Archive selected (⌫)` (Windows `Ctrl+G`, `Del`), `Clear selection (Esc)`; count text `<n> selected`. Placed as the second item of the prompt bar's `above` stack (static position, rise animation) — its own absolute `bottom: 20px` is overridden there.
+The board gives the bar the box round what's picked (26 ASK-021) and: `things` = the selected things a group or a frame takes; `sessionsOnly` = everything picked is a session card, a Claude session among them; `activeCount` = live non-terminal cards picked; `oneGroup` = the selection is exactly one group. Actions: `New session from context` (only while `sessionsOnly`) → start merge with all selected card ids (merge drops terminals); `Group` → group the things (disabled under two), or `Ungroup` while `oneGroup`; `Frame` → frame the things (disabled with none); `Archive` → archive all selected cards (disabled when `activeCount` = 0). Tooltips `Group, to move them together (⌘G)`, `Ungroup (⇧⌘G)`, `Put in a frame Claude names (⌥⌘G)`, `Archive selected (⌫)` (`Ctrl+…`, `Del` off macOS). Its field asks Claude about what's picked (26 ASK-030). Until 1.0.46: `count` = selected cards, a `<n> selected` text and a clear (×) with `Clear selection (Esc)`, placed as the second item of the prompt bar's `above` stack.
 
 ### Confirm dialog
 
@@ -773,7 +773,7 @@ New Rust tests to add in `nodus-board` (pure functions, ported from layout.ts/se
 2. Transformed world layer: nodes and edges sorted by (z, document order); edges at z 0 painted before z-0 nodes. Node rects animate via per-node position tweens (spring-free cubic-bezier / `linear()` easings above).
 3. Selection rectangle (when active), then marquee.
 4. Ink layer (11) — above the world, below HUD (verify z with 11).
-5. HUD: zoom pill, minimap, hint, actions rail (05), prompt bar column with toasts and selection bar (11).
+5. HUD: zoom pill, minimap, hint, actions rail (05), prompt bar column with toasts, and the selection bar over what's picked (11).
 6. Context menu, then modals (confirm, merge, search, view dialog).
 
 ### Plug-in seams for 10/11/04
@@ -940,12 +940,12 @@ New Rust tests to add in `nodus-board` (pure functions, ported from layout.ts/se
 - [x] BOARD-135 An `into` submission: if the card is gone or archived toast `That session is no longer on the board.` (false); if it…
 - [x] BOARD-136 A `view` submission creates a view from the text in the middle of the view (true); failure toasts…
 - [x] BOARD-137 A `note` submission saves a note with the submitted colour at the nearest free 216×216 spot to the middle of the…
-- [x] BOARD-138 Toasts and the selection bar render stacked above the prompt bar (its `above` slot), toast first.
+- [x] BOARD-138 Toasts render stacked above the prompt bar (its `above` slot); the selection bar is over what's picked.
 - [x] BOARD-139 One toast shows at a time; a new message replaces the current one; each message clears itself after 4200ms unless a…
 - [x] BOARD-140 Confirms are one at a time, shown in the confirm dialog; the board awaits the answer (true = confirm).
 - [x] BOARD-141 The confirm dialog focuses its confirm button when it opens, so Enter (or Space) confirms; Escape, a pointer-down on…
 - [x] BOARD-142 "Overlay open" (which blocks board shortcuts and menu commands) = a context menu, confirm, merge dialog…
-- [x] BOARD-143 The selection bar shows while at least one card is selected and the merge dialog is closed; counts/disabled rules…
+- [x] BOARD-143 The selection bar shows over what's picked, one thing too, while the merge dialog is closed; disabled rules…
 - [x] BOARD-144 The New view dialog (04) opens from the pane menu with a point (the view is centred there) or from the title-bar…
 - [x] BOARD-145 ⌘K search (11) receives the non-terminal cards (active and archived) and a query that persists between openings…
 - [x] BOARD-146 The empty-board hint shows while the board has no active cards (terminals count as active) and no rails or tickets (23 RAIL-147).

@@ -286,6 +286,11 @@ pub(crate) struct LinkLabelDraft {
 }
 
 impl Ink {
+    /// Ink is being drawn, moved or written (a stroke, a shape, a label).
+    pub fn busy(&self) -> bool {
+        self.gesture.is_some() || self.label.is_some() || self.link_label.is_some()
+    }
+
     pub fn color(&self, _: &App) -> InkColor {
         self.color.unwrap_or(InkColor::Red)
     }

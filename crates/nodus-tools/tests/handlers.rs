@@ -2981,16 +2981,6 @@ async fn create_rail_says_what_is_wrong_with_what_it_was_given() {
         err(f.handlers.create_rail("p1", "s1", &json!({ "name": "One more" })).await),
         "A board holds at most 50 rails"
     );
-
-    // RAIL-136: rails aren't on server boards yet.
-    let server = Fixture::on_a_server();
-    assert_eq!(
-        err(server
-            .handlers
-            .create_rail("p1", "s1", &json!({ "name": "Code" }))
-            .await),
-        "Rails aren’t on server boards yet"
-    );
 }
 
 /// RAIL-151: at puts it in the nearest free spot to a point, as New rail
@@ -3618,39 +3608,49 @@ mod ticket_handlers {
         }
         assert_eq!(tickets(&f), 0);
         assert!(f.events.take().is_empty(), "nothing changed");
-
-        // RAIL-136: a server's board has no rails, nor loose tickets.
-        let server = Fixture::on_a_server();
-        assert_eq!(
-            err(server
-                .handlers
-                .create_ticket("p1", "s1", &json!({ "title": "X", "brief": "Y" }))),
-            nodus_board::rails::NOT_ON_SERVERS
-        );
-        assert_eq!(tickets(&server), 0);
     }
 }
 
-/// RAIL-136: a server's board has no rails yet.
+/// RAIL-168, SRV-226: a server board's sessions use the rail tools as a
+/// Mac's do, and what a session makes records its starter (SRV-228).
 #[tokio::test]
-async fn a_server_lists_no_rails_and_adds_no_tickets() {
+async fn a_servers_sessions_use_the_rail_tools_and_record_their_starter() {
+    use nodus_domain::CreatedBy;
+
     let f = Fixture::on_a_server();
     put_rail(&f, "code", "Code", 1.0);
-    assert_eq!(f.handlers.list_rails("p1").unwrap(), json!({ "rails": [] }));
-    let args = json!({ "tickets": [{ "title": "x", "brief": "y" }] });
-    assert_eq!(
-        err(f.handlers.add_tickets("p1", "s1", &args)),
-        "Rails aren’t on server boards yet"
-    );
-    let ticket = f
-        .board
-        .add_ticket("p1", "code", &nodus_board::rails::NewTicket::from_you("Add the export"))
+    // Alice started s1.
+    f.store.update(|state| {
+        let node = state.board_mut("p1").nodes.get_mut("s1").unwrap();
+        node.set_created_by(Some("alice"));
+    });
+    let listed = f.handlers.list_rails("p1").unwrap();
+    assert_eq!(listed["rails"][0]["name"], "Code");
+    let args = json!({ "tickets": [{ "title": "Add the export", "brief": "y" }] });
+    let added = f.handlers.add_tickets("p1", "s1", &args).unwrap();
+    assert_eq!(added["tickets"][0]["number"], "T-1");
+    let id = added["tickets"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(f.board.ticket("p1", &id).unwrap().created_by(), Some("alice"));
+
+    let rail = f
+        .handlers
+        .create_rail("p1", "s1", &json!({ "name": "Review" }))
+        .await
         .unwrap();
-    assert_eq!(
-        err(f.handlers.delete_ticket("p1", "s1", &json!({ "ticket": "T-1" }))),
-        "Rails aren’t on server boards yet"
-    );
-    assert!(f.board.ticket("p1", &ticket.id).is_some());
+    let rail = rail["id"].as_str().unwrap();
+    assert_eq!(f.board.rail("p1", rail).unwrap().created_by(), Some("alice"));
+
+    let made = f
+        .handlers
+        .create_ticket("p1", "s1", &json!({ "title": "Loose one", "brief": "z" }))
+        .unwrap();
+    let loose = made["id"].as_str().unwrap();
+    assert_eq!(f.board.ticket("p1", loose).unwrap().created_by(), Some("alice"));
+
+    f.handlers
+        .delete_ticket("p1", "s1", &json!({ "ticket": "T-1", "rail": "Code" }))
+        .unwrap();
+    assert!(f.board.ticket("p1", &id).is_none());
 }
 
 /// DOC-115: reply_to_comment adds the doc's Claude's reply to one of its
@@ -3714,7 +3714,7 @@ async fn reply_to_comment_answers_in_a_thread_of_its_own_doc() {
     assert!(!s.handlers.is_doc_claude("claude-1"));
 }
 
-/// VIEW-176, RAIL-136: nor does a view there hold tickets a session gives it,
+/// VIEW-176, SRV-233: nor does a view there hold tickets a session gives it,
 /// which is refused before anything changes; without them the tools go on.
 #[tokio::test]
 async fn a_server_gives_views_no_tickets() {

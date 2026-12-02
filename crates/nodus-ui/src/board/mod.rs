@@ -148,8 +148,9 @@ pub fn new_button(
     // COORD-010: one coordinator a board; once it has one, this opens it.
     let has_coordinator = board.read(cx).coordinator_id().is_some();
     let on_server = board.read(cx).read_only() || board.read(cx).on_server(cx);
+    let rails = !board.read(cx).rails_locked();
     let mut items = Vec::new();
-    for group in new_grid(on_server, has_coordinator) {
+    for group in new_grid(on_server, rails, has_coordinator) {
         if !items.is_empty() {
             items.push(MenuItem::Separator);
         }
@@ -191,9 +192,10 @@ enum Make {
 }
 
 /// BOARD-147: the New grid's groups, Sessions, Work and Watch. A server's
-/// or read-only board has no doc (DOC-006) or rail (RAIL-010) and can't
-/// start a coordinator (COORD-010).
-fn new_grid(on_server: bool, has_coordinator: bool) -> [Vec<Make>; 3] {
+/// or read-only board has no doc (DOC-006) and can't start a coordinator
+/// (COORD-010). A rail (RAIL-010) is there while `rails`: on a board that
+/// can change, a local one or a server's that says it has rails (RAIL-161).
+fn new_grid(on_server: bool, rails: bool, has_coordinator: bool) -> [Vec<Make>; 3] {
     let coordinator = if has_coordinator {
         Some(Make::OpenCoordinator)
     } else {
@@ -203,7 +205,7 @@ fn new_grid(on_server: bool, has_coordinator: bool) -> [Vec<Make>; 3] {
         [Some(Make::Terminal), coordinator].into_iter().flatten().collect(),
         [
             (!on_server).then_some(Make::Doc),
-            (!on_server).then_some(Make::Rail),
+            rails.then_some(Make::Rail),
             Some(Make::Goal),
         ]
         .into_iter()
@@ -269,22 +271,28 @@ mod tests {
     use super::Make::*;
     use super::*;
 
-    // BOARD-147, DOC-060, RAIL-010, COORD-010
+    // BOARD-147, DOC-060, RAIL-010, RAIL-161, COORD-010
     #[test]
     fn the_new_grid_hides_what_a_server_board_cannot_make() {
         assert_eq!(
-            new_grid(false, false),
+            new_grid(false, true, false),
             [
                 vec![Terminal, Coordinator],
                 vec![Doc, Rail, Goal],
                 vec![View, Automation]
             ]
         );
-        assert_eq!(new_grid(false, true)[0], [Terminal, OpenCoordinator]);
+        assert_eq!(new_grid(false, true, true)[0], [Terminal, OpenCoordinator]);
+        // A server that says it has rails.
         assert_eq!(
-            new_grid(true, false),
+            new_grid(true, true, false),
+            [vec![Terminal], vec![Rail, Goal], vec![View, Automation]]
+        );
+        // One from before, or a read-only board.
+        assert_eq!(
+            new_grid(true, false, false),
             [vec![Terminal], vec![Goal], vec![View, Automation]]
         );
-        assert_eq!(new_grid(true, true)[0], [Terminal, OpenCoordinator]);
+        assert_eq!(new_grid(true, false, true)[0], [Terminal, OpenCoordinator]);
     }
 }

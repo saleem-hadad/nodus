@@ -439,22 +439,16 @@ impl BoardToolHandlers for StoreHandlers {
     }
 
     fn is_ticket_session(&self, session_id: &str) -> bool {
-        !self.on_server && self.board.is_ticket_session(session_id)
+        self.board.is_ticket_session(session_id)
     }
 
-    /// RAIL-131, RAIL-136: a server's board has no rails yet.
+    /// RAIL-131, RAIL-168: on a server's board as on a Mac's (SRV-226).
     fn list_rails(&self, project_id: &str) -> Result<Value, ToolError> {
-        if self.on_server {
-            return Ok(json!({ "rails": [] }));
-        }
         Ok(self.board.list_rails(project_id))
     }
 
-    /// RAIL-132, RAIL-136, TICKET-016
+    /// RAIL-132, TICKET-016
     fn add_tickets(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
-        if self.on_server {
-            return Err(nodus_board::rails::NOT_ON_SERVERS.into());
-        }
         let added = self.board.add_tickets_from(project_id, self_id, args)?;
         if let Some(rails) = &self.rails {
             rails.tickets_changed(project_id);
@@ -462,11 +456,8 @@ impl BoardToolHandlers for StoreHandlers {
         Ok(added)
     }
 
-    /// RAIL-150, RAIL-136: as `Delete ticket` does, so the rail steps on.
+    /// RAIL-150: as `Delete ticket` does, so the rail steps on.
     fn delete_ticket(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
-        if self.on_server {
-            return Err(nodus_board::rails::NOT_ON_SERVERS.into());
-        }
         let deleted = self.board.delete_ticket_from(project_id, self_id, args)?;
         if let Some(rails) = &self.rails {
             rails.tickets_changed(project_id);
@@ -543,7 +534,7 @@ impl BoardToolHandlers for StoreHandlers {
     }
 
     fn is_rail_brain(&self, session_id: &str) -> bool {
-        !self.on_server && self.board.is_rail_brain(session_id)
+        self.board.is_rail_brain(session_id)
     }
 
     /// RAIL-134
@@ -555,7 +546,7 @@ impl BoardToolHandlers for StoreHandlers {
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
             match &self.rails {
-                Some(rails) if !self.on_server => rails.brain_tool(self_id, tool, args).await.map_err(ToolError::from),
+                Some(rails) => rails.brain_tool(self_id, tool, args).await.map_err(ToolError::from),
                 _ => Err(nodus_board::rails::brain::only_for_brain(tool).into()),
             }
         })
@@ -887,7 +878,7 @@ impl BoardToolHandlers for StoreHandlers {
         args: &'a Value,
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            // VIEW-176, RAIL-136: a server's board holds no tickets yet.
+            // VIEW-176, SRV-233: a server board's views hold no tickets yet.
             if self.on_server && gives_tickets(args) {
                 return Err(nodus_board::rails::NOT_ON_SERVERS.into());
             }
@@ -1018,8 +1009,8 @@ impl BoardToolHandlers for StoreHandlers {
         Ok(made)
     }
 
-    /// RAIL-151, RAIL-136: a rail made as New › Rail makes one, with its
-    /// arrows. Asked for a brain, it gets one as `Give it a brain` gives it
+    /// RAIL-151: a rail made as New › Rail makes one, with its arrows.
+    /// Asked for a brain, it gets one as `Give it a brain` gives it
     /// (RAIL-120); one that can't start leaves it simple, and says why.
     fn create_rail<'a>(
         &'a self,
@@ -1028,9 +1019,6 @@ impl BoardToolHandlers for StoreHandlers {
         args: &'a Value,
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            if self.on_server {
-                return Err(nodus_board::rails::NOT_ON_SERVERS.into());
-            }
             let made = self.board.create_rail_from(project_id, self_id, args)?;
             let mut answer = made.answer;
             if made.brain {
@@ -1071,13 +1059,10 @@ impl BoardToolHandlers for StoreHandlers {
         })
     }
 
-    /// RAIL-152, RAIL-136: one ticket, on the rail the call names, which
-    /// then steps so it starts at once when it can (RAIL-053); or loose on
-    /// the board, where it waits for its ▶ (TICKET-032).
+    /// RAIL-152: one ticket, on the rail the call names, which then steps
+    /// so it starts at once when it can (RAIL-053); or loose on the board,
+    /// where it waits for its ▶ (TICKET-032).
     fn create_ticket(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
-        if self.on_server {
-            return Err(nodus_board::rails::NOT_ON_SERVERS.into());
-        }
         let made = self.board.create_ticket_from(project_id, self_id, args)?;
         if let Some(rails) = &self.rails {
             rails.tickets_changed(project_id);

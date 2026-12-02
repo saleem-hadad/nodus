@@ -1106,6 +1106,7 @@ mod tests {
             error: error.map(Into::into),
             login: None,
             github_id: None,
+            features: Vec::new(),
         }
     }
 

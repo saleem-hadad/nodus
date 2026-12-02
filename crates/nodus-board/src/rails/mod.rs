@@ -31,11 +31,12 @@ use std::collections::HashSet;
 
 use nodus_domain::js::{self, slice_utf16, trim};
 use nodus_domain::{
-    BoardNode, BoardNote, BoardRail, BoardSnapshot, BoardTicket, Event, PauseWhy, RailEventKind, RailMode, RailPause,
-    RailProcessor, Rect, SessionKind, TicketSource, TicketSourceKind, TicketStatus, TicketWorktree, Transfer,
+    BoardNode, BoardNote, BoardRail, BoardSnapshot, BoardTicket, CreatedBy, Event, PauseWhy, RailEventKind, RailMode,
+    RailPause, RailProcessor, Rect, SessionKind, TicketSource, TicketSourceKind, TicketStatus, TicketWorktree,
+    Transfer,
 };
 use nodus_store::BoardState;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Map;
 
 pub use arrows::RailMessage;
@@ -53,9 +54,12 @@ use crate::{BoardError, Effects};
 
 /// RAIL-006's errors.
 pub const RAIL_GONE: &str = "That rail is gone";
-/// RAIL-006, RAIL-136: what every rail command and `add_tickets` say on a
-/// server's board.
+/// What a server board's tickets in views say (SRV-233), and an app from
+/// before rails were on server boards says of every rail command there.
 pub const NOT_ON_SERVERS: &str = "Rails aren’t on server boards yet";
+/// RAIL-160, SRV-222: what an app says of a rail command on the board of a
+/// server whose hello doesn't say `rails`.
+pub const UPDATE_THE_SERVER: &str = "Rails aren’t on server boards yet. Update the server in Settings → Servers.";
 pub const TICKET_GONE: &str = "That ticket is gone";
 pub const LINK_GONE: &str = "That link is gone";
 /// TICKET-023: a ticket needs both.
@@ -189,8 +193,8 @@ fn clean_list(items: &[String], each: usize, count: usize) -> Vec<String> {
 }
 
 /// A ticket to put on a rail (`rails:add-ticket`, a note, a session's
-/// `add_tickets`).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+/// `add_tickets`), as the wire carries it too (SRV-221).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewTicket {
     /// Its id, when the caller picked one so later tickets in the same call
@@ -232,7 +236,7 @@ impl NewTicket {
 }
 
 /// `rails:change`'s patch (RAIL-006).
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RailPatch {
     pub name: Option<String>,
@@ -249,7 +253,7 @@ pub struct RailPatch {
 }
 
 /// `rails:change-ticket`'s patch (RAIL-006).
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketPatch {
     pub title: Option<String>,
@@ -476,6 +480,37 @@ fn make(board: &mut BoardState, rail_id: &str, new: &[NewTicket], now: f64) -> R
 }
 
 impl Board {
+    /// SRV-228: who made these rails and tickets, a member's login, on a
+    /// server's board. None records nothing, as everywhere else.
+    pub fn record_maker(&self, project_id: &str, rails: &[&str], tickets: &[&str], by: Option<&str>) {
+        let Some(by) = by.filter(|by| !by.is_empty()) else {
+            return;
+        };
+        self.store.update(|state| {
+            let board = state.board_mut(project_id);
+            for id in rails {
+                if let Some(rail) = board.rails.get_mut(id) {
+                    rail.set_created_by(Some(by));
+                }
+            }
+            for id in tickets {
+                if let Some(ticket) = board.tickets.get_mut(id) {
+                    ticket.set_created_by(Some(by));
+                }
+            }
+        });
+    }
+
+    /// SRV-228: what a session made with its tools records the session's
+    /// starter: a member, on a server's board; none for a session nobody
+    /// started (a rail's own), or anywhere else.
+    pub(crate) fn record_session_maker(&self, project_id: &str, self_id: &str, rails: &[&str], tickets: &[&str]) {
+        let starter = self.read_board(project_id, |_, board| {
+            board.nodes.get(self_id)?.created_by().map(str::to_owned)
+        });
+        self.record_maker(project_id, rails, tickets, starter.as_deref());
+    }
+
     fn rails_changed(&self, project_id: &str) {
         self.events.emit(Event::BoardChanged {
             project_id: project_id.to_owned(),

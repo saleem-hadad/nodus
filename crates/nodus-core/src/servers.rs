@@ -437,16 +437,17 @@ impl Remotes {
 
     /// A server as the app shows it.
     pub(crate) fn info(&self, record: &ServerRecord) -> ServerInfo {
-        let (state, version, error) = match self.get(&record.id) {
+        let (state, hello, error) = match self.get(&record.id) {
             Some(remote) => {
                 let status = remote.status();
-                (status.state, status.hello.map(|h| h.version), status.error)
+                (status.state, status.hello, status.error)
             }
             None => match lock(&self.failed).get(&record.id) {
                 Some(reason) => (ServerState::Offline, None, Some(reason.clone())),
                 None => (ServerState::Connecting, None, None),
             },
         };
+        let (version, features) = hello.map_or((None, Vec::new()), |h| (Some(h.version), h.features));
         ServerInfo {
             id: record.id.clone(),
             url: record.url.clone(),
@@ -456,6 +457,7 @@ impl Remotes {
             error,
             login: record.login.clone(),
             github_id: record.github_id,
+            features,
         }
     }
 

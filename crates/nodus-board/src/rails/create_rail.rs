@@ -264,6 +264,7 @@ impl Board {
         let made = self
             .store
             .update(|state| create(state.board_mut(project_id), self_id, args, now))?;
+        self.record_session_maker(project_id, self_id, &[&made.rail_id], &[]);
         self.rails_changed(project_id);
         Ok(made)
     }

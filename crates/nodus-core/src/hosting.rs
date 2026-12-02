@@ -70,6 +70,21 @@ pub enum TokenScope {
     Git,
     /// The `gh` shim: pull requests and issues too (SRV-083).
     Gh,
+    /// Asking about pull requests (SRV-224): `pull_requests: read` and
+    /// `checks: read`.
+    Prs,
+}
+
+/// How the server's pool of Claude accounts stands (SRV-230).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PoolState {
+    /// An account is `ok`.
+    Free,
+    /// None is free until `until` (ms), the soonest reset among them.
+    Limited { until: f64 },
+    /// None will be: every one stopped working, or there's none. What
+    /// the pool says of it.
+    Failed(String),
 }
 
 /// What a server gives the core, and only a server (SRV-002).
@@ -106,6 +121,22 @@ pub trait Hosting: Send + Sync {
     /// its own token (SRV-143), and the account its card records. Called
     /// while the host's messages wait, so it only takes note.
     fn session_hook(&self, _session_id: &str, _account: Option<&str>, _event: &str, _payload: &Value) {}
+    /// SRV-230: how the pool stands now.
+    fn pool_state(&self) -> PoolState {
+        PoolState::Free
+    }
+    /// SRV-224: one GraphQL question to GitHub, `query` with `variables`,
+    /// about a project's repository, with a token for it that may only read
+    /// its pull requests and checks. GitHub's answer, as JSON.
+    fn ask_github<'a>(
+        &'a self,
+        github: &'a ProjectGithub,
+        query: &'a str,
+        variables: Value,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        let _ = (github, query, variables);
+        Box::pin(async { Err("GitHub can’t be asked here".to_owned()) })
+    }
 }
 
 /// What the core keeps for a server.
@@ -153,7 +184,7 @@ fn owner_of(path: &Path) -> Option<u32> {
 }
 
 /// A token for one piece of the core's own git work, given up when dropped.
-struct JobToken<'a> {
+pub(crate) struct JobToken<'a> {
     hosted: &'a Hosted,
     token: String,
 }
@@ -207,12 +238,12 @@ pub fn branch_name(title: Option<&str>, kind: Option<SessionKind>, session_id: &
 }
 
 /// The first `n` letters and digits of a card's id.
-fn short_id(session_id: &str, n: usize) -> String {
+pub(crate) fn short_id(session_id: &str, n: usize) -> String {
     session_id.chars().filter(char::is_ascii_alphanumeric).take(n).collect()
 }
 
 /// A project folder's `projects/<slug>` (its clone is `main` in it).
-fn project_home(project: &Project) -> PathBuf {
+pub(crate) fn project_home(project: &Project) -> PathBuf {
     let main = Path::new(&project.repo_path);
     main.parent().map_or_else(|| main.to_path_buf(), Path::to_path_buf)
 }
@@ -376,7 +407,7 @@ impl Inner {
 
     /// git with a token for one repository, for the core's own work: the
     /// environment, and the token, given up once dropped (SRV-084).
-    async fn job_env<'a>(&self, hosted: &'a Hosted, github: &ProjectGithub) -> (EnvMap, JobToken<'a>) {
+    pub(crate) async fn job_env<'a>(&self, hosted: &'a Hosted, github: &ProjectGithub) -> (EnvMap, JobToken<'a>) {
         // The helper asks the host's hook port, known once it's connected.
         let _ = self.host.connect_host(true).await;
         let token = random_token();
@@ -435,12 +466,73 @@ impl Inner {
     /// trusted for Claude Code, and a preview port, all recorded on the
     /// card. Then its `.nodus/setup`, when the repo has one, which the
     /// card's process waits for (SRV-123). Nothing for any other card.
+    /// SRV-223: a ticket's session comes with its ticket's worktree, which
+    /// it keeps; set up only when it was made for this session.
     pub(crate) async fn prepare_card(self: &Arc<Self>, project: &Project, node: &BoardNode) -> Result<(), String> {
         let (Some(hosted), Some(github)) = (self.hosted(), project.github()) else {
             return Ok(());
         };
+        let (worktree, fresh) = match node.worktree() {
+            Some(worktree) => {
+                let made_for = short_id(&node.session_id, 8);
+                let fresh = Path::new(&worktree.path)
+                    .file_name()
+                    .is_some_and(|name| *name == *made_for);
+                (worktree, fresh)
+            }
+            None => (self.card_worktree(hosted, project, &github, node).await?, true),
+        };
+        let path = PathBuf::from(&worktree.path);
+        let path_text = worktree.path.clone();
+        let port = self.free_preview_port();
+        let setup = path.join(".nodus").join("setup");
+        let has_setup = fresh && is_executable(&setup);
+        let session_id = node.session_id.clone();
+        self.store.update(|state| {
+            if let Some(node) = state.board_mut(&project.id).nodes.get_mut(&session_id) {
+                node.set_worktree(Some(&worktree));
+                node.set_preview_port(port);
+                if has_setup {
+                    node.set_setup(Some(&WorktreeSetup {
+                        state: SetupState::Running,
+                        line: String::new(),
+                    }));
+                }
+            }
+        });
+        // SRV-126: as accepting Claude Code's trust dialog there would.
+        for folder in [&path_text, &project.repo_path] {
+            if let Err(err) = self.host.trust(folder).await {
+                tracing::warn!("[worktree] trust failed {err}");
+            }
+        }
+        if has_setup {
+            let (done, waiting) = watch::channel(false);
+            lock(&hosted.preparing).insert(session_id.clone(), waiting);
+            let core = Arc::clone(self);
+            let project = project.clone();
+            self.runtime.spawn(async move {
+                core.run_setup(&project, &session_id, &path, &setup).await;
+                if let Some(hosted) = core.hosted() {
+                    lock(&hosted.preparing).remove(&session_id);
+                }
+                let _ = done.send(true);
+            });
+        }
+        Ok(())
+    }
+
+    /// SRV-122: a new card's worktree and branch, cut from
+    /// `origin/<default>` after a fetch.
+    async fn card_worktree(
+        &self,
+        hosted: &Hosted,
+        project: &Project,
+        github: &ProjectGithub,
+        node: &BoardNode,
+    ) -> Result<Worktree, String> {
         let main = PathBuf::from(&project.repo_path);
-        let (env, job) = self.job_env(hosted, &github).await;
+        let (env, job) = self.job_env(hosted, github).await;
         // SRV-121: the main checkout is only fetched. Without GitHub, the
         // branch is cut from what was fetched last.
         if let Err(err) = self
@@ -477,46 +569,10 @@ impl Inner {
         }
         drop(job);
         added.map_err(|err| format!("Can't make the card's worktree: {err}"))?;
-        let worktree = Worktree {
-            path: path_text.clone(),
+        Ok(Worktree {
+            path: path_text,
             branch,
-        };
-        let port = self.free_preview_port();
-        let setup = path.join(".nodus").join("setup");
-        let has_setup = is_executable(&setup);
-        let session_id = node.session_id.clone();
-        self.store.update(|state| {
-            if let Some(node) = state.board_mut(&project.id).nodes.get_mut(&session_id) {
-                node.set_worktree(Some(&worktree));
-                node.set_preview_port(port);
-                if has_setup {
-                    node.set_setup(Some(&WorktreeSetup {
-                        state: SetupState::Running,
-                        line: String::new(),
-                    }));
-                }
-            }
-        });
-        // SRV-126: as accepting Claude Code's trust dialog there would.
-        for folder in [&path_text, &project.repo_path] {
-            if let Err(err) = self.host.trust(folder).await {
-                tracing::warn!("[worktree] trust failed {err}");
-            }
-        }
-        if has_setup {
-            let (done, waiting) = watch::channel(false);
-            lock(&hosted.preparing).insert(session_id.clone(), waiting);
-            let core = Arc::clone(self);
-            let project = project.clone();
-            self.runtime.spawn(async move {
-                core.run_setup(&project, &session_id, &path, &setup).await;
-                if let Some(hosted) = core.hosted() {
-                    lock(&hosted.preparing).remove(&session_id);
-                }
-                let _ = done.send(true);
-            });
-        }
-        Ok(())
+        })
     }
 
     /// SRV-123: runs the worktree's `.nodus/setup` there, with the card's

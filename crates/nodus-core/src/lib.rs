@@ -99,7 +99,9 @@ pub use feedback::{AreaShot, FeedbackApi};
 pub use git::GitApi;
 pub use goals::GoalsApi;
 pub use groups::GroupsApi;
-pub use hosting::{BoxFuture as HostingFuture, GitIdentity, Hosting, PREVIEW_PORTS, TokenScope, branch_name};
+pub use hosting::{
+    BoxFuture as HostingFuture, GitIdentity, Hosting, PREVIEW_PORTS, PoolState, TokenScope, branch_name,
+};
 pub use local_storage::LocalStorageApi;
 pub use menu::MenuApi;
 pub use nodus::{
@@ -118,7 +120,7 @@ pub use nodus_voice::controller::{VoiceBackend, VoiceController};
 pub use notifications::Notifications;
 pub use pool::{AccountSession, CONTINUE, PoolAccount, TOKEN_VAR as CLAUDE_TOKEN_VAR};
 pub use projects::ProjectsApi;
-pub use rails::{RailsApi, TicketDraft};
+pub use rails::{RailsApi, TicketDraft, from_value as rail_args};
 pub use servers::{ServersApi, SetupSession, SignIn};
 /// What a Nodus server says of itself and its people, as `nodus.servers()`
 /// hands it out (SRV-040…063, SRV-210): setting it up, signing in, its
@@ -142,6 +144,7 @@ pub use zoom::ZoomApi;
 /// What `window.api.docs` takes and gives (spec 24).
 pub use nodus_board::docs::{AddedDocs, DocCard, DocPatch, NewDocKind, PutDoc};
 /// What the window gives `window.api.rails` (spec 23).
+pub use nodus_board::geometry::Point;
 pub use nodus_board::rails::{NewTicket, RailPatch, TicketPatch};
 /// The board's stop rules, for the window's Stop (SESS-149…152).
 pub use nodus_board::{StopConfirmation, stop_confirmation, stoppable};

@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::board::{BoardLink, BoardNode, BoardNote, BoardSection, BoardShape, InkStroke};
 use crate::project::Project;
+use crate::rail::{BoardRail, BoardTicket};
 use crate::session::{MessageRole, TranscriptMessage};
 use crate::view::{BoardView, ViewCommand};
 
@@ -58,7 +59,9 @@ created_by!(
     BoardShape,
     BoardLink,
     InkStroke,
-    BoardView
+    BoardView,
+    BoardRail,
+    BoardTicket
 );
 
 /// Sets or takes away one key, keeping the others' order (`shift_remove`).

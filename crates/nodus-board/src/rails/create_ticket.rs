@@ -142,6 +142,9 @@ impl Board {
         let made = self
             .store
             .update(|state| create(state.board_mut(project_id), self_id, args, source, now))?;
+        if let Some(id) = made.get("id").and_then(Value::as_str) {
+            self.record_session_maker(project_id, self_id, &[], &[id]);
+        }
         self.rails_changed(project_id);
         Ok(made)
     }

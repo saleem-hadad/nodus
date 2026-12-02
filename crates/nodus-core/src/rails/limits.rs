@@ -5,6 +5,12 @@
 //! working: that try doesn't count. When the reset comes, or on `Go on
 //! now`, the rails go on, and each ticket stopped at the limit is sent
 //! `Continue.`, as CHAT-053's Continue sends it.
+//!
+//! On a server (SRV-230) sessions run on the pool's accounts, and the pool
+//! moves one whose account stopped to another, with its own `Continue.`;
+//! a ticket's turn that ended so keeps working. Only while the pool has no
+//! account free do the server's rails pause, until its soonest reset; they
+//! go on once one is free, and send nothing of their own.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -13,9 +19,9 @@ use nodus_domain::{PauseWhy, SessionStatus, TicketStatus};
 use nodus_sessions::usage::RateLimits;
 use serde_json::Value;
 
-use crate::Nodus;
 use crate::nodus::{Inner, lock};
 use crate::pool::CONTINUE;
+use crate::{Nodus, PoolState};
 
 /// RAIL-090: the `StopFailure` error of a turn stopped at the usage limit.
 pub(crate) const RATE_LIMIT: &str = "rate_limit";
@@ -54,6 +60,27 @@ impl Inner {
         }
     }
 
+    /// SRV-230: on a server, how its pool of Claude accounts stands; none
+    /// in an app.
+    pub(crate) fn pool_state(&self) -> Option<PoolState> {
+        self.hosted().map(|hosted| hosted.hosting.pool_state())
+    }
+
+    /// SRV-230: a ticket's session waits for the pool to move it to an
+    /// account, or for one to be free: its ticket keeps working, and a
+    /// step doesn't take its process stopping for the turn's end.
+    pub(crate) fn waits_for_account(&self, ticket_id: &str, session_id: &str) {
+        lock(&self.rails.limits.stopped).insert(ticket_id.to_owned(), session_id.to_owned());
+    }
+
+    /// SRV-230: the server's pool has no account free until `until`: every
+    /// rail on its boards pauses at the limit till then.
+    pub(crate) fn pool_limited(&self, until: f64) {
+        for project_id in self.boards_with_rails() {
+            self.board.pause_at_limit(&project_id, until);
+        }
+    }
+
     /// A ticket's turn ended another way: it waits for no `Continue.`.
     pub(crate) fn not_stopped_at_limit(&self, ticket_id: &str) {
         lock(&self.rails.limits.stopped).remove(ticket_id);
@@ -67,10 +94,12 @@ impl Inner {
 
 impl Nodus {
     /// RAIL-093: at a board's step, its rails paused at the limit whose
-    /// reset has come go on.
+    /// reset has come go on; SRV-230: on a server, all of them once its
+    /// pool has an account free again.
     pub(crate) async fn limit_over(&self, project_id: &str) {
         let now = self.inner.board.now();
-        for rail_id in self.inner.board.lift_limit(project_id, Some(now)) {
+        let free = self.inner.pool_state() == Some(PoolState::Free);
+        for rail_id in self.inner.board.lift_limit(project_id, (!free).then_some(now)) {
             self.go_on(project_id, &rail_id, true).await;
         }
     }
@@ -97,6 +126,10 @@ impl Nodus {
     /// came before the app last started.
     async fn go_on(&self, project_id: &str, rail_id: &str, after_limit: bool) {
         let inner = &self.inner;
+        // SRV-230: on a server the pool resumes the sessions it held.
+        if inner.hosted().is_some() {
+            return;
+        }
         let working: Vec<(String, String)> = inner.store.read(|state| {
             let Some(board) = state.board(project_id) else {
                 return Vec::new();

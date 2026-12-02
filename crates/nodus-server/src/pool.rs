@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use nodus_core::{Nodus, PoolAccount};
+use nodus_core::{Nodus, PoolAccount, PoolState};
 use nodus_domain::Event;
 use nodus_wire::{AccountState, AuditMember, ClaudeAccount, UsageWindow};
 use serde::{Deserialize, Serialize};
@@ -392,6 +392,22 @@ impl Pool {
             .filter(|a| a.state == AccountState::Limited)
             .filter_map(|a| a.resets_at)
             .reduce(f64::min)
+    }
+
+    /// SRV-230: how the pool stands, for the rails: an account free; none
+    /// until the soonest reset; or none that will be, in the pool's words.
+    pub(crate) fn state(&self) -> PoolState {
+        if self.has_free() {
+            return PoolState::Free;
+        }
+        if let Some(until) = self.next_reset() {
+            return PoolState::Limited { until };
+        }
+        let accounts = lock(&self.accounts);
+        if accounts.is_empty() {
+            return PoolState::Failed(NO_ACCOUNTS.to_owned());
+        }
+        PoolState::Failed(none_free(&accounts, now_ms()))
     }
 
     /// Whether some account is `ok` now.

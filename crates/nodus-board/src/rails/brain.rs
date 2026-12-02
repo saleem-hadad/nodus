@@ -9,8 +9,8 @@ use std::collections::HashMap;
 
 use nodus_domain::js::{slice_utf16, trim};
 use nodus_domain::{
-    BoardRail, BoardTicket, CreateSessionOptions, RailEvent, RailEventKind, RailMode, ReportDay, SessionCard,
-    TicketSource, TicketSourceKind, TicketStatus, parse_label,
+    BoardRail, BoardTicket, CreateSessionOptions, CreatedBy, RailEvent, RailEventKind, RailMode, ReportDay,
+    SessionCard, TicketSource, TicketSourceKind, TicketStatus, parse_label,
 };
 use nodus_store::BoardState;
 use serde_json::{Map, Value, json};
@@ -434,6 +434,8 @@ impl Board {
             let ids: Vec<String> = made.iter().map(|t| t.id.clone()).collect();
             for id in &ids {
                 if let Some(part) = board.tickets.get_mut(id) {
+                    // SRV-228: and its original's maker.
+                    part.set_created_by(ticket.created_by());
                     part.since = ticket.since;
                     part.looked = true;
                     part.brain_needs = ticket

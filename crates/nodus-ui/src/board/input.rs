@@ -982,7 +982,7 @@ impl BoardCanvas {
             None
         };
         // FRAME-015: the frame the grabbed thing would land in lights up.
-        let hot = if over_archive || rail.is_some() || ticket_hot.view.is_some() || !super::frames::groupable(&node) {
+        let hot = if over_archive || rail.is_some() || ticket_hot.view.is_some() || !super::frames::frameable(&node) {
             None
         } else {
             section_at(node.position, &section_views(&board.sections, &board.cards), node.size)

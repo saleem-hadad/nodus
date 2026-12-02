@@ -24,6 +24,34 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
+        version: "1.0.45",
+        title: "Docs on the board",
+        text: "Edit any markdown file in place; it saves to the file. Add one from New › Doc… or drop one in.",
+        light: shot!("1.0.45-docs-light"),
+        dark: shot!("1.0.45-docs-dark"),
+    },
+    Slide {
+        version: "1.0.45",
+        title: "A doc’s own Claude",
+        text: "Select words to ask Claude or comment. Mention @Claude and it answers in the thread.",
+        light: shot!("1.0.45-doc-claude-light"),
+        dark: shot!("1.0.45-doc-claude-dark"),
+    },
+    Slide {
+        version: "1.0.45",
+        title: "Tickets on the board",
+        text: "Make a ticket anywhere and press ▶ to run it, or drag it onto a rail or out of a view.",
+        light: shot!("1.0.45-tickets-light"),
+        dark: shot!("1.0.45-tickets-dark"),
+    },
+    Slide {
+        version: "1.0.45",
+        title: "New, in one place",
+        text: "New session is one click. Everything else is in the grid under its arrow.",
+        light: shot!("1.0.45-new-light"),
+        dark: shot!("1.0.45-new-dark"),
+    },
+    Slide {
         version: "1.0.38",
         title: "Shapes from their edges",
         text: "Hover anything for its dots. Click one for a linked shape, drag one to link, or press {⌥→}.",

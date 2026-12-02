@@ -9,6 +9,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::Consult;
+
 /// A prompt waiting for the session's turn to end. The session host keeps
 /// them, in order, and hands the first to Claude as its Stop hook's answer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -210,6 +212,16 @@ pub enum ChatEntry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answered: Option<Value>,
     },
+    /// A consultation with one of the project's consultants (CONS-034): the
+    /// Agent call that started it, or a SendMessage round that went on with
+    /// it after other rows.
+    #[serde(rename_all = "camelCase")]
+    Consult {
+        /// The call's `tool_use` id.
+        id: String,
+        at: f64,
+        consult: Consult,
+    },
     /// Something Claude Code noted: an interrupt, a compaction, a background
     /// task finishing, a command's output.
     #[serde(rename_all = "camelCase")]
@@ -237,6 +249,7 @@ impl ChatEntry {
             | Self::Visual { id, .. }
             | Self::Questions { id, .. }
             | Self::Page { id, .. }
+            | Self::Consult { id, .. }
             | Self::Notice { id, .. }
             | Self::Error { id, .. } => id,
         }
@@ -250,6 +263,7 @@ impl ChatEntry {
             | Self::Visual { at, .. }
             | Self::Questions { at, .. }
             | Self::Page { at, .. }
+            | Self::Consult { at, .. }
             | Self::Notice { at, .. }
             | Self::Error { at, .. } => *at,
         }

@@ -102,15 +102,9 @@ pub fn consultants_folder(user_data: &Path, project_id: &str) -> Option<PathBuf>
     safe.then(|| user_data.join(CONSULTANTS_DIR).join(project_id))
 }
 
-/// Whether a folder's name can name an agent: lowercase letters, digits and
-/// hyphens, starting with a letter or digit, up to 50 (CONS-002).
-pub fn is_consultant_name(name: &str) -> bool {
-    name.len() <= 50
-        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
+/// Whether a folder's name can name an agent (CONS-002); the chat reads
+/// consultations by the same rule (CONS-030).
+pub use nodus_domain::is_consultant_name;
 
 /// The consultants in `folder`, by name: each folder with a well-named
 /// `brain.md` in it (CONS-002). A missing folder has none.

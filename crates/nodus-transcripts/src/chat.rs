@@ -13,14 +13,19 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
-use nodus_domain::{Answers, ChatChunk, ChatEntry, LineChanges, is_passing_api_error, js, queued_text};
+use nodus_domain::{
+    Answers, ChatChunk, ChatEntry, Consult, ConsultRound, LineChanges, consultant_of, is_passing_api_error, js,
+    queued_text,
+};
 use nodus_visual::{Segment, split_fences};
 use regex::Regex;
 use serde_json::Value;
 
 pub use crate::chunk::{CHAT_CHUNK_BYTES, CHAT_MAX_BYTES, read_chunk};
+use crate::consult::{Copy, agent_file, in_background, launched, notified};
 use crate::lines::Json;
 use crate::parse::{describe_tool_use, message_text, prompt_full, task_notification, time_of, tool_name, user_text};
+use crate::peers::bare;
 use crate::slash::{SlashCommand, listed_skills};
 use crate::value::{as_str, field, truthy};
 
@@ -37,6 +42,16 @@ enum Via {
 
 /// The board tools' server, as its tools are named: `mcp__nodus__show_visual`.
 const OUR_TOOLS: &str = "mcp__nodus__";
+
+/// A call to one of the project's consultants: the chat entry that shows
+/// its round, and for a SendMessage, the copy it went to (CONS-030,
+/// CONS-034).
+#[derive(Clone)]
+struct ConsultCall {
+    entry: usize,
+    round: usize,
+    copy: Option<String>,
+}
 
 /// A notice's text is cut to this many characters (CHAT-015).
 const NOTICE_MAX_CHARS: usize = 2000;
@@ -82,6 +97,10 @@ pub struct ChatLog {
     snapshot: Option<(u64, Arc<[ChatEntry]>)>,
     /// The skills Claude Code last listed for the session (CHAT-043).
     skills: Arc<[SlashCommand]>,
+    /// The consultants' copies this session asked, by agent id (CONS-032).
+    copies: HashMap<String, Copy>,
+    /// Calls to consultants, by their `tool_use` id.
+    consult_calls: HashMap<String, ConsultCall>,
 }
 
 impl ChatLog {
@@ -108,19 +127,23 @@ impl ChatLog {
             version: 0,
             snapshot: None,
             skills: Arc::from(Vec::new()),
+            copies: HashMap::new(),
+            consult_calls: HashMap::new(),
         }
     }
 
     /// Reads what the transcript gained since the last call. True when the
     /// chat changed. A missing file is an empty chat (CHAT-001); a file that
     /// shrank or another in its place was replaced, so it's read again from
-    /// the start (CHAT-003). Nothing for a chat that's fed.
+    /// the start (CHAT-003). The consultants' copies it asked are read too
+    /// (CONS-032). Nothing for a chat that's fed.
     pub fn refresh(&mut self) -> bool {
         let Some(path) = &self.path else {
             return false;
         };
         let chunk = read_chunk(path, &self.file, self.offset, u64::MAX);
-        self.feed(chunk)
+        let changed = self.feed(chunk);
+        self.read_copies() || changed
     }
 
     /// The file and offset the next read starts from, to ask for what the
@@ -224,7 +247,13 @@ impl ChatLog {
         let attachment = line.get("attachment");
         match as_str(field(attachment, "type")) {
             Some("skill_listing") => self.skill_listing(attachment),
-            Some("queued_command") => self.mid_turn(attachment, uuid, at),
+            Some("queued_command") => {
+                // CONS-035: a copy's notification, taken in while Claude worked.
+                if as_str(field(attachment, "commandMode")) == Some("task-notification") {
+                    self.consult_notified(as_str(field(attachment, "prompt")).unwrap_or_default());
+                }
+                self.mid_turn(attachment, uuid, at);
+            }
             _ => {}
         }
     }
@@ -288,7 +317,9 @@ impl ChatLog {
                 };
                 let failed = truthy(field(Some(block), "is_error"));
                 let text = result_text(field(Some(block), "content"));
-                self.finish_tool(id, failed, &text);
+                if !self.consult_result(line, id, failed, field(Some(block), "content")) {
+                    self.finish_tool(id, failed, &text);
+                }
             }
             if results {
                 return;
@@ -310,9 +341,11 @@ impl ChatLog {
             self.notice(uuid, at, "Interrupted");
             return;
         }
-        // CHAT-013
+        // CHAT-013; CONS-035: a consultant's copy's isn't shown.
         if let Some(note) = task_notification(line) {
-            self.notice(uuid, at, &note);
+            if !self.consult_notified(&text) {
+                self.notice(uuid, at, &note);
+            }
             return;
         }
         // CHAT-014: what a slash command printed.
@@ -451,6 +484,43 @@ impl ChatLog {
         };
         let name = as_str(field(Some(block), "name")).unwrap_or_default();
         let input = field(Some(block), "input").cloned().unwrap_or(Value::Null);
+        // CONS-030: an Agent call to a consultant is a consultation.
+        if matches!(name, "Agent" | "Task")
+            && let Some(consultant) = as_str(input.get("subagent_type")).and_then(consultant_of)
+        {
+            let ask = as_str(input.get("prompt")).unwrap_or_default();
+            self.consult_calls.insert(
+                id.clone(),
+                ConsultCall {
+                    entry: self.entries.len(),
+                    round: 0,
+                    copy: None,
+                },
+            );
+            self.push(ChatEntry::Consult {
+                id,
+                at,
+                consult: Consult {
+                    consultant: consultant.to_owned(),
+                    rounds: vec![ConsultRound::asked(ask)],
+                },
+            });
+            return;
+        }
+        // CONS-034: SendMessage to a copy is another round with it.
+        if name == "SendMessage"
+            && let Some(copy) = as_str(input.get("to"))
+                .map(bare)
+                .filter(|to| self.copies.contains_key(*to))
+        {
+            let ask = match input.get("message") {
+                Some(Value::String(text)) => text.clone(),
+                Some(other) => other.to_string(),
+                None => String::new(),
+            };
+            self.send_to_copy(id, at, copy.to_owned(), &ask);
+            return;
+        }
         let ours = name.starts_with(OUR_TOOLS);
         let entry = match (ours, tool_name(name)) {
             (true, "show_visual") => ChatEntry::Visual {
@@ -529,6 +599,137 @@ impl ChatLog {
         self.version += 1;
     }
 
+    /// CONS-034: a round sent to a copy joins its block when that's the
+    /// chat's last entry; after anything else, it starts a block of its own.
+    fn send_to_copy(&mut self, id: String, at: f64, copy_id: String, ask: &str) {
+        let Some(copy) = self.copies.get_mut(&copy_id) else {
+            return;
+        };
+        let last = self.entries.len().checked_sub(1);
+        let joins = copy.asks.last().is_some_and(|&(entry, _)| Some(entry) == last);
+        let at_entry = match (joins, last, self.entries.last_mut()) {
+            (true, Some(entry), Some(ChatEntry::Consult { consult, .. })) => {
+                consult.rounds.push(ConsultRound::asked(ask));
+                self.version += 1;
+                Some((entry, consult.rounds.len() - 1))
+            }
+            _ => None,
+        };
+        let (entry, round) = at_entry.unwrap_or((self.entries.len(), 0));
+        copy.asks.push((entry, round));
+        copy.dirty = true;
+        let consultant = copy.consultant.clone();
+        self.consult_calls.insert(
+            id.clone(),
+            ConsultCall {
+                entry,
+                round,
+                copy: Some(copy_id),
+            },
+        );
+        if at_entry.is_none() {
+            self.push(ChatEntry::Consult {
+                id,
+                at,
+                consult: Consult {
+                    consultant,
+                    rounds: vec![ConsultRound::asked(ask)],
+                },
+            });
+        }
+    }
+
+    /// CONS-032, CONS-036: a consultant call's result. The Agent call's
+    /// names its copy, whose transcript the chat then follows (or, under
+    /// `-p`, is the answer); a failed call's error is its round's.
+    fn consult_result(&mut self, line: &Json, id: &str, failed: bool, content: Option<&Value>) -> bool {
+        let Some(call) = self.consult_calls.get(id).cloned() else {
+            return false;
+        };
+        let text = result_text(content);
+        if failed {
+            if let Some(copy) = call.copy.as_ref().and_then(|c| self.copies.get_mut(c)) {
+                copy.asks.retain(|&ask| ask != (call.entry, call.round));
+                copy.dirty = true;
+            }
+            if let Some(round) = self.round_mut(call.entry, call.round) {
+                round.failed = Some(first_line(&text));
+            }
+        } else if call.copy.is_none() {
+            let consultant = match self.entries.get(call.entry) {
+                Some(ChatEntry::Consult { consult, .. }) => consult.consultant.clone(),
+                _ => String::new(),
+            };
+            if let Some(agent) = launched(line, &text) {
+                let path = self.path.as_deref().and_then(|p| agent_file(p, &agent));
+                self.copies.insert(agent, Copy::new(path, call.entry, &consultant));
+            }
+            if !in_background(line, &text) {
+                let answer = first_text(content);
+                if let Some(round) = self.round_mut(call.entry, call.round) {
+                    round.set_answer(&answer);
+                }
+            }
+        }
+        self.version += 1;
+        true
+    }
+
+    /// CONS-035: a task notification from a consultant's copy folds into its
+    /// block: the round it ended, unanswered, stopped. True when it was a
+    /// copy's.
+    fn consult_notified(&mut self, text: &str) -> bool {
+        let (task, call) = notified(text);
+        if let Some(call) = call.and_then(|c| self.consult_calls.get(&c).cloned()) {
+            if let Some(round) = self.round_mut(call.entry, call.round)
+                && round.answer.is_none()
+                && !round.stopped
+            {
+                round.stopped = true;
+                self.version += 1;
+            }
+            return true;
+        }
+        task.is_some_and(|task| self.copies.contains_key(&task))
+    }
+
+    fn round_mut(&mut self, entry: usize, round: usize) -> Option<&mut ConsultRound> {
+        match self.entries.get_mut(entry) {
+            Some(ChatEntry::Consult { consult, .. }) => consult.rounds.get_mut(round),
+            _ => None,
+        }
+    }
+
+    /// CONS-032, CONS-033: reads what the copies' transcripts gained and puts
+    /// each round's answer in its block. True when the chat changed.
+    fn read_copies(&mut self) -> bool {
+        let before = self.version;
+        let mut answers = Vec::new();
+        for copy in self.copies.values_mut() {
+            let read = copy.read();
+            if !(read || std::mem::take(&mut copy.dirty)) {
+                continue;
+            }
+            for (k, &(entry, round)) in copy.asks.iter().enumerate() {
+                if let Some(Some(answer)) = copy.answers.get(k) {
+                    answers.push((entry, round, answer.clone()));
+                }
+            }
+        }
+        for (entry, round, answer) in answers {
+            let Some(was) = self.round_mut(entry, round) else {
+                continue;
+            };
+            let mut now = was.clone();
+            now.set_answer(&answer);
+            if now != *was {
+                *was = now;
+                self.version += 1;
+            }
+        }
+        self.version != before
+    }
+
     fn system(&mut self, line: &Json, uuid: String, at: f64) {
         match as_str(line.get("subtype")) {
             // CHAT-017
@@ -558,6 +759,20 @@ fn result_text(content: Option<&Value>) -> String {
             .filter_map(|b| as_str(field(Some(b), "text")))
             .collect::<Vec<_>>()
             .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// A tool result's first text: what an agent that ran in the foreground
+/// answered, before the lines Claude Code adds.
+fn first_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .find_map(|b| as_str(field(Some(b), "text")))
+            .unwrap_or_default()
+            .to_owned(),
         _ => String::new(),
     }
 }
@@ -675,6 +890,21 @@ mod tests {
                 writeln!(file, "{line}").unwrap();
             }
         }
+
+        /// Appends to a subagent's transcript, in the session's subagents
+        /// folder (SESS-006).
+        fn add_agent(&self, agent: &str, lines: &[Value]) {
+            let dir = self.path.with_extension("").join("subagents");
+            fs::create_dir_all(&dir).unwrap();
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join(format!("agent-{agent}.jsonl")))
+                .unwrap();
+            for line in lines {
+                writeln!(file, "{line}").unwrap();
+            }
+        }
     }
 
     fn user(uuid: &str, content: &Value) -> Value {
@@ -702,10 +932,339 @@ mod tests {
                 ChatEntry::Visual { .. } => "visual",
                 ChatEntry::Questions { .. } => "questions",
                 ChatEntry::Page { .. } => "page",
+                ChatEntry::Consult { .. } => "consult",
                 ChatEntry::Notice { .. } => "notice",
                 ChatEntry::Error { .. } => "error",
             })
             .collect()
+    }
+
+    // A consultation as Claude Code 2.1.281 writes it (T-82, T-83): the
+    // asker's Agent call goes to the background at once, its copy answers
+    // with a hand-back (auto mode) or its last words (acceptEdits), and
+    // each stop sends the asker a task notification.
+
+    const COPY: &str = "a1b2c3d4e5f6a7b8c";
+
+    fn agent_call(uuid: &str, tool: &str, kind: &str, prompt: &str) -> Value {
+        assistant(
+            uuid,
+            &json!({ "type": "tool_use", "id": tool, "name": "Agent",
+                     "input": { "subagent_type": kind, "description": "Ask UX about the empty state", "prompt": prompt } }),
+        )
+    }
+
+    fn launched(uuid: &str, tool: &str, agent: &str) -> Value {
+        let text = format!(
+            "Async agent launched successfully.\nagentId: {agent} (internal ID - do not mention to user. Use SendMessage with to: '{agent}' to continue this agent.)"
+        );
+        let mut line = result(uuid, tool, &text, false);
+        line["toolUseResult"] = json!({ "isAsync": true, "status": "async_launched", "agentId": agent });
+        line
+    }
+
+    fn send(uuid: &str, tool: &str, to: &str, message: &str) -> Value {
+        assistant(
+            uuid,
+            &json!({ "type": "tool_use", "id": tool, "name": "SendMessage",
+                     "input": { "to": to, "summary": "Follow up", "message": message } }),
+        )
+    }
+
+    fn resumed(uuid: &str, tool: &str, agent: &str) -> Value {
+        let text =
+            format!("{{\"success\":true,\"message\":\"Resuming agent {agent}\",\"resumedAgentId\":\"{agent}\"}}");
+        result(uuid, tool, &text, false)
+    }
+
+    /// The hand-back as the asker takes it in, which the chat never shows.
+    fn handed_back(uuid: &str, agent: &str, report: &str) -> Value {
+        let mut line = user(
+            uuid,
+            &json!(format!(
+                "Another Claude session sent a message:\n<agent-message from=\"{agent}\">\n[Subagent hand-back] The report follows:\n  {report}\n</agent-message>"
+            )),
+        );
+        line["isMeta"] = json!(true);
+        line["origin"] = json!({ "kind": "peer", "from": agent, "senderTaskId": agent });
+        line
+    }
+
+    fn notification(agent: &str, tool: &str, status: &str) -> String {
+        format!(
+            "<task-notification>\n<task-id>{agent}</task-id>\n<tool-use-id>{tool}</tool-use-id>\n<status>{status}</status>\n<summary>Agent \"Ask UX about the empty state\" finished</summary>\n<result>This agent's report was delivered to you as a message.</result>\n</task-notification>"
+        )
+    }
+
+    fn notified(uuid: &str, agent: &str, tool: &str, status: &str) -> Value {
+        let mut line = user(uuid, &json!(notification(agent, tool, status)));
+        line["origin"] = json!({ "kind": "task-notification" });
+        line
+    }
+
+    fn notified_while_working(uuid: &str, agent: &str, tool: &str) -> Value {
+        json!({ "type": "attachment", "uuid": uuid, "timestamp": "2026-11-13T10:00:02Z", "attachment": {
+            "type": "queued_command", "commandMode": "task-notification", "prompt": notification(agent, tool, "completed") } })
+    }
+
+    /// The copy's own lines.
+    fn copy_prompt(text: &str) -> Value {
+        json!({ "type": "user", "isSidechain": true, "agentId": COPY, "message": { "role": "user", "content": text } })
+    }
+
+    fn copy_reminder() -> Value {
+        json!({ "type": "user", "isSidechain": true, "isMeta": true, "agentId": COPY,
+                "message": { "role": "user", "content": "<system-reminder>\nYour final report is delivered through SubagentHandback.\n</system-reminder>" } })
+    }
+
+    fn copy_asked(text: &str) -> Value {
+        json!({ "type": "user", "isSidechain": true, "isMeta": true, "agentId": COPY, "origin": { "kind": "coordinator" },
+                "message": { "role": "user", "content": format!("The coordinator sent a message while you were working:\n{text}\n\nAddress this before completing your current task.") } })
+    }
+
+    fn copy_says(message: &str, block: &Value, stop: Option<&str>) -> Value {
+        json!({ "type": "assistant", "isSidechain": true, "agentId": COPY,
+                "message": { "id": message, "role": "assistant", "content": [block], "stop_reason": stop } })
+    }
+
+    fn copy_reads(message: &str) -> [Value; 2] {
+        [
+            copy_says(
+                message,
+                &json!({ "type": "tool_use", "id": format!("r-{message}"), "name": "Read", "input": { "file_path": "/x/brain.md" } }),
+                Some("tool_use"),
+            ),
+            json!({ "type": "user", "isSidechain": true, "agentId": COPY, "message": { "role": "user",
+                    "content": [{ "type": "tool_result", "tool_use_id": format!("r-{message}"), "content": "Owner: Sam" }] } }),
+        ]
+    }
+
+    fn copy_hands_back(message: &str, report: &str) -> Value {
+        copy_says(
+            message,
+            &json!({ "type": "tool_use", "id": format!("h-{message}"), "name": "SubagentHandback", "input": { "message": report } }),
+            Some("tool_use"),
+        )
+    }
+
+    const FIRST: &str = "A button that makes the first profile (brain.md, Empty states).\n\n<consultation>\nsettled: yes\nlesson: Every empty state offers the next step.\n</consultation>";
+    const SECOND: &str = "Then a link in the sentence: \u{201c}No profiles yet. Make one.\u{201d}\n\nAssumption: narrow sheets take links, not buttons.\n\n<consultation>\nsettled: yes\nassumption: Narrow sheets take links, not buttons.\n</consultation>";
+
+    fn consult_of(log: &ChatLog, i: usize) -> &Consult {
+        match &log.entries()[i] {
+            ChatEntry::Consult { consult, .. } => consult,
+            other => panic!("not a consultation: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cons_032_a_consultation_in_two_rounds_is_one_block() {
+        let t = Transcript::new();
+        let mut log = ChatLog::new(t.path.clone());
+        t.add(&[
+            user("u1", &json!("Write the profiles sheet's empty state")),
+            agent_call(
+                "a1",
+                "c1",
+                "nodus:consult-ux",
+                "Empty state: a button or a line of text?",
+            ),
+            launched("r1", "c1", COPY),
+        ]);
+        t.add_agent(
+            COPY,
+            &[copy_prompt("Empty state: a button or a line of text?"), copy_reminder()],
+        );
+        assert!(log.refresh());
+        assert_eq!(kinds(&log), ["user", "consult"]);
+        let consult = consult_of(&log, 1);
+        assert_eq!(consult.consultant, "ux");
+        assert_eq!(consult.state(), nodus_domain::ConsultState::Working);
+        assert_eq!(consult.rounds[0].ask, "Empty state: a button or a line of text?");
+
+        // Round 1 comes back as a hand-back; the copy's own last words after
+        // it, and the asker's copies of both, aren't the answer.
+        let [read, read_result] = copy_reads("m1");
+        t.add_agent(
+            COPY,
+            &[
+                read,
+                read_result,
+                copy_hands_back("m2", FIRST),
+                copy_says(
+                    "m3",
+                    &json!({ "type": "text", "text": "I've sent my answer." }),
+                    Some("end_turn"),
+                ),
+            ],
+        );
+        t.add(&[handed_back("h1", COPY, FIRST), notified("n1", COPY, "c1", "completed")]);
+        assert!(log.refresh());
+        assert_eq!(kinds(&log), ["user", "consult"]);
+        let consult = consult_of(&log, 1);
+        assert_eq!(
+            consult.rounds[0].answer.as_deref(),
+            Some("A button that makes the first profile (brain.md, Empty states).")
+        );
+        assert_eq!(consult.state(), nodus_domain::ConsultState::Settled);
+
+        // Round 2: SendMessage to the same copy, straight after, joins the
+        // block; this time the copy just ends with its answer.
+        t.add(&[
+            send("a2", "s1", COPY, "The sheet is 280 wide; the button wraps."),
+            resumed("r2", "s1", COPY),
+        ]);
+        t.add_agent(COPY, &[copy_asked("The sheet is 280 wide; the button wraps.")]);
+        log.refresh();
+        let consult = consult_of(&log, 1);
+        assert_eq!(consult.rounds.len(), 2);
+        assert_eq!(consult.rounds[1].ask, "The sheet is 280 wide; the button wraps.");
+        assert_eq!(consult.state(), nodus_domain::ConsultState::Working);
+
+        t.add_agent(
+            COPY,
+            &[copy_says(
+                "m4",
+                &json!({ "type": "text", "text": SECOND }),
+                Some("end_turn"),
+            )],
+        );
+        t.add(&[
+            notified_while_working("q1", COPY, "s1"),
+            assistant("a3", &json!({ "type": "text", "text": "Going with the inline link." })),
+        ]);
+        log.refresh();
+        assert_eq!(kinds(&log), ["user", "consult", "text"]);
+        let consult = consult_of(&log, 1);
+        assert_eq!(consult.rounds.len(), 2);
+        assert_eq!(
+            consult.rounds[1].answer.as_deref(),
+            Some(
+                "Then a link in the sentence: \u{201c}No profiles yet. Make one.\u{201d}\n\nAssumption: narrow sheets take links, not buttons."
+            )
+        );
+        assert_eq!(consult.state(), nodus_domain::ConsultState::Settled);
+        assert_eq!(consult.assumptions(), 1);
+        assert!(consult.rounds.iter().all(|r| !r.stopped && r.failed.is_none()));
+
+        // Read again from the start, it's the same chat.
+        let mut again = ChatLog::new(t.path.clone());
+        again.refresh();
+        assert_eq!(again.entries(), log.entries());
+    }
+
+    #[test]
+    fn cons_034_a_round_after_other_rows_starts_its_own_block() {
+        let t = Transcript::new();
+        let mut log = ChatLog::new(t.path.clone());
+        t.add(&[
+            agent_call("a1", "c1", "nodus:consult-ux", "Button or text?"),
+            launched("r1", "c1", COPY),
+            assistant("a2", &json!({ "type": "text", "text": "UX is on it." })),
+            handed_back("h1", COPY, FIRST),
+            assistant(
+                "a3",
+                &json!({ "type": "text", "text": "A button, then. One more thing." }),
+            ),
+            send("a4", "s1", &format!("{COPY} [2248e3]"), "It wraps at 280."),
+            resumed("r2", "s1", COPY),
+        ]);
+        t.add_agent(
+            COPY,
+            &[
+                copy_prompt("Button or text?"),
+                copy_hands_back("m1", FIRST),
+                copy_asked("It wraps at 280."),
+                copy_hands_back("m2", SECOND),
+            ],
+        );
+        log.refresh();
+        assert_eq!(kinds(&log), ["consult", "text", "text", "consult"]);
+        let first = consult_of(&log, 0);
+        assert_eq!(first.rounds.len(), 1);
+        assert_eq!(first.assumptions(), 0);
+        let second = consult_of(&log, 3);
+        assert_eq!(second.consultant, "ux");
+        assert_eq!(second.rounds.len(), 1);
+        assert_eq!(second.rounds[0].ask, "It wraps at 280.");
+        assert!(second.rounds[0].answer.as_deref().unwrap().starts_with("Then a link"));
+        assert_eq!(second.assumptions(), 1);
+        assert_eq!(log.entries()[3].id(), "s1");
+    }
+
+    #[test]
+    fn cons_030_other_agent_calls_stay_tool_lines() {
+        let t = Transcript::new();
+        let mut log = ChatLog::new(t.path.clone());
+        t.add(&[
+            agent_call("a1", "c1", "Explore", "Find the toast"),
+            launched("r1", "c1", COPY),
+            agent_call("a2", "c2", "consult-ux", "Not Nodus's"),
+            notified("n1", COPY, "c1", "completed"),
+            send("a3", "s1", "someone-else", "hi"),
+        ]);
+        log.refresh();
+        assert_eq!(kinds(&log), ["tool", "tool", "notice", "tool"]);
+        assert!(matches!(
+            &log.entries()[0],
+            ChatEntry::Tool { name, detail, done: true, failed: false, .. } if name == "Agent" && detail == "Ask UX about the empty state"
+        ));
+        assert!(
+            matches!(&log.entries()[2], ChatEntry::Notice { text, .. } if text == "Agent \"Ask UX about the empty state\" finished")
+        );
+        assert!(matches!(&log.entries()[3], ChatEntry::Tool { name, .. } if name == "SendMessage"));
+    }
+
+    #[test]
+    fn cons_036_a_consultation_that_failed_or_stopped() {
+        let t = Transcript::new();
+        let mut log = ChatLog::new(t.path.clone());
+        t.add(&[
+            agent_call("a1", "c1", "nodus:consult-ux", "Button or text?"),
+            result(
+                "r1",
+                "c1",
+                "Agent type 'nodus:consult-ux' not found.\nAvailable agents: Explore",
+                true,
+            ),
+            agent_call("a2", "c2", "nodus:consult-api-design", "Which verb?"),
+            launched("r2", "c2", COPY),
+        ]);
+        t.add_agent(COPY, &[copy_prompt("Which verb?")]);
+        log.refresh();
+        assert_eq!(kinds(&log), ["consult", "consult"]);
+        assert_eq!(
+            consult_of(&log, 0).state(),
+            nodus_domain::ConsultState::Failed("Agent type 'nodus:consult-ux' not found.".into())
+        );
+        assert_eq!(consult_of(&log, 1).title(), "API design");
+        assert_eq!(consult_of(&log, 1).state(), nodus_domain::ConsultState::Working);
+        t.add(&[notified("n1", COPY, "c2", "killed")]);
+        log.refresh();
+        assert_eq!(kinds(&log), ["consult", "consult"]);
+        assert_eq!(consult_of(&log, 1).state(), nodus_domain::ConsultState::Stopped);
+    }
+
+    #[test]
+    fn cons_033_a_foreground_consultation_answers_in_its_result() {
+        let t = Transcript::new();
+        let mut log = ChatLog::new(t.path.clone());
+        let mut answered = user(
+            "r1",
+            &json!([{ "type": "tool_result", "tool_use_id": "c1", "content": [
+                { "type": "text", "text": FIRST },
+                { "type": "text", "text": format!("agentId: {COPY} (for resuming)\n<usage>total_tokens: 9</usage>") }
+            ] }]),
+        );
+        answered["toolUseResult"] = json!({ "status": "completed", "agentId": COPY });
+        t.add(&[agent_call("a1", "c1", "nodus:consult-ux", "Button or text?"), answered]);
+        log.refresh();
+        let consult = consult_of(&log, 0);
+        assert_eq!(consult.state(), nodus_domain::ConsultState::Settled);
+        assert_eq!(
+            consult.rounds[0].answer.as_deref(),
+            Some("A button that makes the first profile (brain.md, Empty states).")
+        );
     }
 
     #[test]

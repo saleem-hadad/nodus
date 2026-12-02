@@ -2,22 +2,26 @@
 //! the echo cancellation, noise suppression and automatic gain Chromium's
 //! `getUserMedia` constraints turn on (VOICE-020):
 //!
-//! - macOS: AVAudioEngine's input node with voice processing on (Apple's
-//!   echo cancellation, noise suppression and AGC), other audio ducked as
-//!   little as macOS allows;
+//! - macOS: Core Audio's voice-processing unit (Apple's echo cancellation,
+//!   noise suppression and AGC), other audio ducked as little as macOS
+//!   allows; one unit, which a call shares (VOICE-046);
 //! - Windows: WASAPI shared-mode capture of the default endpoint in the
 //!   communications category, so the endpoint's communications processing
 //!   (echo cancellation, noise suppression, AGC where the device or Windows
 //!   provides them) is applied, converted by Windows to 48 kHz mono float.
 //!
-//! Each device runs on a thread of its own that owns it, so a [`Source`] can
-//! be stopped from anywhere.
+//! On Windows the device runs on a thread of its own that owns it, so a
+//! [`Source`] can be stopped from anywhere; on the Mac the shared unit is
+//! started by whoever needs it first and stopped when the last lets go.
 
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(windows)]
 mod windows;
 
+use std::sync::Arc;
+
+use crate::call::{CallDevice, CallError, CallTap};
 use crate::recorder::{OpenError, Sink, Source};
 
 /// Opens the default microphone, feeding `sink`.
@@ -37,15 +41,28 @@ pub fn open_default(sink: Sink) -> Result<Box<dyn Source>, OpenError> {
     }
 }
 
+/// Joins a call to the voice unit (VOICE-046); calls are on the Mac for now.
+pub(crate) fn open_call(tap: Arc<CallTap>) -> Result<Box<dyn CallDevice>, CallError> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::open_call(tap)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        drop(tap);
+        Err(CallError::NotOnThisPlatform)
+    }
+}
+
 /// A device thread's handle: tells it to stop and waits for it.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(windows)]
 pub(crate) struct DeviceThread {
     rate: u32,
     stop: Option<std::sync::mpsc::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(windows)]
 impl DeviceThread {
     /// Runs `run` on its own thread: it opens the device, reports the rate
     /// (or why it couldn't) through `ready`, captures until told to stop,
@@ -80,7 +97,7 @@ impl DeviceThread {
     }
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(windows)]
 impl Source for DeviceThread {
     fn sample_rate(&self) -> u32 {
         self.rate

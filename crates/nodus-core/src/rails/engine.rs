@@ -20,7 +20,7 @@ use nodus_domain::{
 use super::limits::RATE_LIMIT;
 use super::{Signal, TurnError};
 use crate::wiring::CoreLauncher;
-use crate::{CommandResult, Delivery, Nodus};
+use crate::{CommandResult, Delivery, Nodus, PoolState};
 
 /// RAIL-083: the errors that say the account itself stopped working: the
 /// ticket needs the user at once, and isn't retried.
@@ -30,7 +30,7 @@ const SESSION_ARCHIVED: &str = "Its session was archived";
 const SESSION_REMOVED: &str = "Its session was removed";
 
 /// How a ticket's try went, once its turn ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Outcome {
     /// RAIL-064: its report says it's done, and no check failed.
     Done,
@@ -41,6 +41,14 @@ enum Outcome {
     /// RAIL-090: stopped at the usage limit: the rails pause, and it goes on
     /// working; that try doesn't count.
     Limit,
+    /// SRV-230: on a server, stopped by its account while another is free:
+    /// the pool moves its session there, and it goes on working; that try
+    /// doesn't count, and nothing pauses.
+    Moved,
+    /// SRV-230: on a server, stopped by its account with none free till
+    /// `until`: its session waits in the pool, and it goes on working; the
+    /// rails pause till then.
+    PoolLimit(f64),
 }
 
 impl TurnError {
@@ -75,9 +83,24 @@ fn outcome(ticket: &BoardTicket, failure: Option<&TurnError>, live: bool) -> Out
     }
 }
 
+/// SRV-230: on a server, a turn its account ended (its limit, or one of
+/// RAIL-083's errors) is the pool's: moved, waiting, or the user's when
+/// every account has stopped, in the pool's words. None for any other end.
+fn on_server(failure: &TurnError, pool: PoolState) -> Option<Outcome> {
+    let account = failure.error == RATE_LIMIT || ACCOUNT_ERRORS.contains(&failure.error.as_str());
+    if !account {
+        return None;
+    }
+    Some(match pool {
+        PoolState::Free => Outcome::Moved,
+        PoolState::Limited { until } => Outcome::PoolLimit(until),
+        PoolState::Failed(words) => Outcome::NeedsYou(words),
+    })
+}
+
 impl Nodus {
     /// RAIL-053: one step of a board's rails, never two at once. An
-    /// archived project's, or a server's, isn't stepped.
+    /// archived project's, or a server's in an app, isn't stepped.
     pub(crate) async fn step_rails(&self, project_id: &str) {
         let _step = self.inner.rails.step.lock().await;
         // A step that waited for one under way when the app began quitting.
@@ -132,7 +155,8 @@ impl Nodus {
             SessionStatus::Working => board.ticket_session_waiting(project_id, &ticket.id, false),
             SessionStatus::Waiting => board.ticket_session_waiting(project_id, &ticket.id, true),
             SessionStatus::Done => {
-                self.turn_ended(project_id, &ticket, &signal.session_id, signal.live)
+                let failure = signal.failure.clone();
+                self.turn_ended(project_id, &ticket, &signal.session_id, signal.live, failure)
                     .await;
             }
         }
@@ -141,15 +165,36 @@ impl Nodus {
     /// RAIL-064…RAIL-066, RAIL-080…RAIL-083, RAIL-137: a ticket's session
     /// ended its turn (`live` when its process still runs): the ticket is
     /// done, gets its second try, or needs the user.
-    async fn turn_ended(&self, project_id: &str, ticket: &BoardTicket, session_id: &str, live: bool) {
+    async fn turn_ended(
+        &self,
+        project_id: &str,
+        ticket: &BoardTicket,
+        session_id: &str,
+        live: bool,
+        failure: Option<TurnError>,
+    ) {
         let board = &self.inner.board;
-        let failure = self.inner.take_failure(session_id);
-        let outcome = outcome(ticket, failure.as_ref(), live);
-        if outcome != Outcome::Limit {
+        let pool = self.inner.pool_state();
+        // SRV-230: its process stopping as the pool moves it to another
+        // account isn't RAIL-067's stop.
+        if pool.is_some() && !live && failure.is_none() && self.inner.stopped_at_limit(&ticket.id) {
+            return;
+        }
+        let outcome = match (pool, &failure) {
+            (Some(pool), Some(failure)) => on_server(failure, pool),
+            _ => None,
+        }
+        .unwrap_or_else(|| outcome(ticket, failure.as_ref(), live));
+        if !matches!(outcome, Outcome::Limit | Outcome::Moved | Outcome::PoolLimit(_)) {
             self.inner.not_stopped_at_limit(&ticket.id);
         }
         match outcome {
             Outcome::Limit => self.inner.limit_reached(Some((&ticket.id, session_id))),
+            Outcome::Moved => self.inner.waits_for_account(&ticket.id, session_id),
+            Outcome::PoolLimit(until) => {
+                self.inner.waits_for_account(&ticket.id, session_id);
+                self.inner.pool_limited(until);
+            }
             Outcome::Done => {
                 // RAIL-137: a dropped session's summary is its last words.
                 if ticket.step.is_some() && ticket.report.is_none() {
@@ -238,11 +283,14 @@ impl Nodus {
                 continue;
             };
             let waits = limited || self.inner.stopped_at_limit(&ticket.id);
+            // SRV-123: one on its way, after its worktree's setup, hasn't stopped.
+            let starting = self.inner.session_starting(session_id);
             match archived {
                 None => board.ticket_needs_you(project_id, &ticket.id, SESSION_REMOVED),
                 Some(true) => board.ticket_needs_you(project_id, &ticket.id, SESSION_ARCHIVED),
-                Some(false) if !waits && !self.inner.host.is_live(session_id) => {
-                    self.turn_ended(project_id, &ticket, session_id, false).await;
+                Some(false) if !waits && !starting && !self.inner.host.is_live(session_id) => {
+                    let failure = self.inner.take_failure(session_id);
+                    self.turn_ended(project_id, &ticket, session_id, false, failure).await;
                 }
                 Some(false) => {}
             }
@@ -253,6 +301,11 @@ impl Nodus {
     /// board's rails, oldest rails first, each rail's oldest first, while
     /// its pace leaves a place. A ticket is tried once a step.
     async fn start_ready(&self, project_id: &str) {
+        // SRV-227: while a server waits to start a host of another version
+        // again, nothing starts, so the host can come idle.
+        if self.inner.host.waits_to_retire() {
+            return;
+        }
         let mut tried: HashSet<String> = HashSet::new();
         loop {
             let next = self.inner.store.read(|state| {
@@ -270,6 +323,14 @@ impl Nodus {
             let Some((processor, ticket)) = next else {
                 return;
             };
+            // SRV-230: on a server whose pool has no account free, a ticket
+            // that would start waits in its place, and the rails pause.
+            if processor != RailProcessor::None
+                && let Some(PoolState::Limited { until }) = self.inner.pool_state()
+            {
+                self.inner.pool_limited(until);
+                return;
+            }
             tried.insert(ticket.id.clone());
             match processor {
                 // RAIL-069: no session: done at once, and its rail's arrows
@@ -593,6 +654,27 @@ mod tests {
             outcome(&t, Some(&limit), true),
             Outcome::NeedsYou("You've hit your limit · resets 2pm".into())
         );
+    }
+
+    #[test]
+    fn srv_230_a_turn_its_account_ended_is_the_pools_on_a_server() {
+        let limit = error("rate_limit", "You've hit your limit");
+        assert_eq!(on_server(&limit, PoolState::Free), Some(Outcome::Moved));
+        assert_eq!(
+            on_server(&limit, PoolState::Limited { until: 5.0 }),
+            Some(Outcome::PoolLimit(5.0))
+        );
+        let words = "Every Claude account has stopped working. Add one in Settings → Servers.";
+        for code in ACCOUNT_ERRORS {
+            let failed = error(code, "Invalid API key");
+            assert_eq!(on_server(&failed, PoolState::Free), Some(Outcome::Moved));
+            assert_eq!(
+                on_server(&failed, PoolState::Failed(words.into())),
+                Some(Outcome::NeedsYou(words.into()))
+            );
+        }
+        // Any other error is a failed try, as on a Mac.
+        assert_eq!(on_server(&error("server_error", "boom"), PoolState::Free), None);
     }
 
     #[test]

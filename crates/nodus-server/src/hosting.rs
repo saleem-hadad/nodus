@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use nodus_core::{GitIdentity, Hosting, HostingFuture, TokenScope};
+use nodus_core::{GitIdentity, Hosting, HostingFuture, PoolState, TokenScope};
 use nodus_domain::{FolderColor, Project, ProjectGithub};
 use nodus_wire::GithubRepo;
 use serde_json::json;
@@ -201,6 +201,8 @@ impl Hosting for ServerHosting {
             let permissions = match scope {
                 TokenScope::Git => json!({ "contents": "write" }),
                 TokenScope::Gh => json!({ "contents": "write", "pull_requests": "write", "issues": "write" }),
+                // SRV-224: only reading them.
+                TokenScope::Prs => json!({ "pull_requests": "read", "checks": "read" }),
             };
             let (key, app_id) = self.auth.app_key()?;
             let token = self
@@ -229,6 +231,25 @@ impl Hosting for ServerHosting {
 
     fn session_hook(&self, session_id: &str, account: Option<&str>, event: &str, payload: &serde_json::Value) {
         self.pool.session_hook(session_id, account, event, payload);
+    }
+
+    /// SRV-230
+    fn pool_state(&self) -> PoolState {
+        self.pool.state()
+    }
+
+    /// SRV-224: over HTTPS from `serve`, as `nodus`, so no child process
+    /// runs and the App's key stays here.
+    fn ask_github<'a>(
+        &'a self,
+        github: &'a ProjectGithub,
+        query: &'a str,
+        variables: serde_json::Value,
+    ) -> HostingFuture<'a, Result<serde_json::Value, String>> {
+        Box::pin(async move {
+            let token = self.mint(github, TokenScope::Prs).await?;
+            self.auth.github.graphql(&token, query, &variables).await
+        })
     }
 }
 

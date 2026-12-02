@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use chrono::{DateTime, Datelike, Local, TimeZone, Timelike};
 use nodus_domain::js::{slice_utf16, trim, utf16_len};
 use nodus_domain::{
-    BoardLink, BoardRail, BoardTicket, PauseWhy, PrRef, RailPause, TicketSource, TicketSourceKind, TicketStatus,
-    Transfer,
+    BoardLink, BoardRail, BoardTicket, CreatedBy, PauseWhy, PrRef, RailPause, TicketSource, TicketSourceKind,
+    TicketStatus, Transfer,
 };
 use nodus_store::BoardState;
 use serde_json::Map;
@@ -247,6 +247,9 @@ pub fn copy_ticket(board: &mut BoardState, ticket_id: &str, to_rail: &str, now: 
         created_at: now,
         extra: Map::new(),
     };
+    // SRV-228: a copy keeps its original's maker.
+    let mut copy = copy;
+    copy.set_created_by(original.created_by());
     board.tickets.insert(copy.id.clone(), copy.clone());
     Some(copy)
 }

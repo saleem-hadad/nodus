@@ -15,17 +15,31 @@ use crate::Nodus;
 use crate::nodus::Inner;
 use crate::wiring::CoreLauncher;
 
+/// RAIL-165: the brain's playbook's last line on a server.
+pub(crate) fn server_line(default: &str) -> String {
+    format!(
+        "Your folder is a checkout of {default} from when you started. Before you read the code a ticket touches, run git fetch origin, then git merge --ff-only origin/{default}."
+    )
+}
+
 impl Inner {
     /// RAIL-122: a rail's brain's playbook, after `--append-system-prompt`
     /// every time its session starts; nothing for any other session.
     pub(crate) fn rail_note(&self, project_id: &str, session_id: &str) -> Option<String> {
+        let on_server = self.hosted().is_some();
         self.store.read(|state| {
             let rail = state
                 .board(project_id)?
                 .rails
                 .values()
                 .find(|r| r.mode == RailMode::Brain && r.brain_id.as_deref() == Some(session_id))?;
-            Some(playbook(&rail.name))
+            let playbook = playbook(&rail.name);
+            // RAIL-165: on a server, it reads the code in a worktree of its own.
+            let github = state.project(project_id).ok().and_then(nodus_domain::Project::github);
+            Some(match github.filter(|_| on_server) {
+                Some(github) => format!("{playbook}\n\n{}", server_line(&github.default_branch)),
+                None => playbook,
+            })
         })
     }
 }
@@ -90,5 +104,18 @@ impl Nodus {
             self.inner.poke_rails(&project_id);
         }
         answer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rail_165_a_servers_brain_brings_its_checkout_up_to_date_first() {
+        assert_eq!(
+            server_line("main"),
+            "Your folder is a checkout of main from when you started. Before you read the code a ticket touches, run git fetch origin, then git merge --ff-only origin/main."
+        );
     }
 }

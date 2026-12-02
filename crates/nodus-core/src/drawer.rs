@@ -1,12 +1,14 @@
 //! What session cards' drawers show (spec 19): the servers sessions started,
 //! looked for every few seconds (DRAWER-021), and their pull requests as
-//! GitHub has them, asked every two minutes (DRAWER-014).
+//! GitHub has them, asked every two minutes (DRAWER-014). In the app GitHub
+//! is asked through `gh`; on a server, about its projects from GitHub only,
+//! by `serve` itself with a token that may only read them (SRV-224).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use nodus_domain::{CardPr, CardServer, Event, PrChecks, PrRef, PrState, Project, SessionKind};
+use nodus_domain::{CardPr, CardServer, Event, PrChecks, PrRef, PrState, Project, ProjectGithub, SessionKind};
 use nodus_platform::Env;
 use nodus_platform::listeners::{Listener, Scanner};
 use nodus_platform::runner::RunRequest;
@@ -112,11 +114,14 @@ impl Inner {
         loop {
             tokio::time::sleep(PR_TICK).await;
             let Some(core) = core.upgrade() else { return };
+            let on_server = core.hosted().is_some();
             let projects: Vec<(Project, bool)> = core.store.read(|state| {
                 state
                     .projects
                     .iter()
                     .filter(|p| p.server.is_none() && p.archived != Some(true))
+                    // SRV-224: a server asks only about its projects from GitHub.
+                    .filter(|p| !on_server || p.github().is_some())
                     .filter_map(|p| {
                         let board = state.boards.get(&p.id)?;
                         let mut active = board.nodes.values().filter(|n| is_claude_card(n)).peekable();
@@ -192,9 +197,14 @@ impl Inner {
             return (true, links);
         }
         let env = self.env().await;
+        // SRV-224: a server's project knows its repository.
+        let github = self.hosted().and(project.github());
         for card in cards.iter().filter(|c| c.branch.is_some()) {
             if !origins.contains_key(&card.folder) {
-                let origin = self.origin(&env, &card.folder).await;
+                let origin = match &github {
+                    Some(github) => self.github_repo(github),
+                    None => self.origin(&env, &card.folder).await,
+                };
                 origins.insert(card.folder.clone(), origin);
             }
         }
@@ -213,7 +223,11 @@ impl Inner {
         let mut answers: HashMap<Repo, Answer> = HashMap::new();
         let mut ok = true;
         for (repo, ask) in &asks {
-            match self.ask_github(&env, repo, ask).await {
+            let asked = match &github {
+                Some(github) => self.ask_server_github(github, repo, ask).await,
+                None => self.ask_github(&env, repo, ask).await,
+            };
+            match asked {
                 Ok(answer) => {
                     answers.insert(repo.clone(), answer);
                 }
@@ -256,6 +270,40 @@ impl Inner {
         (ok, links)
     }
 
+    /// SRV-224: a server project's repository, on the GitHub the server
+    /// reaches.
+    fn github_repo(&self, github: &ProjectGithub) -> Option<Repo> {
+        let url = self.hosted()?.hosting.github_url();
+        let host = url.split_once("://").map_or(url.as_str(), |(_, host)| host);
+        let (owner, name) = github.full_name.split_once('/')?;
+        Some(Repo {
+            host: host.trim_end_matches('/').to_ascii_lowercase(),
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+
+    /// SRV-224: the same question, asked by the server itself, only about
+    /// the project's own repository.
+    async fn ask_server_github(&self, github: &ProjectGithub, repo: &Repo, ask: &Ask) -> Result<Answer, String> {
+        let hosted = self.hosted().ok_or("This isn't a server")?;
+        if self.github_repo(github).as_ref() != Some(repo) {
+            return Err(format!("{}/{} isn't this project's repository", repo.owner, repo.name));
+        }
+        let (query, branches) = ask.query();
+        let mut variables = serde_json::Map::new();
+        variables.insert("owner".into(), repo.owner.clone().into());
+        variables.insert("name".into(), repo.name.clone().into());
+        for (var, branch) in branches {
+            variables.insert(var, branch.into());
+        }
+        let json = hosted
+            .hosting
+            .ask_github(github, &query, Value::Object(variables))
+            .await?;
+        read_answer(&json, ask)
+    }
+
     /// The GitHub repository a folder's `origin` is, if it is one.
     async fn origin(&self, env: &Env, folder: &str) -> Option<Repo> {
         let request = RunRequest::new("git")
@@ -295,14 +343,20 @@ impl Inner {
         // A number GitHub doesn't know fails only its own part.
         let json: Value = serde_json::from_str(&text)
             .map_err(|_| format!("gh answered {:?}", text.chars().take(200).collect::<String>()))?;
-        Answer::read(&json, ask).ok_or_else(|| {
-            let message = json
-                .pointer("/errors/0/message")
-                .and_then(Value::as_str)
-                .unwrap_or("no repository in the answer");
-            message.to_owned()
-        })
+        read_answer(&json, ask)
     }
+}
+
+/// GitHub's answer to one question, or what it said was wrong. A number
+/// GitHub doesn't know fails only its own part.
+fn read_answer(json: &Value, ask: &Ask) -> Result<Answer, String> {
+    Answer::read(json, ask).ok_or_else(|| {
+        let message = json
+            .pointer("/errors/0/message")
+            .and_then(Value::as_str)
+            .unwrap_or("no repository in the answer");
+        message.to_owned()
+    })
 }
 
 /// The branch whose open pull request is the card's (DRAWER-012): its own

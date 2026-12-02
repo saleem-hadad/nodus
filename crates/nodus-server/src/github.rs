@@ -318,6 +318,24 @@ impl GitHub {
         Ok(repos)
     }
 
+    /// `POST /graphql` with an installation's token (SRV-224): GitHub's
+    /// answer, errors and all, for the caller to read.
+    pub(crate) async fn graphql(&self, token: &str, query: &str, variables: &Value) -> Result<Value, String> {
+        let body = serde_json::json!({ "query": query, "variables": variables });
+        let request = self
+            .http
+            .post(format!("{}/graphql", self.api))
+            .header("Accept", "application/vnd.github+json")
+            .bearer_auth(token)
+            .header("Content-Type", "application/json")
+            .body(body.to_string());
+        let (status, body) = send(request).await?;
+        if status != 200 {
+            return Err(failed(status, &body));
+        }
+        Ok(body)
+    }
+
     fn api_get(&self, path: &str) -> reqwest::RequestBuilder {
         self.http
             .get(format!("{}{path}", self.api))

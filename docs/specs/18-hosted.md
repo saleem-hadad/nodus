@@ -147,7 +147,7 @@ The server reuses what the app already has: `nodus-core`'s headless config (`Nod
   - GitHub: `github:installations`, `github:repos`, `github:replace-key`, `projects:add-github`;
   - Claude accounts: `accounts:list`, `accounts:add`, `accounts:rename`, `accounts:remove`.
   A setup token may make only `setup:status`, `setup:name` and `github:installations`; every other call needs a device token. Every member may make every call (SRV-040).
-- **SRV-025** **What the server answers:** everything about its projects, which is projects, groups, board, sessions, views, git and actions. What stays on the app: settings, zoom, local storage, capture, voice, the app's own updates, menus, Report a Problem and revealing a folder. A call the server doesn't answer fails with `Not available on a server`.
+- **SRV-025** **What the server answers:** everything about its projects, which is projects, groups, board, sessions, views, git, actions, goals and rails (SRV-221). What stays on the app: settings, zoom, local storage, capture, voice, the app's own updates, menus, Report a Problem and revealing a folder. A call the server doesn't answer fails with `Not available on a server`.
 - **SRV-026** **Who gets which events.** A connection gets a project's events only after `watch { projects: [ids] }`, and each `watch` replaces the last. It gets a session's `pty-data` only between `session:open` and `session:close`, or until it disconnects. Status, agents, usage, `queue` and `board-changed` go to every connection watching the project; `projects-changed`, `accounts-changed` and `server-update` go to every connection. `watch`, `session:open` and `session:close` take effect at exactly their place in the stream of events.
 - **SRV-027** `protocol` is an integer, `PROTOCOL` in `nodus-wire`: 2 (1 until presence, `pty-size` and ink by the stroke came; SRV-144). It isn't the session host's protocol (02). The app reads the hello first and doesn't talk to a server of another protocol. Its status then says `This server runs Nodus <v>. Update it in Settings → Servers.`, or `This server runs a newer Nodus. Update the app.` for a newer one (UI-309, UI-315). `server:update` is the one call it makes across protocols (UPD-095).
 - **SRV-028** **Dropped connection.** The app keeps showing the last board, read-only, under a `Reconnecting…` pill (UI-313, UI-314), from the snapshot it keeps in `server-boards/<projectId>.json` (01). Calls fail at once meanwhile with `Not connected to the server`. It tries again after 1, 2, 4… seconds, at most every 30. Once back it sends `watch` before anything else, reloads the boards it shows, and opens the terminals that were open again, which replay from the host's buffer (TERM-111).
@@ -347,7 +347,7 @@ Sessions on a server run on Claude accounts its members add, from `claude setup-
   - A read-only board and a local board send nothing.
 - **SRV-181** The title bar shows the others on the board, each person once, as avatars ringed in their colour (UI-334). Their pointers are drawn on the canvas with their login, gliding between updates (BOARD-180). A person's colour is worked out from their login, so it's the same on every device.
 - **SRV-182** **Follow mode** (BOARD-181). Clicking an avatar follows that person: your view flies to theirs at each update until you pan, zoom, move the view any other way or press Esc, or they leave. A frame and a `Following @<login>` pill in their colour show it.
-- **SRV-183** **Who made what.** Cards, notes, views, shapes, links, sections and ink strokes made on a server board record `createdBy: <login>`. What a session makes with board tools records the session's starter. A card's menu and tooltip show `Started by <login>` (CARD-054), and a note's hover `Written by <login>` (NOTEUI-050).
+- **SRV-183** **Who made what.** Cards, notes, views, shapes, links, sections, ink strokes, rails and tickets made on a server board record `createdBy: <login>` (SRV-228). What a session makes with board tools records the session's starter. A card's menu and tooltip show `Started by <login>` (CARD-054), and a note's hover `Written by <login>` (NOTEUI-050).
 - **SRV-184** **Concurrent edits.** Saves are per-object patches (`board:save-nodes`, `board:save-note`, `board:save-shapes`, …), so the last write to each thing wins. Ink, which a local board saves as one whole list, goes a stroke at a time on a server board: `board:add-ink { projectId, strokes }` and `board:remove-ink { projectId, ids }` (INK-013, INKUI-028). Two people drawing at once keep both drawings. Undo on a server board takes back only that step's own strokes, on top of the ink as it is now.
 - **SRV-185** **Notifications.** "Needs attention" notifies only the card's starter: the app whose signed-in login is the card's `createdBy`. Terminals and views' brains never notify (HOST-207). Everyone still sees the status on the board.
 - **SRV-186** **Board changes are announced.** After every board edit a member makes through the server (cards moved, archived or removed, sections, notes, ink, shapes, links), every card started, and every view saved or removed, the server sends `board-changed` to everyone watching that project, and each app loads the board again (BOARD-183).
@@ -412,7 +412,7 @@ So rebuilding `nodus-run`'s side and replacing every Claude token recovers the s
 
 ## 14 · Rails and coordinators on a server's board
 
-Designed after 1.0.44 (T-63), not built yet. Up to 1.0.44 a server's board has neither: the New grid hides `Rail` and `Coordinator…`, the app refuses every `rails:*` command for a server project with `Rails aren’t on server boards yet` and every `coordinator:*` one with `Coordinators aren’t on a Nodus server yet`, and a server's own core steps no rails (`rails/mod.rs` returns early when `hosted()` is set).
+Designed after 1.0.44 (T-63). Part (a), rails, is built (T-64); part (b), coordinators, isn't yet. Up to 1.0.44 a server's board had neither: the New grid hides `Rail` and `Coordinator…`, the app refuses every `rails:*` command for a server project with `Rails aren’t on server boards yet` and every `coordinator:*` one with `Coordinators aren’t on a Nodus server yet`, and a server's own core steps no rails (`rails/mod.rs` returns early when `hosted()` is set).
 
 Both run on the server, in `serve`'s core, beside its session pool. The board and its sessions live there, so the rails and the coordinator keep working while every member's laptop is shut. Members' apps show them and send changes over the WebSocket.
 
@@ -425,6 +425,8 @@ When a part is built, the items that say a server has none of it are rewritten t
 - For (b): 22 COORD-010's last sentence and its `Not covered yet` line, and 04 TOOL-117's server line.
 
 ### (a) Rails on a server's board
+
+Built after 1.0.44 (T-64). Code and tests: 23's `On a Nodus server's board`.
 
 - **SRV-220** **Where rails run.** A server board's rails and tickets are kept in the server's `state.json` (23 RAIL-001, TICKET-001).
   - `serve`'s core steps them as the app steps a local board's (RAIL-053): after any change to its rails, tickets or links, after a status change of a session that works for a rail, and every 5 s. It does this whether or not an app is connected.
@@ -495,7 +497,7 @@ When a part is built, the items that say a server has none of it are rewritten t
   - **No account is free.** The session waits for one (`Waiting for a Claude account until <time>`, SRV-104). Its ticket stays `working` and keeps its place (RAIL-052), and its card says the same words (RAIL-166).
     - Every rail on the server's boards then pauses at the limit (`paused { why: limit, until }`, RAIL-090), so no ticket starts with nothing left in the pool. `until` is the soonest `resetsAt` among the pool's accounts.
     - The rails go on (RAIL-093) once an account is `ok` again, or at `until`.
-    - `Go on now` takes the pause off every rail on the server. A ticket that then can't get an account waits as above rather than needing the user.
+    - `Go on now` takes the pause off every rail on the server. A ticket that then can't get an account waits as above rather than needing the user: while the pool has none free, a ticket that would start stays `waiting` in its place, and the rails pause again until the soonest reset.
   - **Every account has failed** (RAIL-083's errors on each). The ticket needs the user, with the pool's words (`Every Claude account has stopped working. Add one in Settings → Servers.`), and isn't retried.
   - The pause is the server's alone. It never touches a member's local rails, and a member's local pause, which is for their own account, never touches a server's.
   - No account is held back for people. A busy rail may use every account, as any number of sessions may.

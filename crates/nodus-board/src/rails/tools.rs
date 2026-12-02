@@ -341,6 +341,8 @@ impl Board {
             BoardError::Invalid(why) => why,
             err => err.to_string(),
         })?;
+        let ids: Vec<&str> = added.iter().map(|t| t.id.as_str()).collect();
+        self.record_session_maker(project_id, self_id, &[], &ids);
         let listed: Vec<Value> = added
             .iter()
             .zip(keys)

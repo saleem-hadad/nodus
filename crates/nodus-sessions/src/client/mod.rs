@@ -308,6 +308,13 @@ impl HostClient {
         self.inner.lock().running.keys().cloned().collect()
     }
 
+    /// SRV-004: whether the standalone host runs another version, and goes
+    /// once it runs nothing, for the new binary's to start.
+    pub fn waits_to_retire(&self) -> bool {
+        let state = self.inner.lock();
+        state.stale_host || state.retiring.is_some()
+    }
+
     /// Whether the connected host relays the board tools (HOST-107).
     pub fn relays_mcp(&self) -> bool {
         self.inner.lock().relays_mcp

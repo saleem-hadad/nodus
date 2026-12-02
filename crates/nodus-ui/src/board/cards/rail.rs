@@ -127,7 +127,7 @@ impl BoardCanvas {
         let is_rail = |id: &str| board.rails.iter().any(|r| r.id == id);
         let moves_on = outputs::leads_to_a_rail(&board.links, &rail.id, is_rail);
         let rail_name = |id: &str| board.rails.iter().find(|r| r.id == id).map(|r| r.name.clone());
-        let interactive = !self.read_only();
+        let interactive = !self.rails_locked();
         let hot = self.rails.hot.as_deref() == Some(rail.id.as_str());
         let now = Instant::now();
         let rid = rail.id.clone();
@@ -329,7 +329,7 @@ impl BoardCanvas {
         }
 
         // RAIL-022: the header: the name, then the mode and the pace.
-        let renaming = self.renaming.as_deref() == Some(rail.id.as_str()) && !self.read_only();
+        let renaming = self.renaming.as_deref() == Some(rail.id.as_str()) && !self.rails_locked();
         let name: AnyElement = if renaming {
             let field = self.rail_name_field(rail, window, cx);
             div()
@@ -672,12 +672,29 @@ impl BoardCanvas {
         });
         let now_ms = crate::parity::now_ms(cx);
         let view_name = |id: &str| board.views.iter().find(|v| v.id == id).map(|v| v.title.clone());
-        let (state, tone) = match tk.held_by() {
+        // RAIL-163, RAIL-166: a working ticket's server session, setting up
+        // or waiting for a Claude account.
+        let session = tk
+            .latest_session()
+            .filter(|_| tk.status == TicketStatus::Working)
+            .and_then(|s| self.source.as_ref()?.cards.iter().find(|c| c.node.session_id == s))
+            .and_then(|c| ticket::session_line(&c.node));
+        let (state, tone) = match (tk.held_by(), session) {
             // TICKET-056: a held ticket says where it is.
-            Some(v) => (ticket::in_view_line(&view_name(v).unwrap_or_default()), Tone::Plain),
-            None => ticket::state_line(&tk, rail, &tickets, brain_on_board),
+            (Some(v), _) => (ticket::in_view_line(&view_name(v).unwrap_or_default()), Tone::Plain),
+            (None, Some(line)) => (line, Tone::Plain),
+            (None, None) => ticket::state_line(&tk, rail, &tickets, brain_on_board),
         };
-        let source = ticket::source_line(&tk, &tickets, &rail_name, &view_name, now_ms);
+        // SRV-228: this person's login on a server's board.
+        let me = {
+            let s = self.state.read(cx);
+            s.projects
+                .iter()
+                .find(|p| p.id == self.project_id)
+                .and_then(|p| s.server_of(p))
+                .and_then(|server| server.login.clone())
+        };
+        let source = ticket::source_line(&tk, &tickets, &rail_name, &view_name, me.as_deref(), now_ms);
         let been = ticket::been_through(&tk, &rail_name);
         let (_, brain_words) = brain_tone(&t);
 

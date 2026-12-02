@@ -215,6 +215,15 @@ impl<'a> By<'a> {
             by: self.member,
         }
     }
+
+    /// [`Nodus::rails`], for the member: what they make records them
+    /// (SRV-228).
+    pub fn rails(&self) -> crate::RailsApi<'a> {
+        crate::RailsApi {
+            nodus: self.nodus,
+            by: self.member,
+        }
+    }
 }
 
 /// The user chose Quit when sessions from another version were running: the
@@ -502,14 +511,12 @@ impl Nodus {
             config.runtime.spawn(Inner::watch_previews(Arc::downgrade(&inner)));
         }
         // DRAWER-014, DRAWER-021: what cards' drawers show. Servers are only
-        // looked for where processes can be read (macOS); a server's cards'
-        // pull requests aren't asked about yet.
+        // looked for where processes can be read (macOS). A server asks
+        // GitHub about its own boards' pull requests (SRV-224).
         if cfg!(target_os = "macos") {
             config.runtime.spawn(Inner::watch_servers(Arc::downgrade(&inner)));
         }
-        if inner.hosted.is_none() {
-            config.runtime.spawn(Inner::watch_prs(Arc::downgrade(&inner)));
-        }
+        config.runtime.spawn(Inner::watch_prs(Arc::downgrade(&inner)));
         let nodus = Self { inner };
         // PLAT-066 step 2: the Dock badge is recounted whenever settings are
         // applied (nothing until notifications are armed, at launch).
@@ -531,13 +538,11 @@ impl Nodus {
             .inner
             .runtime
             .spawn(crate::coordinator::follow_coordinators(Arc::downgrade(&nodus.inner)));
-        // RAIL-053: and rails' steps, on local boards.
-        if nodus.inner.hosted.is_none() {
-            nodus
-                .inner
-                .runtime
-                .spawn(crate::rails::follow_rails(Arc::downgrade(&nodus.inner)));
-        }
+        // RAIL-053, SRV-220: and rails' steps, on this core's own boards.
+        nodus
+            .inner
+            .runtime
+            .spawn(crate::rails::follow_rails(Arc::downgrade(&nodus.inner)));
         // PLAT-010 step 7.
         nodus.inner.updater.start();
         Ok(nodus)
@@ -836,6 +841,8 @@ impl Inner {
     /// live session is left as it is, and starts of one session at once share
     /// the first (SESS-130). The error is shown as it is.
     pub(crate) async fn spawn_session(&self, mut opts: SpawnOptions) -> Result<(), String> {
+        // RAIL-067: on its way, so a rail's step doesn't take it for stopped.
+        let _starting = self.starting_session(&opts.session_id);
         // SRV-123: a card whose worktree is being set up starts after.
         self.wait_for_setup(&opts.session_id).await;
         // On a server: the session's own token, git through the App, its

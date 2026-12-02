@@ -13,7 +13,10 @@ use gpui::{
 use lyon::tessellation::StrokeOptions;
 use nodus_board::rails::diagram::{CHIP_H, CHIP_W, PLACE_H, PLACE_W};
 use nodus_board::rails::order::{self, Tickets};
-use nodus_domain::{BoardRail, BoardTicket, PauseWhy, RailMode, SessionStatus, TicketSourceKind, TicketStatus, label};
+use nodus_domain::{
+    BoardNode, BoardRail, BoardTicket, CreatedBy, PauseWhy, RailMode, SessionStatus, SetupState, TicketSourceKind,
+    TicketStatus, label,
+};
 
 use super::status_dot::status_dot;
 use super::{Shade, Shadow, Z, anim};
@@ -192,16 +195,22 @@ pub fn ago(now: f64, then: f64) -> String {
 /// TICKET-020: where a ticket came from and how long ago: `From you · 5m
 /// ago`, `From a sticky note`, `From “<session title>”`, `From
 /// “<rail>”’s brain`, `From T-38` for a copy, `From “<view>”` (`From a
-/// view` once it's gone, TICKET-056).
+/// view` once it's gone, TICKET-056). SRV-228, RAIL-164: on a server's
+/// board, `From @<login>` for one another member made; `me` is this
+/// person's login there.
 pub fn source_line(
     ticket: &BoardTicket,
     tickets: &Tickets<'_>,
     rail_name: &dyn Fn(&str) -> Option<String>,
     view_name: &dyn Fn(&str) -> Option<String>,
+    me: Option<&str>,
     now: f64,
 ) -> String {
     let from = match ticket.source.kind {
-        TicketSourceKind::You => "From you".to_owned(),
+        TicketSourceKind::You => match ticket.created_by().filter(|by| Some(*by) != me) {
+            Some(by) => format!("From @{by}"),
+            None => "From you".to_owned(),
+        },
         TicketSourceKind::View => match ticket.source.id.as_deref().and_then(view_name) {
             Some(title) => format!("From “{title}”"),
             None => "From a view".to_owned(),
@@ -242,6 +251,25 @@ pub enum Tone {
     Plain,
     /// `Needs you: …`, in the waiting status colour.
     NeedsYou,
+}
+
+/// RAIL-163, RAIL-166: what a working ticket says of its session on a
+/// server, in place of `Working`: that it waits for a Claude account, in
+/// the pool's words, or that its worktree is being set up, with the setup's
+/// last line. None otherwise.
+pub fn session_line(session: &BoardNode) -> Option<String> {
+    if let Some(note) = session
+        .account_note()
+        .filter(|note| note.starts_with("Waiting for a Claude account"))
+    {
+        return Some(note);
+    }
+    let setup = session.setup().filter(|s| s.state == SetupState::Running)?;
+    Some(if setup.line.trim().is_empty() {
+        "Working · setting up".to_owned()
+    } else {
+        format!("Working · setting up: {}", setup.line.trim())
+    })
 }
 
 /// TICKET-031, TICKET-036: what a loose ticket that's waiting says it's doing.
@@ -849,10 +877,13 @@ mod tests {
         let named = |id: &str| (id == "v1").then(|| "Linear".to_owned());
         let none = |_: &str| None;
         assert_eq!(
-            source_line(&t, &tickets, &none, &named, 0.0),
+            source_line(&t, &tickets, &none, &named, None, 0.0),
             "From “Linear” · just now"
         );
-        assert_eq!(source_line(&t, &tickets, &none, &none, 0.0), "From a view · just now");
+        assert_eq!(
+            source_line(&t, &tickets, &none, &none, None, 0.0),
+            "From a view · just now"
+        );
         assert_eq!(in_view_line("Linear"), "In “Linear”. Drag it onto a rail to queue it.");
         // The url chip reads its key, or else the url's host.
         assert_eq!(url_label(&t), "ENG-123");
@@ -876,11 +907,11 @@ mod tests {
         let names = |id: &str| (id == "code").then(|| "Code".to_owned());
         let two_hours = 2.0 * 3_600_000.0 + 1.0;
         assert_eq!(
-            source_line(&copy, &tickets, &names, &|_| None, two_hours),
+            source_line(&copy, &tickets, &names, &|_| None, None, two_hours),
             "From T-38 · 2h ago"
         );
         assert_eq!(
-            source_line(&original, &tickets, &names, &|_| None, 0.0),
+            source_line(&original, &tickets, &names, &|_| None, None, 0.0),
             "From you · just now"
         );
         let split = BoardTicket {
@@ -888,7 +919,7 @@ mod tests {
             ..copy.clone()
         };
         assert_eq!(
-            source_line(&split, &tickets, &names, &|_| None, 0.0),
+            source_line(&split, &tickets, &names, &|_| None, None, 0.0),
             "From “Code”’s brain · just now"
         );
         let from_session = BoardTicket {
@@ -896,9 +927,45 @@ mod tests {
             ..ticket("s1", 2, "code")
         };
         assert_eq!(
-            source_line(&from_session, &tickets, &names, &|_| None, 0.0),
+            source_line(&from_session, &tickets, &names, &|_| None, None, 0.0),
             "From “Fix the export” · just now"
         );
+
+        // SRV-228, RAIL-164: on a server's board, one another member made.
+        let mut bobs = ticket("b1", 3, "code");
+        bobs.set_created_by(Some("bob"));
+        assert_eq!(
+            source_line(&bobs, &tickets, &names, &|_| None, Some("alice"), 0.0),
+            "From @bob · just now"
+        );
+        assert_eq!(
+            source_line(&bobs, &tickets, &names, &|_| None, Some("bob"), 0.0),
+            "From you · just now"
+        );
+    }
+
+    // RAIL-163, RAIL-166: a working ticket's server session says it's being
+    // set up, or waits for a Claude account.
+    #[test]
+    fn rail_163_166_say_what_a_servers_session_waits_for() {
+        let mut node: BoardNode = serde_json::from_value(
+            serde_json::json!({ "sessionId": "s", "x": 0, "y": 0, "archived": false, "createdAt": 0 }),
+        )
+        .unwrap();
+        assert_eq!(session_line(&node), None);
+        node.set_setup(Some(&nodus_domain::WorktreeSetup {
+            state: SetupState::Running,
+            line: "installing".into(),
+        }));
+        assert_eq!(session_line(&node).as_deref(), Some("Working · setting up: installing"));
+        node.set_account_note(Some("Waiting for a Claude account until 14:05 UTC"));
+        assert_eq!(
+            session_line(&node).as_deref(),
+            Some("Waiting for a Claude account until 14:05 UTC")
+        );
+        node.set_account_note(Some("Moved to Team Max"));
+        node.set_setup(None);
+        assert_eq!(session_line(&node), None);
     }
 
     #[test]

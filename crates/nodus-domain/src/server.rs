@@ -43,6 +43,20 @@ pub struct ServerInfo {
     /// That member's GitHub id, which is what the server goes by.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_id: Option<u64>,
+    /// What its core does on its boards beyond what the protocol says,
+    /// from its hello (SRV-222): `rails`. Empty for a server from before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+}
+
+/// SRV-222: a server's hello says its boards have rails.
+pub const FEATURE_RAILS: &str = "rails";
+
+impl ServerInfo {
+    /// Whether its hello says it does `feature` (SRV-222).
+    pub fn has(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
+    }
 }
 
 /// How updating a server is going (SRV-200), as `ev:server-update` tells

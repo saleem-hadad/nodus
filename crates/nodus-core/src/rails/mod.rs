@@ -8,8 +8,10 @@
 //! usage limit, and go on when it resets (`limits.rs`). The board tools'
 //! rail tools poke it (`tools.rs`).
 //!
-//! A server's boards have no rails yet (RAIL-136): every command fails
-//! there, and nothing steps them.
+//! On a Nodus server (18 SRV-220…SRV-234) its own core steps its boards'
+//! rails, whether or not anyone's app is open; a member's app sends a
+//! server board's commands to its server (`rails:*`, SRV-221) and steps
+//! none of them. The usage limit there is the pool's (`limits.rs`).
 
 mod brain;
 mod engine;
@@ -25,12 +27,16 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use nodus_board::geometry::Point;
-use nodus_board::rails::{NOT_ON_SERVERS, NewTicket, RAIL_GONE, RailPatch, TicketPatch};
+use nodus_board::rails::{NOT_ON_SERVERS, NewTicket, RAIL_GONE, RailPatch, TicketPatch, UPDATE_THE_SERVER};
 use nodus_domain::{BoardRail, BoardTicket, Event, SessionCard, SessionStatus, Transfer, ViewEvent};
+use nodus_remote::Request;
+use nodus_remote::wire::Spot;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::error::OnChannel;
 use crate::nodus::{Inner, Nodus, lock};
+use crate::routing::Route;
 use crate::{CommandError, CommandResult};
 
 pub(crate) use tools::CoreRailTools;
@@ -60,6 +66,10 @@ struct Signal {
     ticket: String,
     status: SessionStatus,
     live: bool,
+    /// RAIL-085: how a turn that ended (`done`) failed, taken as it ended,
+    /// so a prompt that comes before the step (a session the pool resumed
+    /// at once, SRV-230) can't take it away.
+    failure: Option<TurnError>,
 }
 
 /// What the core keeps in memory for rails.
@@ -86,6 +96,21 @@ pub(crate) struct Rails {
     failures: Mutex<HashMap<String, TurnError>>,
     /// RAIL-090…RAIL-093: the account's usage limit.
     limits: limits::Limits,
+    /// Sessions whose process is on its way: waiting for their worktree's
+    /// setup (SRV-123), or being started. None of them has stopped.
+    starting: Mutex<HashSet<String>>,
+}
+
+/// A session whose process is on its way, until dropped.
+pub(crate) struct Starting<'a> {
+    rails: &'a Rails,
+    session_id: String,
+}
+
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        lock(&self.rails.starting).remove(&self.session_id);
+    }
 }
 
 /// RAIL-053: every board's rails, stepped every 5 s while the app is open.
@@ -106,8 +131,9 @@ pub(crate) async fn follow_rails(core: Weak<Inner>) {
 impl Inner {
     /// The local, unarchived projects whose boards have rails, or tickets
     /// (a loose one may be working where it is, TICKET-037), or views with
-    /// news for their brains (VIEW-178).
-    fn boards_with_rails(&self) -> Vec<String> {
+    /// news for their brains (VIEW-178). On a server, all of its own
+    /// (SRV-220); in an app, never a server's.
+    pub(crate) fn boards_with_rails(&self) -> Vec<String> {
         self.store.read(|state| {
             state
                 .projects
@@ -132,6 +158,22 @@ impl Inner {
         }
     }
 
+    /// A session's process is on its way until the guard is dropped: a
+    /// step doesn't take its ticket's turn for ended meanwhile.
+    pub(crate) fn starting_session(&self, session_id: &str) -> Starting<'_> {
+        lock(&self.rails.starting).insert(session_id.to_owned());
+        Starting {
+            rails: &self.rails,
+            session_id: session_id.to_owned(),
+        }
+    }
+
+    /// Whether a session's process is on its way: being started, or
+    /// waiting for its worktree's setup (SRV-123).
+    pub(crate) fn session_starting(&self, session_id: &str) -> bool {
+        self.is_setting_up(session_id) || lock(&self.rails.starting).contains(session_id)
+    }
+
     /// The app is quitting: rails are stepped no more.
     pub(crate) fn close_rails(&self) {
         self.rails.closed.store(true, Ordering::SeqCst);
@@ -143,9 +185,9 @@ impl Inner {
     }
 
     /// RAIL-053: a step of a board's rails, soon: after the one under way.
-    /// Pokes that come meanwhile are one step. A server steps none.
+    /// Pokes that come meanwhile are one step.
     pub(crate) fn poke_rails(self: &Arc<Self>, project_id: &str) {
-        if self.hosted().is_some() || !self.rails.launched.load(Ordering::SeqCst) || self.rails_closed() {
+        if !self.rails.launched.load(Ordering::SeqCst) || self.rails_closed() {
             return;
         }
         let start = {
@@ -181,9 +223,6 @@ impl Inner {
     /// ticket (its brain, or its one session between tickets) whose turn
     /// stopped at the usage limit pauses the rails.
     pub(crate) fn rail_status(self: &Arc<Self>, session_id: &str, status: SessionStatus, live: bool) {
-        if self.hosted().is_some() {
-            return;
-        }
         let found = self.store.read(|state| {
             let project_id = state.project_id_for_session(session_id)?;
             let node = state.board(project_id)?.nodes.get(session_id)?;
@@ -197,10 +236,17 @@ impl Inner {
                 && self
                     .take_failure(session_id)
                     .is_some_and(|f| f.error == limits::RATE_LIMIT);
-            if limited {
+            // SRV-230: on a server the pool moves it, and the rails pause
+            // only while the pool has no account free.
+            if limited && self.hosted().is_none() {
                 self.limit_reached(None);
             }
             return;
+        };
+        let failure = if status == SessionStatus::Done {
+            self.take_failure(session_id)
+        } else {
+            None
         };
         lock(&self.rails.signals).push(Signal {
             project_id: project_id.clone(),
@@ -208,6 +254,7 @@ impl Inner {
             ticket,
             status,
             live,
+            failure,
         });
         self.poke_rails(&project_id);
     }
@@ -219,9 +266,6 @@ impl Inner {
     /// so the turn it follows is read as ended then, for the ticket that
     /// turn worked on (RAIL-064).
     pub(crate) fn rail_turn_started(self: &Arc<Self>, session_id: &str, payload: &Value, live: bool) {
-        if self.hosted().is_some() {
-            return;
-        }
         let prompt = payload.get("prompt").and_then(Value::as_str).unwrap_or_default();
         let Some((project_id, before)) = self.board.turn_started(session_id, prompt) else {
             return;
@@ -237,6 +281,7 @@ impl Inner {
                 ticket,
                 status: SessionStatus::Done,
                 live: true,
+                failure: None,
             });
         }
         self.poke_rails(&project_id);
@@ -291,22 +336,72 @@ impl Inner {
 impl Nodus {
     /// `window.api.rails` (spec 23).
     pub fn rails(&self) -> RailsApi<'_> {
-        RailsApi { nodus: self }
+        RailsApi { nodus: self, by: None }
     }
+
+    /// SRV-222: whether a server's hello says it does `feature`. None
+    /// while it hasn't said hello since the app started.
+    pub(crate) fn server_says(&self, server_id: &str, feature: &str) -> Option<bool> {
+        let hello = self.inner.remotes.get(server_id)?.status().hello?;
+        Some(hello.features.iter().any(|f| f == feature))
+    }
+}
+
+/// A spot as the wire carries it.
+fn spot(p: Point) -> Spot {
+    Spot { x: p.x, y: p.y }
+}
+
+/// A patch or a new ticket as the wire carries it.
+fn as_value<T: serde::Serialize>(value: &T) -> Value {
+    serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+/// What the wire carried, as the command takes it: `null` is `{}`, and one
+/// that doesn't fit fails on the command's channel.
+pub fn from_value<T: DeserializeOwned>(channel: &'static str, value: Value) -> CommandResult<T> {
+    let value = if value.is_null() { json!({}) } else { value };
+    serde_json::from_value(value).map_err(|err| CommandError::new(channel, err.to_string()))
 }
 
 /// `window.api.rails`. Each command takes the project first; a failure's
 /// text is shown as ACT-083 has it, with the command's channel.
 pub struct RailsApi<'a> {
     pub(crate) nodus: &'a Nodus,
+    /// The member making the call, on a server: what they make records
+    /// them (SRV-228).
+    pub(crate) by: Option<&'a str>,
 }
 
 impl RailsApi<'_> {
-    /// RAIL-006, RAIL-136: only a local board has rails.
-    fn local(&self, channel: &'static str, project_id: &str) -> CommandResult<()> {
-        match self.nodus.route_project(project_id) {
-            Some(_) => Err(CommandError::new(channel, NOT_ON_SERVERS)),
-            None => Ok(()),
+    /// RAIL-160, SRV-222: a server board's commands go to its server, while
+    /// its hello says `rails`; one that doesn't is refused here, without
+    /// asking it. None for a local board.
+    fn server(&self, channel: &'static str, project_id: &str) -> CommandResult<Option<Route>> {
+        let Some(route) = self.nodus.route_project(project_id) else {
+            return Ok(None);
+        };
+        match self.nodus.server_says(route.server_id(), nodus_remote::wire::RAILS) {
+            Some(false) => Err(CommandError::new(channel, UPDATE_THE_SERVER)),
+            // Not heard from yet: the call says it isn't connected.
+            Some(true) | None => Ok(Some(route)),
+        }
+    }
+
+    /// SRV-228: rails and tickets a member made on a server's board record
+    /// them.
+    fn made(&self, project_id: &str, rails: &[&str], tickets: &[&str]) {
+        self.nodus.inner.board.record_maker(project_id, rails, tickets, self.by);
+    }
+
+    /// SRV-229: on a server, a change waits for the step under way, so
+    /// members' changes land in the order they reach it, each on the board
+    /// as the one before left it. None in an app, where only the calls that
+    /// say so wait (RAIL-053).
+    async fn server_step(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        match self.nodus.inner.hosted() {
+            Some(_) => Some(self.nodus.inner.rails.step.lock().await),
+            None => None,
         }
     }
 
@@ -320,10 +415,19 @@ impl RailsApi<'_> {
     /// view, from the `New` menu), in the nearest free spot.
     pub async fn create(&self, project_id: &str, at: Option<Point>, middle: Option<Point>) -> CommandResult<BoardRail> {
         const CHANNEL: &str = "rails:create";
-        self.local(CHANNEL, project_id)?;
-        self.nodus
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (at, middle) = (at.map(spot), middle.map(spot));
+            let project_id = project_id.to_owned();
+            return route.call(Request::RailsCreate { project_id, at, middle }).await;
+        }
+        // SRV-229
+        let _step = self.server_step().await;
+        let rail = self
+            .nodus
             .on_core(async { self.nodus.inner.board.create_rail(project_id, at, middle).on(CHANNEL) })
-            .await
+            .await?;
+        self.made(project_id, &[&rail.id], &[]);
+        Ok(self.nodus.inner.board.rail(project_id, &rail.id).unwrap_or(rail))
     }
 
     /// `rails:change`: its name, box, pace, processor, job, mode or pause.
@@ -333,7 +437,16 @@ impl RailsApi<'_> {
     /// while a brain starts, so no ticket slips past it.
     pub async fn change(&self, project_id: &str, rail_id: &str, patch: &RailPatch) -> CommandResult<BoardRail> {
         const CHANNEL: &str = "rails:change";
-        self.local(CHANNEL, project_id)?;
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, rail_id, patch) = (project_id.to_owned(), rail_id.to_owned(), as_value(patch));
+            return route
+                .call(Request::RailsChange {
+                    project_id,
+                    rail_id,
+                    patch,
+                })
+                .await;
+        }
         let board = &self.nodus.inner.board;
         let rail = self
             .nodus
@@ -365,7 +478,12 @@ impl RailsApi<'_> {
     /// links.
     pub async fn remove(&self, project_id: &str, rail_id: &str) -> CommandResult<()> {
         const CHANNEL: &str = "rails:remove";
-        self.local(CHANNEL, project_id)?;
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, rail_id) = (project_id.to_owned(), rail_id.to_owned());
+            return route.call(Request::RailsRemove { project_id, rail_id }).await;
+        }
+        // SRV-229
+        let _step = self.server_step().await;
         self.nodus
             .on_core(async { self.nodus.inner.board.remove_rail(project_id, rail_id).on(CHANNEL) })
             .await?;
@@ -376,7 +494,12 @@ impl RailsApi<'_> {
     /// `rails:clear` (RAIL-033): `Clear finished`.
     pub async fn clear(&self, project_id: &str, rail_id: &str) -> CommandResult<()> {
         const CHANNEL: &str = "rails:clear";
-        self.local(CHANNEL, project_id)?;
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, rail_id) = (project_id.to_owned(), rail_id.to_owned());
+            return route.call(Request::RailsClear { project_id, rail_id }).await;
+        }
+        // SRV-229
+        let _step = self.server_step().await;
         self.nodus
             .on_core(async { self.nodus.inner.board.clear_rail(project_id, rail_id).on(CHANNEL) })
             .await?;
@@ -388,7 +511,18 @@ impl RailsApi<'_> {
     /// the user, waiting after the ones there. It starts once it's ready.
     pub async fn add_ticket(&self, project_id: &str, rail_id: &str, ticket: &NewTicket) -> CommandResult<BoardTicket> {
         const CHANNEL: &str = "rails:add-ticket";
-        self.local(CHANNEL, project_id)?;
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, rail_id, ticket) = (project_id.to_owned(), rail_id.to_owned(), as_value(ticket));
+            return route
+                .call(Request::RailsAddTicket {
+                    project_id,
+                    rail_id,
+                    ticket,
+                })
+                .await;
+        }
+        // SRV-229
+        let _step = self.server_step().await;
         let ticket = self
             .nodus
             .on_core(async {
@@ -399,8 +533,9 @@ impl RailsApi<'_> {
                     .on(CHANNEL)
             })
             .await?;
+        self.made(project_id, &[], &[&ticket.id]);
         self.changed(project_id);
-        Ok(ticket)
+        Ok(self.nodus.inner.board.ticket(project_id, &ticket.id).unwrap_or(ticket))
     }
 
     /// `rails:add-loose-ticket` (TICKET-035): a ticket made on the board,
@@ -413,8 +548,16 @@ impl RailsApi<'_> {
         ticket: &NewTicket,
     ) -> CommandResult<BoardTicket> {
         const CHANNEL: &str = "rails:add-loose-ticket";
-        self.local(CHANNEL, project_id)?;
-        self.nodus
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, at, ticket) = (project_id.to_owned(), spot(at), as_value(ticket));
+            return route
+                .call(Request::RailsAddLooseTicket { project_id, at, ticket })
+                .await;
+        }
+        // SRV-229
+        let _step = self.server_step().await;
+        let ticket = self
+            .nodus
             .on_core(async {
                 self.nodus
                     .inner
@@ -422,7 +565,9 @@ impl RailsApi<'_> {
                     .add_loose_ticket(project_id, at, ticket)
                     .on(CHANNEL)
             })
-            .await
+            .await?;
+        self.made(project_id, &[], &[&ticket.id]);
+        Ok(self.nodus.inner.board.ticket(project_id, &ticket.id).unwrap_or(ticket))
     }
 
     /// `rails:start-here` (TICKET-036): a loose ticket's ▶: a Claude session
@@ -431,7 +576,12 @@ impl RailsApi<'_> {
     /// start leaves the ticket needing the user, and fails with why.
     pub async fn start_here(&self, project_id: &str, ticket_id: &str) -> CommandResult<SessionCard> {
         const CHANNEL: &str = "rails:start-here";
-        self.local(CHANNEL, project_id)?;
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, ticket_id) = (project_id.to_owned(), ticket_id.to_owned());
+            let card: SessionCard = route.call(Request::RailsStartHere { project_id, ticket_id }).await?;
+            route.remember(&card.node.session_id);
+            return Ok(card);
+        }
         let card = self
             .nodus
             .on_core(self.nodus.start_here(project_id, ticket_id))
@@ -447,7 +597,16 @@ impl RailsApi<'_> {
     /// failure says `Claude couldn’t draft it: <why>`.
     pub async fn draft_ticket(&self, project_id: &str, rail_id: &str, sentence: &str) -> CommandResult<TicketDraft> {
         const CHANNEL: &str = "rails:draft-ticket";
-        self.local(CHANNEL, project_id)?;
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, rail_id, sentence) = (project_id.to_owned(), rail_id.to_owned(), sentence.to_owned());
+            return route
+                .call(Request::RailsDraftTicket {
+                    project_id,
+                    rail_id,
+                    sentence,
+                })
+                .await;
+        }
         self.nodus
             .on_core(async {
                 let inner = &self.nodus.inner;
@@ -476,7 +635,18 @@ impl RailsApi<'_> {
         patch: &TicketPatch,
     ) -> CommandResult<BoardTicket> {
         const CHANNEL: &str = "rails:change-ticket";
-        self.local(CHANNEL, project_id)?;
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, ticket_id, patch) = (project_id.to_owned(), ticket_id.to_owned(), as_value(patch));
+            return route
+                .call(Request::RailsChangeTicket {
+                    project_id,
+                    ticket_id,
+                    patch,
+                })
+                .await;
+        }
+        // SRV-229
+        let _step = self.server_step().await;
         let ticket = self
             .nodus
             .on_core(async {
@@ -495,7 +665,12 @@ impl RailsApi<'_> {
     /// sessions stopped and archived.
     pub async fn remove_ticket(&self, project_id: &str, ticket_id: &str) -> CommandResult<()> {
         const CHANNEL: &str = "rails:remove-ticket";
-        self.local(CHANNEL, project_id)?;
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, ticket_id) = (project_id.to_owned(), ticket_id.to_owned());
+            return route.call(Request::RailsRemoveTicket { project_id, ticket_id }).await;
+        }
+        // SRV-229
+        let _step = self.server_step().await;
         self.nodus
             .on_core(async { self.nodus.inner.board.remove_ticket(project_id, ticket_id).on(CHANNEL) })
             .await?;
@@ -513,7 +688,18 @@ impl RailsApi<'_> {
         note_ids: &[String],
     ) -> CommandResult<Vec<BoardTicket>> {
         const CHANNEL: &str = "rails:note-to-ticket";
-        self.local(CHANNEL, project_id)?;
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, rail_id, note_ids) = (project_id.to_owned(), rail_id.to_owned(), note_ids.to_vec());
+            return route
+                .call(Request::RailsNoteToTicket {
+                    project_id,
+                    rail_id,
+                    note_ids,
+                })
+                .await;
+        }
+        // SRV-229
+        let _step = self.server_step().await;
         let tickets = self
             .nodus
             .on_core(async {
@@ -524,8 +710,14 @@ impl RailsApi<'_> {
                     .on(CHANNEL)
             })
             .await?;
+        let ids: Vec<&str> = tickets.iter().map(|t| t.id.as_str()).collect();
+        self.made(project_id, &[], &ids);
         self.changed(project_id);
-        Ok(tickets)
+        let board = &self.nodus.inner.board;
+        Ok(tickets
+            .into_iter()
+            .map(|t| board.ticket(project_id, &t.id).unwrap_or(t))
+            .collect())
     }
 
     /// `rails:take-session` (TICKET-015): a Claude card dropped on a rail
@@ -539,21 +731,44 @@ impl RailsApi<'_> {
         step: Option<&str>,
     ) -> CommandResult<BoardTicket> {
         const CHANNEL: &str = "rails:take-session";
-        self.local(CHANNEL, project_id)?;
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, rail_id) = (project_id.to_owned(), rail_id.to_owned());
+            let (session_id, step) = (session_id.to_owned(), step.map(str::to_owned));
+            return route
+                .call(Request::RailsTakeSession {
+                    project_id,
+                    rail_id,
+                    session_id,
+                    step,
+                })
+                .await;
+        }
+        // SRV-229
+        let _step = self.server_step().await;
         let ticket = self
             .nodus
             .on_core(self.nodus.take_session(project_id, rail_id, session_id, step))
             .await
             .on(CHANNEL)?;
+        self.made(project_id, &[], &[&ticket.id]);
         self.changed(project_id);
-        Ok(ticket)
+        Ok(self.nodus.inner.board.ticket(project_id, &ticket.id).unwrap_or(ticket))
     }
 
     /// `rails:retry` (RAIL-084): `Retry`, or `Retry with a note…`, on a
     /// ticket that needs the user.
     pub async fn retry(&self, project_id: &str, ticket_id: &str, note: Option<&str>) -> CommandResult<()> {
         const CHANNEL: &str = "rails:retry";
-        self.local(CHANNEL, project_id)?;
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, ticket_id, note) = (project_id.to_owned(), ticket_id.to_owned(), note.map(str::to_owned));
+            return route
+                .call(Request::RailsRetry {
+                    project_id,
+                    ticket_id,
+                    note,
+                })
+                .await;
+        }
         self.nodus
             .on_core(self.nodus.retry_ticket(project_id, ticket_id, note))
             .await
@@ -566,7 +781,10 @@ impl RailsApi<'_> {
     /// session stopped first; then its rail's arrows act.
     pub async fn mark_done(&self, project_id: &str, ticket_id: &str) -> CommandResult<BoardTicket> {
         const CHANNEL: &str = "rails:mark-done";
-        self.local(CHANNEL, project_id)?;
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, ticket_id) = (project_id.to_owned(), ticket_id.to_owned());
+            return route.call(Request::RailsMarkDone { project_id, ticket_id }).await;
+        }
         let ticket = self
             .nodus
             .on_core(self.nodus.mark_ticket_done(project_id, ticket_id))
@@ -583,7 +801,16 @@ impl RailsApi<'_> {
     /// new rail starts it once it's ready.
     pub async fn move_ticket(&self, project_id: &str, ticket_id: &str, rail_id: &str) -> CommandResult<BoardTicket> {
         const CHANNEL: &str = "rails:move-ticket";
-        self.local(CHANNEL, project_id)?;
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, ticket_id, rail_id) = (project_id.to_owned(), ticket_id.to_owned(), rail_id.to_owned());
+            return route
+                .call(Request::RailsMoveTicket {
+                    project_id,
+                    ticket_id,
+                    rail_id,
+                })
+                .await;
+        }
         let ticket = self
             .nodus
             .on_core(async {
@@ -606,7 +833,16 @@ impl RailsApi<'_> {
     /// started on the rail it's leaving.
     pub async fn ticket_to_board(&self, project_id: &str, ticket_id: &str, at: Point) -> CommandResult<BoardTicket> {
         const CHANNEL: &str = "rails:ticket-to-board";
-        self.local(CHANNEL, project_id)?;
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, ticket_id, at) = (project_id.to_owned(), ticket_id.to_owned(), spot(at));
+            return route
+                .call(Request::RailsTicketToBoard {
+                    project_id,
+                    ticket_id,
+                    at,
+                })
+                .await;
+        }
         let ticket = self
             .nodus
             .on_core(async {
@@ -636,7 +872,10 @@ impl RailsApi<'_> {
         at: Option<Point>,
     ) -> CommandResult<BoardTicket> {
         const CHANNEL: &str = "rails:ticket-to-view";
-        self.local(CHANNEL, project_id)?;
+        // SRV-233: tickets held in views aren't on server boards yet.
+        if self.nodus.route_project(project_id).is_some() || self.nodus.inner.hosted().is_some() {
+            return Err(CommandError::new(CHANNEL, NOT_ON_SERVERS));
+        }
         let (ticket, moved) = self
             .nodus
             .on_core(async {
@@ -666,7 +905,18 @@ impl RailsApi<'_> {
     /// rail has other rails after it.
     pub async fn set_transfer(&self, project_id: &str, link_id: &str, transfer: Transfer) -> CommandResult<()> {
         const CHANNEL: &str = "rails:set-transfer";
-        self.local(CHANNEL, project_id)?;
+        if let Some(route) = self.server(CHANNEL, project_id)? {
+            let (project_id, link_id) = (project_id.to_owned(), link_id.to_owned());
+            return route
+                .call(Request::RailsSetTransfer {
+                    project_id,
+                    link_id,
+                    transfer,
+                })
+                .await;
+        }
+        // SRV-229
+        let _step = self.server_step().await;
         self.nodus
             .on_core(async {
                 self.nodus

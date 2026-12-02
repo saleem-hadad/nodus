@@ -34,7 +34,7 @@ mod proof;
 use serde::{Deserialize, Serialize};
 
 pub use auth::*;
-pub use call::{CALLS, NOT_AVAILABLE, Request, SETUP_CALLS};
+pub use call::{CALLS, NOT_AVAILABLE, Request, SETUP_CALLS, Spot};
 pub use files::{FILES_PATH, MAX_UPLOAD, UPLOADS_PATH, Upload};
 pub use frame::{Answer, CallError, CallFrame, Frame, FrameError};
 pub use pool::{ACCOUNT_FAILED, AccountState, ClaudeAccount, UsageWindow};
@@ -73,4 +73,15 @@ pub struct Hello {
     /// Whether it waits to be set up: until the wizard's step 2 has made
     /// the first member (SRV-060).
     pub needs_setup: bool,
+    /// What its core does on its boards beyond what [`PROTOCOL`] says
+    /// (SRV-222), from [`FEATURES`]. A server from before leaves it out,
+    /// which reads as none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
+
+/// SRV-222: a server's boards have rails, which its core steps.
+pub const RAILS: &str = nodus_domain::FEATURE_RAILS;
+
+/// What this version's server says it does, in its hello (SRV-222).
+pub const FEATURES: &[&str] = &[RAILS];

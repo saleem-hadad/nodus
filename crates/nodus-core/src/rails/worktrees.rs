@@ -8,18 +8,23 @@
 //! what the ticket needs, or on the ticket it's a copy of. The ticket keeps
 //! it as it moves on, and it goes as any card's does once the last session
 //! that has it is taken off the board (SESS-220).
+//!
+//! On a server (SRV-223) a ticket's worktree is where a server card's goes,
+//! `projects/<slug>/worktrees/<first 8 of the session's id>`, made through
+//! the session host with the App's credential helper; the card's setup,
+//! trust and preview port follow as for any card (`hosting.rs`).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use nodus_board::rails::text;
-use nodus_domain::{BoardTicket, PrState, Project, TicketWorktree};
+use nodus_domain::{BoardTicket, PrState, Project, ProjectGithub, TicketWorktree};
 use nodus_platform::env::EnvMap;
 use nodus_platform::runner::{RunOutput, RunRequest, Runner};
 use nodus_sessions::worktree;
 use nodus_store::BoardState;
 
-use crate::hosting::GIT_TIMEOUT;
+use crate::hosting::{GIT_TIMEOUT, Hosted, project_home, short_id};
 use crate::nodus::{Inner, lock};
 
 /// RAIL-070: why a ticket can't get its worktree in a folder Claude Code
@@ -161,16 +166,16 @@ fn merged(board: &BoardState, ticket: &BoardTicket) -> bool {
     !prs.is_empty() && prs.iter().all(|p| p.state == Some(PrState::Merged))
 }
 
-/// RAIL-071: a ticket's worktree for the session `session_id`, made in the
-/// repository at `root` from `start`: `nodus/t-41-<slug>` (with the first 4
-/// of the ticket's id when that branch exists) at the place Claude Code
-/// would make the session's own. RAIL-072: the other needs are merged in;
-/// one that stops on a conflict is aborted and the worktree taken away.
+/// RAIL-071: a ticket's worktree at `path`, made in the repository at
+/// `root` from `start`: `nodus/t-41-<slug>` (with the first 4 of the
+/// ticket's id when that branch exists). RAIL-072: the other needs are
+/// merged in; one that stops on a conflict is aborted and the worktree
+/// taken away.
 pub(crate) async fn make_worktree(
     git: &GitIn<'_>,
     root: &Path,
     ticket: &BoardTicket,
-    session_id: &str,
+    path: &str,
     start: &Start,
 ) -> Result<TicketWorktree, String> {
     let mut branch = text::ticket_branch(ticket, false);
@@ -184,11 +189,10 @@ pub(crate) async fn make_worktree(
     if exists {
         branch = text::ticket_branch(ticket, true);
     }
-    let path = worktree::for_card(root, session_id).path;
-    git.ok(root, &["worktree", "add", "-b", &branch, &path, &start.point])
+    git.ok(root, &["worktree", "add", "-b", &branch, path, &start.point])
         .await
         .map_err(|why| format!("Couldn’t start its session: {why}"))?;
-    let folder = PathBuf::from(&path);
+    let folder = PathBuf::from(path);
     for other in &start.merge {
         let out = git.run(&folder, &["merge", "--no-edit", other], GIT_TIMEOUT).await?;
         if out.succeeded() {
@@ -197,13 +201,13 @@ pub(crate) async fn make_worktree(
         let why = git_said(&out).unwrap_or_else(|| "git merge failed".to_owned());
         let _ = git.run(&folder, &["merge", "--abort"], GIT_TIMEOUT).await;
         let _ = git
-            .run(root, &["worktree", "remove", "--force", "--force", &path], GIT_TIMEOUT)
+            .run(root, &["worktree", "remove", "--force", "--force", path], GIT_TIMEOUT)
             .await;
         let _ = git.run(root, &["branch", "-D", &branch], GIT_TIMEOUT).await;
         return Err(format!("What it needs doesn’t merge cleanly: {why}"));
     }
     Ok(TicketWorktree {
-        path,
+        path: path.to_owned(),
         branch,
         base: start.base.clone(),
     })
@@ -221,6 +225,13 @@ impl Inner {
         ticket: &BoardTicket,
         session_id: &str,
     ) -> Result<Option<(TicketWorktree, String)>, String> {
+        // SRV-223: on a server, where a card's worktree goes.
+        if let (Some(hosted), Some(github)) = (self.hosted(), project.github()) {
+            return self
+                .server_ticket_worktree(hosted, project, &github, ticket, session_id)
+                .await
+                .map(Some);
+        }
         let folder = PathBuf::from(&project.repo_path);
         let Some(root) = worktree::git_root(&folder) else {
             return Ok(None);
@@ -245,8 +256,59 @@ impl Inner {
                 start
             }
         };
-        let made = make_worktree(&git, &root, ticket, session_id, &start).await?;
+        let path = worktree::for_card(&root, session_id).path;
+        let made = make_worktree(&git, &root, ticket, &path, &start).await?;
         Ok(Some((made, start.point)))
+    }
+
+    /// SRV-223: a ticket's worktree on a server project from GitHub, at
+    /// `projects/<slug>/worktrees/<first 8 of the session's id>`, made in
+    /// the session host as `nodus-run`. It stacks as RAIL-072 says, else
+    /// starts from `origin/<default>` after a fetch through the App's
+    /// credential helper. Merging needs in commits as the App's bot, as a
+    /// ticket's work is nobody's (SRV-228).
+    async fn server_ticket_worktree(
+        &self,
+        hosted: &Hosted,
+        project: &Project,
+        github: &ProjectGithub,
+        ticket: &BoardTicket,
+        session_id: &str,
+    ) -> Result<(TicketWorktree, String), String> {
+        let root = PathBuf::from(&project.repo_path);
+        let (mut env, _job) = self.job_env(hosted, github).await;
+        if let Some(bot) = hosted.hosting.committer().await {
+            for (key, value) in [
+                ("GIT_AUTHOR_NAME", &bot.name),
+                ("GIT_AUTHOR_EMAIL", &bot.email),
+                ("GIT_COMMITTER_NAME", &bot.name),
+                ("GIT_COMMITTER_EMAIL", &bot.email),
+            ] {
+                env.insert(key.to_owned(), value.clone());
+            }
+        }
+        let git = GitIn::new(self.runner.as_ref(), env);
+        let stacked = self
+            .store
+            .read(|state| state.board(&project.id).and_then(|board| stacking(board, ticket)));
+        let start = match stacked {
+            Some(start) => start,
+            None => {
+                self.fetch_now_and_then(&git, &project.id, &root).await;
+                Start {
+                    point: format!("origin/{}", github.default_branch),
+                    base: github.default_branch.clone(),
+                    merge: Vec::new(),
+                }
+            }
+        };
+        let path = project_home(project)
+            .join("worktrees")
+            .join(short_id(session_id, 8))
+            .to_string_lossy()
+            .into_owned();
+        let made = make_worktree(&git, &root, ticket, &path, &start).await?;
+        Ok((made, start.point))
     }
 
     /// RAIL-071, TICKET-015: the base a dropped card's worktree's pull
@@ -433,7 +495,8 @@ mod tests {
         let repo = Repo::new(true).await;
         let t = ticket("c0ffee12-0000-4000-8000-000000000000", 41, "Export as CSV");
         let (start, _) = repository_base(&repo.git_in(), &repo.root).await.unwrap();
-        let made = make_worktree(&repo.git_in(), &repo.root, &t, SESSION, &start)
+        let path = worktree::for_card(&repo.root, SESSION).path;
+        let made = make_worktree(&repo.git_in(), &repo.root, &t, &path, &start)
             .await
             .unwrap();
         assert_eq!(made.branch, "nodus/t-41-export-as-csv");
@@ -450,7 +513,7 @@ mod tests {
             &repo.git_in(),
             &repo.root,
             &t,
-            "99999999-0000-4000-8000-000000000001",
+            &worktree::for_card(&repo.root, "99999999-0000-4000-8000-000000000001").path,
             &start,
         )
         .await
@@ -525,7 +588,8 @@ mod tests {
             merge: vec!["nodus/t-1-a".into()],
         };
         let t = ticket("t0000000-0000-4000-8000-000000000000", 3, "Both");
-        let made = make_worktree(&repo.git_in(), &repo.root, &t, SESSION, &start)
+        let path = worktree::for_card(&repo.root, SESSION).path;
+        let made = make_worktree(&repo.git_in(), &repo.root, &t, &path, &start)
             .await
             .unwrap();
         assert_eq!(made.base, "nodus/t-2-b");
@@ -545,7 +609,8 @@ mod tests {
             merge: vec!["nodus/t-1-a".into()],
         };
         let t = ticket("t0000000-0000-4000-8000-000000000000", 3, "Both");
-        let err = make_worktree(&repo.git_in(), &repo.root, &t, SESSION, &start)
+        let path = worktree::for_card(&repo.root, SESSION).path;
+        let err = make_worktree(&repo.git_in(), &repo.root, &t, &path, &start)
             .await
             .unwrap_err();
         assert!(err.starts_with("What it needs doesn’t merge cleanly: "), "{err}");

@@ -3,7 +3,7 @@
 //! failure the channel and message of its `CommandError`, as the window
 //! would have shown them.
 
-use nodus_core::{CommandError, CommandResult, Nodus};
+use nodus_core::{CommandError, CommandResult, NewTicket, Nodus, Point, RailPatch, TicketPatch};
 use nodus_domain::Event;
 use nodus_wire::{CallError, Request};
 use serde::Serialize;
@@ -328,6 +328,132 @@ pub(crate) async fn answer(nodus: Nodus, member: Option<String>, request: Reques
             nodus.goals().remove(&project_id, &id).await;
             DONE
         }
+
+        // SRV-221: rails, with the core as the window has it; what a
+        // member makes records them (SRV-228).
+        Request::RailsCreate { project_id, at, middle } => {
+            let made = by.rails().create(&project_id, at.map(point), middle.map(point)).await;
+            changed(&nodus, &project_id, channel, made)
+        }
+        Request::RailsChange {
+            project_id,
+            rail_id,
+            patch,
+        } => match nodus_core::rail_args::<RailPatch>(channel, patch) {
+            Ok(patch) => {
+                let changed_rail = by.rails().change(&project_id, &rail_id, &patch).await;
+                changed(&nodus, &project_id, channel, changed_rail)
+            }
+            Err(err) => done(channel, Err::<(), _>(err)),
+        },
+        Request::RailsRemove { project_id, rail_id } => {
+            let removed = by.rails().remove(&project_id, &rail_id).await;
+            changed(&nodus, &project_id, channel, removed)
+        }
+        Request::RailsClear { project_id, rail_id } => {
+            let cleared = by.rails().clear(&project_id, &rail_id).await;
+            changed(&nodus, &project_id, channel, cleared)
+        }
+        Request::RailsAddTicket {
+            project_id,
+            rail_id,
+            ticket,
+        } => match nodus_core::rail_args::<NewTicket>(channel, ticket) {
+            Ok(ticket) => {
+                let added = by.rails().add_ticket(&project_id, &rail_id, &ticket).await;
+                changed(&nodus, &project_id, channel, added)
+            }
+            Err(err) => done(channel, Err::<(), _>(err)),
+        },
+        Request::RailsDraftTicket {
+            project_id,
+            rail_id,
+            sentence,
+        } => done(channel, by.rails().draft_ticket(&project_id, &rail_id, &sentence).await),
+        Request::RailsChangeTicket {
+            project_id,
+            ticket_id,
+            patch,
+        } => match nodus_core::rail_args::<TicketPatch>(channel, patch) {
+            Ok(patch) => {
+                let changed_ticket = by.rails().change_ticket(&project_id, &ticket_id, &patch).await;
+                changed(&nodus, &project_id, channel, changed_ticket)
+            }
+            Err(err) => done(channel, Err::<(), _>(err)),
+        },
+        Request::RailsRemoveTicket { project_id, ticket_id } => {
+            let removed = by.rails().remove_ticket(&project_id, &ticket_id).await;
+            changed(&nodus, &project_id, channel, removed)
+        }
+        Request::RailsNoteToTicket {
+            project_id,
+            rail_id,
+            note_ids,
+        } => {
+            let made = by.rails().note_to_ticket(&project_id, &rail_id, &note_ids).await;
+            changed(&nodus, &project_id, channel, made)
+        }
+        Request::RailsTakeSession {
+            project_id,
+            rail_id,
+            session_id,
+            step,
+        } => {
+            let taken = by
+                .rails()
+                .take_session(&project_id, &rail_id, &session_id, step.as_deref())
+                .await;
+            changed(&nodus, &project_id, channel, taken)
+        }
+        Request::RailsRetry {
+            project_id,
+            ticket_id,
+            note,
+        } => {
+            let retried = by.rails().retry(&project_id, &ticket_id, note.as_deref()).await;
+            changed(&nodus, &project_id, channel, retried)
+        }
+        Request::RailsMarkDone { project_id, ticket_id } => {
+            let marked = by.rails().mark_done(&project_id, &ticket_id).await;
+            changed(&nodus, &project_id, channel, marked)
+        }
+        Request::RailsMoveTicket {
+            project_id,
+            ticket_id,
+            rail_id,
+        } => {
+            let moved = by.rails().move_ticket(&project_id, &ticket_id, &rail_id).await;
+            changed(&nodus, &project_id, channel, moved)
+        }
+        Request::RailsTicketToBoard {
+            project_id,
+            ticket_id,
+            at,
+        } => {
+            let moved = by.rails().ticket_to_board(&project_id, &ticket_id, point(at)).await;
+            changed(&nodus, &project_id, channel, moved)
+        }
+        Request::RailsAddLooseTicket { project_id, at, ticket } => {
+            match nodus_core::rail_args::<NewTicket>(channel, ticket) {
+                Ok(ticket) => {
+                    let added = by.rails().add_loose_ticket(&project_id, point(at), &ticket).await;
+                    changed(&nodus, &project_id, channel, added)
+                }
+                Err(err) => done(channel, Err::<(), _>(err)),
+            }
+        }
+        Request::RailsStartHere { project_id, ticket_id } => {
+            let started = by.rails().start_here(&project_id, &ticket_id).await;
+            changed(&nodus, &project_id, channel, started)
+        }
+        Request::RailsSetTransfer {
+            project_id,
+            link_id,
+            transfer,
+        } => {
+            let set = by.rails().set_transfer(&project_id, &link_id, transfer).await;
+            changed(&nodus, &project_id, channel, set)
+        }
         Request::ActionsDraft {
             project_id,
             description,
@@ -361,6 +487,23 @@ pub(crate) async fn answer(nodus: Nodus, member: Option<String>, request: Reques
 
 /// What a command with nothing to give answers: `null`.
 const DONE: Result<Value, CallError> = Ok(Value::Null);
+
+/// A spot from the wire, as the core takes it.
+fn point(spot: nodus_wire::Spot) -> Point {
+    Point { x: spot.x, y: spot.y }
+}
+
+/// A rail command's result as an answer, after which everyone watching
+/// the board hears it changed, whatever the result (SRV-221).
+fn changed<T: Serialize>(
+    nodus: &Nodus,
+    project_id: &str,
+    channel: &str,
+    result: CommandResult<T>,
+) -> Result<Value, CallError> {
+    board_changed(nodus, project_id);
+    done(channel, result)
+}
 
 /// A command's result as an answer.
 pub(crate) fn done<T: Serialize>(channel: &str, result: CommandResult<T>) -> Result<Value, CallError> {

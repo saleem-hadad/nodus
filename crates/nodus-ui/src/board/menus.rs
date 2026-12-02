@@ -148,22 +148,24 @@ impl BoardCanvas {
                 in_archive || self.read_only(),
             ),
             disabled(
-                // RAIL-011: a new rail, its top-left at p.
+                // RAIL-011, RAIL-161: a new rail, its top-left at p.
                 item(&me, "New rail here", Icon::TrainTrack, move |c, cx| {
                     c.new_rail(Some(p), cx);
                 }),
-                in_archive || self.read_only(),
+                in_archive || self.rails_locked(),
             ),
         ];
-        if !on_server {
-            // TICKET-035: a ticket made here, loose, through its card; not
-            // on a server's board, which has no rails (RAIL-136).
+        if !self.rails_off {
+            // TICKET-035, RAIL-161: a ticket made here, loose, through its
+            // card; on a server's board while it says it has rails.
             items.push(disabled(
                 item(&me, "New ticket here…", Icon::Ticket, move |c, cx| {
                     c.new_ticket_here(p, cx);
                 }),
                 in_archive || self.read_only(),
             ));
+        }
+        if !on_server {
             // DOC-061: the New doc dialog, the card's top left at p. Docs
             // aren't on a server's board yet (DOC-006).
             items.push(disabled(

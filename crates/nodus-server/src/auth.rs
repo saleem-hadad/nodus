@@ -275,6 +275,7 @@ impl Auth {
             version: nodus_core::VERSION.to_owned(),
             protocol: PROTOCOL,
             needs_setup: self.needs_setup(),
+            features: nodus_wire::FEATURES.iter().map(|&f| f.to_owned()).collect(),
         }
     }
 

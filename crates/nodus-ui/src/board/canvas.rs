@@ -320,6 +320,9 @@ pub struct BoardCanvas {
     pub(crate) last_with_claude: HashSet<String>,
     /// The docs with a comment being written, as last built (DOC-111).
     pub(crate) last_drafting: HashSet<String>,
+    /// SRV-222: the board is a server's whose hello doesn't say `rails`, so
+    /// its rails can't be changed from here.
+    pub(crate) rails_off: bool,
     /// The pane the keyboard was last in (SPLIT-022).
     pub(crate) last_focused: Option<String>,
     pub(crate) run_ids: HashSet<String>,
@@ -435,6 +438,7 @@ impl BoardCanvas {
             last_in_modal: Vec::new(),
             last_with_claude: HashSet::new(),
             last_drafting: HashSet::new(),
+            rails_off: false,
             last_focused: None,
             run_ids: HashSet::new(),
             view_starts: HashMap::new(),
@@ -467,6 +471,13 @@ impl BoardCanvas {
         self.board.as_ref().is_some_and(|b| b.offline)
     }
 
+    /// RAIL-161, SRV-222, RAIL-170: whether the board's rails and tickets
+    /// can't be changed from here: it's read-only, or a server's whose hello
+    /// doesn't say `rails`.
+    pub(crate) fn rails_locked(&self) -> bool {
+        self.read_only() || self.rails_off
+    }
+
     /// The board is a server project's (SRV-160): others may be on it.
     pub(crate) fn on_server(&self, cx: &App) -> bool {
         self.state
@@ -483,6 +494,13 @@ impl BoardCanvas {
         let (snapshot, in_modal, with_claude, drafting) = {
             let s = self.state.read(cx);
             let snapshot = s.board.clone().filter(|b| b.project.id == self.project_id);
+            // SRV-222: a server board has rails while its server says so.
+            self.rails_off = s
+                .projects
+                .iter()
+                .find(|p| p.id == self.project_id)
+                .and_then(|p| p.server.is_some().then(|| s.server_of(p)))
+                .is_some_and(|server| !server.is_some_and(|server| server.has(nodus_domain::FEATURE_RAILS)));
             (
                 snapshot,
                 (

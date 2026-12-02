@@ -12,12 +12,21 @@
 
 use nodus_domain::{
     BoardGroup, BoardLink, BoardNote, BoardSection, BoardShape, CreateSessionOptions, CreateViewOptions, FolderColor,
-    GitFileChange, GroupPatch, InkStroke, NodePatch, ProjectPatch, QueuedPrompt, Rect, ViewPatch, ViewReport, Viewport,
+    GitFileChange, GroupPatch, InkStroke, NodePatch, ProjectPatch, QueuedPrompt, Rect, Transfer, ViewPatch, ViewReport,
+    Viewport,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// What a server answers a call it doesn't take (SRV-025).
 pub const NOT_AVAILABLE: &str = "Not available on a server";
+
+/// A spot on a board, in board units: `{ x, y }`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Spot {
+    pub x: f64,
+    pub y: f64,
+}
 
 /// Declares the calls once: [`Request`], its [`Request::name`]s and [`CALLS`].
 macro_rules! calls {
@@ -300,6 +309,84 @@ calls! {
     GoalsCheckIn = "goals:check-in" { project_id: String, id: String },
     /// `null` (GOAL-033).
     GoalsRemove = "goals:remove" { project_id: String, id: String },
+
+    // ---- rails (spec 23, SRV-221): each as `window.api.rails` names it,
+    // answered by the server's core, followed by `board-changed`.
+
+    /// `BoardRail` (RAIL-012): its top-left `at`, or its middle `middle`.
+    RailsCreate = "rails:create" {
+        project_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Spot>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        middle: Option<Spot>,
+    },
+    /// `BoardRail`: `patch` is `{ name?, x?, y?, w?, h?, pace?, processor?,
+    /// job?, mode?, paused? }`.
+    RailsChange = "rails:change" {
+        project_id: String,
+        rail_id: String,
+        #[serde(default)]
+        patch: Value,
+    },
+    /// `null` (RAIL-032).
+    RailsRemove = "rails:remove" { project_id: String, rail_id: String },
+    /// `null` (RAIL-033).
+    RailsClear = "rails:clear" { project_id: String, rail_id: String },
+    /// `BoardTicket`: `ticket` is `{ title?, brief, doneWhen?, needs?,
+    /// links? }` (TICKET-013).
+    RailsAddTicket = "rails:add-ticket" {
+        project_id: String,
+        rail_id: String,
+        #[serde(default)]
+        ticket: Value,
+    },
+    /// `TicketDraft` (TICKET-011), drafted on the server (SRV-232).
+    RailsDraftTicket = "rails:draft-ticket" { project_id: String, rail_id: String, sentence: String },
+    /// `BoardTicket`: `patch` is `{ title?, brief?, doneWhen?, needs?,
+    /// links? }` (TICKET-023).
+    RailsChangeTicket = "rails:change-ticket" {
+        project_id: String,
+        ticket_id: String,
+        #[serde(default)]
+        patch: Value,
+    },
+    /// `null` (TICKET-025).
+    RailsRemoveTicket = "rails:remove-ticket" { project_id: String, ticket_id: String },
+    /// `BoardTicket[]` (TICKET-014).
+    RailsNoteToTicket = "rails:note-to-ticket" { project_id: String, rail_id: String, note_ids: Vec<String> },
+    /// `BoardTicket` (TICKET-015).
+    RailsTakeSession = "rails:take-session" {
+        project_id: String,
+        rail_id: String,
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<String>,
+    },
+    /// `null` (RAIL-084).
+    RailsRetry = "rails:retry" {
+        project_id: String,
+        ticket_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    /// `BoardTicket` (RAIL-084).
+    RailsMarkDone = "rails:mark-done" { project_id: String, ticket_id: String },
+    /// `BoardTicket` (TICKET-027).
+    RailsMoveTicket = "rails:move-ticket" { project_id: String, ticket_id: String, rail_id: String },
+    /// `BoardTicket` (TICKET-030).
+    RailsTicketToBoard = "rails:ticket-to-board" { project_id: String, ticket_id: String, at: Spot },
+    /// `BoardTicket` (TICKET-035): `ticket` as `rails:add-ticket` takes it.
+    RailsAddLooseTicket = "rails:add-loose-ticket" {
+        project_id: String,
+        at: Spot,
+        #[serde(default)]
+        ticket: Value,
+    },
+    /// `SessionCard` (TICKET-036).
+    RailsStartHere = "rails:start-here" { project_id: String, ticket_id: String },
+    /// `null` (RAIL-102).
+    RailsSetTransfer = "rails:set-transfer" { project_id: String, link_id: String, transfer: Transfer },
 
     // ---- the connection
 
@@ -586,6 +673,79 @@ mod tests {
             }
             .is_server_call()
         );
+    }
+
+    /// SRV-221: every rail command but `rails:ticket-to-view` (SRV-233),
+    /// with its arguments named as the app names them.
+    #[test]
+    fn rails_calls_take_the_apps_arguments() {
+        for name in [
+            "rails:create",
+            "rails:change",
+            "rails:remove",
+            "rails:clear",
+            "rails:add-ticket",
+            "rails:draft-ticket",
+            "rails:change-ticket",
+            "rails:remove-ticket",
+            "rails:note-to-ticket",
+            "rails:take-session",
+            "rails:retry",
+            "rails:mark-done",
+            "rails:move-ticket",
+            "rails:ticket-to-board",
+            "rails:add-loose-ticket",
+            "rails:start-here",
+            "rails:set-transfer",
+        ] {
+            assert!(CALLS.contains(&name), "{name}");
+        }
+        assert!(!CALLS.contains(&"rails:ticket-to-view"));
+        assert_eq!(
+            Request::from_call(
+                "rails:create",
+                json!({ "projectId": "p", "middle": { "x": 1, "y": 2 } })
+            )
+            .unwrap(),
+            Request::RailsCreate {
+                project_id: "p".into(),
+                at: None,
+                middle: Some(Spot { x: 1.0, y: 2.0 }),
+            }
+        );
+        let add = Request::from_call(
+            "rails:add-ticket",
+            json!({ "projectId": "p", "railId": "r", "ticket": { "brief": "Add the export" } }),
+        )
+        .unwrap();
+        assert_eq!(
+            nodus_domain::json::to_string(&add.args()).unwrap(),
+            r#"{"projectId":"p","railId":"r","ticket":{"brief":"Add the export"}}"#
+        );
+        assert_eq!(
+            Request::from_call(
+                "rails:set-transfer",
+                json!({ "projectId": "p", "linkId": "l", "transfer": "copy" })
+            )
+            .unwrap(),
+            Request::RailsSetTransfer {
+                project_id: "p".into(),
+                link_id: "l".into(),
+                transfer: Transfer::Copy,
+            }
+        );
+        assert!(!add.is_server_call());
+    }
+
+    /// SRV-222: a server from before says no `features`, which reads as
+    /// none; this one's says `rails`.
+    #[test]
+    fn a_hello_without_features_has_none() {
+        let old: crate::Hello =
+            serde_json::from_value(json!({ "name": "Box", "version": "1.0.44", "protocol": 2, "needsSetup": false }))
+                .unwrap();
+        assert!(old.features.is_empty());
+        assert!(crate::FEATURES.contains(&crate::RAILS));
     }
 
     #[test]

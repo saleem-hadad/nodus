@@ -344,7 +344,7 @@ impl BoardCanvas {
                 x: p.x - chip.x,
                 y: p.y - chip.y,
             },
-            lift: !self.read_only(),
+            lift: !self.rails_locked(),
         };
     }
 

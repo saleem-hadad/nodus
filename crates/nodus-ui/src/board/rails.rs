@@ -481,6 +481,10 @@ impl BoardCanvas {
     /// The rail whose drawn box holds a board point, top first: not one of
     /// the things dragged, so what moves along with a rail never drops on it.
     pub(crate) fn rail_at(&self, p: Point, dragged: &[(String, Point)]) -> Option<String> {
+        // RAIL-161, SRV-222: none takes what's dropped where rails can't change.
+        if self.rails_locked() {
+            return None;
+        }
         super::scene::paint_order(&self.nodes)
             .into_iter()
             .rev()
@@ -560,7 +564,7 @@ impl BoardCanvas {
     /// RAIL-024: whether a board point is on a rail's port, which draws a
     /// link of its own when pressed.
     pub(crate) fn rail_port_at(&self, p: Point) -> bool {
-        if self.read_only() {
+        if self.rails_locked() {
             return false;
         }
         let Some(board) = self.board.as_ref() else { return false };
@@ -698,7 +702,7 @@ impl BoardCanvas {
     /// its middle in the middle of the view; the board pans to it and its
     /// name opens for writing.
     pub(crate) fn new_rail(&mut self, at: Option<Point>, cx: &mut Context<'_, Self>) {
-        if self.read_only() {
+        if self.rails_locked() {
             return;
         }
         let middle = at.is_none().then(|| {
@@ -795,7 +799,7 @@ impl BoardCanvas {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.read_only() {
+        if self.rails_locked() {
             return;
         }
         let Some(rect) = self.node(id).map(FlowNode::rect) else {
@@ -865,7 +869,7 @@ impl BoardCanvas {
 
     /// RAIL-030: a rail's menu.
     pub(crate) fn rail_menu(&self, rail: &BoardRail, me: &WeakEntity<BoardCanvas>) -> Vec<MenuItem> {
-        if self.read_only() {
+        if self.rails_locked() {
             return Vec::new();
         }
         let id = rail.id.clone();
@@ -954,7 +958,7 @@ impl BoardCanvas {
 
     /// RAIL-023: the pace button's menu, at a window point.
     pub(crate) fn open_pace_menu(&mut self, id: &str, at: GPoint<Pixels>, cx: &mut Context<'_, Self>) {
-        if self.read_only() {
+        if self.rails_locked() {
             return;
         }
         let Some(rail) = self.rail(id).cloned() else { return };
@@ -1102,7 +1106,7 @@ impl BoardCanvas {
 
     /// TICKET-010: the add field opens on a rail, with the keyboard.
     pub(crate) fn open_add_field(&mut self, rail: &str, cx: &mut Context<'_, Self>) {
-        if self.read_only() {
+        if self.rails_locked() {
             return;
         }
         self.rails.add = None;
@@ -1332,7 +1336,7 @@ impl BoardCanvas {
     /// with no rail, to make the ticket loose at `p` (its chip centred
     /// there) once it's saved.
     pub(crate) fn new_ticket_here(&mut self, p: Point, cx: &mut Context<'_, Self>) {
-        if self.read_only() || self.on_server(cx) {
+        if self.rails_locked() {
             return;
         }
         self.rails.hover = None;
@@ -1352,7 +1356,7 @@ impl BoardCanvas {
         ticket.is_loose()
             && matches!(ticket.status, TicketStatus::Waiting | TicketStatus::NeedsYou)
             && !nodus_board::rails::order::at_work(ticket, node)
-            && !self.read_only()
+            && !self.rails_locked()
             && !self.rails.starting.contains(&ticket.id)
     }
 
@@ -1392,6 +1396,11 @@ impl BoardCanvas {
     /// TICKET-021: a ticket's latest session in the session window, or its
     /// card to edit when it has none yet.
     pub(crate) fn open_ticket(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        // SRV-231, RAIL-170: on a read-only board a click opens nothing; its
+        // card still shows while the pointer rests on it.
+        if self.read_only() {
+            return;
+        }
         let Some(ticket) = self.ticket(id).cloned() else { return };
         self.rails.hover = None;
         let session = ticket.latest_session().map(str::to_owned).filter(|s| {
@@ -1401,7 +1410,7 @@ impl BoardCanvas {
         });
         match session {
             Some(session) => self.state.update(cx, |s, cx| s.open_terminal(&session, cx)),
-            None if !self.read_only() => {
+            None if !self.rails_locked() => {
                 self.rails.edit = Some(ticket.id);
                 cx.notify();
             }
@@ -1430,7 +1439,7 @@ impl BoardCanvas {
     /// TICKET-022: a ticket's menu, at a window point.
     pub(crate) fn open_ticket_menu(&mut self, id: &str, at: GPoint<Pixels>, cx: &mut Context<'_, Self>) {
         self.release_keys(cx);
-        if self.read_only() {
+        if self.rails_locked() {
             return;
         }
         let Some(ticket) = self.ticket(id).cloned() else { return };
@@ -1444,7 +1453,7 @@ impl BoardCanvas {
     /// takes the selected loose tickets when it's among them, as a note's
     /// does.
     pub(crate) fn ticket_menu(&self, ticket: &BoardTicket, me: &WeakEntity<BoardCanvas>) -> Vec<MenuItem> {
-        if self.read_only() {
+        if self.rails_locked() {
             return Vec::new();
         }
         let id = ticket.id.as_str();

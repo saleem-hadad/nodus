@@ -275,6 +275,16 @@ impl DocsApi<'_> {
         Ok(())
     }
 
+    /// `docs:restore` (DOC-139): removed cards back as they were, for ⌘Z,
+    /// and their files followed again. The docs that came back.
+    pub async fn restore(&self, project_id: &str, docs: &[BoardDoc]) -> CommandResult<Vec<BoardDoc>> {
+        self.local(project_id, "docs:restore")?;
+        let inner = &self.nodus.inner;
+        let back = inner.board.restore_docs(project_id, docs).on("docs:restore")?;
+        inner.follow_docs(project_id);
+        Ok(back)
+    }
+
     /// DOC-050: every doc's file read again, as the window gains focus, in
     /// case an event was missed. What changed arrives as `ev:doc-file`.
     pub async fn refresh(&self, project_id: &str) {

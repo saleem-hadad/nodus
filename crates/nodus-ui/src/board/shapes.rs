@@ -190,7 +190,7 @@ impl BoardCanvas {
             return;
         }
         let out = change.outcome();
-        self.overlays.ink.history.commit(None, change);
+        self.history.commit(None, change);
         self.apply_outcome(out, cx);
     }
 

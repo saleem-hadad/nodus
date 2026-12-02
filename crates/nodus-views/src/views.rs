@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use nodus_board::geometry::{GAP, Point, Size, card_size, dock_rect, find_free_spot};
+use nodus_board::ink_draw::HISTORY;
 use nodus_board::notes::{active_cards, obstacles, rightmost_card};
 use nodus_board::rails::held;
 use nodus_board::{Board, BoardSessions, Clock};
 use nodus_domain::{
-    BoardView, CommandResult, CreateViewOptions, Event, EventSink, Project, ViewEvent, ViewPatch, ViewReport,
-    ViewSchedule, js,
+    BoardNode, BoardView, CommandResult, CreateViewOptions, Event, EventSink, Project, ViewEvent, ViewPatch,
+    ViewReport, ViewSchedule, js,
 };
 use nodus_platform::Env;
 use nodus_platform::runner::Runner;
@@ -29,7 +30,9 @@ use crate::check::{
 };
 use crate::command::execute;
 use crate::page::{EMPTY_PAGE, ViewBoot, build_view_page};
-use crate::runtime::{PageError, Runtime, delete_dir, read_html, read_runtime, write_runtime};
+use crate::runtime::{
+    PageError, Runtime, delete_dir, put_aside, read_html, read_runtime, removed_dir, take_back, write_runtime,
+};
 use crate::serve::{PageResponse, view_id_from_url};
 use crate::{BrainLauncher, ViewError, ViewHost};
 
@@ -113,6 +116,17 @@ pub(crate) struct State {
     /// Board tools waiting for a view's page to load (VIEW-108).
     load_waiters: HashMap<String, Vec<(u64, oneshot::Sender<()>)>>,
     ticker: Option<AbortHandle>,
+    /// Views taken off their boards, the last [`HISTORY`] of them, oldest
+    /// first, kept so ⌘Z can bring them back (VIEW-181).
+    removed: Vec<Removed>,
+}
+
+/// A view taken off its board, with its brain's node; its files are put
+/// aside (VIEW-181).
+struct Removed {
+    project_id: String,
+    view: BoardView,
+    brain: Option<BoardNode>,
 }
 
 /// A command run going, or done, that callers can wait on together (VIEW-074).
@@ -317,6 +331,11 @@ impl Views {
                 tracing::error!(view = %id, %err, "[views] flush failed");
             }
         }
+        // VIEW-181: what was put aside for ⌘Z goes with the app.
+        let removed = std::mem::take(&mut self.lock().removed);
+        for gone in removed {
+            self.forget_removed(&gone.view.id);
+        }
     }
 
     /// Forgets a view's runtime and removes its files (VIEW-008).
@@ -481,24 +500,21 @@ impl Views {
 
     /// `views:remove`: takes a view off the board, with its page, its data
     /// and its brain, whose transcript stays on disk (VIEW-117), and the
-    /// tickets it holds (TICKET-058).
+    /// tickets it holds (TICKET-058). The view, its brain's node and its
+    /// files are put aside, so ⌘Z can bring them back (VIEW-181).
     pub fn remove(&self, project_id: &str, view_id: &str) -> Result<(), ViewError> {
-        let brain = self.update_view(project_id, view_id, |board, id| {
+        let (view, brain) = self.update_view(project_id, view_id, |board, id| {
             let view = board.views.shift_remove(id).expect("found");
-            let brain = view
-                .session_id
-                .as_ref()
-                .and_then(|sid| board.nodes.shift_remove(sid))
-                .map(|node| node.session_id);
+            let brain = view.session_id.as_ref().and_then(|sid| board.nodes.shift_remove(sid));
             if let Some(brain) = &brain
-                && !board.hidden.contains(brain)
+                && !board.hidden.contains(&brain.session_id)
             {
-                board.hidden.push(brain.clone());
+                board.hidden.push(brain.session_id.clone());
             }
-            Ok(brain)
+            Ok((view, brain))
         })?;
         self.inner.board.delete_view_tickets(project_id, view_id);
-        if let Some(brain) = brain {
+        if let Some(brain) = brain.as_ref().map(|node| node.session_id.clone()) {
             self.forget_brain(&brain);
             let sessions = Arc::clone(&self.inner.sessions);
             self.spawn(async move {
@@ -506,8 +522,86 @@ impl Views {
                 sessions.forget_status(&brain);
             });
         }
-        self.delete_files(view_id);
+        self.put_aside(project_id, view, brain);
         Ok(())
+    }
+
+    /// VIEW-181: a view's runtime written and forgotten, and its files put
+    /// aside, kept with the view to come back; those kept beyond the last
+    /// [`HISTORY`] go for good (VIEW-008).
+    fn put_aside(&self, project_id: &str, view: BoardView, brain: Option<BoardNode>) {
+        let id = view.id.clone();
+        let runtime = {
+            let mut state = self.lock();
+            if let Some((_, timer)) = state.runtime_timers.remove(&id) {
+                timer.abort();
+            }
+            state.runtimes.remove(&id)
+        };
+        if let Some(runtime) = runtime
+            && let Err(err) = write_runtime(&self.inner.user_data, &id, &runtime)
+        {
+            tracing::error!(view = %id, %err, "[views] save failed");
+        }
+        if let Err(err) = put_aside(&self.inner.user_data, &id) {
+            tracing::error!(view = %id, %err, "[views] remove failed");
+            self.delete_files(&id);
+        }
+        let dropped: Vec<String> = {
+            let mut state = self.lock();
+            state.removed.retain(|r| r.view.id != id);
+            state.removed.push(Removed {
+                project_id: project_id.to_owned(),
+                view,
+                brain,
+            });
+            let over = state.removed.len().saturating_sub(HISTORY);
+            state.removed.drain(..over).map(|r| r.view.id).collect()
+        };
+        for id in dropped {
+            self.forget_removed(&id);
+        }
+    }
+
+    /// The files of a view put aside, gone for good.
+    fn forget_removed(&self, view_id: &str) {
+        if let Ok(dir) = removed_dir(&self.inner.user_data, view_id)
+            && let Err(err) = std::fs::remove_dir_all(&dir)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::error!(view = %view_id, %err, "[views] remove failed");
+        }
+    }
+
+    /// `views:restore` (VIEW-181): a view taken off this board comes back
+    /// as it was, where it was, with its page, its data and its brain's
+    /// node (stopped). The tickets it held stay gone. `That view can’t come
+    /// back` when it wasn't taken off this board, or the app has quit
+    /// since.
+    pub fn restore(&self, project_id: &str, view_id: &str) -> Result<BoardView, ViewError> {
+        let removed = {
+            let mut state = self.lock();
+            let at = state
+                .removed
+                .iter()
+                .position(|r| r.view.id == view_id && r.project_id == project_id)
+                .ok_or_else(|| ViewError::new("That view can’t come back"))?;
+            state.removed.remove(at)
+        };
+        if let Err(err) = take_back(&self.inner.user_data, view_id) {
+            tracing::error!(view = %view_id, %err, "[views] restore failed");
+        }
+        let Removed { view, brain, .. } = removed;
+        self.inner.store.update(|state| {
+            let board = state.board_mut(project_id);
+            board.views.insert(view.id.clone(), view.clone());
+            if let Some(brain) = brain {
+                board.hidden.retain(|h| *h != brain.session_id);
+                board.nodes.insert(brain.session_id.clone(), brain);
+            }
+        });
+        self.board_changed(project_id);
+        Ok(view)
     }
 
     /// `views:approve`: the user allowing, or turning down, one of a view's

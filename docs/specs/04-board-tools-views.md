@@ -410,7 +410,8 @@ A session starts another Claude session itself, such as a helper for a separate 
 ### Views: board edits, removal, reports
 
 - **VIEW-116** `views:save(projectId, patch)` (`saveView`): `findView(patch.id)`; finite `x`/`y` → rounded and set; `clampViewSize({w, h})` values set when defined; `title = clip(title, 80)` non-empty → rename (VIEW-091); `startsSessions === false` → removed (any other value ignored); save. No `ev:board-changed`.
-- **VIEW-117** `views:remove(projectId, viewId)` (`removeView`): `findView`; the view leaves the board; its brain node (if any) leaves the board's nodes, its id is added to `hidden` (once), its in-memory brain state (idle timer, queue, last input) is forgotten, its process is killed and then its status forgotten; its files are deleted (VIEW-008); save. The brain's transcript stays on disk.
+- **VIEW-117** `views:remove(projectId, viewId)` (`removeView`): `findView`; the view leaves the board; its brain node (if any) leaves the board's nodes, its id is added to `hidden` (once), its in-memory brain state (idle timer, queue, last input) is forgotten, its process is killed and then its status forgotten; its files are deleted (VIEW-008); save. The brain's transcript stays on disk. After 1.0.46 the files are put aside instead, with the view and its brain's node, so ⌘Z can bring them back (VIEW-181).
+- **VIEW-181** `views:restore(projectId, viewId)` (added after 1.0.46, for ⌘Z, 09 BOARD-194). `views:remove` writes the view's pending runtime, forgets it, and moves its folder to `<userData>/views-removed/<id>` (a move that fails deletes it, VIEW-008); the view as it was and its brain's node are kept in memory with it, the last 100 views removed (oldest first; one past that has its folder deleted). `views:restore` takes one back from this board's: its folder moves back, the view goes back on the board as it was, and its brain's node too, out of `hidden`, its process stopped until something asks it (VIEW-093). It answers the view. The tickets it held stay gone (TICKET-058). `That view can’t come back` when it wasn't removed from this board, it came back already, or the app has quit since: the views kept go with the app, their folders deleted, as it quits (VIEW-007). On a server's board the server keeps them, and the app asks it (`views:restore`, 18).
 - **VIEW-118** Removing a project deletes the files of all its views (brains stop with the project's sessions).
 - **VIEW-119** `views:report` (fire-and-forget; any error, e.g. a view that has gone, is swallowed): a non-empty string `error` → appended as `{message: error.slice(0, 2000), at: now}`, keeping the last 20, save scheduled; a numeric `loaded ≥ view.version` → all page-check waiters of that view resolve.
 - **VIEW-120** `views:refresh`, `views:ask` (origin `user`, prompt `String(prompt ?? '')`), `views:brain` wait for the login-shell env first; `views:approve` passes `allow === true`.
@@ -1330,6 +1331,7 @@ Every message carries `nodus: 1`.
 | `create(projectId, {description, x, y})` → `BoardView` | `views:create` | invoke | VIEW-100 |
 | `save(projectId, ViewPatch)` | `views:save` | invoke | VIEW-116 |
 | `remove(projectId, viewId)` | `views:remove` | invoke | VIEW-117 |
+| `restore(projectId, viewId)` | `views:restore` | invoke | VIEW-181 |
 | `call(projectId, viewId, method, args)` → any | `views:call` | invoke | VIEW-060 |
 | `report(projectId, viewId, {error?, loaded?})` | `views:report` | send (no reply) | VIEW-119 |
 | `approve(projectId, viewId, name, allow)` | `views:approve` | invoke | VIEW-081 |
@@ -1895,6 +1897,7 @@ One line per behavior ID, in the order above. Tick only when the Rust build matc
 - [x] VIEW-115 A view starts sessions only after a tool sets start_sessions: true
 - [x] VIEW-116 views:save(projectId, patch) (saveView): findView(patch.id)
 - [x] VIEW-117 views:remove(projectId, viewId) (removeView): findView
+- [x] VIEW-181 views:restore: a removed view, its files put aside and its brain's node kept, back for ⌘Z (added after 1.0.46)
 - [x] VIEW-118 Removing a project deletes the files of all its views (brains stop with the project's sessions)
 - [x] VIEW-119 views:report (fire-and-forget; any error, e.g. a view that has gone, is swallowed): a non-empty string error → appended as {message: error.slice(0, 2000), at: now}…
 - [x] VIEW-120 views:refresh, views:ask (origin user, prompt String(prompt ?? '')), views:brain wait for the login-shell env first

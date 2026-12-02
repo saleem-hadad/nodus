@@ -505,6 +505,32 @@ pub fn remove_docs(board: &mut BoardState, ids: &[String]) -> Vec<BoardDoc> {
     gone
 }
 
+/// DOC-139: doc cards taken off a board, back as they were (⌘Z,
+/// BOARD-194): with their comments, and their Claudes' nodes again (their
+/// transcripts found again). One whose card, or file, is on the board
+/// again meanwhile stays off, as do those past DOC-001's most. The docs
+/// that came back.
+pub fn restore_docs(board: &mut BoardState, docs: &[BoardDoc], now: f64) -> Vec<BoardDoc> {
+    let mut back = Vec::new();
+    for doc in docs {
+        if board.docs.contains_key(&doc.id)
+            || doc_of_path(board, &doc.path).is_some()
+            || board.docs.values().count() >= BoardDoc::MAX
+        {
+            continue;
+        }
+        board.docs.insert(doc.id.clone(), doc.clone());
+        if let Some(claude) = doc.session_id.as_deref()
+            && !board.nodes.contains_key(claude)
+        {
+            board.hidden.retain(|h| h != claude);
+            give_claude(board, &doc.id, claude, now);
+        }
+        back.extend(board.docs.get(&doc.id).cloned());
+    }
+    back
+}
+
 /// DOC-002, DOC-081: a doc's Claude's node, kept in the board's cards but
 /// not drawn (DOC-083), and the doc given its session. Gives the session
 /// the doc had before, to put back if this one can't start; none when the
@@ -721,6 +747,15 @@ impl Board {
     /// `docs:remove` (DOC-027): the cards go; the files stay.
     pub fn remove_docs(&self, project_id: &str, ids: &[String]) -> Vec<BoardDoc> {
         self.store.update(|state| remove_docs(state.board_mut(project_id), ids))
+    }
+
+    /// `docs:restore` (DOC-139): removed cards back as they were.
+    pub fn restore_docs(&self, project_id: &str, docs: &[BoardDoc]) -> Result<Vec<BoardDoc>, BoardError> {
+        self.project(project_id)?;
+        let now = self.now();
+        Ok(self
+            .store
+            .update(|state| restore_docs(state.board_mut(project_id), docs, now)))
     }
 
     /// `docs:comment` (DOC-112): a new thread on the doc.
@@ -1017,6 +1052,27 @@ mod tests {
         assert_eq!(gone[0].session_id.as_deref(), Some("s1"));
         assert!(board.nodes.is_empty());
         assert_eq!(board.hidden, ["s1"], "its transcript isn't discovered as a card");
+    }
+
+    #[test]
+    fn doc_139_a_removed_card_comes_back_with_its_comments_and_its_claude() {
+        let mut board = BoardState::default();
+        let doc = put_doc(&mut board, "a.md", at(2000.0, 2000.0), None, 1.0).unwrap().doc;
+        give_claude(&mut board, &doc.id, "s1", 2.0);
+        add_comment(&mut board, &doc.id, &anchor("teams", 5), "Per seat?", 3.0).unwrap();
+        let claude = board.nodes["s1"].clone();
+        let gone = remove_docs(&mut board, std::slice::from_ref(&doc.id));
+        let back = restore_docs(&mut board, &gone, 2.0);
+        assert_eq!(back, gone);
+        assert_eq!(board.docs.get(&doc.id).unwrap().comment_count(), 1);
+        assert_eq!(board.nodes["s1"], claude);
+        assert!(board.hidden.is_empty());
+        // Once: it's there.
+        assert!(restore_docs(&mut board, &gone, 9.0).is_empty());
+        // Not when its file has a card again meanwhile.
+        remove_docs(&mut board, std::slice::from_ref(&doc.id));
+        put_doc(&mut board, "a.md", at(0.0, 0.0), None, 5.0).unwrap();
+        assert!(restore_docs(&mut board, &gone, 9.0).is_empty());
     }
 
     fn anchor(words: &str, line: usize) -> DocAnchor {

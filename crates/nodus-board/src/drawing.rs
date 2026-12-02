@@ -1,53 +1,354 @@
-//! The board's undo history for what's drawn on it: ink, shapes and links
-//! (⌘Z, ⇧⌘Z; INKUI-021, SHAPE-040). Ink goes back as whole lists of
-//! strokes, as 0.9.4's did. Shapes and links go back one by one, each as
-//! it was before and after the change, so a shape a session draws in the
-//! meantime is left alone. On a server board, where others draw at the
-//! same time, a step's ink goes back only as far as that step changed it
-//! (SRV-184): see [`Step::ink_change`] and [`rebase_ink`].
+//! The board's undo history (⌘Z, ⇧⌘Z; BOARD-159, BOARD-191…BOARD-195):
+//! every change the user makes to the board is a step, whatever it changed.
+//! Ink goes back as whole lists of strokes, as 0.9.4's did (INKUI-021); on
+//! a server board, where others draw at the same time, a step's ink goes
+//! back only as far as that step changed it (SRV-184): see
+//! [`Step::ink_change`] and [`rebase_ink`]. Everything else goes back thing
+//! by thing, each kept as it was before the change and after it
+//! ([`Change`]), and put onto the board as it is when the step is taken
+//! back or done again ([`Change::onto`]): only what the step changed on
+//! each thing goes back, so what a session, or someone else on a server
+//! board, changed in the meantime is left alone (BOARD-193).
 
-use nodus_domain::{BoardLink, BoardShape, InkStroke};
+use std::collections::HashMap;
+
+use nodus_domain::{
+    BoardDoc, BoardGoal, BoardGroup, BoardLink, BoardNode, BoardNote, BoardRail, BoardSection, BoardShape,
+    BoardSnapshot, BoardTicket, BoardTile, BoardView, ConsultantCard, InkStroke, Rect,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use crate::ink_draw::HISTORY;
 
-/// Shapes and links a change touched: each as it was, and as it became
-/// (none where it wasn't, or went).
+/// Something on the board a step can change, known by its id.
+pub trait Thing: Clone + PartialEq + Serialize + DeserializeOwned {
+    fn key(&self) -> &str;
+}
+
+macro_rules! things {
+    ($($t:ty => $id:ident),* $(,)?) => {
+        $(impl Thing for $t {
+            fn key(&self) -> &str {
+                &self.$id
+            }
+        })*
+    };
+}
+
+things!(
+    BoardShape => id,
+    BoardLink => id,
+    BoardNote => id,
+    BoardNode => session_id,
+    BoardView => id,
+    BoardDoc => id,
+    BoardSection => id,
+    BoardGroup => id,
+    BoardTicket => id,
+    BoardTile => id,
+    BoardGoal => id,
+    BoardRail => id,
+    ConsultantCard => id,
+);
+
+/// A thing as a change found it, and as it left it: none where it wasn't,
+/// or went.
+pub type Edit<T> = (Option<T>, Option<T>);
+
+/// What a change did to the board, thing by thing (BOARD-191). A thing
+/// changed twice in one change is kept once: as it was first, and as it
+/// was left.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Change {
-    pub shapes: Vec<(Option<BoardShape>, Option<BoardShape>)>,
-    pub links: Vec<(Option<BoardLink>, Option<BoardLink>)>,
+    pub shapes: Vec<Edit<BoardShape>>,
+    pub links: Vec<Edit<BoardLink>>,
+    pub notes: Vec<Edit<BoardNote>>,
+    /// Cards, by their nodes: moved, resized, archived or restored,
+    /// renamed, or put in or out of a frame. A card that came or went
+    /// isn't kept: starting or removing a session isn't a step.
+    pub cards: Vec<Edit<BoardNode>>,
+    pub views: Vec<Edit<BoardView>>,
+    pub docs: Vec<Edit<BoardDoc>>,
+    pub frames: Vec<Edit<BoardSection>>,
+    pub groups: Vec<Edit<BoardGroup>>,
+    pub tickets: Vec<Edit<BoardTicket>>,
+    pub tiles: Vec<Edit<BoardTile>>,
+    pub goals: Vec<Edit<BoardGoal>>,
+    pub rails: Vec<Edit<BoardRail>>,
+    pub consultants: Vec<Edit<ConsultantCard>>,
+    /// The archive frame, moved: where it was, and where it went.
+    pub archive: Option<(Rect, Rect)>,
+}
+
+/// Keeps `before` → `after` among `edits`: joined to the edit the thing
+/// has already, if any, and dropped once the thing is back as it was.
+fn keep<T: Thing>(edits: &mut Vec<Edit<T>>, before: Option<T>, after: Option<T>) {
+    let Some(key) = before.as_ref().or(after.as_ref()).map(|t| t.key().to_owned()) else {
+        return;
+    };
+    match edits.iter().position(|edit| edit_key(edit) == Some(key.as_str())) {
+        Some(i) => {
+            edits[i].1 = after;
+            if edits[i].0 == edits[i].1 {
+                edits.remove(i);
+            }
+        }
+        None if before != after => edits.push((before, after)),
+        None => {}
+    }
+}
+
+fn edit_key<T: Thing>(edit: &Edit<T>) -> Option<&str> {
+    edit.0.as_ref().or(edit.1.as_ref()).map(Thing::key)
+}
+
+fn reverse<T: Clone>(edits: &[Edit<T>]) -> Vec<Edit<T>> {
+    edits.iter().map(|(a, b)| (b.clone(), a.clone())).collect()
+}
+
+fn join<T: Thing>(edits: &mut Vec<Edit<T>>, later: Vec<Edit<T>>) {
+    for (before, after) in later {
+        keep(edits, before, after);
+    }
+}
+
+/// `now` with what changed from `from` to `to` made on it, field by field,
+/// and its other fields as they are (BOARD-193).
+pub fn rebase<T: Thing>(now: &T, from: &T, to: &T) -> T {
+    let (Ok(Value::Object(mut out)), Ok(Value::Object(was)), Ok(Value::Object(is))) = (
+        serde_json::to_value(now),
+        serde_json::to_value(from),
+        serde_json::to_value(to),
+    ) else {
+        return to.clone();
+    };
+    for key in was.keys().chain(is.keys()) {
+        if was.get(key) == is.get(key) {
+            continue;
+        }
+        match is.get(key) {
+            Some(value) => out.insert(key.clone(), value.clone()),
+            None => out.remove(key),
+        };
+    }
+    serde_json::from_value(Value::Object(out)).unwrap_or_else(|_| to.clone())
+}
+
+/// Each edit put onto the things as they are now: from the thing now (none
+/// if it's gone) to it as the edit leaves it. A thing gone in the meantime
+/// stays gone, unless the edit brings it back; edits that change nothing
+/// now are dropped.
+fn settle<'a, T: Thing + 'a>(edits: &[Edit<T>], now: impl IntoIterator<Item = &'a T>) -> Vec<Edit<T>> {
+    let now: HashMap<&str, &T> = now.into_iter().map(|t| (t.key(), t)).collect();
+    edits
+        .iter()
+        .filter_map(|edit| {
+            let current = now.get(edit_key(edit)?).map(|t| (*t).clone());
+            let next = match (edit, &current) {
+                ((_, None), _) => None,
+                ((None, Some(to)), _) => Some(to.clone()),
+                ((Some(_), Some(_)), None) => return None,
+                ((Some(from), Some(to)), Some(current)) => Some(rebase(current, from, to)),
+            };
+            (current != next).then_some((current, next))
+        })
+        .collect()
+}
+
+/// The things that differ between two lists, each kept when `kept` says
+/// so for it before and after.
+fn differ<'a, T: Thing + 'a>(
+    before: impl IntoIterator<Item = &'a T>,
+    after: impl IntoIterator<Item = &'a T>,
+    kept: impl Fn(Option<&T>, Option<&T>) -> bool,
+) -> Vec<Edit<T>> {
+    let before: Vec<&T> = before.into_iter().collect();
+    let after: Vec<&T> = after.into_iter().collect();
+    let was: HashMap<&str, &T> = before.iter().map(|t| (t.key(), *t)).collect();
+    let is: HashMap<&str, &T> = after.iter().map(|t| (t.key(), *t)).collect();
+    let mut out = Vec::new();
+    for b in &before {
+        let a = is.get(b.key()).copied();
+        if Some(*b) != a && kept(Some(b), a) {
+            out.push((Some((*b).clone()), a.cloned()));
+        }
+    }
+    for a in &after {
+        if !was.contains_key(a.key()) && kept(None, Some(a)) {
+            out.push((None, Some((*a).clone())));
+        }
+    }
+    out
+}
+
+/// Every change to it kept.
+fn always<T>(_: Option<&T>, _: Option<&T>) -> bool {
+    true
+}
+
+/// Both there, and `f` of them differs.
+fn changed<T, K: PartialEq>(before: Option<&T>, after: Option<&T>, f: impl Fn(&T) -> K) -> bool {
+    matches!((before, after), (Some(b), Some(a)) if f(b) != f(a))
 }
 
 impl Change {
     pub fn is_empty(&self) -> bool {
-        self.shapes.is_empty() && self.links.is_empty()
+        self.shapes.is_empty()
+            && self.links.is_empty()
+            && self.notes.is_empty()
+            && self.cards.is_empty()
+            && self.views.is_empty()
+            && self.docs.is_empty()
+            && self.frames.is_empty()
+            && self.groups.is_empty()
+            && self.tickets.is_empty()
+            && self.tiles.is_empty()
+            && self.goals.is_empty()
+            && self.rails.is_empty()
+            && self.consultants.is_empty()
+            && self.archive.is_none()
     }
 
     /// The same change the other way round.
     pub fn reversed(&self) -> Self {
         Self {
-            shapes: self.shapes.iter().map(|(a, b)| (b.clone(), a.clone())).collect(),
-            links: self.links.iter().map(|(a, b)| (b.clone(), a.clone())).collect(),
+            shapes: reverse(&self.shapes),
+            links: reverse(&self.links),
+            notes: reverse(&self.notes),
+            cards: reverse(&self.cards),
+            views: reverse(&self.views),
+            docs: reverse(&self.docs),
+            frames: reverse(&self.frames),
+            groups: reverse(&self.groups),
+            tickets: reverse(&self.tickets),
+            tiles: reverse(&self.tiles),
+            goals: reverse(&self.goals),
+            rails: reverse(&self.rails),
+            consultants: reverse(&self.consultants),
+            archive: self.archive.map(|(a, b)| (b, a)),
         }
+    }
+
+    /// A later change made on top of this one: one change for both
+    /// (BOARD-192).
+    pub fn join(&mut self, later: Self) {
+        join(&mut self.shapes, later.shapes);
+        join(&mut self.links, later.links);
+        join(&mut self.notes, later.notes);
+        join(&mut self.cards, later.cards);
+        join(&mut self.views, later.views);
+        join(&mut self.docs, later.docs);
+        join(&mut self.frames, later.frames);
+        join(&mut self.groups, later.groups);
+        join(&mut self.tickets, later.tickets);
+        join(&mut self.tiles, later.tiles);
+        join(&mut self.goals, later.goals);
+        join(&mut self.rails, later.rails);
+        join(&mut self.consultants, later.consultants);
+        self.archive = match (self.archive, later.archive) {
+            (Some((from, _)), Some((_, to))) => Some((from, to)).filter(|(a, b)| a != b),
+            (a, b) => a.or(b),
+        };
     }
 
     /// Shapes added or changed.
     pub fn shape(&mut self, before: Option<BoardShape>, after: Option<BoardShape>) -> &mut Self {
-        if before != after {
-            self.shapes.push((before, after));
-        }
+        keep(&mut self.shapes, before, after);
         self
     }
 
     pub fn link(&mut self, before: Option<BoardLink>, after: Option<BoardLink>) -> &mut Self {
-        if before != after {
-            self.links.push((before, after));
-        }
+        keep(&mut self.links, before, after);
         self
     }
 
-    /// What the change leaves: the shapes and links to save, and the ids to
-    /// take off the board.
+    pub fn note(&mut self, before: Option<BoardNote>, after: Option<BoardNote>) -> &mut Self {
+        keep(&mut self.notes, before, after);
+        self
+    }
+
+    /// What the user changed on the board from `before` to `after`, two
+    /// snapshots of it taken around one of their gestures (BOARD-191). Ink
+    /// is left out: the ink tools keep their own. Cards only moved,
+    /// resized, archived or restored, renamed, or put in or out of a frame;
+    /// views and docs moved, resized, renamed or taken off the board; loose
+    /// tickets moved about the board; tiles, goals and consultants' cards
+    /// moved, and rails moved, resized or renamed. What came onto the
+    /// board in those, or went from it otherwise, isn't kept.
+    pub fn between(before: &BoardSnapshot, after: &BoardSnapshot) -> Self {
+        Self {
+            shapes: differ(&before.shapes, &after.shapes, always),
+            links: differ(&before.links, &after.links, always),
+            notes: differ(&before.notes, &after.notes, always),
+            cards: differ(
+                before.cards.iter().map(|c| &c.node),
+                after.cards.iter().map(|c| &c.node),
+                |b, a| {
+                    changed(b, a, |n: &BoardNode| {
+                        (n.x, n.y, n.w, n.h, n.archived, n.title.clone(), n.section_id.clone())
+                    })
+                },
+            ),
+            views: differ(&before.views, &after.views, |b, a| {
+                matches!((b, a), (Some(_), None))
+                    || changed(b, a, |v: &BoardView| (v.x, v.y, v.w, v.h, v.title.clone()))
+            }),
+            docs: differ(&before.docs, &after.docs, |b, a| {
+                matches!((b, a), (Some(_), None)) || changed(b, a, |d: &BoardDoc| (d.x, d.y, d.w, d.h))
+            }),
+            frames: differ(&before.sections, &after.sections, always),
+            groups: differ(&before.groups, &after.groups, always),
+            tickets: differ(&before.tickets, &after.tickets, |b, a| {
+                b.zip(a)
+                    .is_some_and(|(b, a)| b.is_loose() && a.is_loose() && (b.x, b.y) != (a.x, a.y))
+            }),
+            tiles: differ(&before.tiles, &after.tiles, |b, a| {
+                changed(b, a, |t: &BoardTile| (t.x, t.y))
+            }),
+            goals: differ(&before.goals, &after.goals, |b, a| {
+                changed(b, a, |g: &BoardGoal| (g.x, g.y))
+            }),
+            rails: differ(&before.rails, &after.rails, |b, a| {
+                changed(b, a, |r: &BoardRail| (r.x, r.y, r.w, r.h, r.name.clone()))
+            }),
+            consultants: differ(&before.consultants, &after.consultants, |b, a| {
+                changed(b, a, |c: &ConsultantCard| (c.x, c.y))
+            }),
+            archive: (before.archive != after.archive).then_some((before.archive, after.archive)),
+        }
+    }
+
+    /// This change put onto `board` as it is now (BOARD-193): for each
+    /// thing, from how it is now to how the change leaves it, with only the
+    /// fields the change changed changed. A thing it changed that has gone
+    /// in the meantime stays gone; one it takes off goes however it is now;
+    /// one it brings back comes back as it was.
+    pub fn onto(&self, board: &BoardSnapshot) -> Self {
+        Self {
+            shapes: settle(&self.shapes, &board.shapes),
+            links: settle(&self.links, &board.links),
+            notes: settle(&self.notes, &board.notes),
+            cards: settle(&self.cards, board.cards.iter().map(|c| &c.node)),
+            views: settle(&self.views, &board.views),
+            docs: settle(&self.docs, &board.docs),
+            frames: settle(&self.frames, &board.sections),
+            groups: settle(&self.groups, &board.groups),
+            tickets: settle(&self.tickets, &board.tickets),
+            tiles: settle(&self.tiles, &board.tiles),
+            goals: settle(&self.goals, &board.goals),
+            rails: settle(&self.rails, &board.rails),
+            consultants: settle(&self.consultants, &board.consultants),
+            archive: self
+                .archive
+                .map(|(_, to)| (board.archive, to))
+                .filter(|(now, to)| now != to),
+        }
+    }
+
+    /// What the change leaves of the shapes and links: those to save, and
+    /// the ids to take off the board.
     pub fn outcome(&self) -> Outcome {
         let mut out = Outcome::default();
         for (before, after) in &self.shapes {
@@ -68,7 +369,7 @@ impl Change {
     }
 }
 
-/// What applying a [`Change`] does to the board.
+/// What applying a [`Change`] does to the board's shapes and links.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Outcome {
     pub save_shapes: Vec<BoardShape>,
@@ -78,7 +379,7 @@ pub struct Outcome {
 }
 
 /// One step back or forward: the ink to go to (when the step changed the
-/// ink), and the shapes and links to change.
+/// ink), and the things to change.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Step {
     pub ink: Option<Vec<InkStroke>>,
@@ -89,47 +390,176 @@ pub struct Step {
     pub change: Change,
 }
 
+impl Step {
+    fn is_empty(&self) -> bool {
+        self.ink.is_none() && self.change.is_empty()
+    }
+
+    /// A later step made on top of this one, as one: the ink as it was
+    /// before the first, and to after the last.
+    fn join(&mut self, later: Self) {
+        if self.ink.is_none() {
+            self.ink = later.ink;
+        }
+        self.ink_change = match (self.ink_change.take(), later.ink_change) {
+            (Some((from, _)), Some((_, to))) => Some((from, to)),
+            (a, b) => a.or(b),
+        };
+        self.change.join(later.change);
+    }
+}
+
 /// The history, up to [`HISTORY`] steps back.
 #[derive(Debug, Clone, Default)]
 pub struct BoardHistory {
     past: Vec<Step>,
     future: Vec<Step>,
+    /// How many batches are open (BOARD-195), and the step they're making.
+    open: usize,
+    batch: Option<Step>,
+    /// The thing written in by the last step, whose next writes join it
+    /// (BOARD-192), and the one written in by the open batch.
+    writing: Option<String>,
+    batch_writing: Option<String>,
 }
 
 impl BoardHistory {
     /// A change that can be taken back: the ink as it was (when the change
-    /// touched the ink) and the shapes and links it changed. The redo list goes.
+    /// touched the ink) and the things it changed. The redo list goes.
     pub fn commit(&mut self, ink_before: Option<Vec<InkStroke>>, change: Change) {
         self.commit_ink(ink_before, None, change);
     }
 
     /// [`BoardHistory::commit`], and on a server board the ink the change
-    /// left, so taking it back undoes only what it did (SRV-184).
+    /// left, so taking it back undoes only what it did (SRV-184). While a
+    /// batch is open, the change joins it.
     pub fn commit_ink(
         &mut self,
         ink_before: Option<Vec<InkStroke>>,
         ink_after: Option<Vec<InkStroke>>,
         change: Change,
     ) {
-        if ink_before.is_none() && change.is_empty() {
-            return;
-        }
         let ink_change = ink_before.clone().zip(ink_after);
-        self.past.push(Step {
+        let step = Step {
             ink: ink_before,
             ink_change,
             change,
-        });
+        };
+        if step.is_empty() {
+            return;
+        }
+        if self.open > 0 {
+            self.join_batch(step);
+            return;
+        }
+        self.push(step);
+    }
+
+    fn join_batch(&mut self, step: Step) {
+        match &mut self.batch {
+            Some(batch) => batch.join(step),
+            None => self.batch = Some(step),
+        }
+    }
+
+    fn push(&mut self, step: Step) {
+        self.writing = None;
+        if step.is_empty() {
+            return;
+        }
+        self.past.push(step);
         if self.past.len() > HISTORY {
             self.past.remove(0);
         }
         self.future.clear();
     }
 
+    /// BOARD-192: a change written in one thing, `key`, while it's written
+    /// in: joined to the step before when that one was written in the same
+    /// thing and nothing has come since, so what's typed from opening a
+    /// thing to leaving it is one step. [`BoardHistory::seal`] ends it.
+    /// While a batch is open, the change joins it, and writes after it
+    /// ends join the step it makes.
+    pub fn commit_to(&mut self, key: &str, change: Change) {
+        if change.is_empty() {
+            return;
+        }
+        let step = Step {
+            change,
+            ..Step::default()
+        };
+        if self.open > 0 {
+            self.join_batch(step);
+            self.batch_writing = Some(key.to_owned());
+            return;
+        }
+        self.write(key.to_owned(), step);
+    }
+
+    /// A step that wrote in `key`: onto the last one when that wrote in it
+    /// too, else a new one.
+    fn write(&mut self, key: String, step: Step) {
+        if self.writing.as_ref() == Some(&key)
+            && let Some(last) = self.past.last_mut()
+        {
+            last.join(step);
+            if last.is_empty() {
+                self.past.pop();
+                self.writing = None;
+            }
+            return;
+        }
+        self.push(step);
+        if !self.past.is_empty() {
+            self.writing = Some(key);
+        }
+    }
+
+    /// Writing in a thing ends (or starts): its next write is a new step.
+    pub fn seal(&mut self) {
+        self.writing = None;
+    }
+
+    /// BOARD-195: what's committed from here to the matching
+    /// [`BoardHistory::end`] is one step. Batches nest: the outermost
+    /// makes the step.
+    pub fn begin(&mut self) {
+        self.open += 1;
+    }
+
+    /// The end of a batch: the outermost one's changes go into the history
+    /// as one step, if they changed anything.
+    pub fn end(&mut self) {
+        if self.open == 0 {
+            return;
+        }
+        self.open -= 1;
+        if self.open == 0
+            && let Some(step) = self.batch.take()
+            && !step.is_empty()
+        {
+            match self.batch_writing.take() {
+                Some(key) => self.write(key, step),
+                None => self.push(step),
+            }
+        }
+        if self.open == 0 {
+            self.batch_writing = None;
+        }
+    }
+
+    /// Whether a batch is open.
+    pub fn in_batch(&self) -> bool {
+        self.open > 0
+    }
+
     /// ⌘Z from `ink` as it stands: the step to apply (its ink to set, its
-    /// change already turned back), if there's anything to undo.
+    /// change turned back, to put onto the board with [`Change::onto`]),
+    /// if there's anything to undo. A batch still open isn't in the
+    /// history yet.
     pub fn undo(&mut self, ink: &[InkStroke]) -> Option<Step> {
         let step = self.past.pop()?;
+        self.writing = None;
         self.future.push(Step {
             ink: step.ink.as_ref().map(|_| ink.to_vec()),
             ink_change: step.ink_change.clone(),
@@ -146,6 +576,7 @@ impl BoardHistory {
     /// without trimming it, as 0.9.4's ink did.
     pub fn redo(&mut self, ink: &[InkStroke]) -> Option<Step> {
         let step = self.future.pop()?;
+        self.writing = None;
         self.past.push(Step {
             ink: step.ink.as_ref().map(|_| ink.to_vec()),
             ink_change: step.ink_change.clone(),
@@ -157,6 +588,9 @@ impl BoardHistory {
     pub fn clear(&mut self) {
         self.past.clear();
         self.future.clear();
+        self.batch = None;
+        self.writing = None;
+        self.batch_writing = None;
     }
 
     pub fn can_undo(&self) -> bool {
@@ -200,122 +634,4 @@ pub fn rebase_ink(ink: &[InkStroke], from: &[InkStroke], to: &[InkStroke]) -> Ve
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use nodus_domain::{InkColor, InkKind, ShapeKind};
-    use serde_json::Map;
-
-    fn shape(id: &str, x: f64) -> BoardShape {
-        BoardShape {
-            id: id.into(),
-            kind: ShapeKind::Rect,
-            x,
-            y: 0.0,
-            w: 100.0,
-            h: 60.0,
-            color: InkColor::Blue,
-            text: String::new(),
-            image: None,
-            by: None,
-            created_at: 1.0,
-            style: Default::default(),
-            extra: Map::new(),
-        }
-    }
-
-    fn pen(id: &str) -> InkStroke {
-        InkStroke {
-            id: id.into(),
-            kind: InkKind::Pen,
-            color: InkColor::Red,
-            points: vec![0.0, 0.0],
-            size: 1.0,
-            text: None,
-            extra: Map::new(),
-        }
-    }
-
-    #[test]
-    fn undoes_and_redoes_shapes_one_by_one() {
-        let mut history = BoardHistory::default();
-        let mut add = Change::default();
-        add.shape(None, Some(shape("a", 0.0)));
-        history.commit(None, add);
-        let mut moved = Change::default();
-        moved.shape(Some(shape("a", 0.0)), Some(shape("a", 50.0)));
-        history.commit(None, moved);
-
-        let back = history.undo(&[]).unwrap();
-        assert_eq!(back.ink, None);
-        assert_eq!(back.change.outcome().save_shapes, vec![shape("a", 0.0)]);
-        let back = history.undo(&[]).unwrap();
-        assert_eq!(back.change.outcome().remove_shapes, vec!["a".to_owned()]);
-        assert!(history.undo(&[]).is_none());
-
-        let again = history.redo(&[]).unwrap();
-        assert_eq!(again.change.outcome().save_shapes, vec![shape("a", 0.0)]);
-        let again = history.redo(&[]).unwrap();
-        assert_eq!(again.change.outcome().save_shapes, vec![shape("a", 50.0)]);
-        assert!(history.redo(&[]).is_none());
-    }
-
-    #[test]
-    fn takes_ink_back_as_whole_lists_beside_shapes() {
-        let mut history = BoardHistory::default();
-        let mut erased = Change::default();
-        erased.shape(Some(shape("a", 0.0)), None);
-        // The eraser took a stroke and a shape in one go.
-        history.commit(Some(vec![pen("p")]), erased);
-        let back = history.undo(&[]).unwrap();
-        assert_eq!(back.ink, Some(vec![pen("p")]));
-        assert_eq!(back.change.outcome().save_shapes, vec![shape("a", 0.0)]);
-        let again = history.redo(&[pen("p")]).unwrap();
-        assert_eq!(again.ink, Some(Vec::new()));
-        assert_eq!(again.change.outcome().remove_shapes, vec!["a".to_owned()]);
-    }
-
-    /// SRV-184
-    #[test]
-    fn on_a_server_board_undo_leaves_what_others_drew() {
-        let mut history = BoardHistory::default();
-        // I draw `mine`.
-        history.commit_ink(
-            Some(vec![pen("a")]),
-            Some(vec![pen("a"), pen("mine")]),
-            Change::default(),
-        );
-        // Meanwhile someone draws `theirs`.
-        let now = vec![pen("a"), pen("mine"), pen("theirs")];
-        let back = history.undo(&now).unwrap();
-        let (from, to) = back.ink_change.clone().unwrap();
-        let undone = rebase_ink(&now, &from, &to);
-        assert_eq!(undone, vec![pen("a"), pen("theirs")]);
-        // And back again.
-        let again = history.redo(&undone).unwrap();
-        let (from, to) = again.ink_change.unwrap();
-        assert_eq!(
-            rebase_ink(&undone, &from, &to),
-            vec![pen("a"), pen("theirs"), pen("mine")]
-        );
-
-        let moved = InkStroke {
-            points: vec![9.0, 9.0],
-            ..pen("a")
-        };
-        let (changed, gone) = ink_diff(&[pen("a"), pen("b")], &[moved.clone(), pen("c")]);
-        assert_eq!(changed, vec![moved, pen("c")]);
-        assert_eq!(gone, vec!["b".to_owned()]);
-        // A local board's steps carry none.
-        history.commit(Some(Vec::new()), Change::default());
-        assert_eq!(history.undo(&[]).unwrap().ink_change, None);
-    }
-
-    #[test]
-    fn a_change_that_changed_nothing_is_not_kept() {
-        let mut history = BoardHistory::default();
-        let mut same = Change::default();
-        same.shape(Some(shape("a", 0.0)), Some(shape("a", 0.0)));
-        history.commit(None, same);
-        assert!(!history.can_undo());
-    }
-}
+mod tests;

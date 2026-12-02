@@ -245,6 +245,8 @@ pub fn zones(
                             w: js::round(r.w),
                             h: js::round(r.h),
                         };
+                        // BOARD-192: the resize and the frame it grows, one step.
+                        actions.begin_step(cx);
                         actions.patch_view(
                             ViewPatch {
                                 id: id.clone(),
@@ -258,6 +260,7 @@ pub fn zones(
                             cx,
                         );
                         actions.grow_frame_round(&id, r, cx);
+                        actions.end_step(cx);
                         actions.hold_rect(&id, None, cx);
                     });
                 },

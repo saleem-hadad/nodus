@@ -1,6 +1,6 @@
 //! What the ink does: changes and their history, tools, colours, labels.
 
-use nodus_board::drawing::{Change, Step, ink_diff, rebase_ink};
+use nodus_board::drawing::{Change, ink_diff};
 
 use super::*;
 
@@ -16,7 +16,7 @@ impl BoardCanvas {
     /// the strokes that changed, so what others drew meanwhile stays: on a
     /// server board the people on it (SRV-184), and on any board a session
     /// drawing with its board tools (INKUI-029).
-    fn set_ink(&mut self, next: Vec<InkStroke>, cx: &mut Context<'_, Self>) {
+    pub(crate) fn set_ink(&mut self, next: Vec<InkStroke>, cx: &mut Context<'_, Self>) {
         let (changed, gone) = ink_diff(&self.ink_strokes(), &next);
         if let Some(b) = self.board.as_mut() {
             b.ink = next.clone();
@@ -32,10 +32,7 @@ impl BoardCanvas {
     pub(crate) fn ink_commit(&mut self, next: Vec<InkStroke>, cx: &mut Context<'_, Self>) {
         let current = self.ink_strokes();
         let after = Some(next.clone());
-        self.overlays
-            .ink
-            .history
-            .commit_ink(Some(current), after, Change::default());
+        self.history.commit_ink(Some(current), after, Change::default());
         self.set_ink(next, cx);
     }
 
@@ -46,30 +43,11 @@ impl BoardCanvas {
         let ink_changed = next != current;
         let out = change.outcome();
         let after = ink_changed.then(|| next.clone());
-        self.overlays
-            .ink
-            .history
-            .commit_ink(ink_changed.then_some(current), after, change);
+        self.history.commit_ink(ink_changed.then_some(current), after, change);
         if ink_changed {
             self.set_ink(next, cx);
         }
         self.apply_outcome(out, cx);
-    }
-
-    /// A step back or forward: its ink, then its shapes and links.
-    fn apply_step(&mut self, step: Step, cx: &mut Context<'_, Self>) {
-        // SRV-184, INKUI-029: only what the step itself changed.
-        match (&step.ink_change, step.ink) {
-            (Some((from, to)), _) => {
-                let next = rebase_ink(&self.ink_strokes(), from, to);
-                self.set_ink(next, cx);
-            }
-            (_, Some(ink)) => self.set_ink(ink, cx),
-            _ => {}
-        }
-        if !step.change.is_empty() {
-            self.apply_outcome(step.change.outcome(), cx);
-        }
     }
 
     // ---- the keys and the dock --------------------------------------------------------
@@ -138,31 +116,6 @@ impl BoardCanvas {
         };
         let next = self.ink_strokes().into_iter().filter(|s| s.id != id).collect();
         self.ink_commit(next, cx);
-        true
-    }
-
-    /// INKUI-021 (BOARD-159): ⌘Z. False when there's nothing to undo.
-    /// SHAPE-040: shapes and links go back with it.
-    pub(crate) fn ink_undo(&mut self, cx: &mut Context<'_, Self>) -> bool {
-        self.ink_finish_label(None, cx);
-        self.ink_finish_link_label(None, cx);
-        let current = self.ink_strokes();
-        let Some(step) = self.overlays.ink.history.undo(&current) else {
-            return false;
-        };
-        self.overlays.ink.selected = None;
-        self.apply_step(step, cx);
-        true
-    }
-
-    /// INKUI-021: ⇧⌘Z.
-    pub(crate) fn ink_redo(&mut self, cx: &mut Context<'_, Self>) -> bool {
-        let current = self.ink_strokes();
-        let Some(step) = self.overlays.ink.history.redo(&current) else {
-            return false;
-        };
-        self.overlays.ink.selected = None;
-        self.apply_step(step, cx);
         true
     }
 

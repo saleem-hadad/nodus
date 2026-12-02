@@ -152,6 +152,43 @@ pub fn delete_dir(user_data: &Path, view_id: &str) -> io::Result<()> {
     }
 }
 
+/// Where a view's files wait while it's off its board, for ⌘Z to bring it
+/// back: `<userData>/views-removed/<id>` (VIEW-181).
+pub fn removed_dir(user_data: &Path, view_id: &str) -> Result<PathBuf, ViewError> {
+    view_dir(user_data, view_id)?;
+    Ok(user_data.join("views-removed").join(view_id))
+}
+
+/// A view's folder moved aside (VIEW-181); none is nothing to move.
+pub fn put_aside(user_data: &Path, view_id: &str) -> io::Result<()> {
+    let dir = view_dir(user_data, view_id).map_err(io::Error::other)?;
+    let aside = removed_dir(user_data, view_id).map_err(io::Error::other)?;
+    if !dir.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = aside.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match fs::remove_dir_all(&aside) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+        _ => {}
+    }
+    fs::rename(&dir, &aside)
+}
+
+/// A view's folder put aside, back where it was (VIEW-181).
+pub fn take_back(user_data: &Path, view_id: &str) -> io::Result<()> {
+    let dir = view_dir(user_data, view_id).map_err(io::Error::other)?;
+    let aside = removed_dir(user_data, view_id).map_err(io::Error::other)?;
+    if !aside.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = dir.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::rename(&aside, &dir)
+}
+
 /// `EACCES: permission denied, open '<path>'`, as Node words it.
 pub(crate) fn fs_message(err: &io::Error, syscall: &str, path: &Path) -> String {
     let named = match err.kind() {

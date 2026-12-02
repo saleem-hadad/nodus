@@ -598,7 +598,9 @@ impl BoardCanvas {
         let ask = self.confirm(title, message, "Remove", true, cx);
         cx.spawn(async move |this, cx| {
             if ask.await.unwrap_or(false) {
-                let _ = this.update(cx, |c, cx| c.state.update(cx, |s, cx| s.remove_docs(ids, cx)));
+                let _ = this.update(cx, |c, cx| {
+                    c.recorded(cx, |c, cx| c.state.update(cx, |s, cx| s.remove_docs(ids, cx)));
+                });
             }
         })
         .detach();

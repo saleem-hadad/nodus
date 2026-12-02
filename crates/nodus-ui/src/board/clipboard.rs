@@ -118,10 +118,13 @@ impl BoardCanvas {
         );
         let pasted = placed(notes, Point { x: group.x, y: group.y }, spot, crate::parity::now_ms(cx));
         let ids: Vec<String> = pasted.iter().map(|n| n.id.clone()).collect();
-        self.state.update(cx, |s, cx| {
-            for note in pasted {
-                s.save_note(note, cx);
-            }
+        // BOARD-191: a step ⌘Z takes back, from the key or the Edit menu.
+        self.recorded(cx, |c, cx| {
+            c.state.update(cx, |s, cx| {
+                for note in pasted {
+                    s.save_note(note, cx);
+                }
+            });
         });
         // The store has them now: draw them, then select only them.
         self.sync(cx);

@@ -70,7 +70,7 @@ A **shape** is a thing on the board, like a note: a rectangle, ellipse, diamond,
 - **SHAPE-020** ⌫ / Delete deletes the selected shapes with the cards, notes and views selected beside them, and every link they held, as one change.
 - **SHAPE-021** The eraser takes shapes it passes over (within 6 screen px of the box) and links it passes over (within 6 screen px of the curve), with the ink, as one change. A shape's links go with it.
 - **SHAPE-022** A shape's right-click menu: **Edit text** (↩, for the kinds with words), then **Delete** (⌫), or **Delete N shapes** for a selection.
-- **SHAPE-040** ⌘Z / ⇧⌘Z take back and redo shape and link changes with the ink's, in one history of 100 steps (INKUI-021). A shape or link goes back one by one, as it was before the change, so things a session drew in the meantime stay. An empty text shape that goes as it's put down leaves no step.
+- **SHAPE-040** ⌘Z / ⇧⌘Z take back and redo shape and link changes with the ink's, in the board's one history of 100 steps, where everything else the user changes is too (INKUI-021, 09 BOARD-159, BOARD-191). A shape or link goes back one by one, only what the step changed on it (09 BOARD-193), so things a session drew in the meantime, and what it changed on the same shape, stay. An empty text shape that goes as it's put down leaves no step.
 
 ## Links
 

@@ -661,6 +661,7 @@ The bridge is `window.api`. Kind: `invoke` = request/response (async, can reject
 | `views.create(projectId, opts)` | `views:create` | invoke ⏳env | string, `CreateViewOptions` | `BoardView` | | 04 |
 | `views.save(projectId, patch)` | `views:save` | invoke | string, `ViewPatch` | void | | 04 |
 | `views.remove(projectId, viewId)` | `views:remove` | invoke | string, string | void | | 04 |
+| `views.restore(projectId, viewId)` | `views:restore` | invoke | string, string | `BoardView` | | 04 (VIEW-181) |
 | `views.call(projectId, viewId, method, args)` | `views:call` | invoke | string, string, string, unknown | unknown | | 04 |
 | `views.report(projectId, viewId, report)` | `views:report` | send | string, string, `{error?: string, loaded?: number}` | — | errors swallowed | 04 |
 | `views.approve(projectId, viewId, name, allow)` | `views:approve` | invoke | string, string, string, boolean | void | `allow` coerced to `=== true` | 04 |

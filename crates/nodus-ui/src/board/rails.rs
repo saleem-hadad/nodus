@@ -423,7 +423,7 @@ pub fn links_of(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// What a menu row does to the canvas.
+/// What a menu row does to the canvas, one step ⌘Z takes back (BOARD-191).
 fn item(
     me: &WeakEntity<BoardCanvas>,
     label: impl Into<SharedString>,
@@ -433,7 +433,7 @@ fn item(
     let me = me.clone();
     MenuItem::item(label, icon, move |_, cx| {
         if let Some(canvas) = me.upgrade() {
-            canvas.update(cx, |c, cx| run(c, cx));
+            canvas.update(cx, |c, cx| c.recorded(cx, |c, cx| run(c, cx)));
         }
     })
 }
@@ -746,14 +746,12 @@ impl BoardCanvas {
                 c.rails.rename = None;
                 c.set_renaming(None, cx);
                 if name != before {
-                    c.change_rail(
-                        &id,
-                        RailPatch {
-                            name: Some(name),
-                            ..RailPatch::default()
-                        },
-                        cx,
-                    );
+                    let patch = RailPatch {
+                        name: Some(name),
+                        ..RailPatch::default()
+                    };
+                    // BOARD-191: a step ⌘Z takes back.
+                    c.recorded(cx, |c, cx| c.change_rail(&id, patch, cx));
                 }
             }
         });

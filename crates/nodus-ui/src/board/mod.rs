@@ -26,6 +26,7 @@ mod frames;
 pub mod fuzzy;
 pub(crate) mod goal_dialog;
 mod goals;
+mod history;
 mod hud;
 mod images;
 mod input;

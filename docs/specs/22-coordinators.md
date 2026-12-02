@@ -1,6 +1,6 @@
-# 22 · Coordinators (beta)
+# 22 · Coordinators
 
-Added after 1.0.26, as a beta. A **coordinator** is one Claude session per board that the user talks to and that looks after the board's other sessions, its **members**. It hears from them without polling. When a member ends a turn, waits for the user, or has a pull request change, Nodus hands it a short report. It can start sessions of its own, which stay **inside** it, off the board, until the user shows one there. It's an ordinary chat card with a mark of its own and a dot for each member.
+Added after 1.0.26, as a beta, and out of beta after 1.0.44. A **coordinator** is one Claude session per board that the user talks to and that looks after the board's other sessions, its **members**. It hears from them without polling. When a member ends a turn, waits for the user, or has a pull request change, Nodus hands it a short report. It can start sessions of its own, which stay **inside** it, off the board, until the user shows one there. It's an ordinary chat card with a mark of its own and a dot for each member.
 
 How it works with them:
 - A coordinator never polls.
@@ -34,9 +34,9 @@ Sources:
 
 ## Starting one
 
-- **COORD-010** The board's New grid (09 BOARD-147) has a `Coordinator…` tile (the `Network` icon, hint `Beta`, `Runs other sessions for you`) in its Sessions group, after `Terminal`, which opens the New coordinator dialog. On a board that has a coordinator it's `Open coordinator` instead, which moves the board to its card (⌘K's jump). A server's or read-only board has neither. Changed after 1.0.39: it was `New coordinator…` at the end of the `New` menu, after `New rail`.
+- **COORD-010** The board's New grid (09 BOARD-147) has a `Coordinator…` tile (the `Network` icon, `Runs other sessions for you`) in its Sessions group, after `Terminal`, which opens the New coordinator dialog. On a board that has a coordinator it's `Open coordinator` instead, which moves the board to its card (⌘K's jump). A server's or read-only board has neither. Changed after 1.0.39: it was `New coordinator…` at the end of the `New` menu, after `New rail`. Changed after 1.0.44: the tile no longer has a `Beta` hint.
 - **COORD-011** The dialog:
-  - Its title is `New coordinator` with a `Beta` tag, then `It looks after this board’s sessions: they report to it when they finish, and it can start sessions of its own. Tell it what to look after.`
+  - Its title is `New coordinator` (changed after 1.0.44: it had a `Beta` tag), then `It looks after this board’s sessions: they report to it when they finish, and it can start sessions of its own. Tell it what to look after.`
   - A field, placeholder `For example: when a good batch of work has landed on main, cut a release.`
   - `Start from an example`: `Release in batches`, `Keep main green` and `Review pull requests`, each filling in the field.
   - A line: `Every session on this board reports to it, including the ones you start. It works in auto mode, and asks you before it merges, pushes, publishes a release or deletes a branch.`

@@ -1,4 +1,4 @@
-//! The board's coordinator on the canvas (spec 22, beta): starting one from
+//! The board's coordinator on the canvas (spec 22): starting one from
 //! the New coordinator dialog, the members menu its dots open, and the card
 //! menu's items for it and its members.
 

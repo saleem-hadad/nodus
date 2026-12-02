@@ -1,4 +1,4 @@
-//! A board's coordinator (spec 22, beta): one Claude session the user talks
+//! A board's coordinator (spec 22): one Claude session the user talks
 //! to, which the board's other sessions report to. Its record sits on the
 //! board (`coordinators`, at most one). How a card stands with it is kept
 //! with the fields this version doesn't know (`inside`, `startedBy`,

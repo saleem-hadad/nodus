@@ -1,4 +1,4 @@
-//! The coordinator on its card and on its members' (spec 22, beta): its mark
+//! The coordinator on its card and on its members' (spec 22): its mark
 //! before its title, a dot for each member that opens the members menu, and
 //! a member's mark saying whom it reports to.
 

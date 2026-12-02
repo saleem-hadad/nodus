@@ -1,7 +1,8 @@
 //! The server's HTTP side on port 7420 (SRV-021, SRV-022): `/api/hello`,
 //! the setup code's claim, signing in, the GitHub App's manifest flow,
-//! `/api/ws` upgraded to the WebSocket for a request with a token, and the
-//! files' routes, which `files` answers (SRV-163).
+//! `/api/ws` upgraded to the WebSocket for a request with a token, `/api/call`
+//! to a board's call socket (SRV-188), and the files' routes, which `files`
+//! answers (SRV-163).
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -14,9 +15,9 @@ use hyper::header::{CONNECTION, HOST, HeaderMap, HeaderValue, SEC_WEBSOCKET_ACCE
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use nodus_wire::{
-    GITHUB_CALLBACK_PATH, GITHUB_NONCE_PATH, GITHUB_START_PATH, HELLO_PATH, HttpError, MAX_FRAME, NonceRequest,
-    PROVE_PATH, Proof, SETUP_CLAIM_PATH, SIGN_IN_PATH, SIGN_IN_POLL_PATH, SOCKET_PATH, SetupClaim, SetupClaimed,
-    SignInPoll, SignInPollRequest, SignInStart,
+    CALL_PATH, GITHUB_CALLBACK_PATH, GITHUB_NONCE_PATH, GITHUB_START_PATH, HELLO_PATH, HttpError, MAX_FRAME,
+    NonceRequest, PROVE_PATH, Proof, SETUP_CLAIM_PATH, SIGN_IN_PATH, SIGN_IN_POLL_PATH, SOCKET_PATH, SetupClaim,
+    SetupClaimed, SignInPoll, SignInPollRequest, SignInStart,
 };
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -25,13 +26,13 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
-use crate::auth::SetupUse;
+use crate::auth::{SetupUse, Who};
 use crate::manifest;
 use crate::net::bearer;
 use crate::serve::Server;
 use crate::setup::{self, Claim};
 use crate::store::now_ms;
-use crate::{files, socket};
+use crate::{call, files, socket};
 
 type Reply = Response<Full<Bytes>>;
 
@@ -85,6 +86,7 @@ async fn route(server: &Arc<Server>, req: Request<Incoming>, peer: SocketAddr) -
             }
         }
         (Method::GET, SOCKET_PATH) => upgrade(server, req),
+        (Method::GET, CALL_PATH) => upgrade_call(server, req),
         (Method::POST, SETUP_CLAIM_PATH) => claim(server, req).await,
         (Method::POST, GITHUB_NONCE_PATH) => nonce(server, req).await,
         (Method::GET, GITHUB_START_PATH) => {
@@ -192,11 +194,38 @@ fn upgrade(server: &Arc<Server>, mut req: Request<Incoming>) -> Reply {
         let socket = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(config)).await;
         socket::serve(server, socket, who).await;
     });
+    switching(&accept)
+}
+
+/// `GET /api/call` (SRV-188): a board's call socket, with a device's token
+/// as `/api/ws` takes it. A setup token gets 403, as the files' routes do.
+fn upgrade_call(server: &Arc<Server>, mut req: Request<Incoming>) -> Reply {
+    let who = match bearer(req.headers()).and_then(|token| server.auth.authenticate(token, SetupUse::Refuse)) {
+        Some(Who::Setup { .. }) => return empty(StatusCode::FORBIDDEN),
+        Some(who) => who,
+        None => return empty(StatusCode::UNAUTHORIZED),
+    };
+    let Some(key) = websocket_key(req.headers()) else {
+        return empty(StatusCode::BAD_REQUEST);
+    };
+    let accept = derive_accept_key(key.as_bytes());
+    let upgrading = hyper::upgrade::on(&mut req);
+    let server = Arc::clone(server);
+    tokio::spawn(async move {
+        if let Ok(upgraded) = upgrading.await {
+            call::serve_upgraded(server, upgraded, who).await;
+        }
+    });
+    switching(&accept)
+}
+
+/// `101 Switching Protocols` to a WebSocket, with the client's key's answer.
+fn switching(accept: &str) -> Reply {
     let mut reply = empty(StatusCode::SWITCHING_PROTOCOLS);
     let headers = reply.headers_mut();
     headers.insert(UPGRADE, HeaderValue::from_static("websocket"));
     headers.insert(CONNECTION, HeaderValue::from_static("Upgrade"));
-    if let Ok(accept) = HeaderValue::from_str(&accept) {
+    if let Ok(accept) = HeaderValue::from_str(accept) {
         headers.insert(SEC_WEBSOCKET_ACCEPT, accept);
     }
     reply

@@ -765,6 +765,21 @@ mod tests {
         assert!(crate::FEATURES.contains(&crate::COORDINATORS));
     }
 
+    /// SRV-187: a server from before says no `calls`, which reads as false;
+    /// one with calls says `"calls": true`, and the protocol stays 2.
+    #[test]
+    fn a_hello_without_calls_has_none() {
+        let old: crate::Hello =
+            serde_json::from_value(json!({ "name": "Box", "version": "1.0.45", "protocol": 2, "needsSetup": false }))
+                .unwrap();
+        assert!(!old.calls);
+        let new = crate::Hello { calls: true, ..old };
+        let text = nodus_domain::json::to_string(&new).unwrap();
+        assert!(text.ends_with(r#""needsSetup":false,"calls":true}"#), "{text}");
+        assert_eq!(serde_json::from_str::<crate::Hello>(&text).unwrap(), new);
+        assert_eq!(crate::PROTOCOL, 2);
+    }
+
     /// SRV-241: the coordinator's four commands, with their arguments named
     /// as the app names them.
     #[test]

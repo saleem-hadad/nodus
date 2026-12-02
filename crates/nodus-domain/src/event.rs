@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    ActionRunResult, CaptureContext, CaptureShortcut, ClipboardOffer, MenuCommand, OpenCardRequest, Presence,
-    QueuedPrompt, ServerState, ServerUpdateStatus, SessionStatus, SessionUsage, SummarizeProgress, TabAttachment,
-    UpdateStatus, ViewEvent,
+    ActionRunResult, CallRoster, CaptureContext, CaptureShortcut, ClipboardOffer, MenuCommand, OpenCardRequest,
+    Presence, QueuedPrompt, ServerState, ServerUpdateStatus, SessionStatus, SessionUsage, SummarizeProgress,
+    TabAttachment, UpdateStatus, ViewEvent,
 };
 
 /// One event, named after its channel.
@@ -134,6 +134,10 @@ pub enum Event {
     /// file's card on the board already, so the board moves to it and
     /// flashes it (DOC-130, DOC-132).
     DocShown { project_id: String, doc_id: String },
+    /// `ev:call`: who is in a server board's call now (SRV-192). A server
+    /// sends it to every connection watching the project, and to one as it
+    /// starts watching; an app from before ignores it.
+    Call(CallRoster),
 }
 
 /// `Partial<CaptureContext>`: the parts of the context that arrived late.
@@ -308,6 +312,14 @@ mod tests {
                     peers: Vec::new(),
                 }),
                 r#"{"ev":"presence","p":{"project":"p1","peers":[]}}"#,
+            ),
+            // SRV-192
+            (
+                Event::Call(CallRoster {
+                    project: "p1".into(),
+                    people: Vec::new(),
+                }),
+                r#"{"ev":"call","p":{"project":"p1","people":[]}}"#,
             ),
             // SRV-144
             (

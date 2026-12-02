@@ -1,17 +1,21 @@
 //! Rails on the canvas (spec 23), the board's side of them: making one and
 //! writing its name (RAIL-010…RAIL-013), moving and resizing it (RAIL-027,
 //! RAIL-028), its menus and what they do (RAIL-023, RAIL-030…RAIL-033), its
-//! tickets' clicks, menu, card and add field, and Claude's drafts
-//! (TICKET-010…TICKET-012, TICKET-020…TICKET-025), sticky notes and
-//! sessions dropped on it (TICKET-014, TICKET-015), links drawn from its
-//! ports (RAIL-024) and its arrows' transfers (RAIL-102). A rail is
-//! drawn by `cards/rail.rs` and a ticket by `cards/ticket.rs`; the dialogs
-//! are `rail_dialogs.rs`.
+//! tickets' clicks, menu, card and add field with its mic, and Claude's
+//! drafts (TICKET-010…TICKET-012, TICKET-018, TICKET-020…TICKET-025),
+//! sticky notes and sessions dropped on it (TICKET-014, TICKET-015), links
+//! drawn from its ports (RAIL-024) and its arrows' transfers (RAIL-102). A
+//! rail is drawn by `cards/rail.rs` and a ticket by `cards/ticket.rs`; the
+//! dialogs are `rail_dialogs.rs`.
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::component::input::{InputEvent, InputState};
-use gpui::{AppContext as _, Context, Entity, Pixels, Point as GPoint, Subscription, Task, WeakEntity, Window};
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, Pixels, Point as GPoint, SharedString, Subscription,
+    Task, WeakEntity, Window,
+};
 use nodus_board::geometry::{Point, Size};
 use nodus_board::rails::order::Tickets;
 use nodus_board::rails::{NewTicket, RailPatch, TicketPatch, diagram, outputs};
@@ -19,6 +23,7 @@ use nodus_core::{CommandResult, Nodus, TicketDraft};
 use nodus_domain::{
     BoardRail, BoardSnapshot, BoardTicket, PauseWhy, RailMode, RailProcessor, Rect, TicketStatus, Transfer, js,
 };
+use nodus_voice::controller::Phase;
 
 use super::canvas::{BoardCanvas, Gesture};
 use super::scene::{FlowNode, NodeKind};
@@ -38,7 +43,57 @@ pub const RING_MS: f64 = 1000.0;
 pub(crate) struct AddField {
     pub rail: String,
     pub input: Entity<InputState>,
+    /// TICKET-018: its mic, held here so the field knows while it listens.
+    /// It goes, and stops, with the field (VOICE-035).
+    pub mic: Entity<crate::voice::Mic>,
+    /// The mic's phase when it last changed.
+    heard: Phase,
+    /// TICKET-018: what was said, typed in at the caret when next drawn.
+    said: Option<String>,
     _sub: Subscription,
+    _mic_sub: Subscription,
+}
+
+/// TICKET-018: what the add field's mic types in at the caret: what was
+/// said, on one line, after a space when the field has words already.
+/// Nothing for nothing said.
+pub(crate) fn typed_in(value: &str, said: &str) -> Option<String> {
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    if said.is_empty() {
+        None
+    } else if js::trim(value).is_empty() {
+        Some(said)
+    } else {
+        Some(format!(" {said}"))
+    }
+}
+
+/// TICKET-010, TICKET-018: whether an empty add field the keyboard has
+/// left closes, given its mic's phase before and now, and whether its
+/// notice is up. Not while the mic listens or writes down, nor while its
+/// notice is up, nor just after it wrote something down, which is on its
+/// way into the field.
+pub(crate) fn empty_field_closes(was: Phase, now: Phase, notice: bool) -> bool {
+    now == Phase::Idle && !notice && was != Phase::Transcribing
+}
+
+/// TICKET-018: what the add field's mic does with what was said: it goes
+/// into the field on `rail`, if that's still the one open.
+fn said_into(canvas: WeakEntity<BoardCanvas>, rail: String) -> crate::voice::OnText {
+    Rc::new(move |text: String, cx: &mut gpui::App| {
+        let _ = canvas.update(cx, |c, cx| {
+            if let Some(field) = c.rails.add.as_mut()
+                && field.rail == rail
+            {
+                let said = field.said.get_or_insert_default();
+                if !said.is_empty() {
+                    said.push(' ');
+                }
+                said.push_str(&text);
+                cx.notify();
+            }
+        });
+    })
 }
 
 /// RAIL-013: a rail's name being written.
@@ -371,7 +426,7 @@ pub fn links_of(text: &str) -> Vec<String> {
 /// What a menu row does to the canvas.
 fn item(
     me: &WeakEntity<BoardCanvas>,
-    label: impl Into<gpui::SharedString>,
+    label: impl Into<SharedString>,
     icon: Icon,
     run: impl Fn(&mut BoardCanvas, &mut Context<'_, BoardCanvas>) + 'static,
 ) -> MenuItem {
@@ -397,7 +452,7 @@ fn choice(
         hint: current.then(|| "✓".into()),
         danger: false,
         disabled: false,
-        on_select: std::rc::Rc::new(move |_, cx| {
+        on_select: Rc::new(move |_, cx| {
             if let Some(canvas) = me.upgrade() {
                 canvas.update(cx, |c, cx| run(c, cx));
             }
@@ -678,7 +733,7 @@ impl BoardCanvas {
         }
         let input = crate::components::text_field::new_input(&rail.name, "Rail name", false, window, cx);
         let (id, before) = (rail.id.clone(), rail.name.clone());
-        let done = std::rc::Rc::new(std::cell::Cell::new(false));
+        let done = Rc::new(std::cell::Cell::new(false));
         // Return or leaving keeps it; an empty name is `Rail`.
         let sub = cx.subscribe_in(&input, window, move |c, field, e: &InputEvent, _, cx| {
             if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) && !done.replace(true) {
@@ -865,7 +920,7 @@ impl BoardCanvas {
                     disabled: false,
                     on_select: {
                         let me = me.clone();
-                        std::rc::Rc::new(move |_, cx| {
+                        Rc::new(move |_, cx| {
                             if let Some(canvas) = me.upgrade() {
                                 canvas.update(cx, |c, cx| c.set_rail_mode(&id, RailMode::Simple, cx));
                             }
@@ -1064,9 +1119,19 @@ impl BoardCanvas {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<Entity<InputState>> {
-        if let Some(field) = &self.rails.add
+        if let Some(field) = self.rails.add.as_mut()
             && field.rail == rail
         {
+            // TICKET-018: what was said goes in at the caret, and the field
+            // takes the keyboard for Return to draft it.
+            if let Some(said) = field.said.take() {
+                field.input.update(cx, |s, cx| {
+                    if let Some(words) = typed_in(&s.value(), &said) {
+                        s.insert(words, window, cx);
+                    }
+                    s.focus(window, cx);
+                });
+            }
             return Some(field.input.clone());
         }
         if self.rails.pending_add.as_deref() != Some(rail) {
@@ -1092,12 +1157,35 @@ impl BoardCanvas {
                     c.draft_ticket(&id, &sentence, cx);
                 }
             }
-            // Leaving an empty field closes it.
-            InputEvent::Blur if js::trim(&field.read(cx).value()).is_empty() => {
+            // Leaving an empty field closes it, unless its mic is busy
+            // (TICKET-018).
+            InputEvent::Blur if js::trim(&field.read(cx).value()).is_empty() && c.add_field_mic_lets_go(cx) => {
                 c.rails.add = None;
                 cx.notify();
             }
             _ => {}
+        });
+        // TICKET-018: the mic, which types what was said in at the caret.
+        let (nodus, project) = (self.nodus(cx), self.project_id.clone());
+        let on_text = said_into(cx.entity().downgrade(), rail.to_owned());
+        let mic = cx.new(|cx| crate::voice::Mic::new(&nodus, project, on_text, window, cx));
+        let mic_sub = cx.observe_in(&mic, window, |c, mic, window, cx| {
+            let Some(field) = c.rails.add.as_mut().filter(|f| f.mic == mic) else {
+                return;
+            };
+            let m = mic.read(cx);
+            let (now, notice) = (m.phase(), m.state.notice.is_some());
+            let was = std::mem::replace(&mut field.heard, now);
+            // Left empty while it listened: it closes once the mic is done
+            // with nothing to type in.
+            let input = field.input.read(cx);
+            let away = field.said.is_none()
+                && js::trim(&input.value()).is_empty()
+                && !input.focus_handle(cx).is_focused(window);
+            if away && empty_field_closes(was, now, notice) {
+                c.rails.add = None;
+                cx.notify();
+            }
         });
         let focus = input.clone();
         window.on_next_frame(move |window, _| {
@@ -1108,9 +1196,44 @@ impl BoardCanvas {
         self.rails.add = Some(AddField {
             rail: rail.to_owned(),
             input: input.clone(),
+            mic,
+            heard: Phase::Idle,
+            said: None,
             _sub: sub,
+            _mic_sub: mic_sub,
         });
         Some(input)
+    }
+
+    /// TICKET-018: the open add field's mic is idle, its notice down and
+    /// nothing it wrote down on the way, so leaving the field empty can
+    /// close it.
+    fn add_field_mic_lets_go(&self, cx: &gpui::App) -> bool {
+        self.rails.add.as_ref().is_none_or(|f| {
+            let m = f.mic.read(cx);
+            f.said.is_none() && empty_field_closes(f.heard, m.phase(), m.state.notice.is_some())
+        })
+    }
+
+    /// TICKET-018: the add field's mic, at its right end, drawn at `zoom`:
+    /// the session mic of a composer (05 VOICE-041…VOICE-045), the field's
+    /// size.
+    pub(crate) fn rail_add_mic(
+        &self,
+        zoom: f32,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        let field = self.rails.add.as_ref()?;
+        let props = crate::voice::SessionMicProps {
+            project_id: self.project_id.clone(),
+            variant: crate::voice::MicVariant::Field,
+            scale: zoom,
+            own_field: Some(field.input.read(cx).focus_handle(cx)),
+            on_text: said_into(cx.entity().downgrade(), field.rail.clone()),
+        };
+        let id = SharedString::from(format!("rail-mic-{}", field.rail));
+        Some(crate::voice::held_mic(id, &field.mic, props, window, cx))
     }
 
     /// Esc closes the add field; drafts sent from it go on.
@@ -1959,6 +2082,44 @@ mod tests {
         // One done takes only itself off.
         ui.drafting.retain(|d| d.key != 1);
         assert_eq!((ui.drafting_on("a"), ui.drafting_on("b")), (1, 1));
+    }
+
+    #[test]
+    fn ticket_018_what_was_said_goes_in_at_the_caret_on_one_line() {
+        // An empty field takes it as said; one with words, after a space.
+        assert_eq!(
+            typed_in("", "Export orders as CSV.").as_deref(),
+            Some("Export orders as CSV.")
+        );
+        assert_eq!(typed_in("  ", " csv export ").as_deref(), Some("csv export"));
+        assert_eq!(
+            typed_in("Orders page:", "add a CSV export").as_deref(),
+            Some(" add a CSV export")
+        );
+        // The field is one line.
+        assert_eq!(
+            typed_in("", "first line\nsecond  line").as_deref(),
+            Some("first line second line")
+        );
+        assert_eq!(typed_in("words", " \n "), None);
+    }
+
+    #[test]
+    fn ticket_018_an_empty_field_stays_open_while_its_mic_is_busy() {
+        use Phase::*;
+        // Idle, as without a mic: leaving it empty closes it.
+        assert!(empty_field_closes(Idle, Idle, false));
+        // Not while it opens the mic, listens or writes down.
+        for busy in [Opening, Recording, Transcribing] {
+            assert!(!empty_field_closes(Idle, busy, false));
+        }
+        // Cancelled: it closes.
+        assert!(empty_field_closes(Recording, Idle, false));
+        // Just written down: the words are on their way into the field.
+        assert!(!empty_field_closes(Transcribing, Idle, false));
+        // Its notice is up (nothing heard, no key): not until it goes.
+        assert!(!empty_field_closes(Transcribing, Idle, true));
+        assert!(empty_field_closes(Idle, Idle, false));
     }
 
     #[test]

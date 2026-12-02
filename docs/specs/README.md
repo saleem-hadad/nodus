@@ -31,6 +31,7 @@ When you change a behavior, change its entry in the same commit, and say what 0.
 | `23-rails.md` | rails: work queues on the board that run tickets, their dependency diagram and the order tickets run in, the session per ticket in its own worktree with stacked branches, failures and the usage limit, arrows that move or copy tickets on, a rail's brain, and Claude's rail tools |
 | `24-doc-cards.md` | doc cards: markdown files in the repo as cards that follow the file, their roles and faces, opening in place or in a pane, a slim editor that renders as you type and saves without committing, New doc and dropped files, each doc's own Claude, comments kept in Nodus, and the tools sessions write docs with |
 | [`25-consultants.md`](25-consultants.md) | consultants: experts on one topic that a project's people write, kept in Nodus's data folder and never in the repo, run as a read-only Claude Code agent in the project's own copy of Nodus's plugin, which any session consults mid-work instead of guessing; how a copy answers and its closing block; its card; its owner's review of the lessons and assumptions it proposes |
+| [`26-selection-asks.md`](26-selection-asks.md) | selection asks: picking things on the board and asking about them, answered in a bubble, changed by Claude or taken to a session; what a session reads of what was picked, each thing with its id |
 
 ## Compatibility with 0.9.4
 

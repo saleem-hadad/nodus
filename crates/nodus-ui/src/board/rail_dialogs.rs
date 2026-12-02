@@ -1,8 +1,8 @@
 //! Rails' dialogs (spec 23): `What it does…` (RAIL-031), the ticket card
-//! for editing a ticket or checking Claude's draft of one (TICKET-012,
-//! TICKET-023, TICKET-024), `Retry with a note…` (RAIL-084) and the
-//! popover a session card dropped on a rail asks with (TICKET-015), each up
-//! while the canvas's `rails` says so.
+//! for editing a ticket or adding a draft of Claude's that couldn't go on
+//! its rail by itself (TICKET-012, TICKET-023, TICKET-024), `Retry with a
+//! note…` (RAIL-084) and the popover a session card dropped on a rail asks
+//! with (TICKET-015), each up while the canvas's `rails` says so.
 
 use gpui::Focusable as _;
 use gpui::component::Sizable as _;
@@ -425,7 +425,8 @@ fn save_card(me: &WeakEntity<BoardCanvas>, state: &Entity<Option<CardUi>>, windo
 }
 
 /// What the ticket card is up for: a ticket to edit (TICKET-023), or a
-/// draft of Claude's to check and add (TICKET-012).
+/// draft of Claude's that couldn't go on its rail, to fix and add
+/// (TICKET-012).
 #[derive(Debug, Clone, PartialEq)]
 enum CardFor {
     Edit(String),

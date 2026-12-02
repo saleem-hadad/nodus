@@ -527,13 +527,28 @@ impl BoardCanvas {
                     let now = crate::parity::now_ms(cx);
                     let status = super::cards::doc::status_line(read.as_deref(), change, now, title);
                     let message = open
-                        .then(|| super::docs::change_message(&doc.path, change, now, title))
+                        .then(|| super::docs::doc_message(&s.docs, doc, now, title))
                         .flatten();
                     (read, status, message)
                 };
                 // DOC-040: the doc's editor, once it's open.
                 let editor =
                     open.then(|| crate::doc_editor::editor(&doc.id, &self.project_id, &doc.path, &self.state, cx));
+                // DOC-022, DOC-084: its Claude, which isn't on the canvas's cards.
+                let (claude, shows_claude) = {
+                    let s = self.state.read(cx);
+                    let claude = doc.session_id.as_ref().and_then(|id| {
+                        let card = s.board.as_ref()?.cards.iter().find(|c| &c.node.session_id == id)?;
+                        Some((id.clone(), card.status, card.live))
+                    });
+                    (claude, s.shows_doc_claude(&doc.id))
+                };
+                // DOC-111: its comment margin, while it has a thread or one
+                // is being written.
+                let margin = editor
+                    .as_ref()
+                    .filter(|_| self.state.read(cx).shows_doc_margin(&doc.id))
+                    .map(|e| crate::doc_editor::comments::margin(&doc.id, &self.project_id, e, &self.state, cx));
                 renderers.doc(
                     DocNode {
                         node: state,
@@ -544,6 +559,9 @@ impl BoardCanvas {
                         message,
                         editor,
                         read_only: self.read_only(),
+                        claude,
+                        shows_claude,
+                        margin,
                     },
                     board,
                     window,
@@ -1378,8 +1396,10 @@ impl Render for BoardCanvas {
         // SRV-181, SRV-182: others' pointers, and whom this window follows.
         let cursors = self.render_cursors(window, cx);
         let following = self.render_following(cx);
-        // SHAPE-008: pictures dropped from Finder go up where they land,
-        // over the nodes too (which hide the board's own box from a drop).
+        // SHAPE-008, DOC-070: pictures and markdown files dropped from
+        // Finder go up where they land, over the nodes too (which hide the
+        // board's own box from a drop). DOC-072: and a file dragged out of
+        // the Changes window, which stays closed.
         let drop_layer = div()
             .id("board-drop")
             .absolute()
@@ -1389,8 +1409,16 @@ impl Render for BoardCanvas {
             .on_drop::<gpui::ExternalPaths>(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
                 let at = window.mouse_position();
                 let at = this.bounds.contains(&at).then(|| this.to_flow(at));
-                this.add_images(paths.paths().to_vec(), at, cx);
-            }));
+                this.drop_files(paths.paths().to_vec(), at, cx);
+            }))
+            .on_drop::<crate::git::diff_modal::DraggedFile>(cx.listener(
+                |this, file: &crate::git::diff_modal::DraggedFile, window, cx| {
+                    let at = window.mouse_position();
+                    let at = this.bounds.contains(&at).then(|| this.to_flow(at));
+                    crate::git::close_diff(&this.state, cx);
+                    this.add_docs(vec![file.abs.clone()], at, false, cx);
+                },
+            ));
         // TICKET-020: the card of the ticket the pointer rests on.
         let ticket_card = self.render_ticket_card(window, cx);
         // TICKET-026…TICKET-028: a ticket lifted off its rail, over the board.
@@ -1413,6 +1441,8 @@ impl Render for BoardCanvas {
         let mut views_layer = crate::views::board_layer(self, window, cx);
         // GOAL-010: and the New goal dialog.
         views_layer.extend(super::goal_dialog::render(self, window, cx));
+        // DOC-062: and the New doc dialog.
+        views_layer.extend(super::doc_dialog::render(self, window, cx));
         views_layer.extend(super::coordinator_dialog::render(self, window, cx));
         // Spec 23: rails' dialogs.
         views_layer.extend(super::rail_dialogs::render(self, window, cx));

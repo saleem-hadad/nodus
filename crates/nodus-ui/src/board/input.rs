@@ -966,7 +966,7 @@ impl BoardCanvas {
             .is_ticket()
             .then(|| board.tickets.iter().find(|t| t.id == node.id))
             .flatten()
-            .map(|t| self.hot_for_ticket(t, node.rect(), cx))
+            .map(|t| self.hot_for_ticket(t, node.rect(), &drag.items, cx))
             .unwrap_or_default();
         let rail = if node.is_ticket() {
             ticket_hot.rail.clone()
@@ -1110,7 +1110,7 @@ impl BoardCanvas {
             let Some(ticket) = board.tickets.get(index) else {
                 continue;
             };
-            match landing(ticket, n.rect(), self.under(&n.id, n.rect(), cx)) {
+            match landing(ticket, n.rect(), self.under(&n.id, n.rect(), &drag.items, cx)) {
                 Landing::Back => tickets_back.push((
                     n.id.clone(),
                     Point {
@@ -1691,7 +1691,7 @@ impl BoardCanvas {
                                 c.delete_views(&view_sel, cx);
                                 // DOC-027: the cards go; their files stay.
                                 if !doc_sel.is_empty() {
-                                    c.state.update(cx, |s, cx| s.remove_docs(doc_sel, cx));
+                                    c.remove_docs_asking(doc_sel, cx);
                                 }
                                 // TICKET-031: as `Delete ticket` takes them.
                                 if !ticket_sel.is_empty() {

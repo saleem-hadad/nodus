@@ -6,11 +6,14 @@
 //! isn't drawn. What the window sends is checked here before it's kept.
 
 use nodus_domain::js;
-use nodus_domain::{BoardGroup, BoardSection, Rect};
+use nodus_domain::{BoardGroup, BoardSection, FolderColor, Rect};
 use nodus_store::BoardState;
-use serde_json::Map;
+use serde_json::{Map, Value};
 
-use crate::geometry::{CARD_H, CARD_W, Point, card_size};
+use crate::geometry::{
+    CARD_H, CARD_W, EXPANDED_W, GAP, NEW_CARD_H, Point, Size, card_size, dock_rect, find_free_spot, intersects,
+};
+use crate::notes::obstacles;
 use crate::shapes::holds;
 
 /// What a group can hold: anything on the board but a rail (RAIL-020).
@@ -138,6 +141,222 @@ pub fn clamp_frame(w: f64, h: f64) -> Option<(f64, f64)> {
             js::round(h.clamp(FRAME_MIN_H, FRAME_MAX)),
         )
     })
+}
+
+/// FRAME-005: a new empty frame holds one new session's card.
+pub const NEW_FRAME_SIZE: Size = Size {
+    w: EXPANDED_W + 2.0 * FRAME_PAD,
+    h: NEW_CARD_H + FRAME_HEADER_H + FRAME_PAD,
+};
+/// Framing tidies things at most this many to a row.
+const GROUP_MAX_COLS: f64 = 4.0;
+
+/// FRAME-021: a new frame's colour: the first folder colour no frame has
+/// yet, else the next round the list.
+pub fn next_frame_color(used: &[FolderColor]) -> FolderColor {
+    let distinct_count = FolderColor::ALL.iter().filter(|c| used.contains(c)).count();
+    FolderColor::ALL
+        .iter()
+        .copied()
+        .find(|c| !used.contains(c))
+        .unwrap_or(FolderColor::ALL[distinct_count % FolderColor::ALL.len()])
+}
+
+fn rect_at(p: Point, size: Size) -> Rect {
+    Rect {
+        x: p.x,
+        y: p.y,
+        w: size.w,
+        h: size.h,
+    }
+}
+
+/// FRAME-020: the frame for a new frame round `items` (each by id, where it
+/// is), and where each one goes when they had to be tidied: when the frame
+/// round them would cross something else (`others`) or come near a `zone`,
+/// they're packed in rows, in reading order, at the nearest free spot. A
+/// row holds up to four, as `layoutGroup` laid cards out (BOARD-088).
+pub fn layout_frame(items: &[(String, Rect)], others: &[Rect], zones: &[Rect]) -> (Rect, Vec<(String, Point)>) {
+    let rects: Vec<Rect> = items.iter().map(|(_, r)| *r).collect();
+    let around = frame_around(Point { x: 0.0, y: 0.0 }, &rects);
+    let clear =
+        !others.iter().any(|o| intersects(*o, around, 0.0)) && !zones.iter().any(|z| intersects(*z, around, GAP));
+    if clear || items.is_empty() {
+        return (around, Vec::new());
+    }
+    let n = items.len() as f64;
+    let cols = GROUP_MAX_COLS.min(n.sqrt().ceil()) as usize;
+    let tallest = rects.iter().map(|r| r.h).fold(f64::NEG_INFINITY, f64::max);
+    // Reading order: rows top to bottom, then left to right (a stable sort).
+    let row = |r: &Rect| js::round(r.y / (tallest + GAP));
+    let mut sorted: Vec<&(String, Rect)> = items.iter().collect();
+    sorted.sort_by(|(_, a), (_, b)| {
+        let d = row(a) - row(b);
+        let d = if d != 0.0 { d } else { a.x - b.x };
+        d.partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    // Each row as wide as its things and as tall as its tallest.
+    let mut offsets: Vec<(String, Point)> = Vec::new();
+    let (mut y, mut width) = (0.0f64, 0.0f64);
+    for chunk in sorted.chunks(cols) {
+        let mut x = 0.0;
+        for (id, r) in chunk {
+            offsets.push((id.clone(), Point { x, y }));
+            x += r.w + GAP;
+        }
+        width = width.max(x - GAP);
+        y += chunk.iter().map(|(_, r)| r.h).fold(0.0, f64::max) + GAP;
+    }
+    let size = Size {
+        w: FRAME_PAD * 2.0 + width,
+        h: FRAME_HEADER_H + (y - GAP) + FRAME_PAD,
+    };
+    let mut obstacles = others.to_vec();
+    obstacles.extend_from_slice(zones);
+    let corner = find_free_spot(
+        Point {
+            x: around.x,
+            y: around.y,
+        },
+        &obstacles,
+        None,
+        size,
+    );
+    let positions = offsets
+        .into_iter()
+        .map(|(id, o)| {
+            (
+                id,
+                Point {
+                    x: js::round(corner.x + FRAME_PAD + o.x),
+                    y: js::round(corner.y + FRAME_HEADER_H + o.y),
+                },
+            )
+        })
+        .collect();
+    (
+        Rect {
+            x: corner.x,
+            y: corner.y,
+            w: size.w,
+            h: size.h,
+        },
+        positions,
+    )
+}
+
+/// `spotInSection` (BOARD-097, FRAME-024): where something of `size` goes in
+/// a frame: the first free slot of a grid from its top-left corner, rows on
+/// past its bottom when it's full (the frame then grows to hold it). Free
+/// is as `findFreeSpot` has it, so a card started there stays there.
+pub fn spot_in_section(frame: Rect, obstacles: &[Rect], avoid: Option<Rect>, size: Size) -> Point {
+    let step_x = size.w + GAP;
+    let step_y = size.h + GAP;
+    let cols = 1f64.max(((frame.w - FRAME_PAD * 2.0 + GAP) / step_x).floor()) as usize;
+    let at = |row: usize, col: usize| Point {
+        x: frame.x + FRAME_PAD + col as f64 * step_x,
+        y: frame.y + FRAME_HEADER_H + row as f64 * step_y,
+    };
+    let blocked = |p: Point| {
+        let r = rect_at(p, size);
+        avoid.is_some_and(|a| intersects(r, a, GAP)) || obstacles.iter().any(|o| intersects(r, *o, GAP / 2.0))
+    };
+    (0..40)
+        .flat_map(|row| (0..cols).map(move |col| (row, col)))
+        .map(|(row, col)| at(row, col))
+        .find(|p| !blocked(*p))
+        .unwrap_or_else(|| at(40, 0))
+}
+
+/// FRAME-024: a frame grown, keeping its corner, to hold `r` put in it at
+/// a spot from [`spot_in_section`], with room at its sides and bottom.
+pub fn grown_to_hold(frame: Rect, r: Rect) -> Rect {
+    Rect {
+        w: frame.w.max(r.x - frame.x + r.w + FRAME_PAD),
+        h: frame.h.max(r.y - frame.y + r.h + FRAME_PAD),
+        ..frame
+    }
+}
+
+const AT: &str =
+    "at must be {\"x\": …, \"y\": …} in board coordinates as list_board gives them, or a frame’s id from list_board";
+
+/// Where a board tool puts what it makes when its `at` says (RAIL-151,
+/// TOOL-117): near a point, or inside a frame.
+#[derive(Debug, Clone, PartialEq)]
+pub enum At {
+    Point(Point),
+    Frame(String),
+}
+
+/// A board tool's `at`: `{x, y}` in board coordinates as list_board gives
+/// them, or a frame's id from list_board; none when it's left out.
+pub fn tool_at(board: &BoardState, args: &Value) -> Result<Option<At>, String> {
+    match args.get("at") {
+        None | Some(Value::Null) => Ok(None),
+        Some(at @ Value::Object(_)) => {
+            let n = |key: &str| at.get(key).and_then(Value::as_f64).filter(|n| n.is_finite());
+            match (n("x"), n("y")) {
+                (Some(x), Some(y)) => Ok(Some(At::Point(Point { x, y }))),
+                _ => Err(AT.into()),
+            }
+        }
+        Some(Value::String(id)) if board.sections.contains_key(id.as_str()) => Ok(Some(At::Frame(id.clone()))),
+        Some(Value::String(id)) if holds(board, id) || id == "self" => Err(format!(
+            "at: “{id}” isn’t a frame; at takes a frame’s id from list_board, or {{\"x\": …, \"y\": …}}"
+        )),
+        Some(Value::String(id)) if !id.is_empty() => Err(format!(
+            "at: there’s no frame with the id “{id}” on this board; list_board lists the frames"
+        )),
+        Some(_) => Err(AT.into()),
+    }
+}
+
+fn wholly_in(outer: Rect, r: Rect) -> bool {
+    r.x >= outer.x && r.y >= outer.y && r.x + r.w <= outer.x + outer.w && r.y + r.h <= outer.y + outer.h
+}
+
+/// FRAME-024 for a board tool's `at`: the first free slot for something of
+/// `size` inside the frame `id`, clear of what's on the board and of the
+/// frames inside it (those round it aren't in the way), and the frame grown
+/// to hold it when it must grow. `what` is what goes in, for the error when
+/// it can't grow enough: `a rail`.
+pub fn slot_in_frame(board: &BoardState, id: &str, size: Size, what: &str) -> Result<(Point, Option<Rect>), String> {
+    let frames = board_frames(board);
+    let Some(outer) = frames.iter().find(|(s, _)| s.id == id).map(|(_, r)| *r) else {
+        return Err(format!("at: there’s no frame with the id “{id}” on this board"));
+    };
+    let mut around = obstacles(board, None);
+    around.extend(board.goals.values().map(nodus_domain::BoardGoal::rect));
+    around.extend(
+        frames
+            .iter()
+            .filter(|(s, r)| s.id != id && wholly_in(outer, *r))
+            .map(|(_, r)| *r),
+    );
+    let spot = spot_in_section(outer, &around, Some(dock_rect(board.archive)), size);
+    let grown = grown_to_hold(
+        outer,
+        Rect {
+            x: spot.x,
+            y: spot.y,
+            w: size.w,
+            h: size.h,
+        },
+    );
+    if grown.w > FRAME_MAX || grown.h > FRAME_MAX {
+        return Err(format!("at: the frame “{id}” has no room left for {what}"));
+    }
+    Ok((spot, (grown != outer).then_some(grown)))
+}
+
+/// A frame grown by [`slot_in_frame`], as the board keeps it.
+pub fn grow_frame(board: &mut BoardState, id: &str, grown: Rect) {
+    if let Some(s) = board.sections.get_mut(id) {
+        (s.x, s.y) = (grown.x, grown.y);
+        s.w = Some(js::round(grown.w));
+        s.h = Some(js::round(grown.h));
+    }
 }
 
 /// The group worth keeping, cleaned up: each member once, two or more of

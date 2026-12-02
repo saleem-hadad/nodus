@@ -12,7 +12,7 @@ use gpui::{
 
 use super::panes::doc_pane;
 use super::session_window::pane_buttons;
-use crate::board::cards::doc::{SHOW_MARKDOWN, bar_button, markdown_mark};
+use crate::board::cards::doc::{ClaudeNow, ITS_CLAUDE, SHOW_MARKDOWN, bar_button, markdown_mark};
 use crate::components::icon::{Icon, icon};
 use crate::doc_editor;
 use crate::doc_editor::editor::DocEditor;
@@ -88,6 +88,7 @@ impl DocPane {
         title: String,
         path: &str,
         editor: &Entity<DocEditor>,
+        claude: Option<ClaudeNow>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
@@ -96,6 +97,21 @@ impl DocPane {
         let rounded = self.outer_corners(cx);
         let raw = doc_editor::shows_raw(&self.doc_id, cx);
         let md = self.doc_id.clone();
+        // DOC-084: on while it shows, in a pane of its own or beside the text.
+        let claude_on = {
+            let s = self.state.read(cx);
+            s.shows_doc_claude(&self.doc_id)
+                || editor
+                    .read(cx)
+                    .claude_id(cx)
+                    .is_some_and(|id| s.session_window.contains(&id))
+        };
+        let (state, doc) = (self.state.clone(), self.doc_id.clone());
+        // DOC-036: while its Claude works or waits, DOC-022's first lines.
+        let doing = match claude {
+            Some(now) => Some(now.render(&self.doc_id, 11.5, 1.0, &t, window, cx)),
+            None => doc_editor::save_state(Some(editor), &t, cx),
+        };
         let heading = div()
             .flex()
             .flex_col()
@@ -126,7 +142,7 @@ impl DocPane {
             .items_center()
             .gap(px(6.))
             .flex_none()
-            .children(doc_editor::save_state(Some(editor), &t, cx).map(|s| div().mr(px(4.)).child(s)))
+            .children(doing.map(|s| div().mr(px(4.)).child(s)))
             .child(bar_button(
                 "doc-pane-md".into(),
                 SHOW_MARKDOWN,
@@ -134,6 +150,14 @@ impl DocPane {
                 &t,
                 markdown_mark,
                 move |_, cx| doc_editor::toggle_raw(&md, cx),
+            ))
+            .child(bar_button(
+                "doc-pane-claude".into(),
+                ITS_CLAUDE,
+                claude_on,
+                &t,
+                |c| icon(Icon::Sparkles, 14., 2., c).into_any_element(),
+                move |_, cx| state.update(cx, |s, cx| s.toggle_doc_claude(&doc, cx)),
             ))
             .children(pane_buttons(
                 &self.state,
@@ -163,6 +187,69 @@ impl DocPane {
     }
 }
 
+impl DocPane {
+    /// DOC-084: its Claude in the doc's pane, as on the board: a column 300
+    /// wide, the sparkle and its name over its chat.
+    fn claude_column(
+        &self,
+        path: &str,
+        claude: Option<&str>,
+        project_id: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let t = theme::tokens(cx);
+        let chat = claude
+            .and_then(|id| super::card::CardTerminals::new(project_id.to_owned(), 1.0, cx).element(id, window, cx));
+        div()
+            .id("doc-pane-claude-column")
+            .flex_none()
+            .w(px(nodus_domain::BoardDoc::CLAUDE_W as f32))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(t.bg_sunken)
+            .border_l(px(1.))
+            .border_color(t.separator)
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(38.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .border_b(px(1.))
+                    .border_color(t.separator)
+                    .child(theme::ai::sparkle(13.0, 2.0, theme::ai::SPARKLE, 0.0))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(SharedString::from(nodus_domain::claude_title(path))),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().children(chat.or_else(|| {
+                Some(
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px(px(24.))
+                        .text_center()
+                        .text_size(px(11.5))
+                        .text_color(t.text_tertiary)
+                        .child(nodus_domain::CHAT_EMPTY)
+                        .into_any_element(),
+                )
+            })))
+            .into_any_element()
+    }
+}
+
 impl Render for DocPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let t = theme::tokens(cx);
@@ -179,12 +266,7 @@ impl Render for DocPane {
                         .find(|c| c.node.session_id == id)
                         .map(crate::board::layout::card_title)
                 };
-                crate::board::docs::change_message(
-                    &d.path,
-                    s.docs.changes.get(&self.doc_id),
-                    crate::parity::now_ms(cx),
-                    title,
-                )
+                crate::board::docs::doc_message(&s.docs, d, crate::parity::now_ms(cx), title)
             });
             (doc, read, message)
         };
@@ -212,8 +294,47 @@ impl Render for DocPane {
             let handle = editor.read(cx).focus.clone();
             window.focus(&handle, cx);
         }
-        let header = self.header(title, &doc.path, &editor, window, cx);
-        let message = editor.read(cx).message().or(message);
+        // DOC-022: its Claude, which the board keeps off its canvas.
+        let claude = doc.session_id.as_ref().and_then(|id| {
+            let s = self.state.read(cx);
+            let card = s.board.as_ref()?.cards.iter().find(|c| &c.node.session_id == id)?;
+            Some((id.clone(), card.status, card.live))
+        });
+        let now = claude
+            .as_ref()
+            .and_then(|(_, status, live)| ClaudeNow::of(*status, *live));
+        let header = self.header(title, &doc.path, &editor, now, window, cx);
+        let message = editor
+            .read(cx)
+            .message()
+            .or_else(|| message.map(doc_editor::Message::plain));
+        // DOC-102: `Its Claude` on the message line shows it.
+        let show_claude: doc_editor::OnItsClaude = {
+            let (state, doc_id) = (self.state.clone(), self.doc_id.clone());
+            std::rc::Rc::new(move |_, cx| {
+                state.update(cx, |s, cx| {
+                    if !s.shows_doc_claude(&doc_id) {
+                        s.show_doc_claude(&doc_id, cx);
+                    }
+                });
+            })
+        };
+        // DOC-084: with the window full, its Claude shows in the doc's pane.
+        let column = self.state.read(cx).shows_doc_claude(&self.doc_id).then(|| {
+            self.claude_column(
+                &doc.path,
+                claude.as_ref().map(|c| c.0.as_str()),
+                &project_id,
+                window,
+                cx,
+            )
+        });
+        // DOC-036, DOC-111: the comment margin, as on the board.
+        let margin = self
+            .state
+            .read(cx)
+            .shows_doc_margin(&self.doc_id)
+            .then(|| doc_editor::comments::margin(&self.doc_id, &project_id, &editor, &self.state, cx));
         let rounded = self.outer_corners(cx);
         let dim = self.unfocused(cx);
         let focus = self.focus.clone();
@@ -229,8 +350,16 @@ impl Render for DocPane {
             .when(rounded[2], |d| d.rounded_br(RADIUS_XL))
             // MODAL-008: a press in the body gives the pane the keyboard.
             .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&focus, cx))
-            .child(div().flex_1().min_h_0().child(editor))
-            .child(doc_editor::message_line(message.as_deref(), &t))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(div().flex_1().min_w_0().h_full().child(editor))
+                    .children(margin)
+                    .children(column),
+            )
+            .child(doc_editor::message_line(message.as_ref(), Some(show_claude), 1.0, &t))
             .when(dim, |d| {
                 d.child(
                     div()

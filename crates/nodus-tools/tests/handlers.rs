@@ -1,6 +1,6 @@
 //! The handlers ipc.ts gives the board tools, on a real store and board with
 //! fake session processes (TOOL-026 to TOOL-039), and the drawing tools
-//! added since (TOOL-101 to TOOL-115).
+//! added since (TOOL-101 to TOOL-116).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -10,9 +10,9 @@ use nodus_board::geometry::{GAP, intersects};
 use nodus_board::notes::NotePatch;
 use nodus_board::{Board, BoardSessions, BoxFuture as BoardFuture};
 use nodus_domain::{
-    BoardLink, BoardNode, BoardNote, BoardShape, BoardView, Event, EventSink, FolderColor, InkColor, LinkEnd, LinkHead,
-    LinkLabel, LinkRoute, Project, RecordingSink, Rect, SessionCard, SessionStatus, SessionUsage, ShapeEdge, ShapeFill,
-    ShapeKind, ShapeStyle, TextSize,
+    BoardLink, BoardNode, BoardNote, BoardSection, BoardShape, BoardView, Event, EventSink, FolderColor, InkColor,
+    LinkEnd, LinkHead, LinkLabel, LinkRoute, Project, RecordingSink, Rect, SessionCard, SessionStatus, SessionUsage,
+    ShapeEdge, ShapeFill, ShapeKind, ShapeStyle, TextSize,
 };
 use nodus_store::Store;
 use nodus_tools::{
@@ -211,6 +211,7 @@ impl Fixture {
             events: Arc::clone(&events) as Arc<dyn EventSink>,
             projects: Arc::new(Adder(Arc::clone(&store))),
             coordinators: None,
+            starter: None,
             rails: None,
             docs: Some(Arc::clone(&docs) as Arc<dyn DocTools>),
             views: Arc::new(NoViews),
@@ -1698,6 +1699,422 @@ async fn draws_and_lists_through_the_server_end_to_end() {
 }
 
 // ---------------------------------------------------------------------------
+// Frames a session makes (TOOL-116, FRAME-041)
+
+/// A free note `id` with its top left at (`x`, `y`), 216 square.
+fn put_note(f: &Fixture, id: &str, x: f64, y: f64) {
+    let note: BoardNote =
+        serde_json::from_value(json!({ "id": id, "text": id, "color": "yellow", "x": x, "y": y, "createdAt": 1 }))
+            .unwrap();
+    f.store.update(|s| {
+        s.board_mut("p1").notes.insert(id.into(), note);
+    });
+}
+
+fn note_at(f: &Fixture, id: &str) -> (f64, f64) {
+    f.store.read(|s| {
+        let note = &s.board("p1").unwrap().notes[id];
+        (note.x, note.y)
+    })
+}
+
+fn frame(f: &Fixture, id: &str) -> Option<BoardSection> {
+    f.store
+        .read(|s| s.board("p1").and_then(|b| b.sections.get(id).cloned()))
+}
+
+fn frame_count(f: &Fixture) -> usize {
+    f.store.read(|s| s.board("p1").unwrap().sections.len())
+}
+
+/// A frame's box, as create_frame answered it.
+fn boxed(made: &Value) -> Rect {
+    let n = |key: &str| made[key].as_f64().unwrap();
+    Rect {
+        x: n("x"),
+        y: n("y"),
+        w: n("w"),
+        h: n("h"),
+    }
+}
+
+fn centre_in(frame: Rect, (x, y): (f64, f64)) -> bool {
+    let (cx, cy) = (x + 108.0, y + 108.0);
+    cx >= frame.x && cx <= frame.x + frame.w && cy >= frame.y && cy <= frame.y + frame.h
+}
+
+#[tokio::test]
+async fn frames_things_where_they_are_and_list_board_lists_the_frame() {
+    let f = Fixture::new();
+    f.furnish();
+    put_note(&f, "n2", 900.0, 600.0);
+    let made = f
+        .handlers
+        .create_frame(
+            "p1",
+            "s1",
+            &json!({ "name": "  Release ideas ", "around": ["n1", "n2", "n1"] }),
+        )
+        .unwrap();
+    assert_eq!(f.events.take(), changed("p1"));
+    // FRAME-020: 24 at the sides and bottom, the 44-unit header on top, and
+    // nothing moved: the box takes in nothing else.
+    let id = made["frame_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        made,
+        json!({ "frame_id": id, "x": 576.0, "y": 556.0, "w": 564.0, "h": 284.0, "holds": ["n1", "n2"] })
+    );
+    let saved = frame(&f, &id).unwrap();
+    assert_eq!(
+        (
+            saved.name.as_str(),
+            saved.color,
+            saved.x,
+            saved.y,
+            saved.w,
+            saved.h,
+            saved.created_at
+        ),
+        (
+            "Release ideas",
+            FolderColor::Blue,
+            576.0,
+            556.0,
+            Some(564.0),
+            Some(284.0),
+            NOW
+        )
+    );
+    assert_eq!((note_at(&f, "n1"), note_at(&f, "n2")), ((600.0, 600.0), (900.0, 600.0)));
+
+    // FRAME-040: list_board lists it, so its id works in the other tools.
+    let listed = f.handlers.list_board("p1", "s1").unwrap();
+    assert_eq!(
+        listed["frames"],
+        json!([{ "id": id, "name": "Release ideas", "x": 576.0, "y": 556.0, "w": 564.0, "h": 284.0 }])
+    );
+
+    // FRAME-021: the next frame takes the next colour, unless it's given one;
+    // "self" frames this session's card.
+    let mine = f
+        .handlers
+        .create_frame("p1", "s1", &json!({ "name": "Me", "around": ["self"] }))
+        .unwrap();
+    assert_eq!(
+        boxed(&mine),
+        Rect {
+            x: 1976.0,
+            y: -44.0,
+            w: 336.0,
+            h: 284.0
+        }
+    );
+    assert_eq!(
+        frame(&f, mine["frame_id"].as_str().unwrap()).unwrap().color,
+        FolderColor::Purple
+    );
+    let green = f
+        .handlers
+        .create_frame(
+            "p1",
+            "s1",
+            &json!({ "name": "Deploys", "around": ["v1"], "color": "green" }),
+        )
+        .unwrap();
+    assert_eq!(
+        frame(&f, green["frame_id"].as_str().unwrap()).unwrap().color,
+        FolderColor::Green
+    );
+}
+
+#[tokio::test]
+async fn moves_things_together_first_when_the_frame_round_them_would_take_in_others() {
+    let f = Fixture::new();
+    put_note(&f, "n1", 600.0, 1200.0);
+    put_note(&f, "between", 900.0, 1200.0);
+    put_note(&f, "n2", 1200.0, 1200.0);
+    let made = f
+        .handlers
+        .create_frame("p1", "s1", &json!({ "name": "Ideas", "around": ["n1", "n2"] }))
+        .unwrap();
+    assert_eq!(made["moved"], json!(["n1", "n2"]));
+    let frame = boxed(&made);
+    // Packed in a row, 32 apart, in a frame that fits them.
+    assert_eq!((frame.w, frame.h), (512.0, 284.0));
+    let (n1, n2) = (note_at(&f, "n1"), note_at(&f, "n2"));
+    assert_eq!((n1.0 + 248.0, n1.1), n2);
+    assert!(centre_in(frame, n1) && centre_in(frame, n2), "{frame:?} {n1:?} {n2:?}");
+    // What was between them stays where it was, out of the frame.
+    assert_eq!(note_at(&f, "between"), (900.0, 1200.0));
+    let between = Rect {
+        x: 900.0,
+        y: 1200.0,
+        w: 216.0,
+        h: 216.0,
+    };
+    assert!(!intersects(frame, between, 0.0), "{frame:?}");
+}
+
+#[tokio::test]
+async fn frames_what_is_glued_to_them_and_frames_with_what_is_in_them() {
+    let f = Fixture::new();
+    put_note(&f, "n1", 600.0, 1200.0);
+    put_note(&f, "n2", 1200.0, 1200.0);
+    put_note(&f, "in", 2100.0, 1300.0);
+    put_note(&f, "between", 900.0, 1200.0);
+    f.store.update(|s| {
+        let board = s.board_mut("p1");
+        let group: nodus_domain::BoardGroup =
+            serde_json::from_value(json!({ "id": "g1", "members": ["n1", "n2"], "createdAt": 1 })).unwrap();
+        board.groups.insert("g1".into(), group);
+        let inner: BoardSection = serde_json::from_value(json!({
+            "id": "f0", "name": "Inner", "color": "blue", "x": 2000, "y": 1200, "w": 600, "h": 400, "createdAt": 1
+        }))
+        .unwrap();
+        board.sections.insert("f0".into(), inner);
+    });
+    // n2 is glued to n1; the frame f0 takes "in" along (FRAME-012). The box
+    // round them all would take in "between", so they're moved first.
+    let made = f
+        .handlers
+        .create_frame("p1", "s1", &json!({ "name": "Outer", "around": ["n1", "f0"] }))
+        .unwrap();
+    assert_eq!(made["holds"], json!(["n1", "f0", "n2"]));
+    let moved = ids(&made["moved"]);
+    assert_eq!(moved.len(), 4, "{moved:?}");
+    assert!(
+        ["n1", "n2", "f0", "in"]
+            .iter()
+            .all(|id| moved.contains(&(*id).to_owned()))
+    );
+    let outer = boxed(&made);
+    let inner = frame(&f, "f0").unwrap();
+    // The inner frame keeps its size and what it holds, and sits wholly in the new one.
+    let (dx, dy) = (inner.x - 2000.0, inner.y - 1200.0);
+    assert_eq!(note_at(&f, "in"), (2100.0 + dx, 1300.0 + dy));
+    assert_eq!((inner.w, inner.h), (Some(600.0), Some(400.0)));
+    assert!(
+        inner.x >= outer.x
+            && inner.y >= outer.y
+            && inner.x + 600.0 <= outer.x + outer.w
+            && inner.y + 400.0 <= outer.y + outer.h,
+        "{outer:?} {inner:?}"
+    );
+    assert!(centre_in(outer, note_at(&f, "n1")) && centre_in(outer, note_at(&f, "n2")));
+    assert!(!centre_in(outer, note_at(&f, "between")));
+}
+
+#[tokio::test]
+async fn puts_an_empty_frame_beside_the_sessions_card_at_a_point_or_inside_a_frame() {
+    let f = Fixture::new();
+    // FRAME-005's size, beside s1's card at (2000, 0), as a drawing goes.
+    let first = f.handlers.create_frame("p1", "s1", &json!({ "name": "Q1" })).unwrap();
+    assert_eq!(
+        boxed(&first),
+        Rect {
+            x: 2320.0,
+            y: 0.0,
+            w: 768.0,
+            h: 818.0
+        }
+    );
+    assert!(first.get("holds").is_none() && first.get("moved").is_none());
+    // The next keeps clear of it, still beside the card.
+    let second = f
+        .handlers
+        .create_frame("p1", "s1", &json!({ "name": "Q2", "w": 400, "h": 300 }))
+        .unwrap();
+    let b = boxed(&second);
+    assert_eq!((b.w, b.h), (400.0, 300.0));
+    assert!(!intersects(b, boxed(&first), GAP / 2.0), "{b:?}");
+    assert!(!intersects(
+        b,
+        Rect {
+            x: 2000.0,
+            y: 0.0,
+            w: 288.0,
+            h: 216.0
+        },
+        GAP / 2.0
+    ));
+    // At a point, as given; sizes stay within FRAME-002's.
+    let at = f
+        .handlers
+        .create_frame(
+            "p1",
+            "s1",
+            &json!({ "name": "Here", "at": { "x": 100.4, "y": -500 }, "w": 10, "h": 90000 }),
+        )
+        .unwrap();
+    assert_eq!(
+        boxed(&at),
+        Rect {
+            x: 100.0,
+            y: -500.0,
+            w: 200.0,
+            h: 40000.0
+        }
+    );
+    // Inside a frame: its first free slot (FRAME-024), which it grows to hold.
+    let q1 = first["frame_id"].as_str().unwrap();
+    let small = f
+        .handlers
+        .create_frame("p1", "s1", &json!({ "name": "Idea A", "at": q1, "w": 300, "h": 200 }))
+        .unwrap();
+    assert_eq!(
+        boxed(&small),
+        Rect {
+            x: 2344.0,
+            y: 44.0,
+            w: 300.0,
+            h: 200.0
+        }
+    );
+    assert!(small.get("grew").is_none());
+    let big = f
+        .handlers
+        .create_frame("p1", "s1", &json!({ "name": "Idea B", "at": q1 }))
+        .unwrap();
+    let inner = boxed(&big);
+    assert_eq!(big["grew"], q1);
+    let grown = frame(&f, q1).unwrap();
+    assert_eq!((grown.x, grown.y), (2320.0, 0.0));
+    let (w, h) = (grown.w.unwrap(), grown.h.unwrap());
+    assert!(
+        inner.x >= 2320.0 && inner.y >= 0.0 && inner.x + inner.w + 24.0 <= 2320.0 + w && inner.y + inner.h + 24.0 <= h,
+        "{inner:?} in {w}×{h}"
+    );
+    assert!(!intersects(inner, boxed(&small), 0.0), "{inner:?}");
+    assert_eq!(frame_count(&f), 5);
+}
+
+#[tokio::test]
+async fn refuses_a_frame_it_cant_make_and_changes_nothing() {
+    let f = Fixture::new();
+    f.furnish();
+    put_rail(&f, "code", "Code", 1.0);
+    f.store.update(|s| {
+        let link: BoardLink = serde_json::from_value(json!({
+            "id": "l1", "from": { "node": "s1", "x": 0, "y": 0 }, "to": { "node": "n1", "x": 0, "y": 0 },
+            "color": "graphite", "label": "", "createdAt": 1
+        }))
+        .unwrap();
+        s.board_mut("p1").links.insert("l1".into(), link);
+    });
+    f.handlers
+        .draw_on_board("p1", "s1", &json!({ "ink": [{ "kind": "circle", "around": "n1" }] }))
+        .unwrap();
+    let ink = f
+        .store
+        .read(|s| s.board("p1").unwrap().ink.as_ref().unwrap()[0].id.clone());
+    f.events.take();
+    let tries = [
+        (json!({}), "name is required: a few words for what the frame holds".to_owned()),
+        (json!({ "name": "  " }), "name is required: a few words for what the frame holds".to_owned()),
+        (json!({ "name": 4 }), "name must be a string".to_owned()),
+        (json!({ "name": "x".repeat(81) }), "name is too long: at most 80 characters".to_owned()),
+        (
+            json!({ "name": "A", "color": "teal" }),
+            "color must be blue, purple, pink, red, orange, yellow, green or graphite".to_owned(),
+        ),
+        (json!({ "name": "A", "around": "n1" }), "around must be a list of ids from list_board".to_owned()),
+        (
+            json!({ "name": "A", "around": ["nope"] }),
+            "around[0]: there’s nothing with the id “nope” on this board; list_board lists what’s there".to_owned(),
+        ),
+        // The first problem, before anything moves or is made.
+        (
+            json!({ "name": "A", "around": ["n1", "s2", "gone"] }),
+            "around[2]: there’s nothing with the id “gone” on this board; list_board lists what’s there".to_owned(),
+        ),
+        (
+            json!({ "name": "A", "around": ["n1", 5] }),
+            "around[1] must be an id from list_board, or “self”".to_owned(),
+        ),
+        (
+            json!({ "name": "A", "around": ["code"] }),
+            "around[0]: “code” is a rail, which can’t go in a frame".to_owned(),
+        ),
+        (
+            json!({ "name": "A", "around": ["l1"] }),
+            "around[0]: “l1” is a link, which can’t go in a frame; frame what it joins".to_owned(),
+        ),
+        (json!({ "name": "A", "around": [ink] }), format!("around[0]: “{ink}” is ink, which can’t go in a frame")),
+        (
+            json!({ "name": "A", "around": ["old"] }),
+            "around[0]: “old” isn’t drawn on the board right now (an archived card, an action run or a note stuck to a card can’t go in a frame)".to_owned(),
+        ),
+        (
+            json!({ "name": "A", "around": ["n1"], "at": { "x": 0, "y": 0 } }),
+            "A frame round things fits them where they are, so it takes no at, w or h; leave around out for an empty frame".to_owned(),
+        ),
+        (
+            json!({ "name": "A", "around": ["n1"], "w": 900 }),
+            "A frame round things fits them where they are, so it takes no at, w or h; leave around out for an empty frame".to_owned(),
+        ),
+        (
+            json!({ "name": "A", "at": "nope" }),
+            "at: there’s no frame with the id “nope” on this board; list_board lists the frames".to_owned(),
+        ),
+        (
+            json!({ "name": "A", "at": "n1" }),
+            "at: “n1” isn’t a frame; at takes a frame’s id from list_board, or {\"x\": …, \"y\": …}".to_owned(),
+        ),
+        (
+            json!({ "name": "A", "at": { "x": 1 } }),
+            "at must be {\"x\": …, \"y\": …} in board coordinates as list_board gives them, or a frame’s id from list_board".to_owned(),
+        ),
+        (json!({ "name": "A", "w": "big" }), "w must be a number".to_owned()),
+    ];
+    for (args, expected) in tries {
+        assert_eq!(err(f.handlers.create_frame("p1", "s1", &args)), expected, "{args}");
+    }
+    // A session with no card on the board has no "self" to frame.
+    assert_eq!(
+        err(f
+            .handlers
+            .create_frame("p1", "nobody", &json!({ "name": "A", "around": ["self"] }))),
+        "around[0]: this session has no card on the board to frame"
+    );
+    assert_eq!(frame_count(&f), 0);
+    assert_eq!(note_at(&f, "n1"), (600.0, 600.0));
+    assert_eq!(f.node("p1", "s2").map(|n| (n.x, n.y)), Some((600.0, 0.0)));
+    assert!(f.events.take().is_empty());
+}
+
+#[tokio::test]
+async fn frames_two_notes_through_the_server_end_to_end() {
+    let f = Fixture::new();
+    put_note(&f, "n1", 600.0, 600.0);
+    put_note(&f, "n2", 900.0, 600.0);
+    let server = McpServer::new("1.0.41", Some(f.handlers));
+    let call = |id: i64, name: &str, args: Value| json!({ "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } });
+    let made = server
+        .answer(
+            "s1",
+            &call(1, "create_frame", json!({ "name": "Ideas", "around": ["n1", "n2"] })),
+        )
+        .await;
+    assert!(made["result"].get("isError").is_none(), "{made}");
+    let made: Value = serde_json::from_str(made["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let listed = server.answer("s1", &call(2, "list_board", json!({}))).await;
+    let listed: Value = serde_json::from_str(listed["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(listed["frames"][0]["id"], made["frame_id"]);
+    assert_eq!(listed["frames"][0]["name"], "Ideas");
+    let bad = server
+        .answer(
+            "s1",
+            &call(3, "create_frame", json!({ "name": "X", "around": ["nope"] })),
+        )
+        .await;
+    assert_eq!(bad["result"]["isError"], true);
+    assert_eq!(
+        bad["result"]["content"][0]["text"],
+        "around[0]: there’s nothing with the id “nope” on this board; list_board lists what’s there"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Pictures, ink and the board as a picture (TOOL-111 to TOOL-113)
 
 /// A PNG's first bytes, enough for its kind and size.
@@ -2110,12 +2527,520 @@ async fn lists_rails_and_leaves_their_sessions_out() {
     assert!(f.handlers.list_board("p2", "d1").unwrap().get("rails").is_none());
 }
 
+/// The core's side of create_session (TOOL-117): the board starts the
+/// session, with a launcher that only records what it started.
+#[derive(Default)]
+struct FakeLaunches(Mutex<Vec<String>>);
+
+impl nodus_board::Launcher for FakeLaunches {
+    fn start_new(&self, start: nodus_board::StartNew) -> BoardFuture<'_, Result<(), String>> {
+        let prompt = start.initial_prompt.unwrap_or_default();
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{}:{prompt}", start.node.session_id));
+        Box::pin(async { Ok(()) })
+    }
+    fn resume_with_prompt(&self, _resume: nodus_board::Resume) -> BoardFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn type_prompt(&self, _session_id: &str, _text: &str) {}
+}
+
+struct FakeStarter {
+    board: Arc<Board>,
+    launches: FakeLaunches,
+}
+
+impl nodus_tools::SessionStarter for FakeStarter {
+    fn start_session<'a>(
+        &'a self,
+        project_id: &'a str,
+        by: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            self.board
+                .start_from_session(project_id, by, args, &self.launches)
+                .await
+        })
+    }
+}
+
+impl Fixture {
+    /// The handlers on this fixture's store and board, with `starter` as
+    /// the core's side of create_session.
+    fn handlers_with_starter(&self, starter: Option<Arc<FakeStarter>>, on_server: bool) -> StoreHandlers {
+        StoreHandlers::new(StoreHandlersConfig {
+            store: Arc::clone(&self.store),
+            board: Arc::clone(&self.board),
+            sessions: Arc::clone(&self.sessions) as Arc<dyn BoardSessions>,
+            events: Arc::clone(&self.events) as Arc<dyn EventSink>,
+            projects: Arc::new(Adder(Arc::clone(&self.store))),
+            coordinators: None,
+            starter: starter.map(|s| s as Arc<dyn nodus_tools::SessionStarter>),
+            rails: None,
+            docs: None,
+            views: Arc::new(NoViews),
+            clock: Arc::new(|| NOW),
+            home: Some(self.home.path().to_owned()),
+            on_server,
+            pictures: Vec::new(),
+        })
+    }
+}
+
+/// TOOL-117: create_session starts a session beside the caller's card that
+/// says who started it, and one started that way starts only a few more.
+#[tokio::test]
+async fn create_session_starts_a_session_beside_the_caller_that_says_who_started_it() {
+    let f = Fixture::new();
+    let starter = Arc::new(FakeStarter {
+        board: Arc::clone(&f.board),
+        launches: FakeLaunches::default(),
+    });
+    let handlers = f.handlers_with_starter(Some(Arc::clone(&starter)), false);
+    let made = handlers
+        .create_session("p1", "s1", &json!({ "prompt": "Check the build.", "title": "Build" }))
+        .await
+        .unwrap();
+    let id = made["session_id"].as_str().unwrap().to_owned();
+    let node = f.node("p1", &id).unwrap();
+    assert_eq!(node.started_by().as_deref(), Some("s1"));
+    assert_eq!(node.title.as_deref(), Some("Build"));
+    assert!(
+        node.x > 2000.0 || node.y != 0.0,
+        "beside s1, not on it: {}, {}",
+        node.x,
+        node.y
+    );
+    assert_eq!(*starter.launches.0.lock().unwrap(), [format!("{id}:Check the build.")]);
+    // Its errors are Claude's to read.
+    let err = handlers
+        .create_session("p1", "s1", &json!({ "title": "X" }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.0,
+        "prompt is required: the new session’s first message, its whole brief"
+    );
+    // The started session may start two, and then no more.
+    for _ in 0..nodus_board::started::STARTS_MAX {
+        handlers
+            .create_session("p1", &id, &json!({ "prompt": "Go." }))
+            .await
+            .unwrap();
+    }
+    let err = handlers
+        .create_session("p1", &id, &json!({ "prompt": "Go." }))
+        .await
+        .unwrap_err();
+    assert!(
+        err.0
+            .starts_with("You were started by another session, so you can start at most 2"),
+        "{}",
+        err.0
+    );
+
+    // Not on a Nodus server, and not where nothing starts sessions.
+    for handlers in [
+        f.handlers_with_starter(Some(Arc::clone(&starter)), true),
+        f.handlers_with_starter(None, false),
+    ] {
+        let err = handlers
+            .create_session("p1", "s1", &json!({ "prompt": "Go." }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, nodus_tools::NO_SESSIONS_STARTED);
+    }
+    assert_eq!(
+        starter.launches.0.lock().unwrap().len(),
+        1 + nodus_board::started::STARTS_MAX
+    );
+}
+
 /// A rail on p1, named after its id, made at `at`.
 fn put_rail(f: &Fixture, id: &str, name: &str, at: f64) {
     let rail = nodus_domain::BoardRail::new(id, name, 0.0, 1000.0, at);
     f.store.update(|s| {
         s.board_mut("p1").rails.insert(id.into(), rail);
     });
+}
+
+/// What the core's side of the rails was asked: the rails to give a brain,
+/// by id. Giving one fails with `fail` when it's set.
+#[derive(Default)]
+struct FakeRails {
+    brains: Mutex<Vec<String>>,
+    fail: Option<String>,
+}
+
+impl nodus_tools::RailTools for FakeRails {
+    fn tickets_changed(&self, _project_id: &str) {}
+    fn brain_tool<'a>(
+        &'a self,
+        _brain: &'a str,
+        tool: &'a str,
+        _args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move { Err(format!("{tool} isn’t faked here")) })
+    }
+    fn give_brain<'a>(&'a self, _project_id: &'a str, rail_id: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        self.brains.lock().unwrap().push(rail_id.to_owned());
+        let fail = self.fail.clone();
+        Box::pin(async move { fail.map_or(Ok(()), Err) })
+    }
+}
+
+impl Fixture {
+    /// The handlers on this fixture's store and board, with `rails` as the
+    /// core's side of the rails.
+    fn handlers_with_rails(&self, rails: Arc<FakeRails>) -> StoreHandlers {
+        StoreHandlers::new(StoreHandlersConfig {
+            store: Arc::clone(&self.store),
+            board: Arc::clone(&self.board),
+            sessions: Arc::clone(&self.sessions) as Arc<dyn BoardSessions>,
+            events: Arc::clone(&self.events) as Arc<dyn EventSink>,
+            projects: Arc::new(Adder(Arc::clone(&self.store))),
+            coordinators: None,
+            starter: None,
+            rails: Some(rails as Arc<dyn nodus_tools::RailTools>),
+            docs: None,
+            views: Arc::new(NoViews),
+            clock: Arc::new(|| NOW),
+            home: Some(self.home.path().to_owned()),
+            on_server: false,
+            pictures: Vec::new(),
+        })
+    }
+
+    /// p1's links, oldest first.
+    fn links(&self) -> Vec<BoardLink> {
+        self.store
+            .read(|s| s.board("p1").unwrap().links.values().cloned().collect())
+    }
+}
+
+/// The id create_rail answered with.
+fn rail_id(made: &Value) -> String {
+    made["id"].as_str().unwrap().to_owned()
+}
+
+/// RAIL-151: create_rail makes a rail as New › Rail does, with the name,
+/// job, processor and pace it's given and an arrow to a rail already
+/// there, and answers the rail as list_rails gives it.
+#[tokio::test]
+async fn create_rail_makes_a_rail_with_its_job_and_an_arrow_to_a_rail_there() {
+    let f = Fixture::new();
+    put_rail(&f, "release", "Release", 1.0);
+    let job = "Review the pull request, fix what you find, and approve it.";
+    let made = f
+        .handlers
+        .create_rail(
+            "p1",
+            "s1",
+            &json!({
+                "name": " Review ",
+                "job": format!(" {job} "),
+                "processor": "session",
+                "pace": 1,
+                "after": [{ "rail": "release", "transfer": "copy" }]
+            }),
+        )
+        .await
+        .unwrap();
+    let id = rail_id(&made);
+    assert_eq!(
+        made,
+        json!({ "id": id, "name": "Review", "mode": "simple", "pace": 1, "processor": "session", "job": job,
+                "after": [{ "rail": "Release", "transfer": "copy" }] })
+    );
+    let rail = f.board.rail("p1", &id).unwrap();
+    assert_eq!((rail.w, rail.h, rail.created_at), (286.0, 470.0, NOW));
+    assert_eq!(rail.brain_id, None);
+    // Its arrow runs from it to Release, drawn by the session.
+    let links = f.links();
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        (links[0].from.node.as_deref(), links[0].to.node.as_deref()),
+        (Some(id.as_str()), Some("release"))
+    );
+    assert_eq!(links[0].transfer, Some(nodus_domain::Transfer::Copy));
+    assert_eq!((links[0].by.as_deref(), links[0].created_at), (Some("s1"), NOW));
+    assert_eq!(f.events.take(), changed("p1"));
+    // list_rails lists it as it answered, with no tickets yet.
+    let listed = f.handlers.list_rails("p1").unwrap();
+    let mut review = listed["rails"][1].clone();
+    assert_eq!(review["tickets"], json!([]));
+    review.as_object_mut().unwrap().remove("tickets");
+    assert_eq!(review, made);
+}
+
+/// RAIL-151: given only a name, it's New › Rail's rail (simple, 2 at a
+/// time, a fresh session for each ticket), beside the caller's card, and
+/// an arrow given no transfer moves (RAIL-101).
+#[tokio::test]
+async fn create_rail_defaults_to_new_rails_rail_beside_the_callers_card() {
+    let f = Fixture::new();
+    let made = f
+        .handlers
+        .create_rail("p1", "s1", &json!({ "name": "Code" }))
+        .await
+        .unwrap();
+    let code = rail_id(&made);
+    assert_eq!(
+        made,
+        json!({ "id": code, "name": "Code", "mode": "simple", "pace": 2, "processor": "fresh", "after": [] })
+    );
+    let rail = f.board.rail("p1", &code).unwrap();
+    assert_eq!((rail.job.as_deref(), rail.paused.as_ref()), (None, None));
+    let card = f.card_rect("s1");
+    assert_eq!((rail.x, rail.y), (card.x + card.w + GAP, card.y), "beside its card");
+
+    // The next one, its arrow named by a lone name, goes clear of it.
+    let next = f
+        .handlers
+        .create_rail(
+            "p1",
+            "s1",
+            &json!({ "name": "Review", "after": ["code"], "brain": false }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(next["after"], json!([{ "rail": "Code", "transfer": "move" }]));
+    let review = f.board.rail("p1", &rail_id(&next)).unwrap();
+    assert!(!intersects(rail.rect(), review.rect(), 0.0), "{review:?}");
+    assert_eq!(f.links()[0].transfer, Some(nodus_domain::Transfer::Move));
+    // A transfer may be named as its chip says it, and a rail named twice
+    // gets one arrow.
+    let ship = f
+        .handlers
+        .create_rail(
+            "p1",
+            "s1",
+            &json!({ "name": "Ship", "after": [{ "rail": "Review", "transfer": "copies" }, "review"] }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ship["after"], json!([{ "rail": "Review", "transfer": "copy" }]));
+    assert_eq!(f.links().len(), 2);
+}
+
+/// RAIL-151, RAIL-120: asked for a brain, the core gives it one as Give it
+/// a brain does; one that can't start leaves it simple, and says why.
+#[tokio::test]
+async fn create_rail_gives_it_a_brain_when_asked() {
+    let f = Fixture::new();
+    let rails = Arc::new(FakeRails::default());
+    let handlers = f.handlers_with_rails(Arc::clone(&rails));
+    let made = handlers
+        .create_rail("p1", "s1", &json!({ "name": "Review", "brain": true }))
+        .await
+        .unwrap();
+    assert_eq!(made["mode"], "brain");
+    assert!(made.get("brain").is_none());
+    assert_eq!(*rails.brains.lock().unwrap(), [rail_id(&made)]);
+    // Not asked, it has none.
+    handlers
+        .create_rail("p1", "s1", &json!({ "name": "Code" }))
+        .await
+        .unwrap();
+    assert_eq!(rails.brains.lock().unwrap().len(), 1);
+    // One that can't start.
+    let failing = Arc::new(FakeRails {
+        fail: Some("Couldn’t start its brain: claude isn’t installed.".into()),
+        ..FakeRails::default()
+    });
+    let made = f
+        .handlers_with_rails(failing)
+        .create_rail("p1", "s1", &json!({ "name": "Plan", "brain": true }))
+        .await
+        .unwrap();
+    assert_eq!(made["mode"], "simple");
+    assert_eq!(
+        made["brain"],
+        "Couldn’t start its brain: claude isn’t installed. It’s a simple rail; the user can give it a brain from its menu."
+    );
+    assert!(f.board.rail("p1", &rail_id(&made)).is_some(), "the rail stays");
+}
+
+/// RAIL-151: a name another rail on the board has (case and spaces at the
+/// ends aside) is refused, as are arrows to rails that aren't there; and
+/// nothing is made.
+#[tokio::test]
+async fn create_rail_refuses_a_name_in_use_and_arrows_to_rails_not_there() {
+    let f = Fixture::new();
+    assert_eq!(
+        err(f
+            .handlers
+            .create_rail("p1", "s1", &json!({ "name": "Code", "after": ["Ship"] }))
+            .await),
+        "after[0]: there’s no rail called “Ship”. This board has no other rails yet, so leave after out."
+    );
+    put_rail(&f, "code", "Code", 1.0);
+    put_rail(&f, "review", "Review", 2.0);
+    for name in ["Review", "  review ", "REVIEW"] {
+        assert_eq!(
+            err(f.handlers.create_rail("p1", "s1", &json!({ "name": name })).await),
+            "There’s a rail called “Review” on this board already. Give this one another name, or use that one."
+        );
+    }
+    assert_eq!(
+        err(f
+            .handlers
+            .create_rail(
+                "p1",
+                "s1",
+                &json!({ "name": "Release", "after": [{ "rail": "code" }, { "rail": "Ship", "transfer": "move" }] }),
+            )
+            .await),
+        "after[1]: there’s no rail called “Ship”. Its rails: Code, Review."
+    );
+    assert_eq!(f.board.rails_and_tickets("p1").0.len(), 2);
+    assert!(f.links().is_empty());
+    assert!(f.events.take().is_empty());
+}
+
+/// RAIL-151: what it can't take is refused, saying why, and nothing is
+/// made; a full board, and a server's, make none.
+#[tokio::test]
+async fn create_rail_says_what_is_wrong_with_what_it_was_given() {
+    let f = Fixture::new();
+    put_rail(&f, "code", "Code", 1.0);
+    let pace = "The pace is a whole number from 1 to 8";
+    let after = "after must be a list of the rails its arrows lead to, each a rail’s name from list_rails or {\"rail\": …, \"transfer\": \"move\" or \"copy\"}";
+    let at = "at must be {\"x\": …, \"y\": …} in board coordinates as list_board gives them, or a frame’s id from list_board";
+    for (args, said) in [
+        (
+            json!({}),
+            "name is required: a word or two for what the rail does, such as Review",
+        ),
+        (
+            json!({ "name": "  " }),
+            "name is required: a word or two for what the rail does, such as Review",
+        ),
+        (json!({ "name": 5 }), "name must be a string"),
+        (
+            json!({ "name": "x".repeat(61) }),
+            "name is too long: at most 60 characters",
+        ),
+        (
+            json!({ "name": "R", "job": 5 }),
+            "job must be a string: what the rail does with each ticket",
+        ),
+        (
+            json!({ "name": "R", "job": "x".repeat(2001) }),
+            "job is too long: at most 2000 characters",
+        ),
+        (
+            json!({ "name": "R", "processor": "many" }),
+            "processor must be fresh (a fresh session for each ticket), session (one session takes them in turn) or none (no session: tickets pass straight on)",
+        ),
+        (json!({ "name": "R", "pace": 0 }), pace),
+        (json!({ "name": "R", "pace": 2.5 }), pace),
+        (json!({ "name": "R", "pace": 9 }), pace),
+        (json!({ "name": "R", "pace": "2" }), pace),
+        (json!({ "name": "R", "brain": "yes" }), "brain must be true or false"),
+        (json!({ "name": "R", "after": "Code" }), after),
+        (json!({ "name": "R", "after": [5] }), after),
+        (
+            json!({ "name": "R", "after": [{ "transfer": "move" }] }),
+            "after[0]: rail is required: a rail’s name from list_rails",
+        ),
+        (
+            json!({ "name": "R", "after": [{ "rail": "Code", "transfer": "send" }] }),
+            "after[0]: transfer must be move or copy",
+        ),
+        (json!({ "name": "R", "at": { "x": 1 } }), at),
+        (json!({ "name": "R", "at": 5 }), at),
+        (
+            json!({ "name": "R", "at": "code" }),
+            "at: “code” isn’t a frame; at takes a frame’s id from list_board, or {\"x\": …, \"y\": …}",
+        ),
+        (
+            json!({ "name": "R", "at": "f9" }),
+            "at: there’s no frame with the id “f9” on this board; list_board lists the frames",
+        ),
+    ] {
+        assert_eq!(err(f.handlers.create_rail("p1", "s1", &args).await), said, "{args}");
+    }
+    assert_eq!(f.board.rails_and_tickets("p1").0.len(), 1);
+
+    // RAIL-001: a board keeps at most 50 rails.
+    f.store.update(|s| {
+        for i in 1..50 {
+            let rail = nodus_domain::BoardRail::new(&format!("r{i}"), &format!("Rail {i}"), 0.0, 0.0, 2.0);
+            s.board_mut("p1").rails.insert(rail.id.clone(), rail);
+        }
+    });
+    assert_eq!(
+        err(f.handlers.create_rail("p1", "s1", &json!({ "name": "One more" })).await),
+        "A board holds at most 50 rails"
+    );
+
+    // RAIL-136: rails aren't on server boards yet.
+    let server = Fixture::on_a_server();
+    assert_eq!(
+        err(server
+            .handlers
+            .create_rail("p1", "s1", &json!({ "name": "Code" }))
+            .await),
+        "Rails aren’t on server boards yet"
+    );
+}
+
+/// RAIL-151: at puts it in the nearest free spot to a point, as New rail
+/// here does (RAIL-012), or inside a frame, in its first free slot, the
+/// frame growing to hold it (FRAME-024).
+#[tokio::test]
+async fn create_rail_goes_near_a_point_or_inside_a_frame() {
+    let f = Fixture::new();
+    let near = f
+        .handlers
+        .create_rail("p1", "s1", &json!({ "name": "Code", "at": { "x": 4000.4, "y": 3000 } }))
+        .await
+        .unwrap();
+    let code = f.board.rail("p1", &rail_id(&near)).unwrap();
+    assert_eq!((code.x, code.y), (4000.0, 3000.0));
+    // A point taken goes to the nearest free spot instead.
+    let moved = f
+        .handlers
+        .create_rail("p1", "s1", &json!({ "name": "Review", "at": { "x": 4000, "y": 3000 } }))
+        .await
+        .unwrap();
+    let review = f.board.rail("p1", &rail_id(&moved)).unwrap();
+    assert!(!intersects(code.rect(), review.rect(), 0.0), "{review:?}");
+
+    let framed = f
+        .handlers
+        .create_frame(
+            "p1",
+            "s1",
+            &json!({ "name": "Idea", "at": { "x": -3000, "y": 2000 }, "w": 300, "h": 200 }),
+        )
+        .unwrap();
+    let id = framed["frame_id"].as_str().unwrap().to_owned();
+    let made = f
+        .handlers
+        .create_rail("p1", "s1", &json!({ "name": "Idea", "at": id }))
+        .await
+        .unwrap();
+    let rail = f.board.rail("p1", &rail_id(&made)).unwrap();
+    assert_eq!((rail.x, rail.y), (-3000.0 + 24.0, 2000.0 + 44.0));
+    let grown = frame(&f, &id).unwrap();
+    assert_eq!(
+        (grown.x, grown.y, grown.w, grown.h),
+        (-3000.0, 2000.0, Some(334.0), Some(538.0))
+    );
+    // The next goes under it, and the frame grows again.
+    let next = f
+        .handlers
+        .create_rail("p1", "s1", &json!({ "name": "Idea review", "at": id }))
+        .await
+        .unwrap();
+    let under = f.board.rail("p1", &rail_id(&next)).unwrap();
+    assert_eq!((under.x, under.y), (rail.x, rail.y + 470.0 + GAP));
+    assert_eq!(frame(&f, &id).unwrap().h, Some(44.0 + 470.0 + GAP + 470.0 + 24.0));
 }
 
 /// RAIL-131, RAIL-132: add_tickets puts tickets on a rail, needing ones on
@@ -2359,6 +3284,111 @@ async fn finish_ticket_sends_a_ticket_only_to_rails_its_rail_leads_to() {
     assert_eq!(sent_to(), Some(Vec::new()));
 }
 
+/// RAIL-150: delete_ticket, called through the server as a session calls
+/// it, takes a ticket off its rail as Delete ticket does; one that isn't
+/// there, or is on another rail, is a tool error and stays.
+#[tokio::test]
+async fn delete_ticket_takes_a_ticket_off_its_rail_through_the_server() {
+    let f = Fixture::new();
+    put_rail(&f, "code", "Code", 1.0);
+    put_rail(&f, "review", "Review", 2.0);
+    let new = |title: &str, needs: Vec<String>| nodus_board::rails::NewTicket {
+        title: Some(title.into()),
+        needs,
+        ..nodus_board::rails::NewTicket::from_you("Do it.")
+    };
+    let export = f
+        .board
+        .add_ticket("p1", "code", &new("Add the export", vec![]))
+        .unwrap();
+    let docs = f
+        .board
+        .add_ticket("p1", "code", &new("Document the export", vec![export.id.clone()]))
+        .unwrap();
+    let footer = f
+        .board
+        .add_ticket("p1", "review", &new("Fix the footer", vec![]))
+        .unwrap();
+    let mut worker = node("worker", 0.0);
+    worker.set_rail(Some("code"));
+    worker.set_ticket(Some(&export.id));
+    f.add("p1", worker);
+    f.store.update(|s| {
+        let t = s.board_mut("p1").tickets.get_mut(&export.id).unwrap();
+        t.status = nodus_domain::TicketStatus::Working;
+        t.sessions = vec!["worker".into()];
+    });
+    f.events.take();
+    let server = McpServer::new("1.0.41", Some(f.handlers));
+    let delete = |session: &'static str, args: Value| {
+        let server = &server;
+        async move {
+            server
+                .answer(
+                    session,
+                    &json!({ "id": 1, "method": "tools/call", "params": { "name": "delete_ticket", "arguments": args } }),
+                )
+                .await
+        }
+    };
+
+    // Not there, or on another rail: refused, and nothing goes.
+    for (args, said) in [
+        (
+            json!({ "rail": "Code", "ticket": "T-99" }),
+            "There’s no ticket T-99 on this board",
+        ),
+        (
+            json!({ "rail": "Code", "ticket": "T-3" }),
+            "T-3 isn’t on “Code”. It’s on “Review”.",
+        ),
+        (
+            json!({ "rail": "Code", "ticket": "Fix the footer" }),
+            "There’s no ticket “Fix the footer” on “Code”. Name it as list_rails gives it: T-41, its id or its title.",
+        ),
+        (json!({ "rail": "Code" }), nodus_board::rails::SAY_WHICH_TICKET),
+    ] {
+        let reply = delete("s1", args).await;
+        assert_eq!(reply["result"]["isError"], true);
+        assert_eq!(reply["result"]["content"][0]["text"], said);
+    }
+    // Its own ticket's session can't delete the ticket under it.
+    let reply = delete("worker", json!({ "rail": "code", "ticket": "T-1" })).await;
+    assert_eq!(
+        reply["result"]["content"][0]["text"],
+        "T-1 is the ticket you’re working on. Report on it instead of deleting it."
+    );
+    assert_eq!(f.board.rails_and_tickets("p1").1.len(), 3);
+    assert!(f.sessions.log.lock().unwrap().is_empty());
+    assert!(f.events.take().is_empty());
+
+    // Another session takes T-1 off: its session stops and goes to the
+    // archive, and T-2 no longer waits for it.
+    let reply = delete("s1", json!({ "rail": "code", "ticket": "T-1" })).await;
+    assert!(reply["result"].get("isError").is_none(), "{reply}");
+    let answer: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        answer,
+        json!({ "ok": true, "rail": "Code", "ticket": "T-1", "title": "Add the export" })
+    );
+    assert!(f.board.ticket("p1", &export.id).is_none());
+    assert!(f.board.ticket("p1", &docs.id).unwrap().needs.is_empty());
+    let archived = f
+        .store
+        .read(|s| s.board("p1").unwrap().nodes.get("worker").unwrap().archived);
+    assert!(archived);
+    assert_eq!(*f.sessions.log.lock().unwrap(), ["stop:worker"]);
+    assert_eq!(
+        f.events.take(),
+        [Event::BoardChanged {
+            project_id: "p1".into()
+        }]
+    );
+    // The other rail's, by its title.
+    delete("s1", json!({ "rail": "Review", "ticket": "fix the footer" })).await;
+    assert!(f.board.ticket("p1", &footer.id).is_none());
+}
+
 /// RAIL-136: a server's board has no rails yet.
 #[tokio::test]
 async fn a_server_lists_no_rails_and_adds_no_tickets() {
@@ -2370,6 +3400,76 @@ async fn a_server_lists_no_rails_and_adds_no_tickets() {
         err(f.handlers.add_tickets("p1", "s1", &args)),
         "Rails aren’t on server boards yet"
     );
+    let ticket = f
+        .board
+        .add_ticket("p1", "code", &nodus_board::rails::NewTicket::from_you("Add the export"))
+        .unwrap();
+    assert_eq!(
+        err(f.handlers.delete_ticket("p1", "s1", &json!({ "ticket": "T-1" }))),
+        "Rails aren’t on server boards yet"
+    );
+    assert!(f.board.ticket("p1", &ticket.id).is_some());
+}
+
+/// DOC-115: reply_to_comment adds the doc's Claude's reply to one of its
+/// doc's threads, as docs:reply adds the user's, and nothing for anyone else.
+#[tokio::test]
+async fn reply_to_comment_answers_in_a_thread_of_its_own_doc() {
+    let f = Fixture::new();
+    let doc = f
+        .board
+        .put_doc(
+            "p1",
+            "docs/spec.md",
+            nodus_board::geometry::Point { x: 0.0, y: 0.0 },
+            None,
+        )
+        .unwrap()
+        .doc;
+    let anchor = nodus_domain::DocAnchor {
+        text: "seat".into(),
+        before: "by ".into(),
+        after: ".".into(),
+        line: 3,
+    };
+    let comment = f
+        .board
+        .add_comment("p1", &doc.id, &anchor, "@Claude per seat or per team?")
+        .unwrap();
+    let args = json!({ "comment_id": comment.id, "text": "Per seat, as the pricing page says." });
+    assert!(!f.handlers.is_doc_claude("s1"));
+    assert_eq!(
+        err(f.handlers.reply_to_comment("s1", &args)),
+        "reply_to_comment is only for a doc’s Claude"
+    );
+    f.store
+        .update(|s| nodus_board::docs::give_claude(s.board_mut("p1"), &doc.id, "claude-1", NOW));
+    assert!(f.handlers.is_doc_claude("claude-1"));
+    f.events.take();
+    assert_eq!(
+        f.handlers.reply_to_comment("claude-1", &args).unwrap(),
+        json!({ "ok": true })
+    );
+    let thread = f.board.doc("p1", &doc.id).unwrap().comments[0].clone();
+    assert_eq!(thread.replies.len(), 1);
+    assert_eq!(thread.replies[0].by, nodus_domain::DocBy::Claude);
+    assert_eq!(thread.replies[0].text, "Per seat, as the pricing page says.");
+    assert_eq!(f.events.take(), changed("p1"), "the window hears of it");
+    assert_eq!(
+        err(f
+            .handlers
+            .reply_to_comment("claude-1", &json!({ "comment_id": "nope", "text": "x" }))),
+        "There’s no comment nope on this doc"
+    );
+    assert_eq!(
+        err(f
+            .handlers
+            .reply_to_comment("claude-1", &json!({ "comment_id": comment.id, "text": "  " }))),
+        "Say something in text"
+    );
+    // A server's board has no docs (DOC-006).
+    let s = Fixture::on_a_server();
+    assert!(!s.handlers.is_doc_claude("claude-1"));
 }
 
 /// VIEW-176, RAIL-136: nor does a view there hold tickets a session gives it,
@@ -2694,11 +3794,15 @@ async fn list_board_lists_docs_and_the_drawing_tools_take_them() {
     std::fs::write(f.in_repo("plan.md"), "# Search plan\n\n1. Store\n2. List\n").unwrap();
     f.handlers.open_doc("p2", "d1", &json!({ "path": "plan.md" })).unwrap();
     // A doc's comments (part 3), as the board keeps them.
-    f.store.update(|s| {
-        let doc = s.board_mut("p1").docs.get_mut(&intent).unwrap();
-        doc.extra
-            .insert("comments".into(), json!([{ "id": "c1" }, { "id": "c2" }]));
-    });
+    let anchor = nodus_domain::DocAnchor {
+        text: "Desired".into(),
+        before: "## ".into(),
+        after: " outcome".into(),
+        line: 3,
+    };
+    for said in ["Whose searches?", "@Claude how many?"] {
+        f.board.add_comment("p1", &intent, &anchor, said).unwrap();
+    }
     let drawn = f
         .handlers
         .draw_on_board("p1", "s1", &json!({ "links": [{ "from": "self", "to": intent }] }))

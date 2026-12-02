@@ -828,7 +828,7 @@ async fn ticket_027_a_rails_one_session_lets_go_of_a_ticket_dragged_away() {
 }
 
 /// A rail's diagram and what it starts now, as the board has them.
-fn laid_out(f: &Fixture, rail_id: &str) -> (nodus_board::rails::diagram::Layout, Vec<String>) {
+fn diagram_and_starts(f: &Fixture, rail_id: &str) -> (nodus_board::rails::diagram::Layout, Vec<String>) {
     let (rails, tickets) = f.board.rails_and_tickets("p");
     let rail = rails.iter().find(|r| r.id == rail_id).unwrap();
     let all = nodus_board::rails::Tickets::new(&tickets);
@@ -862,7 +862,7 @@ async fn ticket_030_a_ticket_dropped_on_open_board_leaves_the_rails() {
         t.reason = Some("Checks failed: the sync test".into());
         t.sessions = vec![A.into()];
     });
-    let (before, _) = laid_out(&f, &code.id);
+    let (before, _) = diagram_and_starts(&f, &code.id);
     assert_eq!(before.arrows.len(), 1, "a → b");
     f.events.take();
 
@@ -883,7 +883,7 @@ async fn ticket_030_a_ticket_dropped_on_open_board_leaves_the_rails() {
             .contains(&nodus_domain::Event::BoardChanged { project_id: "p".into() })
     );
     // The rail drops it cleanly: no slot, no arrow to it, nothing to start.
-    let (after, starts) = laid_out(&f, &code.id);
+    let (after, starts) = diagram_and_starts(&f, &code.id);
     assert!(after.slot(&a.id).is_none());
     assert!(after.arrows.is_empty());
     assert!(!starts.contains(&a.id));
@@ -902,7 +902,7 @@ async fn ticket_030_a_ticket_dropped_on_open_board_leaves_the_rails() {
 
     // RAIL-048: one done there leaves its place behind; a waiting one doesn't.
     f.board.ticket_to_board("p", &done.id, at).unwrap();
-    let (after, _) = laid_out(&f, &code.id);
+    let (after, _) = diagram_and_starts(&f, &code.id);
     assert_eq!(after.slot(&done.id).and_then(|s| s.moved_to.as_deref()), Some(""));
 
     // Its idle session is stopped, as on a move to another rail; it keeps
@@ -965,12 +965,12 @@ async fn ticket_034_a_loose_ticket_dropped_on_a_rail_is_back_on_the_rails() {
             .take()
             .contains(&nodus_domain::Event::BoardChanged { project_id: "p".into() })
     );
-    let (layout, starts) = laid_out(&f, &review.id);
+    let (layout, starts) = diagram_and_starts(&f, &review.id);
     let order: Vec<&str> = layout.slots.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(order, [queued.id.as_str(), a.id.as_str()]);
     assert_eq!(starts, [queued.id.clone(), a.id.clone()]);
     // Back on a rail, it holds up what needs it again (RAIL-050).
-    let (_, code_starts) = laid_out(&f, &code.id);
+    let (_, code_starts) = diagram_and_starts(&f, &code.id);
     assert!(!code_starts.contains(&b.id));
 
     // Back onto the rail it came from, too: drawn there again, with its arrow.
@@ -978,7 +978,7 @@ async fn ticket_034_a_loose_ticket_dropped_on_a_rail_is_back_on_the_rails() {
         .ticket_to_board("p", &a.id, Point { x: 900.0, y: 40.0 })
         .unwrap();
     f.board.move_ticket("p", &a.id, &code.id).unwrap();
-    let (layout, _) = laid_out(&f, &code.id);
+    let (layout, _) = diagram_and_starts(&f, &code.id);
     assert!(layout.slot(&a.id).is_some());
     assert_eq!(layout.arrows.len(), 1);
 }
@@ -1557,7 +1557,7 @@ async fn ticket_035_a_ticket_made_on_the_board_sits_loose_where_it_was_made() {
             .contains(&nodus_domain::Event::BoardChanged { project_id: "p".into() })
     );
     // TICKET-032: nothing starts it on its own.
-    let (layout, starts) = laid_out(&f, &code.id);
+    let (layout, starts) = diagram_and_starts(&f, &code.id);
     assert!(layout.slot(&t.id).is_none() && !starts.contains(&t.id));
     // A title and a brief, and needs on the board, as any ticket's.
     let at = Point { x: 0.0, y: 0.0 };

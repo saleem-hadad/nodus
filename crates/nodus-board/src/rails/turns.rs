@@ -40,8 +40,10 @@ fn ticket_start(
         .map(|r| r.name.clone())
         .or_else(|| ticket.copied_from.as_ref().and(ticket.source.title.clone()));
     let needs: Vec<&BoardTicket> = ticket.needs.iter().filter_map(|n| board.tickets.get(n)).collect();
-    let after_rails = rail.as_ref().map(|r| rails_after(board, &r.id)).unwrap_or_default();
-    let after: Vec<&str> = after_rails.iter().map(|r| r.name.as_str()).collect();
+    let after: Vec<&str> = rail
+        .as_ref()
+        .map(|rail| rails_after(board, &rail.id).iter().map(|r| r.name.as_str()).collect())
+        .unwrap_or_default();
     let prompt = text::first_prompt(&ticket, rail.as_ref(), earlier.as_deref(), &needs, &after, checkout);
     let at = match (&rail, diagram::loose_rect(&ticket)) {
         (Some(rail), _) => beside_rail(board, rail),

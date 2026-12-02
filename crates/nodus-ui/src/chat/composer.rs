@@ -75,6 +75,9 @@ impl ChatView {
             "Message Claude to resume this session…"
         } else if busy {
             "Queue a message for when Claude is done…"
+        } else if card.as_ref().is_some_and(|c| c.node.doc_of().is_some()) {
+            // DOC-084
+            nodus_domain::CHAT_PLACEHOLDER
         } else {
             "Message Claude…"
         };

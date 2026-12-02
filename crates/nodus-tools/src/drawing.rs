@@ -258,7 +258,7 @@ fn shape_text(kind: ShapeKind, text: &str, at: &str) -> Result<String, String> {
 }
 
 /// `{x, y, w, h}`, rounded, for Claude to read.
-fn put_box(item: &mut Value, rect: Rect) {
+pub(crate) fn put_box(item: &mut Value, rect: Rect) {
     item["x"] = json!(js::round(rect.x));
     item["y"] = json!(js::round(rect.y));
     item["w"] = json!(js::round(rect.w));

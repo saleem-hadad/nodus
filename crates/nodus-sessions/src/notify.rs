@@ -39,8 +39,12 @@ pub fn waiting_count(state: &State, is_live: impl Fn(&str) -> bool, status: impl
     let mut count = 0;
     for board in state.boards.values() {
         for node in board.nodes.values() {
-            // A view's brain isn't on the board.
-            if node.view_of.as_deref().is_some_and(|v| !v.is_empty()) || node.archived || !is_live(&node.session_id) {
+            // A view's brain isn't on the board, nor is a doc's Claude (DOC-083).
+            if node.view_of.as_deref().is_some_and(|v| !v.is_empty())
+                || node.doc_of().is_some()
+                || node.archived
+                || !is_live(&node.session_id)
+            {
                 continue;
             }
             if status(&node.session_id) == SessionStatus::Waiting {
@@ -310,7 +314,11 @@ impl Notify {
             let project_id = state.project_id_for_session(session_id)?;
             let project = state.projects.iter().find(|p| p.id == project_id)?;
             let node = state.boards.get(project_id)?.nodes.get(session_id)?;
-            if node.view_of.as_deref().is_some_and(|v| !v.is_empty()) || node.kind == Some(SessionKind::Terminal) {
+            // DOC-083: nor does a doc's Claude, whose doc says it needs you.
+            if node.view_of.as_deref().is_some_and(|v| !v.is_empty())
+                || node.doc_of().is_some()
+                || node.kind == Some(SessionKind::Terminal)
+            {
                 return None;
             }
             Some((

@@ -184,6 +184,25 @@ impl Board {
         launcher: &dyn Launcher,
         prepare: &(dyn Fn(&mut BoardState, &mut BoardNode) + Sync),
     ) -> Result<SessionCard, BoardError> {
+        let prepare = |board: &mut BoardState, node: &mut BoardNode| {
+            prepare(board, node);
+            Ok(())
+        };
+        self.create_session_checked(project_id, session_id, opts, created_by, launcher, &prepare)
+            .await
+    }
+
+    /// The same, with `prepare` able to refuse: what it checks is checked as
+    /// the card joins the board, so nothing changes it in between (TOOL-117).
+    pub(crate) async fn create_session_checked(
+        &self,
+        project_id: &str,
+        session_id: &str,
+        opts: &CreateSessionOptions,
+        created_by: Option<&str>,
+        launcher: &dyn Launcher,
+        prepare: &(dyn Fn(&mut BoardState, &mut BoardNode) -> Result<(), BoardError> + Sync),
+    ) -> Result<SessionCard, BoardError> {
         let project = self.project(project_id)?;
         let session_id = session_id.to_owned();
         let now = self.now();
@@ -206,7 +225,7 @@ impl Board {
                 let at = crate::tiles::run_spot(board, tile, &new.node);
                 (new.node.x, new.node.y) = (at.x, at.y);
             }
-            prepare(board, &mut new.node);
+            prepare(board, &mut new.node)?;
             // SESS-118
             board.nodes.insert(session_id.clone(), new.node.clone());
             Ok::<_, BoardError>(new)

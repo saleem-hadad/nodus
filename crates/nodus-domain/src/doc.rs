@@ -9,6 +9,12 @@ use crate::board::Rect;
 use crate::js;
 use crate::markdown::strip_markdown;
 
+mod claude;
+mod comments;
+
+pub use claude::*;
+pub use comments::*;
+
 string_enum! {
     /// What a doc is for (DOC-010), from its name or a line at its top.
     pub enum DocRole {
@@ -47,9 +53,16 @@ pub struct BoardDoc {
     /// The session that put it up with its board tools (DOC-130).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// Its comment threads, oldest first, at most 200 (DOC-110): kept with
+    /// the board, never in the file. Threads that can't be read are left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "comments::readable"
+    )]
+    pub comments: Vec<DocComment>,
     pub created_at: f64,
-    /// Fields this version doesn't know (its comments among them, until
-    /// they're read), written back as they were read.
+    /// Fields this version doesn't know, written back as they were read.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -69,6 +82,8 @@ impl BoardDoc {
     /// DOC-031: the smallest it's resized to, for its text.
     pub const OPEN_MIN_W: f64 = 420.0;
     pub const OPEN_MIN_H: f64 = 320.0;
+    /// DOC-031, DOC-084: its Claude's column, at the open doc's right.
+    pub const CLAUDE_W: f64 = 300.0;
 
     /// The card's box (closed).
     pub fn rect(&self) -> Rect {
@@ -80,12 +95,6 @@ impl BoardDoc {
         }
     }
 
-    /// How many comment threads it has (DOC-110, DOC-134), as `comments`
-    /// holds them.
-    pub fn comment_count(&self) -> usize {
-        self.extra.get("comments").and_then(Value::as_array).map_or(0, Vec::len)
-    }
-
     /// DOC-030: it's open in place.
     pub fn is_open(&self) -> bool {
         self.expanded == Some(true)
@@ -94,6 +103,16 @@ impl BoardDoc {
     /// DOC-031: the open doc's size: its text's, 620×560 until resized.
     pub fn open_size(&self) -> (f64, f64) {
         (self.w.unwrap_or(Self::OPEN_W), self.h.unwrap_or(Self::OPEN_H))
+    }
+
+    /// How many comment threads it has (DOC-021, DOC-116).
+    pub fn comment_count(&self) -> usize {
+        self.comments.len()
+    }
+
+    /// A thread on it, by id.
+    pub fn comment(&self, id: &str) -> Option<&DocComment> {
+        self.comments.iter().find(|c| c.id == id)
     }
 
     /// The open doc's box, its top left where the card's is (DOC-030).
@@ -592,14 +611,29 @@ mod tests {
     #[test]
     fn doc_001_keeps_a_doc_as_state_json_has_it() {
         let raw = serde_json::json!({
-            "id": "d1", "path": "docs/specs/24-doc-cards.md", "x": 10, "y": 20, "createdAt": 5,
-            "comments": [{ "id": "c1" }]
+            "id": "d1", "path": "docs/specs/24-doc-cards.md", "x": 10, "y": 20,
+            "comments": [{
+                "id": "c1",
+                "anchor": { "text": "cards", "before": "Doc ", "after": "", "line": 1 },
+                "text": "Why cards?",
+                "at": 4
+            }],
+            "createdAt": 5,
+            "later": true
         });
         let doc: BoardDoc = serde_json::from_value(raw.clone()).unwrap();
         assert_eq!(
             (doc.x, doc.y, doc.expanded, doc.from.as_deref()),
             (10.0, 20.0, None, None)
         );
+        assert_eq!(doc.comment_count(), 1, "DOC-110: its comments, with the board");
+        assert_eq!(doc.comment("c1").map(|c| c.text.as_str()), Some("Why cards?"));
+        // A thread that can't be read is left out, not the doc.
+        let odd: BoardDoc = serde_json::from_value(serde_json::json!({
+            "id": "d2", "path": "a.md", "x": 0, "y": 0, "createdAt": 1, "comments": [{ "id": "c1" }]
+        }))
+        .unwrap();
+        assert_eq!(odd.comment_count(), 0);
         assert_eq!(
             crate::json::to_string(&doc).unwrap(),
             crate::json::to_string(&raw).unwrap(),

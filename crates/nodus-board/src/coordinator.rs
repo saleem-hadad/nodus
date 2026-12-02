@@ -23,8 +23,8 @@ use crate::notes::obstacles;
 
 /// COORD-021: events wait this long for others to come with them.
 pub const SETTLE_MS: f64 = 15_000.0;
-/// COORD-033: a session's title, at most.
-const TITLE_MAX: usize = 60;
+/// COORD-033, TOOL-117: a session's title, at most.
+pub(crate) const TITLE_MAX: usize = 60;
 /// COORD-020: Claude's last words, at most.
 const WORDS_MAX: usize = 600;
 
@@ -285,13 +285,32 @@ impl Board {
             auto_mode: Some(true),
             ..Default::default()
         };
+        self.start_by_session(&project_id, coordinator, &opts, true, launcher, &|_, _| Ok(()))
+            .await
+    }
+
+    /// COORD-033, TOOL-117: a session that the session `by` starts, its card
+    /// saying so (`startedBy`), inside the coordinator or on the board.
+    /// `prepare` places it, and may refuse it, as it joins the board.
+    pub(crate) async fn start_by_session(
+        &self,
+        project_id: &str,
+        by: &str,
+        opts: &CreateSessionOptions,
+        inside: bool,
+        launcher: &dyn Launcher,
+        prepare: &(dyn Fn(&mut BoardState, &mut BoardNode) -> Result<(), BoardError> + Sync),
+    ) -> Result<SessionCard, BoardError> {
+        let session_id = uuid::Uuid::new_v4().to_string();
         let card = self
-            .create_session_with(&project_id, &opts, None, launcher, &|_, node| {
-                node.set_inside(true);
-                node.set_started_by(Some(coordinator));
+            .create_session_checked(project_id, &session_id, opts, None, launcher, &|board, node| {
+                prepare(board, node)?;
+                node.set_inside(inside);
+                node.set_started_by(Some(by));
+                Ok(())
             })
             .await?;
-        self.changed(&project_id);
+        self.changed(project_id);
         Ok(card)
     }
 

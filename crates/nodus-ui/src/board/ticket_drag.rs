@@ -393,9 +393,10 @@ impl BoardCanvas {
 
     /// What a ticket's chip at `chip` is over: the archive or the pad as a
     /// note is (BOARD-061), else the topmost thing under its centre, so a
-    /// card over a rail isn't the rail. A loose one's own node isn't it. A
-    /// view takes tickets only on a local board (RAIL-136).
-    pub(crate) fn under(&self, ticket: &str, chip: Rect, cx: &App) -> Under {
+    /// card over a rail isn't the rail. A loose one's own node isn't it,
+    /// nor anything dragged along with it (as `rail_at` skips them). A view
+    /// takes tickets only on a local board (RAIL-136).
+    pub(crate) fn under(&self, ticket: &str, chip: Rect, dragged: &[(String, Point)], cx: &App) -> Under {
         let Some(board) = self.board.as_ref() else {
             return Under::Away;
         };
@@ -415,7 +416,7 @@ impl BoardCanvas {
             .into_iter()
             .rev()
             .map(|i| &self.nodes[i])
-            .filter(|n| !n.hidden && n.id != ticket)
+            .filter(|n| !n.hidden && n.id != ticket && !dragged.iter().any(|(id, _)| id == &n.id))
             .find(|n| super::layout::contains_point(n.rect(), c));
         match top {
             Some(n) if matches!(n.kind, NodeKind::Rail { .. }) => Under::Rail(n.id.clone()),
@@ -437,11 +438,17 @@ impl BoardCanvas {
     /// TICKET-026: the rail a lifted chip's centre is over, if it's not the
     /// ticket's own; VIEW-174: or the view that takes tickets, if it doesn't
     /// hold it. None for a working one (TICKET-028, TICKET-061).
-    pub(crate) fn hot_for_ticket(&self, ticket: &BoardTicket, chip: Rect, cx: &App) -> Hot {
+    pub(crate) fn hot_for_ticket(
+        &self,
+        ticket: &BoardTicket,
+        chip: Rect,
+        dragged: &[(String, Point)],
+        cx: &App,
+    ) -> Hot {
         if ticket.status == TicketStatus::Working {
             return Hot::default();
         }
-        match self.under(&ticket.id, chip, cx) {
+        match self.under(&ticket.id, chip, dragged, cx) {
             Under::Rail(rail) if rail != ticket.rail => Hot {
                 rail: Some(rail),
                 view: None,
@@ -508,7 +515,7 @@ impl BoardCanvas {
         };
         let found = self.ticket(ticket).cloned().and_then(|tk| {
             let chip = self.lifted_box(&tk.id, *start, *grab, *pointer)?;
-            Some((self.hot_for_ticket(&tk, chip, cx), tk.id, chip))
+            Some((self.hot_for_ticket(&tk, chip, &[], cx), tk.id, chip))
         });
         match found {
             Some((hot, id, chip)) => self.set_ticket_hot(hot, &id, chip, cx),
@@ -624,7 +631,7 @@ impl BoardCanvas {
                 });
             }));
         }
-        let land = landing(&ticket, from, self.under(id, from, cx));
+        let land = landing(&ticket, from, self.under(id, from, &[], cx));
         let landed = self.land_ticket(&ticket, &land, cx);
         self.after_landing(id, &land, from, cx);
         cx.notify();

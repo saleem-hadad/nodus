@@ -7,9 +7,9 @@ Added after 1.0.14. Before, the board had **sections**: a tinted box drawn round
 
 Sources:
 - `crates/nodus-domain/src/board.rs` (`BoardSection` with `w`/`h`, `BoardGroup`)
-- `crates/nodus-board/src/frames.rs` (frame geometry, checking and saving groups), `handlers.rs` (`save_section`, `name_section`, `save_groups`, `remove_groups`), `cards.rs` (a card's frame for the board tools)
+- `crates/nodus-board/src/frames.rs` (frame geometry, framing and in-frame slots shared with the board tools, checking and saving groups), `handlers.rs` (`save_section`, `name_section`, `save_groups`, `remove_groups`), `cards.rs` (a card's frame for the board tools)
 - `crates/nodus-transcripts/src/naming.rs` (the naming prompt)
-- `crates/nodus-tools/src/drawing.rs` (`list_board`)
+- `crates/nodus-tools/src/drawing.rs` (`list_board`), `frames.rs` (`create_frame`)
 - `crates/nodus-ui/src/board/frames.rs` (the canvas's side), `layout.rs` (`section_views`, `section_at`, `layout_frame`, `spot_in_section`, `new_section_corner`), `section.rs` (drawing a frame), `input.rs`, `commands.rs`, `menus.rs`, `overlays/selection.rs`
 
 ## Data
@@ -58,7 +58,11 @@ Sources:
 ## Claude's board tools
 
 - **FRAME-040** `list_board` (TOOL-102) lists `frames`, each `{ id, name, x, y, w, h }`, when there are any. `list_sessions` gives a card's `section` as the name of the frame it's in (FRAME-010), `Untitled frame` when unnamed.
-- **GROUP-040** `list_board` lists `groups`, each as the ids in it, when there are any. The tool's description says so. Sessions can't make frames or groups yet.
+- **GROUP-040** `list_board` lists `groups`, each as the ids in it, when there are any. The tool's description says so. Sessions can't make groups yet; they make frames with `create_frame` (FRAME-041).
+- **FRAME-041** Added after 1.0.41, a session makes a frame with the `create_frame` board tool (04 TOOL-116), named as it says; no Claude names it. It's saved as the window saves one (FRAME-001, FRAME-002, sized), in the next unused colour unless the session gives one (FRAME-021), and the board draws it as any frame (FRAME-004…FRAME-015).
+  - **Round things** (`around`): the ids of active cards, free notes, views, shapes, docs and frames, with whatever is glued to them (GROUP-010). It's FRAME-020's frame: 24 units at the sides and bottom and the 44-unit header round them, and when that box would cross anything else a frame can hold, or come within 32 units of the dock or a frame not being framed, they're tidied first (FRAME-020's rows at the nearest free spot) and saved where they went. A frame being framed counts as one thing its own size, and moves with what it takes along (FRAME-012); the biggest of them goes first, and what's in it isn't laid out on its own. Afterwards, each named thing is in the new frame, and a framed frame wholly inside it. Rails stay out of frames (RAIL-020), and so do links and ink.
+  - **Empty**: FRAME-005's 768 × 818 unless given a size, beside the session's card in the nearest free spot clear of the things on the board, the dock and every frame, as its drawings go (`find_spot_beside`); at a point, exactly there; or inside a frame, at FRAME-024's first free slot (slots its size, clear of what's in that frame and the frames inside it, and of the dock), the frame growing to hold it with 24 units to spare at its side and bottom.
+  - Nothing is selected, and the view doesn't move to it.
 
 ## Not covered
 

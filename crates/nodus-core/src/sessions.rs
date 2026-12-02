@@ -168,6 +168,7 @@ impl SessionsApi<'_> {
             inner.board.claim_run(session_id);
         }
         inner.views.brain_input(session_id);
+        inner.doc_claude_input(session_id);
         inner.host.write(session_id, data);
     }
 

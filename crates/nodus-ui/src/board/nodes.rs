@@ -155,6 +155,13 @@ pub struct DocNode<'a> {
     pub editor: Option<gpui::Entity<crate::doc_editor::editor::DocEditor>>,
     /// A read-only board's doc can be read, not edited (DOC-048).
     pub read_only: bool,
+    /// Its Claude: its session, status and whether it's running (DOC-022).
+    pub claude: Option<(String, nodus_domain::SessionStatus, bool)>,
+    /// Its Claude shows beside its text (DOC-084).
+    pub shows_claude: bool,
+    /// Its comment margin, while it shows beside the open doc's text
+    /// (DOC-111).
+    pub margin: Option<gpui::Entity<crate::doc_editor::comments::CommentMargin>>,
 }
 
 /// The archive frame: the folded stack, or the open panel.
@@ -339,10 +346,16 @@ impl BoardActions {
         self.with(cx, move |c, cx| c.doc_to_window(&id, cx));
     }
 
+    /// DOC-084: `Its Claude`: shows the doc's Claude beside it, or hides it.
+    pub fn toggle_doc_claude(&self, doc_id: &str, cx: &mut App) {
+        let id = doc_id.to_owned();
+        self.with(cx, move |c, cx| c.toggle_doc_claude(&id, cx));
+    }
+
     /// DOC-056: the card of a doc whose file is gone, off the board.
     pub fn remove_doc(&self, doc_id: &str, cx: &mut App) {
         let ids = vec![doc_id.to_owned()];
-        self.with(cx, move |c, cx| c.state.update(cx, |s, cx| s.remove_docs(ids, cx)));
+        self.with(cx, move |c, cx| c.remove_docs_asking(ids, cx));
     }
 
     /// DOC-031: an open doc resized to `rect`, kept at once and saved as
@@ -366,6 +379,13 @@ impl BoardActions {
     /// COORD-053: moves the board to the coordinator's card.
     pub fn show_coordinator(&self, cx: &mut App) {
         self.with(cx, BoardCanvas::show_coordinator);
+    }
+
+    /// TOOL-117: moves the board to the card of the session that started
+    /// one, as BOARD-036's jump does.
+    pub fn show_starter(&self, session_id: &str, cx: &mut App) {
+        let id = session_id.to_owned();
+        self.with(cx, move |c, cx| c.jump_to_card(&id, None, cx));
     }
 
     /// SHAPE-050: a shape's words need it `h` tall. It's drawn first, so the

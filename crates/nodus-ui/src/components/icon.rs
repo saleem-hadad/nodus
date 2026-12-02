@@ -68,13 +68,15 @@ pub enum Icon {
     GitFork,
     /// Lucide `train-track`: a rail (spec 23).
     TrainTrack,
+    Ticket,
     /// Lucide `file-text`: a doc (spec 24).
     FileText,
-    Ticket,
+    /// Lucide `message-square`: a doc's comments (spec 24).
+    MessageSquare,
 }
 
 impl Icon {
-    const ALL: [Self; 58] = [
+    const ALL: [Self; 59] = [
         Self::ChevronLeft,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -131,8 +133,9 @@ impl Icon {
         Self::Clock,
         Self::GitFork,
         Self::TrainTrack,
-        Self::FileText,
         Self::Ticket,
+        Self::FileText,
+        Self::MessageSquare,
     ];
 
     pub fn name(self) -> &'static str {
@@ -193,8 +196,9 @@ impl Icon {
             Self::Clock => "clock",
             Self::GitFork => "git-fork",
             Self::TrainTrack => "train-track",
-            Self::FileText => "file-text",
             Self::Ticket => "ticket",
+            Self::FileText => "file-text",
+            Self::MessageSquare => "message-square",
         }
     }
 
@@ -335,11 +339,14 @@ impl Icon {
             Self::TrainTrack => {
                 r#"<path d="M2 17 17 2"/><path d="m2 14 8 8"/><path d="m5 11 8 8"/><path d="m8 8 8 8"/><path d="m11 5 8 8"/><path d="m14 2 8 8"/><path d="M7 22 22 7"/>"#
             }
+            Self::Ticket => {
+                r#"<path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/>"#
+            }
             Self::FileText => {
                 r#"<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>"#
             }
-            Self::Ticket => {
-                r#"<path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/>"#
+            Self::MessageSquare => {
+                r#"<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/>"#
             }
         }
     }

@@ -12,7 +12,11 @@
 //!
 //! The microphone's permission and System Settings pane are nodus-platform's
 //! `permissions::{microphone, open_microphone_settings}` (VOICE-009, VOICE-010).
+//!
+//! [`call`] is a server board's call, its audio (VOICE-046…VOICE-060): on
+//! the Mac it shares the voice-processing unit with the recorder.
 
+pub mod call;
 mod capture;
 pub mod controller;
 pub mod encode;

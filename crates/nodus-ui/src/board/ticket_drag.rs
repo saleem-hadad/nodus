@@ -12,6 +12,10 @@
 //! dragging it, and since the page's webview has the mouse from the press
 //! on, the board follows the pointer as the OS has it, at each frame it
 //! draws, until the button is up (TICKET-055).
+//!
+//! A view that takes tickets lights up under a chip it would take, its page
+//! hearing where the chip is (`ticketover`, VIEW-174), and a chip let go
+//! there goes into it (`rails:ticket-to-view`, TICKET-060).
 
 use std::time::{Duration, Instant};
 
@@ -22,7 +26,7 @@ use gpui::{
 use nodus_board::geometry::Point;
 use nodus_board::rails::diagram::{CHIP_H, CHIP_W};
 use nodus_board::rails::{STILL_WORKING, held, outputs};
-use nodus_domain::{BoardTicket, Rect, TicketStatus};
+use nodus_domain::{BoardTicket, BoardView, Rect, TicketStatus};
 use serde_json::{Value, json};
 
 use super::canvas::{BoardCanvas, Gesture};
@@ -39,6 +43,9 @@ const HELD_PULL: f64 = 80.0;
 const HINT_MS: u64 = 1500;
 /// TICKET-027, TICKET-028: the board's glide (a note's, a tile's).
 const SETTLE_MS: u64 = 420;
+/// TICKET-060: how long a chip let go into a view whose page draws its
+/// tickets takes to fade out.
+const FADE_MS: u64 = 120;
 /// TICKET-026: a lifted chip's own place shows it at this.
 pub const GHOST: f32 = 0.3;
 /// VIEW-169: why a page's `dragTicket` doesn't lift anything.
@@ -214,13 +221,42 @@ pub fn held_give(dx: f64, dy: f64) -> (f64, f64) {
     (dx / d * give, dy / d * give)
 }
 
+/// What lights up under a lifted chip: the rail it would go onto
+/// (RAIL-034), or the view that would take it (VIEW-174).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Hot {
+    pub rail: Option<String>,
+    pub view: Option<String>,
+}
+
+/// VIEW-174: a lifted chip over a view that would take it: its centre in
+/// the window, for the view's page.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Over {
+    pub view: String,
+    pub ticket: String,
+    pub at: GPoint<Pixels>,
+}
+
+/// TICKET-060: a chip let go into a view whose page draws its tickets
+/// fades out where it was let go.
+#[derive(Debug, Clone)]
+pub(crate) struct Fade {
+    pub ticket: String,
+    pub at: Rect,
+    pub start: Instant,
+    pub duration: Duration,
+}
+
 /// What a let-go chip's centre is over.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Under {
     /// A rail, the topmost thing there, by id.
     Rail(String),
-    /// A view, the topmost thing there, by id.
+    /// A view that doesn't take tickets, the topmost thing there, by id.
     View(String),
+    /// A view that takes tickets (TICKET-060), the topmost thing there.
+    Taker(String),
     /// The archive or the note pad, where nothing is put down.
     Away,
     /// Open board, or a thing on it that isn't a rail or a view.
@@ -234,6 +270,9 @@ pub(crate) enum Landing {
     Rail(String),
     /// Loose on the board, its chip's top-left here (TICKET-030).
     Board(Point),
+    /// Into a view that takes tickets (TICKET-060), its chip's centre at
+    /// `at`, for the page.
+    View { view: String, at: Point },
     /// Back where it was (TICKET-028).
     Back,
 }
@@ -245,19 +284,31 @@ pub(crate) enum Landing {
 /// back, unless it's loose, working where it is: that one moves on the
 /// board, and only onto a rail goes back (TICKET-038). TICKET-055: a view
 /// is open board, as a card is, but a held ticket's own view sends it back.
+/// TICKET-060, TICKET-061: a view that takes tickets takes one that isn't
+/// working; to a loose one working where it is, it's open board.
 pub(crate) fn landing(ticket: &BoardTicket, chip: Rect, under: Under) -> Landing {
-    let open = matches!(under, Under::Board | Under::View(_));
-    if ticket.status == TicketStatus::Working && !(ticket.is_loose() && open) {
+    let working = ticket.status == TicketStatus::Working;
+    let open = matches!(under, Under::Board | Under::View(_) | Under::Taker(_));
+    if working && !(ticket.is_loose() && open) {
         return Landing::Back;
     }
+    let loose_here = Landing::Board(Point {
+        x: nodus_domain::js::round(chip.x),
+        y: nodus_domain::js::round(chip.y),
+    });
     match under {
         Under::Rail(rail) if rail != ticket.rail => Landing::Rail(rail),
         Under::Rail(_) | Under::Away => Landing::Back,
-        Under::View(view) if ticket.held_by() == Some(view.as_str()) => Landing::Back,
-        Under::Board | Under::View(_) => Landing::Board(Point {
-            x: nodus_domain::js::round(chip.x),
-            y: nodus_domain::js::round(chip.y),
-        }),
+        Under::View(view) | Under::Taker(view) if ticket.held_by() == Some(view.as_str()) => Landing::Back,
+        Under::Taker(_) if working => loose_here,
+        Under::Taker(view) => Landing::View {
+            view,
+            at: Point {
+                x: chip.x + chip.w / 2.0,
+                y: chip.y + chip.h / 2.0,
+            },
+        },
+        Under::Board | Under::View(_) => loose_here,
     }
 }
 
@@ -342,8 +393,9 @@ impl BoardCanvas {
 
     /// What a ticket's chip at `chip` is over: the archive or the pad as a
     /// note is (BOARD-061), else the topmost thing under its centre, so a
-    /// card over a rail isn't the rail. A loose one's own node isn't it.
-    pub(crate) fn under(&self, ticket: &str, chip: Rect) -> Under {
+    /// card over a rail isn't the rail. A loose one's own node isn't it. A
+    /// view takes tickets only on a local board (RAIL-136).
+    pub(crate) fn under(&self, ticket: &str, chip: Rect, cx: &App) -> Under {
         let Some(board) = self.board.as_ref() else {
             return Under::Away;
         };
@@ -367,17 +419,38 @@ impl BoardCanvas {
             .find(|n| super::layout::contains_point(n.rect(), c));
         match top {
             Some(n) if matches!(n.kind, NodeKind::Rail { .. }) => Under::Rail(n.id.clone()),
-            Some(n) if matches!(n.kind, NodeKind::View { .. }) => Under::View(n.id.clone()),
-            _ => Under::Board,
+            Some(n) => match n.kind {
+                NodeKind::View { index } if board.views.get(index).is_some_and(BoardView::takes_tickets) => {
+                    if self.on_server(cx) {
+                        Under::View(n.id.clone())
+                    } else {
+                        Under::Taker(n.id.clone())
+                    }
+                }
+                NodeKind::View { .. } => Under::View(n.id.clone()),
+                _ => Under::Board,
+            },
+            None => Under::Board,
         }
     }
 
     /// TICKET-026: the rail a lifted chip's centre is over, if it's not the
-    /// ticket's own.
-    fn rail_for_ticket(&self, ticket: &BoardTicket, chip: Rect) -> Option<String> {
-        match self.under(&ticket.id, chip) {
-            Under::Rail(rail) if rail != ticket.rail => Some(rail),
-            _ => None,
+    /// ticket's own; VIEW-174: or the view that takes tickets, if it doesn't
+    /// hold it. None for a working one (TICKET-028, TICKET-061).
+    pub(crate) fn hot_for_ticket(&self, ticket: &BoardTicket, chip: Rect, cx: &App) -> Hot {
+        if ticket.status == TicketStatus::Working {
+            return Hot::default();
+        }
+        match self.under(&ticket.id, chip, cx) {
+            Under::Rail(rail) if rail != ticket.rail => Hot {
+                rail: Some(rail),
+                view: None,
+            },
+            Under::Taker(view) if ticket.held_by() != Some(view.as_str()) => Hot {
+                rail: None,
+                view: Some(view),
+            },
+            _ => Hot::default(),
         }
     }
 
@@ -420,8 +493,9 @@ impl BoardCanvas {
         cx.notify();
     }
 
-    /// RAIL-034: the rail a lifted chip would land on lights up; none for a
-    /// working one (TICKET-028).
+    /// RAIL-034: the rail a lifted chip would land on lights up, and
+    /// VIEW-174 the view that would take it; none for a working one
+    /// (TICKET-028, TICKET-061).
     pub(crate) fn ticket_hot(&mut self, cx: &mut Context<'_, Self>) {
         let Gesture::TicketDrag {
             ticket,
@@ -432,17 +506,70 @@ impl BoardCanvas {
         else {
             return;
         };
-        let hot = self.ticket(ticket).cloned().and_then(|tk| {
-            if tk.status == TicketStatus::Working {
-                return None;
-            }
+        let found = self.ticket(ticket).cloned().and_then(|tk| {
             let chip = self.lifted_box(&tk.id, *start, *grab, *pointer)?;
-            self.rail_for_ticket(&tk, chip)
+            Some((self.hot_for_ticket(&tk, chip, cx), tk.id, chip))
         });
-        if self.rails.hot != hot {
-            self.rails.hot = hot;
+        match found {
+            Some((hot, id, chip)) => self.set_ticket_hot(hot, &id, chip, cx),
+            None => self.set_ticket_hot(Hot::default(), "", Rect::default(), cx),
+        }
+    }
+
+    /// What lights up under a ticket's chip at `chip` (RAIL-034, VIEW-174),
+    /// and, over a view that would take it, where its page hears the chip's
+    /// centre is (`ticketover`, sent with the next frame).
+    pub(crate) fn set_ticket_hot(&mut self, hot: Hot, ticket: &str, chip: Rect, cx: &mut Context<'_, Self>) {
+        self.rails.over = hot.view.as_ref().map(|view| Over {
+            view: view.clone(),
+            ticket: ticket.to_owned(),
+            at: self.to_window(Point {
+                x: chip.x + chip.w / 2.0,
+                y: chip.y + chip.h / 2.0,
+            }),
+        });
+        if self.rails.hot != hot.rail || self.rails.hot_view != hot.view {
+            self.rails.hot = hot.rail;
+            self.rails.hot_view = hot.view;
             cx.notify();
         }
+    }
+
+    /// Nothing lights up any more: the chip was let go.
+    pub(crate) fn clear_ticket_hot(&mut self, cx: &mut Context<'_, Self>) {
+        self.set_ticket_hot(Hot::default(), "", Rect::default(), cx);
+    }
+
+    /// VIEW-174: at most once a frame, the page of the view a lifted chip
+    /// would go into hears where its centre is, in its CSS pixels, when it
+    /// moved; and `null` once the centre has left the page or the chip was
+    /// let go.
+    pub(crate) fn flush_ticket_over(&mut self, cx: &mut Context<'_, Self>) {
+        let want = self.rails.over.as_ref().and_then(|o| {
+            let (x, y, inside) = crate::views::relay::page_point(&o.view, o.at, cx)?;
+            inside.then(|| (o.view.clone(), o.ticket.clone(), x, y))
+        });
+        let sent = self.rails.over_sent.clone();
+        let same = match (&want, &sent) {
+            (Some((v, t, x, y)), Some((sv, st, sx, sy))) => v == sv && t == st && x == sx && y == sy,
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        let left = sent
+            .map(|(view, ..)| view)
+            .filter(|view| want.as_ref().is_none_or(|(v, ..)| v != view));
+        self.rails.over_sent.clone_from(&want);
+        cx.defer(move |cx| {
+            if let Some(view) = left {
+                crate::views::relay::post_view(&view, "ticketover", Some(Value::Null), cx);
+            }
+            if let Some((view, id, x, y)) = want {
+                crate::views::relay::post_view(&view, "ticketover", Some(json!({ "id": id, "x": x, "y": y })), cx);
+            }
+        });
     }
 
     /// Let go: a click on a chip that didn't move (TICKET-021); a lifted
@@ -475,7 +602,7 @@ impl BoardCanvas {
         pointer: GPoint<Pixels>,
         cx: &mut Context<'_, Self>,
     ) -> Option<(Landing, Task<Result<BoardTicket, String>>)> {
-        self.rails.hot = None;
+        self.clear_ticket_hot(cx);
         let Some(ticket) = self.ticket(id).cloned() else {
             cx.notify();
             return None;
@@ -497,14 +624,42 @@ impl BoardCanvas {
                 });
             }));
         }
-        let land = landing(&ticket, from, self.under(id, from));
+        let land = landing(&ticket, from, self.under(id, from, cx));
         let landed = self.land_ticket(&ticket, &land, cx);
-        // Over open board it's where it was let go already.
-        if !matches!(land, Landing::Board(_)) {
-            self.settle_ticket(id, from, land == Landing::Back, cx);
-        }
+        self.after_landing(id, &land, from, cx);
         cx.notify();
         Some((land, landed))
+    }
+
+    /// TICKET-027, TICKET-028, TICKET-060: a let-go chip from `from` into
+    /// its place: back where it was, in the rail it moved to or in its new
+    /// view's tray, with the board's glide; it fades out where it is when
+    /// the view's page draws its tickets; over open board it's where it
+    /// was let go already.
+    pub(crate) fn after_landing(&mut self, id: &str, land: &Landing, from: Rect, cx: &mut Context<'_, Self>) {
+        match land {
+            Landing::Board(_) => {}
+            Landing::View { view, .. } if !self.has_tray(view) => self.fade_ticket(id, from, cx),
+            _ => self.settle_ticket(id, from, *land == Landing::Back, cx),
+        }
+    }
+
+    /// VIEW-168: whether the board draws a view's tickets in its tray.
+    fn has_tray(&self, view_id: &str) -> bool {
+        self.board
+            .as_ref()
+            .and_then(|b| b.views.iter().find(|v| v.id == view_id))
+            .is_none_or(BoardView::has_ticket_tray)
+    }
+
+    /// TICKET-060: a chip fades out at `at` over 120 ms.
+    fn fade_ticket(&mut self, id: &str, at: Rect, cx: &mut Context<'_, Self>) {
+        self.rails.fade = Some(Fade {
+            ticket: id.to_owned(),
+            at,
+            start: Instant::now(),
+            duration: motion::duration(cx, Duration::from_millis(FADE_MS)),
+        });
     }
 
     /// VIEW-169: a page's `dragTicket`: the ticket `r` its view holds, handed
@@ -638,6 +793,7 @@ impl BoardCanvas {
                 let (to, ticket) = match (&land, after) {
                     (Landing::Rail(_), Ok(t)) => ("rail", Some(t)),
                     (Landing::Board(_), Ok(t)) => ("board", Some(t)),
+                    (Landing::View { .. }, Ok(t)) => ("view", Some(t)),
                     (Landing::Back, Ok(t)) => ("back", Some(t)),
                     // A failure was the board's toast; the chip went back.
                     (_, Err(_)) => ("back", before),
@@ -688,9 +844,10 @@ impl BoardCanvas {
         });
     }
 
-    /// TICKET-027, TICKET-030, TICKET-034, TICKET-055: the ticket on another
-    /// rail (`rails:move-ticket`) or loose on the board
-    /// (`rails:ticket-to-board`), out of its view if one held it, here at
+    /// TICKET-027, TICKET-030, TICKET-034, TICKET-055, TICKET-060: the
+    /// ticket on another rail (`rails:move-ticket`), loose on the board
+    /// (`rails:ticket-to-board`) or into a view that takes tickets
+    /// (`rails:ticket-to-view`), out of its view if one held it, here at
     /// once and then in the core; a failure says why and the board as the
     /// core has it comes back. The ticket as the core has it after.
     pub(crate) fn land_ticket(
@@ -700,36 +857,49 @@ impl BoardCanvas {
         cx: &mut Context<'_, Self>,
     ) -> Task<Result<BoardTicket, String>> {
         let now = crate::parity::now_ms(cx);
-        // The rail it goes to, or the spot on the board with no rail.
-        let (to, spot) = match land {
-            Landing::Rail(rail) => (rail.clone(), None),
-            Landing::Board(at) => (String::new(), Some(*at)),
-            Landing::Back => return Task::ready(Ok(ticket.clone())),
+        if matches!(land, Landing::Back) {
+            return Task::ready(Ok(ticket.clone()));
+        }
+        // The rail it goes to, if it goes onto one: it rides no arrow, it
+        // glides there itself (RAIL-110).
+        let to = match land {
+            Landing::Rail(rail) => rail.clone(),
+            _ => String::new(),
         };
-        // It rides no arrow: it glides there itself (RAIL-110).
         self.moments.carried(&ticket.id, &to);
-        let here = to.clone();
+        let here = land.clone();
         self.patch_ticket_here(
             &ticket.id,
             move |t| {
                 // Its number comes from the core (TICKET-052).
                 t.view = None;
-                match spot {
-                    Some(at) => outputs::went_loose(t, at.x, at.y),
-                    None => outputs::moved_on(t, &here, now),
+                match &here {
+                    Landing::Board(at) => outputs::went_loose(t, at.x, at.y),
+                    Landing::Rail(rail) => outputs::moved_on(t, rail, now),
+                    Landing::View { view, .. } => {
+                        t.view = Some(view.clone());
+                        t.rail = String::new();
+                        t.x = None;
+                        t.y = None;
+                        t.since = now;
+                    }
+                    Landing::Back => {}
                 }
             },
             cx,
         );
         let (nodus, rt) = (self.nodus(cx), crate::board::core_rt(cx));
         let (project_id, id, back) = (self.project_id.clone(), ticket.id.clone(), ticket.rail.clone());
+        let land = land.clone();
         cx.spawn(async move |this, cx| {
             let pid = project_id.clone();
             let ticket_id = id.clone();
             let done = crate::board::on_core(&rt, async move {
-                match spot {
-                    Some(at) => nodus.rails().ticket_to_board(&pid, &ticket_id, at).await,
-                    None => nodus.rails().move_ticket(&pid, &ticket_id, &to).await,
+                let rails = nodus.rails();
+                match land {
+                    Landing::Board(at) => rails.ticket_to_board(&pid, &ticket_id, at).await,
+                    Landing::View { view, at } => rails.ticket_to_view(&pid, &ticket_id, &view, Some(at)).await,
+                    _ => rails.move_ticket(&pid, &ticket_id, &to).await,
                 }
             })
             .await;
@@ -792,6 +962,42 @@ impl BoardCanvas {
                     .top(px((vp.y + r.y * vp.zoom) as f32))
                     .w(px((r.w * vp.zoom) as f32))
                     .h(px((r.h * vp.zoom) as f32))
+                    .font_family(fonts::UI)
+                    .child(zoomed(z, div().relative().size_full().child(chip)))
+                    .into_any_element(),
+            );
+        }
+        // TICKET-060: one let go into a view whose page draws its tickets
+        // fades out where it was let go.
+        let fading = self.rails.fade.clone().and_then(|f| {
+            let t = now.saturating_duration_since(f.start).as_secs_f32() / f.duration.as_secs_f32().max(1e-6);
+            if t >= 1.0 {
+                self.rails.fade = None;
+                return None;
+            }
+            window.request_animation_frame();
+            Some((f, 1.0 - motion::ease_out(t)))
+        });
+        if let Some((f, opacity)) = fading
+            && let Some(tk) = self.ticket(&f.ticket).cloned()
+        {
+            let look = ChipLook {
+                lifted: true,
+                ..ChipLook::default()
+            };
+            let chip = ticket::chip(&tk, look, z, &t, window, cx);
+            let r = f.at;
+            out.push(
+                div()
+                    .id("fading-ticket")
+                    // Over the live page it went into, as the lifted chip is.
+                    .occlude()
+                    .absolute()
+                    .left(px((vp.x + r.x * vp.zoom) as f32))
+                    .top(px((vp.y + r.y * vp.zoom) as f32))
+                    .w(px((r.w * vp.zoom) as f32))
+                    .h(px((r.h * vp.zoom) as f32))
+                    .opacity(opacity)
                     .font_family(fonts::UI)
                     .child(zoomed(z, div().relative().size_full().child(chip)))
                     .into_any_element(),
@@ -957,6 +1163,46 @@ mod tests {
         // A loose one working where it is moves over a view too (TICKET-038).
         assert!(matches!(
             landing(&ticket("", "working"), CHIP, Under::View("linear".into())),
+            Landing::Board(_)
+        ));
+    }
+
+    #[test]
+    fn ticket_060_ticket_061_a_view_that_takes_tickets_takes_one_that_isnt_working() {
+        let into = Landing::View {
+            view: "outbox".into(),
+            at: Point {
+                x: CHIP.x + CHIP_W / 2.0,
+                y: CHIP.y + CHIP_H / 2.0,
+            },
+        };
+        // Off a rail, loose, done or needing the user: into it, its chip's
+        // centre for the page.
+        for (rail, status) in [("code", "waiting"), ("", "waiting"), ("code", "done"), ("", "needsYou")] {
+            assert_eq!(
+                landing(&ticket(rail, status), CHIP, Under::Taker("outbox".into())),
+                into
+            );
+        }
+        // Out of another view too; its own view sends it back.
+        let mut held = ticket("", "waiting");
+        held.view = Some("linear".into());
+        assert_eq!(landing(&held, CHIP, Under::Taker("outbox".into())), into);
+        held.view = Some("outbox".into());
+        assert_eq!(landing(&held, CHIP, Under::Taker("outbox".into())), Landing::Back);
+        // TICKET-061: a working one on a rail goes back; one working where
+        // it is moves on the board, as over any view.
+        assert_eq!(
+            landing(&ticket("code", "working"), CHIP, Under::Taker("outbox".into())),
+            Landing::Back
+        );
+        assert_eq!(
+            landing(&ticket("", "working"), CHIP, Under::Taker("outbox".into())),
+            Landing::Board(Point { x: 612.0, y: -41.0 })
+        );
+        // A view that doesn't take tickets is open board (TICKET-055).
+        assert!(matches!(
+            landing(&ticket("code", "waiting"), CHIP, Under::View("notes".into())),
             Landing::Board(_)
         ));
     }

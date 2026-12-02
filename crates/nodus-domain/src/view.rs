@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::coordinator::ReportDay;
+
 /// A view: a small live web page on the board, which Claude builds from what
 /// the user describes. Its page runs in a sandboxed frame with no network, and
 /// reaches the board only through what `window.nodus` offers it. Its data
@@ -64,9 +66,40 @@ pub struct BoardView {
     /// than the board's tray under it (VIEW-166). Unset is the tray.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ticket_tray: Option<bool>,
+    /// `true`: the user can drop tickets onto it, and it holds them
+    /// (VIEW-173). Unset takes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepts_tickets: Option<bool>,
+    /// What its brain hasn't been told yet about its tickets, oldest first
+    /// (VIEW-178).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<ViewTicketEvent>,
+    /// How many reports went to its brain on a local day (VIEW-178).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub today: Option<ReportDay>,
     /// Fields this version doesn't know, written back as they were read.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+string_enum! {
+    /// What a view's brain hears about its tickets (VIEW-178).
+    pub enum ViewTicketEventKind {
+        In = "in",
+        Left = "left",
+        Done = "done",
+        NeedsYou = "needsYou",
+    }
+}
+
+/// Something a view's brain hasn't been told yet (VIEW-178).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewTicketEvent {
+    pub at: f64,
+    pub ticket_id: String,
+    pub kind: ViewTicketEventKind,
+    pub text: String,
 }
 
 /// A shell command a view's page may run, in the project folder with the user's shell environment.
@@ -97,6 +130,12 @@ pub struct ViewCommand {
 }
 
 impl BoardView {
+    /// VIEW-178: at most this many events wait for its brain; the oldest go
+    /// first.
+    pub const MAX_PENDING: usize = 50;
+    /// VIEW-178: at most this many reports go to its brain on a day.
+    pub const MAX_A_DAY: u32 = 200;
+
     /// Whether the page sits on the board's panel (its `background`).
     pub fn has_background(&self) -> bool {
         self.background != Some(false)
@@ -105,6 +144,11 @@ impl BoardView {
     /// Whether the board draws its tickets in a tray under the page (VIEW-168).
     pub fn has_ticket_tray(&self) -> bool {
         self.ticket_tray != Some(false)
+    }
+
+    /// Whether the user can drop tickets onto it (VIEW-173).
+    pub fn takes_tickets(&self) -> bool {
+        self.accepts_tickets == Some(true)
     }
 
     /// Whether its brain, and the sessions its page starts, run in auto mode
@@ -201,6 +245,10 @@ string_enum! {
         Data = "data",
         State = "state",
         Result = "result",
+        /// VIEW-175: a ticket was dropped onto the view: `{ticket, at}`, `at`
+        /// the chip's centre in board units, which the window maps onto the
+        /// page.
+        TicketDrop = "ticketdrop",
     }
 }
 

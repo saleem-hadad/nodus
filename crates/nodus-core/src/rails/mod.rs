@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 
 use nodus_board::geometry::Point;
 use nodus_board::rails::{NOT_ON_SERVERS, NewTicket, RAIL_GONE, RailPatch, TicketPatch};
-use nodus_domain::{BoardRail, BoardTicket, SessionCard, SessionStatus, Transfer};
-use serde_json::Value;
+use nodus_domain::{BoardRail, BoardTicket, Event, SessionCard, SessionStatus, Transfer, ViewEvent};
+use serde_json::{Value, json};
 
 use crate::error::OnChannel;
 use crate::nodus::{Inner, Nodus, lock};
@@ -105,7 +105,8 @@ pub(crate) async fn follow_rails(core: Weak<Inner>) {
 
 impl Inner {
     /// The local, unarchived projects whose boards have rails, or tickets
-    /// (a loose one may be working where it is, TICKET-037).
+    /// (a loose one may be working where it is, TICKET-037), or views with
+    /// news for their brains (VIEW-178).
     fn boards_with_rails(&self) -> Vec<String> {
         self.store.read(|state| {
             state
@@ -113,9 +114,9 @@ impl Inner {
                 .iter()
                 .filter(|p| p.archived != Some(true) && state.project_server(&p.id).is_none())
                 .filter(|p| {
-                    state
-                        .board(&p.id)
-                        .is_some_and(|b| !b.rails.is_empty() || !b.tickets.is_empty())
+                    state.board(&p.id).is_some_and(|b| {
+                        !b.rails.is_empty() || !b.tickets.is_empty() || b.views.values().any(|v| !v.pending.is_empty())
+                    })
                 })
                 .map(|p| p.id.clone())
                 .collect()
@@ -618,6 +619,45 @@ impl RailsApi<'_> {
             })
             .await?;
         self.changed(project_id);
+        Ok(ticket)
+    }
+
+    /// `rails:ticket-to-view` (TICKET-060…TICKET-062): a ticket let go over
+    /// a view that takes tickets, moved into it, waiting for the step under
+    /// way as a move to a rail does. Its page hears it (`ticketdrop`,
+    /// VIEW-175) with `at`, the chip's centre in board units, which the
+    /// window maps onto the page; its brain hears it in its next report
+    /// (VIEW-178). The view that holds it already changes nothing.
+    pub async fn ticket_to_view(
+        &self,
+        project_id: &str,
+        ticket_id: &str,
+        view_id: &str,
+        at: Option<Point>,
+    ) -> CommandResult<BoardTicket> {
+        const CHANNEL: &str = "rails:ticket-to-view";
+        self.local(CHANNEL, project_id)?;
+        let (ticket, moved) = self
+            .nodus
+            .on_core(async {
+                let _step = self.nodus.inner.rails.step.lock().await;
+                self.nodus
+                    .inner
+                    .board
+                    .ticket_to_view(project_id, ticket_id, view_id)
+                    .on(CHANNEL)
+            })
+            .await?;
+        if moved {
+            let page = self.nodus.inner.board.page_ticket(project_id, ticket_id, view_id);
+            self.nodus.emit(Event::View {
+                project_id: project_id.to_owned(),
+                view_id: view_id.to_owned(),
+                event: ViewEvent::TicketDrop,
+                payload: json!({ "ticket": page, "at": at.map(|p| json!({ "x": p.x, "y": p.y })) }),
+            });
+            self.changed(project_id);
+        }
         Ok(ticket)
     }
 

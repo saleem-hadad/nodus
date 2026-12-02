@@ -52,6 +52,7 @@
     title: boot.title,
     canStartSessions: Boolean(boot.startsSessions),
     ticketTray: boot.ticketTray !== false,
+    acceptsTickets: Boolean(boot.acceptsTickets),
     data: current.data,
     state: current.state,
     results: current.results,

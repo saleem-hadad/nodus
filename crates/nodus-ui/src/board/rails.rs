@@ -214,6 +214,15 @@ pub(crate) struct RailsUi {
     /// VIEW-168: how far each view's tray has scrolled sideways, in board
     /// units.
     pub tray_scroll: std::collections::HashMap<String, f64>,
+    /// VIEW-174: the view that takes tickets a lifted chip would go into.
+    pub hot_view: Option<String>,
+    /// VIEW-174: where its page should hear the chip's centre is, and what
+    /// it heard last: `(view, ticket, x, y)`.
+    pub over: Option<super::ticket_drag::Over>,
+    pub over_sent: Option<(String, String, f64, f64)>,
+    /// TICKET-060: a chip fading out where it was let go into a view whose
+    /// page draws its tickets.
+    pub fade: Option<super::ticket_drag::Fade>,
 }
 
 impl RailsUi {

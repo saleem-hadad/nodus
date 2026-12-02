@@ -198,6 +198,7 @@ fn bare_shadow(t: &Tokens, selected: bool, dragging: bool, z: f32) -> Vec<BoxSha
 pub fn render(node: ViewNode<'_>, board: &BoardCx, window: &mut Window, cx: &mut App) -> AnyElement {
     let t = theme::tokens(cx);
     let tray = node.tray;
+    let hot = node.hot;
     let view = node.view.clone();
     let state = node.node.clone();
     let z = state.zoom;
@@ -230,7 +231,7 @@ pub fn render(node: ViewNode<'_>, board: &BoardCx, window: &mut Window, cx: &mut
         &ui,
         (working, waiting, refreshing),
         renaming,
-        hovered || state.selected,
+        (hovered || state.selected, hot),
         z,
         window,
         cx,
@@ -313,12 +314,37 @@ pub fn render(node: ViewNode<'_>, board: &BoardCx, window: &mut Window, cx: &mut
         // over the page's probe (`swap.rs`).
         .children(resize.into_iter().flatten())
         .child(card)
+        .when(hot, |d| d.child(hot_outline(state.size, &t)))
+        .into_any_element()
+}
+
+/// VIEW-174: how far the hot style's outline sits outside the view, and how
+/// thick it is.
+const HOT_OUT: f32 = 4.0;
+const HOT_LINE: f32 = 1.5;
+
+/// VIEW-174: a view that would take the lifted ticket over it: a dashed
+/// `accent` outline 4 units outside its panel and caption, its radius the
+/// panel's plus 4.
+fn hot_outline(size: gpui::Size<f32>, t: &Tokens) -> AnyElement {
+    let (w, h) = (size.width, size.height);
+    div()
+        .absolute()
+        .left(fu(-HOT_OUT))
+        .top(fu(-HOT_OUT))
+        .w(fu(w + 2.0 * HOT_OUT))
+        .h(fu(h + 2.0 * HOT_OUT))
+        .rounded(fu(RADIUS + HOT_OUT))
+        .border(fu(HOT_LINE))
+        .border_dashed()
+        .border_color(t.accent)
         .into_any_element()
 }
 
 /// The caption (`.view-head`, [`CAPTION_H`] tall) on the board above the
 /// page: the brain's status (or the view's icon) and the title, brighter
-/// while the view is hovered or selected, then its schedules' clock
+/// while the view is hovered or selected and in `accent` while it would
+/// take the ticket lifted over it (VIEW-174), then its schedules' clock
 /// (SCHED-065). The canvas drags the node by it (VIEW-122).
 #[allow(clippy::too_many_arguments)]
 fn caption(
@@ -327,7 +353,7 @@ fn caption(
     ui: &Entity<CardUi>,
     (working, waiting, refreshing): (bool, bool, bool),
     renaming: bool,
-    lit: bool,
+    (lit, hot): (bool, bool),
     z: f32,
     window: &mut Window,
     cx: &mut App,
@@ -379,7 +405,13 @@ fn caption(
                     px(12.0 * z),
                     px(-0.06 * z),
                     px(16.0 * z),
-                    if lit { t.text_primary } else { t.text_secondary },
+                    if hot {
+                        t.accent
+                    } else if lit {
+                        t.text_primary
+                    } else {
+                        t.text_secondary
+                    },
                 )
                 .truncate(),
             )

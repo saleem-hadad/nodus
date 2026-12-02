@@ -175,6 +175,8 @@ pub struct ViewNode<'a> {
     pub view: &'a BoardView,
     /// VIEW-168: the tray of tickets it holds, the board's to draw.
     pub tray: Option<AnyElement>,
+    /// VIEW-174: a lifted ticket's chip is over it, and it would take it.
+    pub hot: bool,
 }
 
 /// The archive stack's state, for the archive frame (BOARD-079).

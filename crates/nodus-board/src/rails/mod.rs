@@ -972,7 +972,8 @@ impl Board {
             if ticket.on_rail() || loose::runs_here(board, &ticket) {
                 let_go(board, &ticket, &mut effects);
             }
-            held::leave_view(board, &mut ticket);
+            let name = board.rails.get(rail_id).map(|r| r.name.clone()).unwrap_or_default();
+            held::leave_view(board, &mut ticket, held::Went::Rail(&name), now);
             outputs::moved_on(&mut ticket, rail_id, now);
             board.tickets.insert(ticket.id.clone(), ticket.clone());
             brain::heard(board, rail_id, ticket_id, RailEventKind::Arrived, "", now);
@@ -995,6 +996,7 @@ impl Board {
     /// session working on (TICKET-038). One a view holds comes out of it
     /// loose, numbered as it leaves the view (TICKET-055).
     pub fn ticket_to_board(&self, project_id: &str, ticket_id: &str, at: Point) -> Result<BoardTicket, BoardError> {
+        let now = self.now();
         let mut effects = Effects::default();
         let ticket = self.store.update(|state| {
             let board = state.board_mut(project_id);
@@ -1007,7 +1009,7 @@ impl Board {
             if ticket.on_rail() {
                 let_go(board, &ticket, &mut effects);
             }
-            held::leave_view(board, &mut ticket);
+            held::leave_view(board, &mut ticket, held::Went::Board, now);
             outputs::went_loose(&mut ticket, js::round(at.x), js::round(at.y));
             board.tickets.insert(ticket.id.clone(), ticket.clone());
             Ok(ticket)
@@ -1050,6 +1052,8 @@ impl Board {
             // RAIL-124: and its rail's brain hears of it.
             let summary = ticket.results.summary.clone().unwrap_or_default();
             brain::heard(board, &ticket.rail, ticket_id, RailEventKind::Done, &summary, now);
+            // VIEW-178: and the brain of the view it was made in.
+            held::heard_done(board, &ticket, now);
             let rails_own = board
                 .rails
                 .get(&ticket.rail)

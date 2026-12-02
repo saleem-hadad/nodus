@@ -2372,6 +2372,33 @@ async fn a_server_lists_no_rails_and_adds_no_tickets() {
     );
 }
 
+/// VIEW-176, RAIL-136: nor does a view there hold tickets a session gives it,
+/// which is refused before anything changes; without them the tools go on.
+#[tokio::test]
+async fn a_server_gives_views_no_tickets() {
+    let f = Fixture::on_a_server();
+    let tickets = json!({ "title": "Linear", "tickets": [{ "key": "ENG-1", "title": "x" }] });
+    assert_eq!(
+        err(f.handlers.create_view("p1", "s1", &tickets).await),
+        "Rails aren’t on server boards yet"
+    );
+    assert_eq!(
+        err(f.handlers.update_view("p1", "s1", &tickets).await),
+        "Rails aren’t on server boards yet"
+    );
+    let none = json!({ "title": "Linear", "tickets": null });
+    assert_eq!(
+        f.handlers.create_view("p1", "s1", &none).await.unwrap(),
+        json!({ "view_id": "v" })
+    );
+    // A local board passes them on.
+    let local = Fixture::new();
+    assert_eq!(
+        local.handlers.create_view("p1", "s1", &tickets).await.unwrap(),
+        json!({ "view_id": "v" })
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Docs (spec 24, part 4)
 

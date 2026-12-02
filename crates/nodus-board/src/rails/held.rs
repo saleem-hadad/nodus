@@ -4,21 +4,36 @@
 //! `add`, 04 VIEW-165), each by a key of the page's own, and the user drags
 //! one out onto a rail or the board, which numbers it then (TICKET-052).
 //! The page hears where its tickets went through its list (04 VIEW-164).
+//!
+//! A view that takes tickets has them dropped into it (TICKET-060…
+//! TICKET-064), and its brain hears, in view reports, what went into it and
+//! came out of it, and how the tickets made in it are doing (04 VIEW-178).
 
 use std::collections::HashSet;
 
 use nodus_domain::js::{slice_utf16, trim};
-use nodus_domain::{BoardTicket, TicketSource, TicketSourceKind, TicketStatus};
+use nodus_domain::{
+    BoardTicket, BoardView, ReportDay, TicketSource, TicketSourceKind, TicketStatus, ViewTicketEvent,
+    ViewTicketEventKind,
+};
 use nodus_store::BoardState;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::{clean_list, clip, delete_ticket, first_line, take_number};
+use super::{STILL_WORKING, TICKET_GONE, clean_list, clip, delete_ticket, first_line, let_go, loose, take_number};
 use crate::board::Board;
+use crate::coordinator::{local_day, time_label};
 use crate::{BoardError, Effects};
 
 /// TICKET-053: why a held ticket isn't retried, marked done or started.
 pub const IN_A_VIEW: &str = "It’s in a view. Drag it onto a rail first.";
+/// TICKET-062: `rails:ticket-to-view`'s errors.
+pub const VIEW_GONE: &str = "That view is gone";
+pub const TAKES_NO_TICKETS: &str = "That view doesn’t take tickets";
+/// VIEW-178: the first line of a report to a view's brain.
+pub const REPORT_LEAD: &str = "[Nodus] View report";
+/// VIEW-178: events wait this long for others to come with them.
+pub const SETTLE_MS: f64 = 3_000.0;
 /// VIEW-165's errors, in the order they're checked.
 pub const ITEMS_SHAPE: &str = "items must be a list of { key, title, brief, doneWhen, links, url }";
 pub const AT_ONCE: &str = "At most 200 tickets at once";
@@ -138,6 +153,16 @@ fn is_web(url: &str) -> bool {
 /// changes: their shape, how many, each with a key and a title, no key
 /// twice, then each url.
 pub fn items(value: Option<&Value>) -> Result<Vec<ViewItem>, String> {
+    items_with(value, "doneWhen")
+}
+
+/// VIEW-176: `create_view`'s and `update_view`'s `tickets`, as a page's
+/// items with their checks in `done_when`, checked as VIEW-165's are.
+pub fn tool_items(value: Option<&Value>) -> Result<Vec<ViewItem>, String> {
+    items_with(value, "done_when")
+}
+
+fn items_with(value: Option<&Value>, checks: &str) -> Result<Vec<ViewItem>, String> {
     let Some(Value::Array(list)) = value else {
         return Err(ITEMS_SHAPE.into());
     };
@@ -158,7 +183,7 @@ pub fn items(value: Option<&Value>) -> Result<Vec<ViewItem>, String> {
             key: text_field(item, "key")?,
             title: text_field(item, "title")?,
             brief: text_field(item, "brief")?,
-            done_when: list_field(item, "doneWhen")?,
+            done_when: list_field(item, checks)?,
             links: list_field(item, "links")?,
             url: text_field(item, "url")?,
         });
@@ -300,12 +325,143 @@ pub fn view_list(board: &BoardState, view_id: &str) -> Vec<PageTicket> {
     )
 }
 
+/// Where a ticket went as it left a view, for its brain (VIEW-178's `left`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Went<'a> {
+    /// Onto the rail of this name.
+    Rail(&'a str),
+    /// Loose onto the board.
+    Board,
+    /// Into the view of this title.
+    View(&'a str),
+}
+
+impl Went<'_> {
+    /// VIEW-178: what the event says after the ticket's title.
+    pub fn text(self) -> String {
+        match self {
+            Went::Rail(name) => format!("went onto “{name}”"),
+            Went::Board => "went onto the board".to_owned(),
+            Went::View(title) => format!("went into “{title}”"),
+        }
+    }
+}
+
 /// TICKET-052, TICKET-055: a held ticket leaving its view: numbered the
-/// first time it leaves one, and held no more. Anything else is the move's.
-pub fn leave_view(board: &mut BoardState, ticket: &mut BoardTicket) {
-    if ticket.view.take().is_some() && ticket.number == 0 {
+/// first time it leaves one, and held no more, its view's brain hearing
+/// where it `went` (VIEW-178). Anything else is the move's.
+pub fn leave_view(board: &mut BoardState, ticket: &mut BoardTicket, went: Went<'_>, now: f64) {
+    let Some(view_id) = ticket.view.take() else {
+        return;
+    };
+    if ticket.number == 0 {
         ticket.number = take_number(board);
     }
+    heard(
+        board,
+        &view_id,
+        &ticket.id,
+        ViewTicketEventKind::Left,
+        &went.text(),
+        now,
+    );
+}
+
+/// VIEW-178: whether a view has a brain node on its board (VIEW-088), which
+/// alone hears about its tickets.
+pub fn has_brain(board: &BoardState, view: &BoardView) -> bool {
+    view.session_id.as_deref().is_some_and(|s| board.nodes.contains_key(s))
+}
+
+/// VIEW-178: something that happened to one of a view's tickets, kept in
+/// its `pending` for its brain's next report: only on a view with a brain
+/// node, at most 50, the oldest dropped first.
+pub fn heard(board: &mut BoardState, view_id: &str, ticket_id: &str, kind: ViewTicketEventKind, text: &str, now: f64) {
+    if !board.views.get(view_id).is_some_and(|v| has_brain(board, v)) {
+        return;
+    }
+    let Some(view) = board.views.get_mut(view_id) else {
+        return;
+    };
+    view.pending.push(ViewTicketEvent {
+        at: now,
+        ticket_id: ticket_id.to_owned(),
+        kind,
+        text: text.to_owned(),
+    });
+    let over = view.pending.len().saturating_sub(BoardView::MAX_PENDING);
+    view.pending.drain(..over);
+}
+
+/// VIEW-178: the view a ticket was made in, if it was made in one.
+fn maker(ticket: &BoardTicket) -> Option<&str> {
+    (ticket.source.kind == TicketSourceKind::View)
+        .then_some(ticket.source.id.as_deref())
+        .flatten()
+}
+
+/// VIEW-178 `done`: a ticket made in a view, just done, as its view's
+/// brain hears it: on its rail, or where it is (TICKET-037), with its
+/// summary, then its pull requests.
+pub fn heard_done(board: &mut BoardState, ticket: &BoardTicket, now: f64) {
+    let Some(view_id) = maker(ticket) else {
+        return;
+    };
+    let mut text = match board.rails.get(&ticket.rail) {
+        Some(rail) if ticket.on_rail() => format!("is done on “{}”", rail.name),
+        _ => "is done".to_owned(),
+    };
+    let summary = ticket.results.summary.as_deref().map(trim).unwrap_or_default();
+    if !summary.is_empty() {
+        text.push_str(": ");
+        text.push_str(summary);
+    }
+    if !ticket.results.prs.is_empty() {
+        text.push_str(" Pull requests: ");
+        text.push_str(&ticket.results.prs.join(", "));
+    }
+    let view_id = view_id.to_owned();
+    heard(board, &view_id, &ticket.id, ViewTicketEventKind::Done, &text, now);
+}
+
+/// VIEW-178 `needsYou`: a ticket made in a view needing the user, with
+/// why. Not while its session waits for the user mid-turn (RAIL-062),
+/// which doesn't come here.
+pub fn heard_needs_you(board: &mut BoardState, ticket_id: &str, reason: &str, now: f64) {
+    let Some(view_id) = board.tickets.get(ticket_id).and_then(maker).map(str::to_owned) else {
+        return;
+    };
+    let text = match trim(reason) {
+        "" => "needs the user".to_owned(),
+        reason => format!("needs the user: {reason}"),
+    };
+    heard(board, &view_id, ticket_id, ViewTicketEventKind::NeedsYou, &text, now);
+}
+
+/// VIEW-178: a report's line for an event: `- 16:02 · T-52 · ENG-123 ·
+/// “<title>” <text>`, all on one line, without the number while the
+/// ticket has none and without the key when it has none.
+pub fn report_line(time: &str, ticket: &BoardTicket, text: &str) -> String {
+    let one = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut parts = vec![format!("- {time}")];
+    if ticket.number > 0 {
+        parts.push(nodus_domain::label(ticket.number));
+    }
+    if let Some(key) = ticket.key.as_deref() {
+        parts.push(one(key));
+    }
+    parts.push(format!("“{}” {}", one(&ticket.title), one(text)));
+    parts.join(" · ")
+}
+
+/// VIEW-178: the report for some events, each with its ticket; events of
+/// tickets no longer on the board are left out. None when none are left.
+pub fn report(events: &[ViewTicketEvent], ticket: impl Fn(&str) -> Option<BoardTicket>) -> Option<String> {
+    let lines: Vec<String> = events
+        .iter()
+        .filter_map(|e| Some(report_line(&time_label(e.at), &ticket(&e.ticket_id)?, &e.text)))
+        .collect();
+    (!lines.is_empty()).then(|| format!("{REPORT_LEAD}\n{}", lines.join("\n")))
 }
 
 /// What a sync would do, worked out before anything changes.
@@ -482,7 +638,166 @@ pub fn delete_held(board: &mut BoardState, view_id: &str, now: f64, effects: &mu
     ids.len()
 }
 
+/// TICKET-060…TICKET-062: why a ticket can't go into a view, checked in
+/// that order; `Ok(false)` when the view holds it already, which does
+/// nothing.
+fn check_into(board: &BoardState, ticket_id: &str, view_id: &str) -> Result<bool, String> {
+    let ticket = board.tickets.get(ticket_id).ok_or(TICKET_GONE)?;
+    let view = board.views.get(view_id).ok_or(VIEW_GONE)?;
+    if ticket.held_by() == Some(view_id) {
+        return Ok(false);
+    }
+    if !view.takes_tickets() {
+        return Err(TAKES_NO_TICKETS.into());
+    }
+    // TICKET-061: on a rail or loose, working where it is.
+    if ticket.status == TicketStatus::Working {
+        return Err(STILL_WORKING.into());
+    }
+    if holds(board, view_id) >= BoardTicket::IN_A_VIEW_MAX {
+        return Err(VIEW_FULL.into());
+    }
+    Ok(true)
+}
+
+/// TICKET-060: a ticket into a view that takes tickets, last in its order:
+/// off its rail (a session still on it let go of, as a drag to another
+/// rail lets go of one), off the board, or out of another view (numbered
+/// then if it had no number). Its tries, report, reason, `looked` and step
+/// go; it keeps everything else, its status included. The view's brain
+/// hears it was dropped in (VIEW-178). None when the view held it already.
+pub fn into_view(
+    board: &mut BoardState,
+    ticket_id: &str,
+    view_id: &str,
+    now: f64,
+    effects: &mut Effects,
+) -> Result<Option<BoardTicket>, String> {
+    if !check_into(board, ticket_id, view_id)? {
+        return Ok(None);
+    }
+    let mut ticket = board.tickets.get(ticket_id).cloned().ok_or(TICKET_GONE)?;
+    if ticket.on_rail() || loose::runs_here(board, &ticket) {
+        let_go(board, &ticket, effects);
+    }
+    let title = board.views.get(view_id).map(|v| v.title.clone()).unwrap_or_default();
+    leave_view(board, &mut ticket, Went::View(&title), now);
+    ticket.view = Some(view_id.to_owned());
+    ticket.rail = String::new();
+    ticket.x = None;
+    ticket.y = None;
+    ticket.since = now;
+    ticket.tries = 0;
+    ticket.report = None;
+    ticket.reason = None;
+    ticket.looked = false;
+    ticket.step = None;
+    board.tickets.insert(ticket.id.clone(), ticket.clone());
+    heard(
+        board,
+        view_id,
+        ticket_id,
+        ViewTicketEventKind::In,
+        "was dropped in",
+        now,
+    );
+    Ok(Some(ticket))
+}
+
 impl Board {
+    /// TICKET-060 `rails:ticket-to-view`: a ticket let go over a view that
+    /// takes tickets, moved into it ([`into_view`]); the ticket as it is
+    /// after, and whether it moved: the view that holds it already changes
+    /// nothing.
+    pub fn ticket_to_view(
+        &self,
+        project_id: &str,
+        ticket_id: &str,
+        view_id: &str,
+    ) -> Result<(BoardTicket, bool), BoardError> {
+        let now = self.now();
+        let mut effects = Effects::default();
+        let moved = self.store.update(|state| {
+            let board = state.board_mut(project_id);
+            let moved = into_view(board, ticket_id, view_id, now, &mut effects).map_err(BoardError::Invalid)?;
+            match moved {
+                Some(t) => Ok((t, true)),
+                None => board
+                    .tickets
+                    .get(ticket_id)
+                    .map(|t| (t.clone(), false))
+                    .ok_or_else(|| BoardError::Invalid(TICKET_GONE.into())),
+            }
+        })?;
+        if moved.1 {
+            self.apply(effects);
+            self.rails_changed(project_id);
+        }
+        Ok(moved)
+    }
+
+    /// VIEW-164: a ticket as `view_id`'s page sees it now.
+    pub fn page_ticket(&self, project_id: &str, ticket_id: &str, view_id: &str) -> Option<PageTicket> {
+        self.read_board(project_id, |_, board| {
+            let ticket = board.tickets.get(ticket_id)?;
+            Some(page_ticket(
+                ticket,
+                view_id,
+                &|id| board.rails.get(id).map(|r| r.name.clone()),
+                &|id| board.views.get(id).map(|v| v.title.clone()),
+            ))
+        })
+    }
+
+    /// VIEW-178: the reports due now to a board's views' brains, each
+    /// `(view id, text)`, taken out of `pending`: a view whose oldest event
+    /// is at least 3 s old, at most 200 a view a day. Events of tickets no
+    /// longer on the board are left out, and a view with none left sends
+    /// nothing.
+    pub fn due_view_reports(&self, project_id: &str, now: f64) -> Vec<(String, String)> {
+        let day = local_day(now);
+        let sent_today = |v: &BoardView| v.today.filter(|t| t.day == day).map_or(0, |t| t.count);
+        // Views with events for their brain now, and those whose brain has
+        // gone since, whose events go with it.
+        let (due, gone) = self.read_board(project_id, |_, board| {
+            let waiting = board.views.values().filter(|v| !v.pending.is_empty());
+            let (with, without): (Vec<&BoardView>, Vec<&BoardView>) = waiting.partition(|v| has_brain(board, v));
+            let due: Vec<String> = with
+                .into_iter()
+                .filter(|v| v.pending[0].at <= now - SETTLE_MS && sent_today(v) < BoardView::MAX_A_DAY)
+                .map(|v| v.id.clone())
+                .collect();
+            (due, without.into_iter().map(|v| v.id.clone()).collect::<Vec<_>>())
+        });
+        if due.is_empty() && gone.is_empty() {
+            return Vec::new();
+        }
+        self.store.update(|state| {
+            let board = state.board_mut(project_id);
+            for view_id in &gone {
+                if let Some(view) = board.views.get_mut(view_id) {
+                    view.pending.clear();
+                }
+            }
+            let mut out = Vec::new();
+            for view_id in due {
+                let Some(view) = board.views.get_mut(&view_id) else {
+                    continue;
+                };
+                let events = std::mem::take(&mut view.pending);
+                let count = sent_today(view);
+                let Some(text) = report(&events, |id| board.tickets.get(id).cloned()) else {
+                    continue;
+                };
+                if let Some(view) = board.views.get_mut(&view_id) {
+                    view.today = Some(ReportDay { day, count: count + 1 });
+                }
+                out.push((view_id, text));
+            }
+            out
+        })
+    }
+
     /// VIEW-164: a view's list of tickets, as its page gets it.
     pub fn view_tickets(&self, project_id: &str, view_id: &str) -> Vec<PageTicket> {
         self.read_board(project_id, |_, board| view_list(board, view_id))
@@ -521,6 +836,17 @@ impl Board {
         self.apply(effects);
         self.rails_changed(project_id);
         Ok(synced)
+    }
+
+    /// VIEW-176: whether syncing `items` into the view (one not on the
+    /// board yet, for `create_view`) would fit, checked before a tool
+    /// changes anything.
+    pub fn check_view_tickets(&self, project_id: &str, view_id: &str, items: &[ViewItem]) -> Result<(), BoardError> {
+        self.read_board(project_id, |_, board| {
+            plan(board, view_id, items, true)
+                .map(|_| ())
+                .map_err(BoardError::Invalid)
+        })
     }
 
     /// VIEW-165 `removeTickets`: how many went.

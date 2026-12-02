@@ -462,6 +462,53 @@ pub(crate) fn post(frame: u64, name: &str, payload: Option<Value>, cx: &mut App)
     deliver_to(frame, &event(name, payload), cx);
 }
 
+/// Posts an event to every frame of a view (VIEW-174's `ticketover`).
+pub(crate) fn post_view(view_id: &str, name: &str, payload: Option<Value>, cx: &mut App) {
+    deliver_where(&event(name, payload), |fr| fr.view_id == view_id, cx);
+}
+
+/// VIEW-174, VIEW-175: a point in the window on a view's page on the board,
+/// in the page's CSS pixels, taken to the page's nearest point, and whether
+/// it was on the page itself. None while the page isn't drawn.
+pub(crate) fn page_point(view_id: &str, at: gpui::Point<Pixels>, cx: &App) -> Option<(f64, f64, bool)> {
+    let rc = existing(cx)?;
+    let frames = rc.borrow();
+    let geometry = frames
+        .frames
+        .iter()
+        .find(|fr| fr.view_id == view_id && fr.slot == Slot::Card)?
+        .geometry?;
+    Some(on_page(geometry.document, geometry.zoom, at))
+}
+
+/// [`page_point`] for a page drawn at `document` (window px) at `zoom`.
+fn on_page(document: gpui::Bounds<Pixels>, zoom: f32, at: gpui::Point<Pixels>) -> (f64, f64, bool) {
+    let zoom = f64::from(zoom).max(0.01);
+    let css = |p: Pixels| f64::from(f32::from(p)) / zoom;
+    let (w, h) = (css(document.size.width), css(document.size.height));
+    let (x, y) = (css(at.x - document.origin.x), css(at.y - document.origin.y));
+    let inside = (0.0..=w).contains(&x) && (0.0..=h).contains(&y);
+    (x.clamp(0.0, w.max(0.0)), y.clamp(0.0, h.max(0.0)), inside)
+}
+
+/// VIEW-175: the core's `ticketdrop` (`{ticket, at}`, `at` the chip's centre
+/// in board units) as the page gets it: `{ticket, x, y}`, the centre in the
+/// page's CSS pixels, taken to the page's nearest point when it was let go
+/// over the caption or the tray.
+fn dropped(view_id: &str, payload: &Value, cx: &mut App) -> Value {
+    let at = payload.get("at").and_then(|a| {
+        Some(nodus_board::geometry::Point {
+            x: a.get("x")?.as_f64()?,
+            y: a.get("y")?.as_f64()?,
+        })
+    });
+    let window_at = at.and_then(|p| canvas(cx).map(|c| c.read(cx).to_window(p)));
+    let (x, y) = window_at
+        .and_then(|w| page_point(view_id, w, cx))
+        .map_or((0.0, 0.0), |(x, y, _)| (x, y));
+    json!({ "ticket": payload.get("ticket").cloned().unwrap_or(Value::Null), "x": x, "y": y })
+}
+
 /// Posts a message to one frame.
 fn deliver_to(frame: u64, message: &Value, cx: &mut App) {
     let Some(rc) = existing(cx) else { return };
@@ -493,6 +540,11 @@ fn deliver_where(message: &Value, to: impl Fn(&super::frames::Frame) -> bool, cx
 /// VIEW-054: the core's `ev:view` to every frame of that view; new data
 /// also tells every other view's frames the board changed.
 pub fn view_event(view_id: &str, name: &str, payload: Value, cx: &mut App) {
+    let payload = if name == "ticketdrop" {
+        dropped(view_id, &payload, cx)
+    } else {
+        payload
+    };
     deliver_where(&event(name, Some(payload)), |fr| fr.view_id == view_id, cx);
     if name == "data" {
         deliver_where(&event("board", None), |fr| fr.view_id != view_id, cx);
@@ -647,6 +699,21 @@ mod tests {
                 method: "run".into(),
                 args: json!({ "name": "builds" })
             })
+        );
+    }
+
+    #[test]
+    fn view_174_view_175_a_point_on_the_page_in_its_css_pixels() {
+        // A 480×300 page drawn at (100, 50) in the window at zoom 1.5.
+        let document = gpui::Bounds::new(point(px(100.), px(50.)), gpui::size(px(720.), px(450.)));
+        assert_eq!(on_page(document, 1.5, point(px(250.), px(110.))), (100.0, 40.0, true));
+        assert_eq!(on_page(document, 1.5, point(px(100.), px(50.))), (0.0, 0.0, true));
+        // Over the caption above it, or the tray below: off the page, taken
+        // to its nearest point.
+        assert_eq!(on_page(document, 1.5, point(px(400.), px(20.))), (200.0, 0.0, false));
+        assert_eq!(
+            on_page(document, 1.5, point(px(1000.), px(560.))),
+            (480.0, 300.0, false)
         );
     }
 

@@ -240,7 +240,16 @@ impl BoardCanvas {
                     // The pill it folded to, in the middle of its slot; where
                     // it went when the pointer rests on it.
                     None => {
-                        let to = rail_name(to).unwrap_or_default();
+                        // TICKET-060: one that went into a view names it.
+                        let to = match tk.held_by().filter(|_| to.is_empty()) {
+                            Some(view) => board
+                                .views
+                                .iter()
+                                .find(|v| v.id == view)
+                                .map(|v| format!("“{}”", v.title))
+                                .unwrap_or_default(),
+                            None => rail_name(to).unwrap_or_default(),
+                        };
                         let pill = slot.drawn();
                         div()
                             .id(key)

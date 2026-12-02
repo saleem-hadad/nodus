@@ -323,6 +323,11 @@ fn trimmed(value: Option<&Value>) -> Option<&str> {
     value.and_then(Value::as_str).map(js::trim).filter(|s| !s.is_empty())
 }
 
+/// VIEW-176: a view tool given the view's `tickets`.
+fn gives_tickets(args: &Value) -> bool {
+    args.get("tickets").is_some_and(|t| !t.is_null())
+}
+
 /// The id of the project `reference` names: its id, or else its name, any
 /// case, archived projects included, when exactly one has it (TOOL-028).
 pub fn find_project(projects: &[Project], reference: Option<&Value>) -> Result<String, ToolError> {
@@ -801,6 +806,10 @@ impl BoardToolHandlers for StoreHandlers {
         args: &'a Value,
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
+            // VIEW-176, RAIL-136: a server's board holds no tickets yet.
+            if self.on_server && gives_tickets(args) {
+                return Err(nodus_board::rails::NOT_ON_SERVERS.into());
+            }
             self.views
                 .create_view(project_id, self_id, args)
                 .await
@@ -815,6 +824,9 @@ impl BoardToolHandlers for StoreHandlers {
         args: &'a Value,
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
+            if self.on_server && gives_tickets(args) {
+                return Err(nodus_board::rails::NOT_ON_SERVERS.into());
+            }
             self.views
                 .update_view(project_id, self_id, args)
                 .await

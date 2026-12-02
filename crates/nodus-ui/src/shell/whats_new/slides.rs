@@ -24,6 +24,20 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
+        version: "1.0.48",
+        title: "Ask about a selection",
+        text: "Select things and ask Claude in the bar above them. A quick answer pops up beside them.",
+        light: shot!("1.0.48-ask-light"),
+        dark: shot!("1.0.48-ask-dark"),
+    },
+    Slide {
+        version: "1.0.48",
+        title: "Undo anything",
+        text: "{⌘Z} and {⇧⌘Z} now work for moves, archives, groups, frames, shapes and links.",
+        light: shot!("1.0.48-undo-light"),
+        dark: shot!("1.0.48-undo-dark"),
+    },
+    Slide {
         version: "1.0.47",
         title: "Sessions ask consultants",
         text: "Make one in New › Consultant… and write its brain. Sessions ask it instead of guessing.",

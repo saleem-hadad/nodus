@@ -217,7 +217,8 @@ mod tests {
 
     #[test]
     fn the_agent_file_has_its_description_tools_model_and_rules() {
-        let file = ux().agent_markdown(Path::new("/data/consultants/p1/ux"));
+        let folder = Path::new("/data/consultants/p1/ux");
+        let file = ux().agent_markdown(folder);
         let (front, prompt) = file.strip_prefix("---\n").unwrap().split_once("\n---\n\n").unwrap();
         let lines: Vec<&str> = front.lines().collect();
         assert_eq!(lines[0], "name: consult-ux");
@@ -229,8 +230,13 @@ mod tests {
         );
         assert_eq!(lines[3], "model: opus");
         assert_eq!(lines.len(), 4);
-        // It reads its brain and lessons where Nodus keeps them.
-        assert!(prompt.contains("Read your brain, /data/consultants/p1/ux/brain.md, and the lessons your owner accepted, /data/consultants/p1/ux/lessons.md"));
+        // It reads its brain and lessons where Nodus keeps them (joined with `\` on Windows).
+        let at = |file: &str| folder.join(file).display().to_string();
+        assert!(prompt.contains(&format!(
+            "Read your brain, {}, and the lessons your owner accepted, {}",
+            at("brain.md"),
+            at("lessons.md")
+        )));
         assert!(prompt.starts_with("You are the ux consultant on this project's Nodus board, written by Saleem"));
         assert!(!prompt.contains("{{"));
         // The answering rules and the closing block.

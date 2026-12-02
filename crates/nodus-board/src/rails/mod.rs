@@ -17,6 +17,7 @@
 mod arrows;
 pub mod brain;
 mod create_rail;
+mod create_ticket;
 pub mod diagram;
 pub mod held;
 pub mod loose;

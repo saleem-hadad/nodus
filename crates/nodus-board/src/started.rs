@@ -7,7 +7,7 @@
 //! those none.
 
 use nodus_domain::js::{self, slice_utf16, trim};
-use nodus_domain::{BoardGoal, BoardNode, CreateSessionOptions, Rect, SessionModel};
+use nodus_domain::{BoardNode, CreateSessionOptions, SessionModel};
 use nodus_store::BoardState;
 use serde_json::{Value, json};
 
@@ -15,10 +15,8 @@ use crate::BoardError;
 use crate::board::Board;
 use crate::coordinator::TITLE_MAX;
 use crate::create::Launcher;
-use crate::frames::{At, grow_frame, slot_in_frame, tool_at};
-use crate::geometry::{CARD_SIZE, Point, dock_rect, find_free_spot};
-use crate::notes::obstacles;
-use crate::shapes::place_beside_session;
+use crate::frames::{At, grow_frame, place_by_tool, tool_at};
+use crate::geometry::CARD_SIZE;
 
 /// TOOL-117: how many sessions a session another session started may start
 /// itself. One started by such a session starts none.
@@ -104,31 +102,6 @@ fn model(args: &Value) -> Result<Option<SessionModel>, String> {
     }
 }
 
-/// Where the new card goes: beside the caller's, near a point, or in a
-/// frame's first free slot, clear of what a coordinator's session keeps
-/// clear of (COORD-051) and of goals; and the frame grown to hold it.
-fn place(board: &BoardState, by: &str, at: Option<&At>) -> Result<(Point, Option<(String, Rect)>), String> {
-    let mut around = obstacles(board, None);
-    around.extend(board.goals.values().map(BoardGoal::rect));
-    match at {
-        None => Ok((place_beside_session(board, by, CARD_SIZE, &around), None)),
-        Some(At::Point(p)) => {
-            let near = Point {
-                x: js::round(p.x),
-                y: js::round(p.y),
-            };
-            Ok((
-                find_free_spot(near, &around, Some(dock_rect(board.archive)), CARD_SIZE),
-                None,
-            ))
-        }
-        Some(At::Frame(id)) => {
-            let (spot, grown) = slot_in_frame(board, id, CARD_SIZE, "a session’s card")?;
-            Ok((spot, grown.map(|grown| (id.clone(), grown))))
-        }
-    }
-}
-
 impl Board {
     /// TOOL-117 `create_session`: a Claude session that the session `by`
     /// starts on its board, on `prompt`, as the coordinator starts its own
@@ -172,7 +145,8 @@ impl Board {
                 // once can't both take the last start.
                 may_start(board, by).map_err(BoardError::Invalid)?;
                 let at = tool_at(board, args).map_err(BoardError::Invalid)?;
-                let (spot, grown) = place(board, by, at.as_ref()).map_err(BoardError::Invalid)?;
+                let (spot, grown) = place_by_tool(board, by, at.as_ref(), CARD_SIZE, "a session’s card")
+                    .map_err(BoardError::Invalid)?;
                 (node.x, node.y) = (js::round(spot.x), js::round(spot.y));
                 if let Some((id, grown)) = grown {
                     grow_frame(board, &id, grown);

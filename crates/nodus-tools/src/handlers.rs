@@ -1070,4 +1070,18 @@ impl BoardToolHandlers for StoreHandlers {
             }
         })
     }
+
+    /// RAIL-152, RAIL-136: one ticket, on the rail the call names, which
+    /// then steps so it starts at once when it can (RAIL-053); or loose on
+    /// the board, where it waits for its ▶ (TICKET-032).
+    fn create_ticket(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        if self.on_server {
+            return Err(nodus_board::rails::NOT_ON_SERVERS.into());
+        }
+        let made = self.board.create_ticket_from(project_id, self_id, args)?;
+        if let Some(rails) = &self.rails {
+            rails.tickets_changed(project_id);
+        }
+        Ok(made)
+    }
 }

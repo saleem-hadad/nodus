@@ -646,6 +646,78 @@ async fn rail_149_send_to_one_of_two_move_arrows_moves_it_there() {
     assert_eq!(note_text(&f), "Routed\n• Fix the footer");
 }
 
+/// RAIL-148: a Router rail triages raw requests. A ticket's session there
+/// is told the rail's job and where it can send the ticket, and its
+/// verdict's send_to moves the ticket on: a fix to Fixer, a feature to
+/// Building.
+#[tokio::test]
+async fn rail_148_a_router_session_sends_a_fix_to_fixer_and_a_feature_to_building() {
+    let f = Fixture::new();
+    let job = "Each ticket here is a raw request. Decide whether it’s a fix or a new feature, then call finish_ticket with send_to [\"Fixer\"] for a fix or [\"Building\"] for a feature.";
+    let named = |name: &str, job: Option<&str>| {
+        let made = rail(&f);
+        let patch = RailPatch {
+            name: Some(name.into()),
+            job: job.map(Into::into),
+            ..RailPatch::default()
+        };
+        f.board.change_rail("p", &made.id, &patch).unwrap()
+    };
+    let router = named("Router", Some(job));
+    let fixer = named("Fixer", None);
+    let building = named("Building", None);
+    f.board.save_links(
+        "p",
+        &[
+            link("to-fixer", &router.id, &fixer.id),
+            link("to-building", &router.id, &building.id),
+        ],
+    );
+    let launcher = FakeLauncher::new(&f.store, None);
+    for (session, request, verdict, to) in [
+        (B, "The footer overlaps the dock", "Fixer", &fixer),
+        (C, "Add a dark mode to the footer", "building", &building),
+    ] {
+        let t = add(&f, &router.id, request);
+        f.board.claim_ticket("p", &t.id).unwrap();
+        f.board
+            .start_ticket("p", &t.id, session, None, &launcher)
+            .await
+            .unwrap();
+        let prompt = launcher
+            .starts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .initial_prompt
+            .clone()
+            .unwrap();
+        assert!(prompt.contains(&format!("\n\nOn this rail: {job}\n\n")), "{prompt}");
+        assert!(
+            prompt.ends_with(
+                "\n\nThis rail sends finished tickets on to Fixer and Building. Pick where this one goes with finish_ticket’s send_to: the names of the rails it should go to, or [] to keep it done here. Leave it out and it goes to all of them."
+            ),
+            "{prompt}"
+        );
+        let report = json!({ "done": true, "summary": format!("Routed to {verdict}."), "send_to": [verdict] });
+        f.board.finish_ticket_from(session, &report).unwrap();
+        f.board.ticket_finished("p", &t.id).unwrap();
+        f.board.send_along("p", &t.id);
+        // RAIL-103, RAIL-149: it moved along the one arrow it picked.
+        let moved = f.board.ticket("p", &t.id).unwrap();
+        assert_eq!(
+            (moved.rail.as_str(), moved.status),
+            (to.id.as_str(), TicketStatus::Waiting),
+            "{request}"
+        );
+        assert_eq!(moved.passed, std::slice::from_ref(&router.id));
+    }
+    assert!(on_rail(&f, &router.id).is_empty(), "Router holds neither");
+    assert_eq!(on_rail(&f, &fixer.id), [(1, None)]);
+    assert_eq!(on_rail(&f, &building.id), [(2, None)]);
+}
+
 #[tokio::test]
 async fn rail_149_one_move_and_one_copy_both_acting_copy_then_move() {
     // The arrow that moves is the older one, so it would act first.

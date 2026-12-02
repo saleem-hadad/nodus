@@ -237,6 +237,13 @@ impl BoardToolHandlers for Mock {
             Ok(json!({ "session_id": "s2", "x": 2352, "y": 0 }))
         })
     }
+    fn create_ticket(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        self.record(json!(["createTicket", project_id, self_id, args]));
+        if args["rail"] == "Ship" {
+            return Err("There’s no rail called “Ship”. Its rails: Code.".into());
+        }
+        Ok(json!({ "id": "t1", "number": "T-7", "title": args["title"], "x": 2352, "y": 0, "w": 124, "h": 44 }))
+    }
     fn look_at_board(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Look, ToolError> {
         self.record(json!(["lookAtBoard", project_id, self_id, args]));
         if args.get("around") == Some(&json!("nope")) {
@@ -347,6 +354,8 @@ async fn protocol_gives_every_session_the_note_and_view_tools_and_action_runs_th
         "create_rail",
         // TOOL-117: starting sessions, after rails.
         "create_session",
+        // RAIL-152: making a ticket, after sessions.
+        "create_ticket",
         // RAIL-130: rails, after the drawing tools.
         "list_rails",
         "add_tickets",
@@ -488,6 +497,7 @@ fn protocol_allows_every_tool_by_name_and_keeps_the_token_out_of_the_config() {
             "mcp__nodus__create_frame",
             "mcp__nodus__create_rail",
             "mcp__nodus__create_session",
+            "mcp__nodus__create_ticket",
             "mcp__nodus__list_rails",
             "mcp__nodus__add_tickets",
             "mcp__nodus__delete_ticket",
@@ -763,7 +773,7 @@ async fn tools_say_the_board_isnt_there_before_handlers_are_given() {
     let reply = call_none(&server).await;
     assert_eq!(reply["result"]["content"][0]["text"], "The board is not available");
     let tools = server.answer(RUN, &json!({ "id": 1, "method": "tools/list" })).await;
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 26);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 27);
 }
 
 async fn call_none(server: &McpServer<Mock>) -> Value {
@@ -885,11 +895,9 @@ async fn tools_describe_the_doc_tools_and_the_instructions_name_them() {
     let init = server.answer("s1", &json!({ "id": 2, "method": "initialize" })).await;
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(instructions.ends_with(
-        " Rails are work queues (create_rail): list_rails shows them, add_tickets adds work. To write a spec, plan or doc, call create_doc instead of replying with it; it goes on the board. open_doc puts up a file."
+        " Rails are work queues (create_rail, list_rails): add_tickets adds tickets, create_ticket one, loose or on a rail. To write a spec, plan or doc, call create_doc instead of replying with it; it goes on the board. open_doc puts up a file."
     ));
-    assert!(
-        instructions.contains("The board also holds shapes, frames (create_frame) and links (arrows between things)")
-    );
+    assert!(instructions.contains("The board also holds shapes, frames (create_frame) and links"));
     assert_eq!(instructions.encode_utf16().count(), 2047);
 }
 
@@ -1027,7 +1035,7 @@ async fn tools_describe_create_rail_and_the_instructions_name_it() {
     assert_eq!(at[1]["type"], "string");
     let init = server.answer("s1", &json!({ "id": 2, "method": "initialize" })).await;
     let instructions = init["result"]["instructions"].as_str().unwrap();
-    assert!(instructions.contains("Rails are work queues (create_rail):"));
+    assert!(instructions.contains("Rails are work queues (create_rail, list_rails):"));
     // The sentences tightened for it keep their meaning.
     assert!(instructions.contains("use create_view, which hands the building to the view’s own session;"));
     assert!(instructions.contains("look_at_board shows the board as a picture, with pictures and sketches"));
@@ -1102,6 +1110,69 @@ async fn tools_describe_create_session_and_the_instructions_name_it() {
     ] {
         assert!(instructions.contains(kept), "{kept}");
     }
+}
+
+#[tokio::test]
+async fn tools_make_tickets_on_this_sessions_own_board_passing_the_arguments_through() {
+    // RAIL-152: no project argument; the handlers check what Claude sent.
+    let server = server(Mock::default());
+    let args = json!({ "title": "Fix the footer", "brief": "The footer overlaps the dock." });
+    let made = call(&server, "s1", "create_ticket", Some(args.clone())).await;
+    assert_eq!(parsed(&made)["number"], "T-7");
+    let failed = call(
+        &server,
+        TICKET,
+        "create_ticket",
+        Some(json!({ "title": "X", "brief": "Y", "rail": "Ship" })),
+    )
+    .await;
+    assert_eq!(failed["result"]["isError"], true);
+    assert_eq!(text(&failed), "There’s no rail called “Ship”. Its rails: Code.");
+    assert_eq!(
+        mock(&server).calls(),
+        [
+            json!(["createTicket", "p1", "s1", args]),
+            json!(["createTicket", "p1", TICKET, { "title": "X", "brief": "Y", "rail": "Ship" }]),
+        ]
+    );
+    let gone = call(&server, "gone", "create_ticket", Some(json!({ "title": "X" }))).await;
+    assert_eq!(text(&gone), "This session is no longer on a Nodus board");
+}
+
+#[tokio::test]
+async fn tools_describe_create_ticket_and_the_instructions_name_it() {
+    // RAIL-152
+    let server = server(Mock::default());
+    let reply = server.answer("s1", &json!({ "id": 1, "method": "tools/list" })).await;
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let ticket = tools.iter().find(|t| t["name"] == "create_ticket").unwrap();
+    let description = ticket["description"].as_str().unwrap();
+    assert!(description.starts_with("Puts one ticket on the user’s Nodus board"));
+    // Loose unless it's given a rail, and a loose one waits for the user.
+    assert!(description.contains("Leave rail out and it sits loose on the board"));
+    assert!(description.contains("doesn’t run until the user starts it"));
+    let schema = &ticket["inputSchema"];
+    assert_eq!(schema["required"], json!(["title", "brief"]));
+    let keys: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["title", "brief", "done_when", "needs", "links", "rail", "at"]);
+    for list in ["done_when", "needs", "links"] {
+        assert_eq!(schema["properties"][list]["items"]["type"], "string", "{list}");
+    }
+    // at is a point, or a frame's id from list_board, as create_rail's is.
+    let at = schema["properties"]["at"]["anyOf"].as_array().unwrap();
+    assert_eq!(at[0]["required"], json!(["x", "y"]));
+    assert_eq!(at[1]["type"], "string");
+    let init = server.answer("s1", &json!({ "id": 2, "method": "initialize" })).await;
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains(
+        "Rails are work queues (create_rail, list_rails): add_tickets adds tickets, create_ticket one, loose or on a rail."
+    ));
+    // The sentences tightened for it keep their meaning.
+    assert!(instructions.contains("The board also holds shapes, frames (create_frame) and links; list_board shows"));
+    assert!(
+        instructions
+            .contains("update_drawing and erase_from_board change and remove drawings, the user’s only when they ask.")
+    );
 }
 
 #[tokio::test]

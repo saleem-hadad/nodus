@@ -839,7 +839,7 @@ impl BoardCanvas {
         }
     }
 
-    /// Let go: saved rounded.
+    /// Let go: saved rounded, its frame growing round it (FRAME-016).
     pub(crate) fn end_rail_resize(
         &mut self,
         id: &str,
@@ -863,6 +863,9 @@ impl BoardCanvas {
         }
         self.held.remove(id);
         self.rebuild(cx);
+        if let Some(r) = self.node(id).map(FlowNode::rect) {
+            self.grow_frames_round(&[(id.to_owned(), rect, r)], cx);
+        }
     }
 
     // ---- menus (RAIL-023, RAIL-030) --------------------------------------------------

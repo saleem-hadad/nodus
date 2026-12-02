@@ -239,18 +239,25 @@ pub fn zones(
                             u.resizing = false;
                             cx.notify();
                         });
+                        let r = Rect {
+                            x: js::round(r.x),
+                            y: js::round(r.y),
+                            w: js::round(r.w),
+                            h: js::round(r.h),
+                        };
                         actions.patch_view(
                             ViewPatch {
                                 id: id.clone(),
-                                x: Some(js::round(r.x)),
-                                y: Some(js::round(r.y)),
-                                w: Some(js::round(r.w)),
-                                h: Some(js::round(r.h)),
+                                x: Some(r.x),
+                                y: Some(r.y),
+                                w: Some(r.w),
+                                h: Some(r.h),
                                 title: None,
                                 starts_sessions: None,
                             },
                             cx,
                         );
+                        actions.grow_frame_round(&id, r, cx);
                         actions.hold_rect(&id, None, cx);
                     });
                 },

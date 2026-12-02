@@ -1,13 +1,14 @@
 //! Frames and groups on the board (spec 17), the canvas's side: what a frame
-//! holds as drawn, moving and resizing one, gluing things into groups, and
-//! the outline round a selected group. Frames are stored as sections; their
-//! header and rename field are `section.rs`.
+//! holds as drawn, moving and resizing one, growing one round what's let go
+//! of in it, gluing things into groups, and the outline round a selected
+//! group. Frames are stored as sections; their header and rename field are
+//! `section.rs`.
 
 use gpui::{
     AnyElement, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, Pixels,
     Point as GPoint, Styled, Window, div, px,
 };
-use nodus_board::frames::{FRAME_MIN_H, FRAME_MIN_W};
+use nodus_board::frames::{FRAME_MIN_H, FRAME_MIN_W, grow_frames};
 use nodus_board::geometry::{Point, Size};
 use nodus_domain::{BoardGroup, BoardNote, BoardSection, BoardSnapshot, NodePatch, Rect, ViewPatch, js};
 
@@ -374,6 +375,62 @@ impl BoardCanvas {
         }
         self.move_rails(&rails, cx);
         self.move_consultants(&consultants, cx);
+    }
+
+    // ---- growing round what's let go of (FRAME-016) -----------------------------------
+
+    /// FRAME-016: things let go of, each `(id, judged, rect)`: the frame
+    /// `judged`'s centre is in grows round `rect` (`grow_frames`), and one it
+    /// grew out of round it. Only what a frame holds counts (FRAME-010).
+    /// Saved at once, so each frame glides to its new box (it isn't held).
+    pub(crate) fn grow_frames_round(&mut self, things: &[(String, Rect, Rect)], cx: &mut Context<'_, Self>) {
+        if self.read_only() {
+            return;
+        }
+        let things: Vec<(Rect, Rect)> = things
+            .iter()
+            .filter(|(id, _, _)| self.node(id).is_some_and(frameable))
+            .map(|&(_, judged, r)| (judged, r))
+            .collect();
+        let Some(board) = &self.board else { return };
+        if things.is_empty() {
+            return;
+        }
+        let frames: Vec<(String, Rect)> = self
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, NodeKind::Section { .. }))
+            .map(|n| (n.id.clone(), n.rect()))
+            .collect();
+        let grown: Vec<BoardSection> = grow_frames(&frames, &things)
+            .into_iter()
+            .filter_map(|(id, r)| {
+                let section = board.sections.iter().find(|s| s.id == id)?;
+                Some(BoardSection {
+                    x: r.x,
+                    y: r.y,
+                    w: Some(r.w),
+                    h: Some(r.h),
+                    ..section.clone()
+                })
+            })
+            .collect();
+        if grown.is_empty() {
+            return;
+        }
+        self.state.update(cx, |s, cx| {
+            for section in grown {
+                s.save_section(section, cx);
+            }
+        });
+    }
+
+    /// FRAME-016: a thing resized to `rect` and let go of: the frame it was
+    /// in before the resize grows round it, so a resize never takes a thing
+    /// out of its frame.
+    pub(crate) fn grow_frame_round_resized(&mut self, id: &str, rect: Rect, cx: &mut Context<'_, Self>) {
+        let judged = self.resize_from.remove(id).unwrap_or(rect);
+        self.grow_frames_round(&[(id.to_owned(), judged, rect)], cx);
     }
 
     // ---- resizing a frame (FRAME-013) --------------------------------------------------

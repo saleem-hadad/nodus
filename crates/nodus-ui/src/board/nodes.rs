@@ -543,6 +543,13 @@ impl BoardActions {
         self.with(cx, move |c, cx| c.hold_rect(id, rect, cx));
     }
 
+    /// FRAME-016: a thing resized to `rect` and let go of grows the frame it
+    /// was in round it. Before its live box goes (`hold_rect`).
+    pub fn grow_frame_round(&self, id: &str, rect: Rect, cx: &mut App) {
+        let id = id.to_owned();
+        self.with(cx, move |c, cx| c.grow_frame_round_resized(&id, rect, cx));
+    }
+
     /// Raises a card above everything but the open archive while its agent
     /// fan is out (z 1400, spec 10).
     pub fn raise(&self, id: &str, raised: bool, cx: &mut App) {

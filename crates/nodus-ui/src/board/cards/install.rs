@@ -162,6 +162,7 @@ impl CardActions for CanvasActions {
             return;
         }
         let (x, y, w, h) = (f64::from(x), f64::from(y), f64::from(w), f64::from(h));
+        self.0.grow_frame_round(&id, Rect { x, y, w, h }, cx);
         match node {
             Resized::Card(id) => self.0.patch_cards(
                 vec![NodePatch {

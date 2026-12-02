@@ -1,0 +1,3 @@
+- 2026-11-14: The composer's working light was too much. Ambient motion that runs for a whole turn stays at about 30% of the tertiary text colour, or goes (MOTION-043).
+- 2026-11-14: "Uplift" means motion, spacing and polish. A colourful chat was ugly; colour that carries meaning for reading (syntax, ± diffs, tool tones) was welcome (CHAT-047).
+- 2026-11-30: Selection follows the press, not the release, with a 4px click tolerance, and the ring shows at once (BOARD-186, BOARD-187).

@@ -186,6 +186,16 @@ pub trait BoardToolHandlers: Send + Sync {
     fn create_frame(&self, _project_id: &str, _self_id: &str, _args: &Value) -> Result<Value, ToolError> {
         Err("Frames can’t be made on this board".into())
     }
+    /// RAIL-151: `create_rail`, a rail with its arrows, and its brain when
+    /// it's asked for one.
+    fn create_rail<'a>(
+        &'a self,
+        _project_id: &'a str,
+        _self_id: &'a str,
+        _args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async { Err(nodus_board::rails::NOT_ON_SERVERS.into()) })
+    }
 }
 
 impl<H: BoardToolHandlers + ?Sized> BoardToolHandlers for Arc<H> {
@@ -320,6 +330,14 @@ impl<H: BoardToolHandlers + ?Sized> BoardToolHandlers for Arc<H> {
     }
     fn create_frame(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
         (**self).create_frame(project_id, self_id, args)
+    }
+    fn create_rail<'a>(
+        &'a self,
+        project_id: &'a str,
+        self_id: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        (**self).create_rail(project_id, self_id, args)
     }
 }
 
@@ -539,6 +557,8 @@ impl<H: BoardToolHandlers> McpServer<H> {
             "open_doc" => handlers.open_doc(&project_id, session_id, args),
             // FRAME-041: frames on this session's own board.
             "create_frame" => handlers.create_frame(&project_id, session_id, args),
+            // RAIL-151: rails too.
+            "create_rail" => handlers.create_rail(&project_id, session_id, args).await,
             // RAIL-133
             "finish_ticket" => {
                 if !handlers.is_ticket_session(session_id) {

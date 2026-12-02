@@ -47,7 +47,7 @@ fn either(names: &[&str]) -> String {
 }
 
 /// A rail by its id or its name, case and spaces at the ends aside.
-fn rail_named<'a>(rails: &[&'a BoardRail], asked: &str) -> Option<&'a BoardRail> {
+pub(super) fn rail_named<'a>(rails: &[&'a BoardRail], asked: &str) -> Option<&'a BoardRail> {
     rails
         .iter()
         .find(|r| r.id == asked)
@@ -113,14 +113,14 @@ fn picked_rails(rail: &str, after: &[&BoardRail], asked: &[String]) -> Result<Ve
 }
 
 /// The board's rails, oldest first.
-fn rails_of(board: &BoardState) -> Vec<&BoardRail> {
+pub(super) fn rails_of(board: &BoardState) -> Vec<&BoardRail> {
     let mut rails: Vec<&BoardRail> = board.rails.values().collect();
     rails.sort_by(|a, b| a.created_at.total_cmp(&b.created_at));
     rails
 }
 
 /// RAIL-131: a rail as `list_rails` gives it.
-fn rail_json(board: &BoardState, rail: &BoardRail, tickets: &Tickets<'_>) -> Value {
+pub(super) fn rail_json(board: &BoardState, rail: &BoardRail, tickets: &Tickets<'_>) -> Value {
     let after: Vec<Value> = outputs_of(board.links.values(), &rail.id)
         .into_iter()
         .filter_map(|l| {

@@ -47,7 +47,9 @@ const AUDIO_QUEUE: usize = 50;
 const REPLY_QUEUE: usize = 32;
 /// The kernel's send buffer for a call socket: room for a full call's audio
 /// over a slow path, and small enough that a stalled listener's backlog
-/// waits in the queue that drops the oldest rather than in the kernel.
+/// waits in the queue that drops the oldest rather than in the kernel. Set
+/// through libc, so only on Unix, where servers run.
+#[cfg(unix)]
 const SEND_BUFFER: usize = 32 * 1024;
 /// How long the last frames and the close get once the socket ends.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);

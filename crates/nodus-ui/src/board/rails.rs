@@ -48,10 +48,22 @@ pub(crate) struct RenameField {
     _sub: Subscription,
 }
 
-/// TICKET-010: a rail's add row while Claude drafts its sentence.
+/// TICKET-010: a sentence Claude is drafting for a rail, in the background.
 pub(crate) struct Drafting {
+    /// Which one this is, so it takes only itself off when it's done.
+    key: u64,
     pub rail: String,
     _task: Task<()>,
+}
+
+/// TICKET-010: what a rail's add row says while Claude drafts `n` of its
+/// sentences.
+pub fn drafting_label(n: usize) -> String {
+    if n > 1 {
+        format!("Drafting {n}…")
+    } else {
+        "Drafting…".to_owned()
+    }
 }
 
 /// TICKET-012: the ticket Claude drafted, from the user, as it goes on the
@@ -198,12 +210,17 @@ pub(crate) struct RailsUi {
     pub job: Option<String>,
     /// TICKET-023: the ticket card up for this ticket.
     pub edit: Option<String>,
-    /// TICKET-010: the add row whose sentence Claude is drafting.
-    pub drafting: Option<Drafting>,
+    /// TICKET-010: the sentences Claude is drafting, any number at once and
+    /// on any rails, and how many there have been.
+    pub drafting: Vec<Drafting>,
+    draftings: u64,
     /// TICKET-012: a draft that couldn't go on its rail, up in the ticket
     /// card, and how many there have been.
     pub draft: Option<DraftCard>,
     drafts: u64,
+    /// TICKET-012: drafts that couldn't go on their rails while the card
+    /// was up for another, each up in turn as the one before closes.
+    failed: std::collections::VecDeque<DraftCard>,
     /// TICKET-015: a session card let go over a rail, asking for its step.
     pub take: Option<TakeSession>,
     /// RAIL-084: `Retry with a note…` up for this ticket.
@@ -245,6 +262,27 @@ impl RailsUi {
             || self.retry_note.is_some()
             || self.draft.is_some()
             || self.take.is_some()
+    }
+
+    /// TICKET-010: how many of a rail's sentences Claude is drafting.
+    pub fn drafting_on(&self, rail: &str) -> usize {
+        self.drafting.iter().filter(|d| d.rail == rail).count()
+    }
+
+    /// TICKET-012: a draft that couldn't go on its rail goes up in the
+    /// ticket card, or waits its turn while the card is up for another.
+    fn failed_draft(&mut self, card: DraftCard) {
+        if self.draft.is_some() {
+            self.failed.push_back(card);
+        } else {
+            self.draft = Some(card);
+        }
+    }
+
+    /// TICKET-012: the ticket card's draft closes, and the next one that
+    /// couldn't go on its rail, if any, goes up.
+    pub fn close_draft(&mut self) {
+        self.draft = self.failed.pop_front();
     }
 
     /// How far through its ring a ticket's chip is (RAIL-048).
@@ -1038,21 +1076,19 @@ impl BoardCanvas {
         let input = crate::components::text_field::new_input("", "What needs doing? One sentence.", false, window, cx);
         let id = rail.to_owned();
         let sub = cx.subscribe_in(&input, window, move |c, field, e: &InputEvent, window, cx| match e {
-            // TICKET-010: Return drafts it with Claude; ⌘Return adds it as
-            // written (TICKET-013). Empty, Return does nothing.
+            // TICKET-010: Return drafts it with Claude in the background;
+            // ⌘Return adds it as written (TICKET-013). Either way the field
+            // empties for the next one. Empty, Return does nothing.
             InputEvent::PressEnter { secondary, .. } => {
                 let value = field.read(cx).value().to_string();
                 let sentence = js::trim(&value).to_owned();
-                if sentence.is_empty() || c.rails.drafting.is_some() {
+                if sentence.is_empty() {
                     return;
                 }
+                field.update(cx, |f, cx| f.set_value("", window, cx));
                 if *secondary {
-                    field.update(cx, |f, cx| f.set_value("", window, cx));
                     c.add_ticket(&id, &sentence, cx);
                 } else {
-                    // The field is off while Claude drafts, and the board
-                    // has the keyboard.
-                    window.focus(&c.focus, cx);
                     c.draft_ticket(&id, &sentence, cx);
                 }
             }
@@ -1077,11 +1113,8 @@ impl BoardCanvas {
         Some(input)
     }
 
-    /// Esc closes the add field (not while it drafts).
+    /// Esc closes the add field; drafts sent from it go on.
     pub(crate) fn close_add_field(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.rails.drafting.is_some() {
-            return;
-        }
         if self.rails.add.take().is_some() {
             window.focus(&self.focus, cx);
             cx.notify();
@@ -1098,15 +1131,17 @@ impl BoardCanvas {
         );
     }
 
-    /// TICKET-011, TICKET-012: Claude drafts a ticket from the sentence and
-    /// it goes straight on the rail; the add row says so until it's there.
-    /// Only when it can't does the ticket card open, with the draft (or the
-    /// sentence) and why not.
+    /// TICKET-011, TICKET-012: Claude drafts a ticket from the sentence in
+    /// the background and it goes straight on the rail; the add row says so
+    /// until it's there, however many are drafting. Only when it can't does
+    /// the ticket card open, with the draft (or the sentence) and why not.
     fn draft_ticket(&mut self, rail: &str, sentence: &str, cx: &mut Context<'_, Self>) {
         let (nodus, rt) = (self.nodus(cx), crate::board::core_rt(cx));
         let (project_id, rail_id, text) = (self.project_id.clone(), rail.to_owned(), sentence.to_owned());
         // For the card's title should the rail go meanwhile.
         let name = self.rail(rail).map(|r| r.name.clone()).unwrap_or_default();
+        self.rails.draftings += 1;
+        let key = self.rails.draftings;
         let task = cx.spawn(async move |this, cx| {
             let (r, t) = (rail_id.clone(), text.clone());
             let added = crate::board::on_core(&rt, async move {
@@ -1122,23 +1157,22 @@ impl BoardCanvas {
             })
             .await;
             let _ = this.update(cx, |c, cx| {
-                c.rails.drafting = None;
-                // Its field goes; another rail's opened meanwhile stays.
-                if c.rails.add.as_ref().is_some_and(|f| f.rail == rail_id) {
-                    c.rails.add = None;
-                }
+                // Only this one; the field, and the others, stay as they are.
+                c.rails.drafting.retain(|d| d.key != key);
                 if let Err((draft, error)) = added {
                     c.rails.drafts += 1;
                     let rail = c
                         .rail(&rail_id)
                         .cloned()
                         .unwrap_or_else(|| BoardRail::new(&rail_id, &name, 0.0, 0.0, 0.0));
-                    c.rails.draft = Some(DraftCard::of(c.rails.drafts, &rail, &text, draft, error));
+                    let card = DraftCard::of(c.rails.drafts, &rail, &text, draft, error);
+                    c.rails.failed_draft(card);
                 }
                 cx.notify();
             });
         });
-        self.rails.drafting = Some(Drafting {
+        self.rails.drafting.push(Drafting {
+            key,
             rail: rail.to_owned(),
             _task: task,
         });
@@ -1904,6 +1938,45 @@ mod tests {
             card.error.as_deref(),
             Some("Claude couldn’t draft it: Drafting the ticket took too long")
         );
+    }
+
+    #[test]
+    fn ticket_010_any_number_draft_at_once_each_rail_counting_its_own() {
+        let mut ui = RailsUi::default();
+        let drafting = |key, rail: &str| Drafting {
+            key,
+            rail: rail.into(),
+            _task: Task::ready(()),
+        };
+        ui.drafting
+            .extend([drafting(1, "a"), drafting(2, "b"), drafting(3, "a")]);
+        assert_eq!(
+            (ui.drafting_on("a"), ui.drafting_on("b"), ui.drafting_on("c")),
+            (2, 1, 0)
+        );
+        assert_eq!(drafting_label(1), "Drafting…");
+        assert_eq!(drafting_label(ui.drafting_on("a")), "Drafting 2…");
+        // One done takes only itself off.
+        ui.drafting.retain(|d| d.key != 1);
+        assert_eq!((ui.drafting_on("a"), ui.drafting_on("b")), (1, 1));
+    }
+
+    #[test]
+    fn ticket_012_drafts_that_fail_together_go_up_one_after_another() {
+        let mut ui = RailsUi::default();
+        let rail = BoardRail::new("r", "Code", 0.0, 0.0, 0.0);
+        let card = |key, sentence: &str| DraftCard::of(key, &rail, sentence, None, "no".into());
+        ui.failed_draft(card(1, "first"));
+        ui.failed_draft(card(2, "second"));
+        ui.failed_draft(card(3, "third"));
+        // The first is up; the others wait rather than take its place.
+        assert_eq!(ui.draft.as_ref().map(|d| d.key), Some(1));
+        ui.close_draft();
+        assert_eq!(ui.draft.as_ref().map(|d| d.brief.as_str()), Some("second"));
+        ui.close_draft();
+        assert_eq!(ui.draft.as_ref().map(|d| d.key), Some(3));
+        ui.close_draft();
+        assert!(ui.draft.is_none());
     }
 
     #[test]

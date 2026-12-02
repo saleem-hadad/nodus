@@ -433,36 +433,34 @@ impl BoardCanvas {
                     .child(pace),
             );
 
-        // TICKET-010: the add row, or its field; `Drafting…` while Claude
-        // drafts its sentence (TICKET-011), with the field off.
+        // TICKET-010: the add row, or its field; `Drafting…` at the row's
+        // end while Claude drafts its sentences in the background
+        // (TICKET-011), the field still taking the next.
         let add_y = layout.add_row_y() as f32;
-        let drafting = self.rails.drafting.as_ref().is_some_and(|d| d.rail == rid);
-        let field = if interactive && !drafting {
+        let field = if interactive {
             self.rail_add_field(&rid, window, cx)
         } else {
             None
         };
+        let drafting = self.rails.drafting_on(&rid);
+        let mut spinner = (drafting > 0).then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(fu(5.))
+                .text_size(fu(12.))
+                .line_height(fu(16.))
+                .whitespace_nowrap()
+                .text_color(t.text_secondary)
+                .child(crate::views::card::spinning(
+                    icon(Icon::Loader2, 12.0 * zoom, 2.0, t.text_secondary),
+                    ElementId::Name(format!("rail-drafting-{rid}").into()),
+                    cx,
+                ))
+                .child(crate::board::rails::drafting_label(drafting))
+        });
         let add: Option<AnyElement> = match field {
-            None if drafting => Some(
-                div()
-                    .absolute()
-                    .left(fu(INSET as f32))
-                    .top(fu(add_y))
-                    .h(fu(16.))
-                    .flex()
-                    .items_center()
-                    .gap(fu(5.))
-                    .text_size(fu(12.))
-                    .line_height(fu(16.))
-                    .text_color(t.text_secondary)
-                    .child(crate::views::card::spinning(
-                        icon(Icon::Loader2, 12.0 * zoom, 2.0, t.text_secondary),
-                        ElementId::Name(format!("rail-drafting-{rid}").into()),
-                        cx,
-                    ))
-                    .child("Drafting…")
-                    .into_any_element(),
-            ),
             Some(field) => Some(
                 div()
                     .absolute()
@@ -490,6 +488,7 @@ impl BoardCanvas {
                         px(16. * zoom),
                         false,
                     )))
+                    .children(spinner.take().map(|s| s.ml(fu(6.))))
                     .into_any_element(),
             ),
             None if interactive => {
@@ -518,6 +517,24 @@ impl BoardCanvas {
             }
             None => None,
         };
+        // Beside `+ Add ticket`, at the row's end; alone at its start on a
+        // read-only board.
+        let drafting = spinner.map(|s| {
+            div()
+                .absolute()
+                .map(|d| {
+                    if interactive {
+                        d.right(fu(INSET as f32))
+                    } else {
+                        d.left(fu(INSET as f32))
+                    }
+                })
+                .top(fu(add_y))
+                .h(fu(16.))
+                .flex()
+                .items_center()
+                .child(s)
+        });
 
         // RAIL-026: what an empty rail says, the one place the app does.
         let empty = layout.slots.is_empty().then(|| {
@@ -623,6 +640,7 @@ impl BoardCanvas {
             .child(header)
             .children(empty)
             .children(add)
+            .children(drafting)
             .child(footer)
             .children(port_els)
             .into_any_element()

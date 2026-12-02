@@ -13,7 +13,8 @@
 //!   beside the field (`MicVariant::Composer`), or, for a session shown as
 //!   its terminal, in the session window's title bar (`MicVariant::Window`)
 //!   or the expanded card's (`MicVariant::Card`); what's said is typed in,
-//!   not sent (VOICE-041).
+//!   not sent (VOICE-041). A rail's add field has one too
+//!   (`MicVariant::Field`, 23's TICKET-018), held by the field.
 
 use std::f32::consts::TAU;
 use std::rc::Rc;
@@ -474,7 +475,8 @@ pub fn voice_notice(
     });
     let dismiss = {
         let mic = mic.clone();
-        round_button((id.clone(), "dismiss"), "Dismiss", z, window, cx).on_click(move |_, _, cx| mic.read(cx).dismiss())
+        round_button((id.clone(), "dismiss"), "Dismiss", 24., z, window, cx)
+            .on_click(move |_, _, cx| mic.read(cx).dismiss())
     };
     Some(
         div()
@@ -519,11 +521,12 @@ fn alpha_rgba(c: gpui::Rgba, share: f32) -> gpui::Rgba {
     gpui::Rgba { a: c.a * share, ..c }
 }
 
-/// `.voice-icon-btn`: a 24px round `x` (cancel, dismiss), tertiary until
-/// pointed at.
+/// `.voice-icon-btn`: a `side`px round `x` (cancel, dismiss; 24 but in a
+/// field's mic), tertiary until pointed at.
 fn round_button(
     id: impl Into<ElementId>,
     label: &'static str,
+    side: f32,
     z: Z,
     window: &mut Window,
     cx: &mut App,
@@ -539,7 +542,7 @@ fn round_button(
         .flex_none()
         .items_center()
         .justify_center()
-        .size(z.px(24.))
+        .size(z.px(side))
         .rounded_full()
         .when(on, |d| d.bg(t.bg_hover))
         .on_hover(move |h, _, cx| {
@@ -568,7 +571,15 @@ pub enum MicVariant {
     /// A chat composer's pill, right of the field: round like Send, drawn at
     /// the chat's scale, its notice hanging above it.
     Composer,
+    /// A rail's add field (23's TICKET-018), at its right end: round as in a
+    /// composer but the field's size, drawn at the board's zoom, its notice
+    /// hanging below.
+    Field,
 }
+
+/// TICKET-018: the add field's mic at rest says what it's for; recording
+/// and transcribing it says what the session mic says (VOICE-043).
+pub const FIELD_MIC_TIP: &str = "Say what needs doing. It’s typed in for you to send.";
 
 /// What a session mic needs from the title bar it's in.
 #[derive(Clone)]
@@ -576,7 +587,8 @@ pub struct SessionMicProps {
     /// The session's project: its name, branch and files hint xAI.
     pub project_id: String,
     pub variant: MicVariant,
-    /// 1 in the session window; the board's zoom on an expanded card.
+    /// 1 in the session window; the board's zoom on an expanded card or a
+    /// rail.
     pub scale: f32,
     /// The field it types into, where Esc cancels the recording too
     /// (VOICE-033) rather than reaching the field.
@@ -599,6 +611,20 @@ pub fn session_mic(id: impl Into<ElementId>, props: SessionMicProps, window: &mu
         cx.new(|cx| Mic::new(&nodus, project, on_text, window, cx))
     });
     let mic = mic.read(cx).clone();
+    held_mic(id, &mic, props, window, cx)
+}
+
+/// [`session_mic`] for a mic its caller holds and can ask what it's doing
+/// (TICKET-018: a rail's add field stays open while its mic is busy). It
+/// still stops when its holder lets go of it (VOICE-035).
+pub fn held_mic(
+    id: impl Into<ElementId>,
+    mic: &Entity<Mic>,
+    props: SessionMicProps,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let id: ElementId = id.into();
     mic.update(cx, |m, _| {
         m.set_on_text(props.on_text.clone());
         m.set_own_field(props.own_field.clone());
@@ -611,7 +637,10 @@ pub fn session_mic(id: impl Into<ElementId>, props: SessionMicProps, window: &mu
         })
     });
     let view = view.read(cx).clone();
-    view.update(cx, |v, _| v.props = props);
+    view.update(cx, |v, _| {
+        v.mic = mic.clone();
+        v.props = props;
+    });
     view.into_any_element()
 }
 
@@ -652,16 +681,29 @@ pub struct SessionMic {
 impl Render for SessionMic {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let t = theme::tokens(cx);
-        let z = Z(match self.props.variant {
+        let variant = self.props.variant;
+        let z = Z(match variant {
             MicVariant::Window => 1.0,
-            MicVariant::Card | MicVariant::Composer => self.props.scale,
+            MicVariant::Card | MicVariant::Composer | MicVariant::Field => self.props.scale,
         });
-        let composer = self.props.variant == MicVariant::Composer;
-        // Send's size beside it in the composer; a title bar's tool elsewhere.
-        let side = if composer { 30. } else { 28. };
+        let composer = variant == MicVariant::Composer;
+        let field = variant == MicVariant::Field;
+        // Send's size beside it in the composer; 3 in from a 26-unit field's
+        // edges; a title bar's tool elsewhere. Its glyph and cancel follow.
+        let side = match variant {
+            MicVariant::Composer => 30.,
+            MicVariant::Field => 20.,
+            MicVariant::Window | MicVariant::Card => 28.,
+        };
+        let (glyph_size, square, cancel_side) = if field { (12., 8., 20.) } else { (14., 9., 24.) };
         let phase = self.mic.read(cx).phase();
         let listening = phase == Phase::Recording;
         let (title, _label, enabled) = session_mic_button(phase);
+        let title = if field && !matches!(phase, Phase::Recording | Phase::Transcribing) {
+            FIELD_MIC_TIP
+        } else {
+            title
+        };
         let level = self.mic.read(cx).levels().map_or(0.0, |(_, root)| root);
         let id = self.id.clone();
 
@@ -672,35 +714,37 @@ impl Render for SessionMic {
             .flatten();
         let cancel = listening.then(|| {
             let mic = self.mic.clone();
-            round_button((id.clone(), "cancel"), "Cancel", z, window, cx)
+            round_button((id.clone(), "cancel"), "Cancel", cancel_side, z, window, cx)
                 .on_click(move |_, _, cx| mic.read(cx).cancel())
         });
 
         // VOICE-043, VOICE-044: the button; red and round with a halo while
-        // recording, whose spread follows the voice.
+        // recording, whose spread follows the voice (a field's as much of its
+        // button as a composer's is of Send's).
         let hovered = window.use_keyed_state((id.clone(), "hover"), cx, |_, _| false);
         let hover = *hovered.read(cx) && enabled;
+        let halo = halo_spread(level) as f32 * if field { side / 30. } else { 1. };
         let spread = transition(
             window,
             cx,
             (id.clone(), "halo"),
-            if listening { halo_spread(level) as f32 } else { 0. },
+            if listening { halo } else { 0. },
             Duration::from_millis(80),
             |t| t,
         );
         let (bg, fg) = if listening {
             (Some(t.status_waiting), hard::WHITE)
         } else {
-            let rest = match self.props.variant {
+            let rest = match variant {
                 MicVariant::Window => t.text_primary,
-                MicVariant::Card | MicVariant::Composer => t.text_secondary,
+                MicVariant::Card | MicVariant::Composer | MicVariant::Field => t.text_secondary,
             };
             (hover.then_some(t.bg_hover), if hover { t.text_primary } else { rest })
         };
         let icon: AnyElement = match phase {
-            Phase::Recording => filled_glyph(Glyph::Square, z.f(9.), fg).into_any_element(),
-            Phase::Transcribing => spinner((id.clone(), "spin"), z.f(14.), 2., fg, cx),
-            Phase::Idle | Phase::Opening => glyph(Glyph::Mic, z.f(14.), 2., fg).into_any_element(),
+            Phase::Recording => filled_glyph(Glyph::Square, z.f(square), fg).into_any_element(),
+            Phase::Transcribing => spinner((id.clone(), "spin"), z.f(glyph_size), 2., fg, cx),
+            Phase::Idle | Phase::Opening => glyph(Glyph::Mic, z.f(glyph_size), 2., fg).into_any_element(),
         };
         let mic = self.mic.clone();
         let button = div()
@@ -710,12 +754,12 @@ impl Render for SessionMic {
             .items_center()
             .justify_center()
             .h(z.px(side))
-            .map(|d| match self.props.variant {
-                MicVariant::Window | MicVariant::Composer => d.w(z.px(side)),
+            .map(|d| match variant {
+                MicVariant::Window | MicVariant::Composer | MicVariant::Field => d.w(z.px(side)),
                 MicVariant::Card => d.min_w(z.px(side)),
             })
             .map(|d| {
-                if listening || composer {
+                if listening || composer || field {
                     d.rounded_full()
                 } else {
                     d.rounded(z.px(6.))
@@ -726,9 +770,7 @@ impl Render for SessionMic {
                 d.shadow(vec![ring(z.f(spread), rgba_share(t.status_waiting, 0.2))])
             })
             // `.btn:disabled` dims; a disabled `.card-tool` looks the same.
-            .when(!enabled && self.props.variant == MicVariant::Window, |d| {
-                d.opacity(0.45)
-            })
+            .when(!enabled && variant == MicVariant::Window, |d| d.opacity(0.45))
             .when(enabled && !listening, |d| d.active(|s| s.bg(t.bg_pressed)))
             .on_hover(move |h, _, cx| {
                 hovered.update(cx, |s, cx| {
@@ -750,7 +792,8 @@ impl Render for SessionMic {
             })
             .child(icon);
 
-        // VOICE-045: the notice hangs 8px below, right edges lined up; the
+        // VOICE-045: the notice hangs 8px below, right edges lined up (a
+        // field's 8 below the field, which has 3 under the mic); the
         // composer's sits 8px above, as nothing is below it.
         let notice = voice_notice(
             (id.clone(), "notice"),
@@ -764,10 +807,10 @@ impl Render for SessionMic {
             // Over the terminal under the title bar, or the chat above the
             // composer (z-index 20).
             let at = div().absolute().right_0();
-            let at = if composer {
-                at.bottom(z.px(side + 8.))
-            } else {
-                at.top(z.px(side + 8.))
+            let at = match variant {
+                MicVariant::Composer => at.bottom(z.px(side + 8.)),
+                MicVariant::Field => at.top(z.px(side + 3. + 8.)),
+                MicVariant::Window | MicVariant::Card => at.top(z.px(side + 8.)),
             };
             gpui::deferred(at.child(n)).with_priority(20)
         });

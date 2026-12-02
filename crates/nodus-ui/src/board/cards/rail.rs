@@ -435,13 +435,15 @@ impl BoardCanvas {
 
         // TICKET-010: the add row, or its field; `Drafting…` at the row's
         // end while Claude drafts its sentences in the background
-        // (TICKET-011), the field still taking the next.
+        // (TICKET-011), the field still taking the next. TICKET-018: the
+        // field's mic at its right end.
         let add_y = layout.add_row_y() as f32;
         let field = if interactive {
             self.rail_add_field(&rid, window, cx)
         } else {
             None
         };
+        let mic = field.is_some().then(|| self.rail_add_mic(zoom, window, cx)).flatten();
         let drafting = self.rails.drafting_on(&rid);
         let mut spinner = (drafting > 0).then(|| {
             div()
@@ -468,7 +470,8 @@ impl BoardCanvas {
                     .right(fu(INSET as f32))
                     .top(fu(add_y - 5.))
                     .h(fu(26.))
-                    .px(fu(8.))
+                    .pl(fu(8.))
+                    .pr(fu(3.))
                     .flex()
                     .items_center()
                     .rounded(fu(7.))
@@ -489,6 +492,7 @@ impl BoardCanvas {
                         false,
                     )))
                     .children(spinner.take().map(|s| s.ml(fu(6.))))
+                    .children(mic.map(|m| div().flex_none().ml(fu(6.)).child(m)))
                     .into_any_element(),
             ),
             None if interactive => {

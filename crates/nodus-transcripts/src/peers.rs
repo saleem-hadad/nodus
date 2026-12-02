@@ -154,7 +154,7 @@ fn result_json(block: &Value) -> Option<Value> {
 }
 
 /// An address without the ` [ref]` that picks one of two sessions of a name.
-fn bare(to: &str) -> &str {
+pub(crate) fn bare(to: &str) -> &str {
     let to = to.trim();
     match to.rfind(" [") {
         Some(i) if to.ends_with(']') => to[..i].trim_end(),

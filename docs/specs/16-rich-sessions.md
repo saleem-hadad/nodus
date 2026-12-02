@@ -34,7 +34,8 @@ The chat is a view of the transcript, never a second record: everything it shows
 - **CHAT-010** `mcp__nodus__show_visual` shows its `visual`, `mcp__nodus__ask` its form, and `mcp__nodus__show_page` / `create_view` a page card. One the board turned down (its result an error) is a failed tool line instead, with the error's first line. Every other tool is a line.
 - **CHAT-011** Thinking isn't shown.
 - **CHAT-012** `[Request interrupted…]` is a notice: `Interrupted`.
-- **CHAT-013** A background task's notification is a notice with its summary.
+- **CHAT-013** A background task's notification is a notice with its summary. A consultant's copy's isn't (25's CONS-035).
+- **CHAT-055** An Agent call to one of the project's consultants (`nodus:consult-<name>`) is a consultation's block, not a tool line: the talk with its copy, read from the copy's transcript, folded to `Consulted UX · settled · 1 assumption` once it's over (25's CONS-030…CONS-045).
 - **CHAT-014** What a slash command printed (`<local-command-stdout>`) is a notice, its terminal colours taken out.
 - **CHAT-015** A notice is cut to 2000 characters.
 - **CHAT-016** An API error Claude Code recorded (`isApiErrorMessage`), which ends Claude's turn, is an error row with its text (cut as CHAT-015), not a notice. It's `passing` when its `error` is one another request can get past: `server_error` (a connection lost or a stream that stopped mid-reply, the computer asleep), `overloaded`, `unknown` or `max_output_tokens`; not `rate_limit`, `authentication_failed`, `billing_error` and the rest. Claude Code reports the turn's end to the host with `StopFailure` (02 HOST-226), so the card stops working.

@@ -13,6 +13,7 @@
 pub mod chat;
 mod chunk;
 mod claude;
+mod consult;
 pub mod date;
 pub mod edits;
 pub mod fork;

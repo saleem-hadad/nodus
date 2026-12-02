@@ -7,6 +7,7 @@
 //! terminal ([`shows_chat`]).
 
 mod composer;
+mod consult;
 mod entries;
 pub mod form;
 mod look;

@@ -1,7 +1,7 @@
 //! The chat view's state: following the transcript, the rows the list shows,
 //! what the composer sends where, and when the terminal is docked.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -175,6 +175,11 @@ fn mark_summaries(rows: &mut [Row], entries: &[ChatEntry]) {
                 used_tools = true;
                 continue;
             }
+            // A consultation is an Agent call (CONS-034).
+            RowKind::Entry(i) if matches!(entries[i], ChatEntry::Consult { .. }) => {
+                used_tools = true;
+                continue;
+            }
             RowKind::Entry(i) => i,
         };
         if !used_tools || !matches!(entries[i], ChatEntry::Text { .. }) {
@@ -281,6 +286,15 @@ pub struct ChatView {
     /// When tool calls that ran while the chat was up finished, by id, so
     /// their ticks spring in (MOTION-042).
     pub(crate) finished: HashMap<String, Instant>,
+    /// Consultations the user opened (true) or folded by hand, which holds
+    /// while the chat is up (CONS-042).
+    pub(crate) consult_open: HashMap<String, bool>,
+    /// When consultations whose copy worked while the chat was up stopped
+    /// working, by id, so they fold and their dot fades in (CONS-043).
+    pub(crate) consult_ended: HashMap<String, Instant>,
+    /// Each consultation's talk's height as last laid out, which it folds
+    /// from (CONS-043).
+    pub(crate) consult_heights: Rc<RefCell<HashMap<String, f32>>>,
     pub(crate) dock: Dock,
     /// Everything draws this many times its size (a card on a zoomed board).
     pub(crate) scale: f32,
@@ -398,6 +412,9 @@ impl ChatView {
             working_since: None,
             turn_ended: None,
             finished: HashMap::new(),
+            consult_open: HashMap::new(),
+            consult_ended: HashMap::new(),
+            consult_heights: Rc::default(),
             dock: Dock::default(),
             scale: 1.0,
             in_card,
@@ -572,6 +589,7 @@ impl ChatView {
                     self.finished.insert(id.clone(), now);
                 }
             }
+            self.consults_changed(&entries, now);
         }
         self.took_handed(&entries);
         let rows = rows_of(&entries);
@@ -586,6 +604,43 @@ impl ChatView {
         self.entries = entries;
         self.loaded = true;
         cx.notify();
+    }
+
+    /// CONS-043, CONS-044: what changed in the consultations: rounds and
+    /// answers that came in move in, and a block whose copy stopped working
+    /// folds.
+    fn consults_changed(&mut self, entries: &[ChatEntry], now: Instant) {
+        self.consult_ended
+            .retain(|_, at| now.duration_since(*at) < Duration::from_secs(5));
+        let before: HashMap<&str, &nodus_domain::Consult> = self
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                ChatEntry::Consult { id, consult, .. } => Some((id.as_str(), consult)),
+                _ => None,
+            })
+            .collect();
+        for entry in entries {
+            let ChatEntry::Consult { id, consult, .. } = entry else {
+                continue;
+            };
+            let Some(was) = before.get(id.as_str()) else {
+                continue;
+            };
+            for (r, round) in consult.rounds.iter().enumerate() {
+                let old = was.rounds.get(r);
+                if old.is_none() {
+                    self.born.insert(format!("{id}:{r}"), now);
+                }
+                if round.answer.is_some() && old.is_none_or(|o| o.answer.is_none()) {
+                    self.born.insert(format!("{id}:{r}:a"), now);
+                }
+            }
+            let working = nodus_domain::ConsultState::Working;
+            if was.state() == working && consult.state() != working {
+                self.consult_ended.insert(id.clone(), now);
+            }
+        }
     }
 
     pub(crate) fn card(&self, cx: &App) -> Option<SessionCard> {
@@ -1366,6 +1421,34 @@ mod tests {
             at: 0.,
             markdown: "x".into(),
         }
+    }
+
+    #[test]
+    fn cons_034_a_consultation_is_a_row_of_its_own_and_the_turns_tool_use() {
+        let consult = ChatEntry::Consult {
+            id: "c".into(),
+            at: 0.,
+            consult: nodus_domain::Consult {
+                consultant: "ux".into(),
+                rounds: vec![nodus_domain::ConsultRound::asked("Button or text?")],
+            },
+        };
+        let entries = vec![user("u"), tool("t1"), consult, tool("t2"), text("a")];
+        let rows = rows_of(&entries);
+        let kinds: Vec<_> = rows.iter().map(|r| (r.kind, r.header, r.summary)).collect();
+        assert_eq!(
+            kinds,
+            [
+                (RowKind::User(0), false, false),
+                (RowKind::Tools(1, 2), true, false),
+                (RowKind::Entry(2), false, false),
+                (RowKind::Tools(3, 4), false, false),
+                (RowKind::Entry(4), false, true),
+            ]
+        );
+        // Words straight after a consultation sum the turn up too.
+        let rows = rows_of(&[user("u"), entries[2].clone(), text("a")]);
+        assert!(rows[2].summary);
     }
 
     #[test]

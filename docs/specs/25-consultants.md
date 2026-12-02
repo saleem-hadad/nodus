@@ -2,13 +2,16 @@
 
 Added after 1.0.44. A **consultant** is an expert on one topic, such as UX, written by one of a project's people (its **owner**). Any session in the project consults it mid-work instead of guessing or stopping for the user. Each consultant is a **brain** its owner writes, kept by Nodus in its own data folder and never in the repository. Each consultation is a fresh copy of a read-only Claude Code agent that answers from the brain, the lessons its owner accepted and the project's own docs, says where every point came from, and ends with a short block of proposed lessons and assumptions.
 
-The plan has six parts: a spike (T-82, draft pull request "Spike: consultant agents", never merged), consultants running as plugin agents (part 1, below), the consultation in the asker's chat, the consultant's card on the board, the owner's review of lessons, and What's new. Parts 2 to 4 are under "Not covered yet".
+The plan has six parts: a spike (T-82, draft pull request "Spike: consultant agents", never merged), consultants running as plugin agents (part 1, below), the consultation in the asker's chat (part 2, below), the consultant's card on the board, the owner's review of lessons, and What's new. Parts 3 and 4 are under "Not covered yet".
 
 Sources (new files marked so):
 - `crates/nodus-views/src/consultants.rs` (new): a project's consultants read from the data folder, each one's agent file and the note sessions get. `consultants/agent.md` (new): how a copy answers and its closing block.
 - `crates/nodus-views/src/skill.rs`: the project's copy of Nodus's plugin (`write_project_plugin`), beside the shared one (VIEW-159).
 - `crates/nodus-sessions/src/launch.rs`: `BoardTools.consultants` (`--add-dir` and the note), `append_system_prompt`.
 - `crates/nodus-core/src/nodus.rs`: `spawn_session`, `project_plugin`.
+- `crates/nodus-domain/src/consult.rs` (new): a consultation's rounds, its state, the closing block read apart, an answer's points and their sources (part 2); `chat.rs`: `ChatEntry::Consult`.
+- `crates/nodus-transcripts/src/consult.rs` (new): a copy's transcript followed as it grows; `chat.rs`: the consultation read from the asker's transcript.
+- `crates/nodus-ui/src/chat/consult.rs` (new): the block in the chat; `view.rs`: what's open, folding and arriving.
 
 ## Part 1 · Consultants run as plugin agents
 
@@ -84,9 +87,41 @@ Sources (new files marked so):
   - A first round took 2 to 6 minutes, a follow-up about 1½. Each Opus copy cost $0.65 to $2.
 - **CONS-023** Nothing goes into the repository. The brain, the lessons, the agents and the plugin are all in Nodus's data folder, and a session reaches them through `--add-dir` and `--plugin-dir`. `git status` in the project stays clean.
 
+## Part 2 · The consultation in the asker's chat
+
+Added in T-84 (16's CHAT-055). The mock the user picked is the view "Consultant: mock, round 2", tab 1, "In the asker's chat". The talk with a copy shows in the chat of the session that consulted it, as one block that folds away once it's settled. Its look follows the answers the UX consultant gave the spike (T-82) for this block.
+
+### What's read
+
+- **CONS-030** An Agent call (`Agent`, or `Task` as older Claude Codes name it) whose `subagent_type` is `nodus:consult-<name>`, `<name>` a consultant's name by CONS-002's rule, is a **consultation**: a block, not a tool line. Every other Agent call is a tool line as before (CHAT-038), and so is a call to an agent named that way outside Nodus's plugin (`consult-ux`), and a SendMessage to anything but a consultation's copy. The block shows wherever the chat does (CHAT-029).
+- **CONS-031** The consultant's name is written with each hyphen a space, each word of three letters or fewer in capitals, and the first letter a capital: `ux` is `UX`, `api-design` is `API design`, `copy` is `Copy`.
+- **CONS-032** The Agent call's prompt is the first round's ask. Its result names the copy, by `toolUseResult.agentId`, else by the `agentId:` its words give. From then on, each time the chat looks at the session's transcript (CHAT-018), it reads what the copy's own transcript gained: `<session>/subagents/agent-<agent id>.jsonl` beside the session's (SESS-006). An id that isn't one (SESS-008) is never read, nor is any other file. A chat that's fed from a server (SRV-166) reads no copy's transcript, so its blocks show the asks only; a server's sessions have no consultants yet (CONS-017).
+- **CONS-033** In the copy's transcript, a round starts with its first user line that isn't Claude Code's own (`isMeta`), then with each message the asker sent it later, which Claude Code hands it as from "the coordinator" (`origin.kind: "coordinator"`, as a user line or a queued command). A round's answer is its `SubagentHandback` message, which is what the asker got in auto mode, else the words of the copy's message that ended the round (its `stop_reason` anything but `tool_use`), which is what an `acceptEdits` asker gets (CONS-022). The copy's own words after its hand-back aren't the answer. The answer's closing block (CONS-014) is read apart, from its last `<consultation>` to its `</consultation>` or the end, written plainly or with `&lt;` and `&gt;`, and isn't shown as text. A copy that ran in the foreground (`-p`) answers in the Agent call's result, whose first text is the round's answer.
+- **CONS-034** The block is a row of its own in Claude's column, at the Agent call. A SendMessage to the same copy (its `to`, without a ` [ref]`, is the agent id) is another round. It joins the copy's last block when that block is the chat's last row, so a call and a follow-up with nothing between them are one block. After any other row, it starts a block of its own where it was sent, holding that round and any that follow straight on. Rows stay in transcript order: an answer that comes in later fills in the round that asked for it, as a late result does its tool line (CHAT-008). A SendMessage that failed never reached the copy, so its round has no place in the copy's transcript.
+- **CONS-035** The copy's hand-back to the asker (an `isMeta` line from a peer, `<agent-message from="<agent id>">`) is never shown (CHAT-005), and neither is a copy's task notification, as a user line or a queued command: it isn't a notice (CHAT-013). It ends the round whose call its `<tool-use-id>` names, and a round it ends with no answer stopped. Another task's notification is a notice as before.
+- **CONS-036** A block is **consulting** while its last round has no answer and the copy hasn't stopped. It's **settled** once that round's answer's closing block says `settled: yes`, and **not settled** once it has an answer that says `settled: no` or has no closing block. It **stopped** when the copy stopped without answering (CONS-035), or when the session isn't running, as no copy works on without it. It **failed** when the call's result was an error, with its first line.
+- **CONS-037** Its **assumptions** are the different `assumption:` lines of its rounds' closing blocks: each block counts its own rounds. The `lesson:` lines aren't shown; they're for the owner's review (part 4).
+
+### How it looks
+
+- **CONS-038** The block sits on a tool run's card (the sunken surface, a hairline, corners of 12px, no shadow; CHAT-038). Its line is 26px, like a tool's:
+  - Consulting: the 12px dots (MOTION-039) in the glyph's place, then `Consulting UX` in the secondary colour at medium weight, with a light passing through it (CHAT-038).
+  - Settled or not: a 7px dot in the board's done blue, `Consulted UX`, then `· settled` or `· not settled` in the tertiary colour, then `· 1 assumption` (`· 3 assumptions`) in orange (CHAT-047's), left out when there are none. Not settled stays neutral: the card's own dot calls when the asker needs the user.
+  - Stopped: the red cross, `Stopped consulting UX`. Failed: the red cross, `Couldn’t consult UX`, then `· <the error's first line>` in the tertiary colour, cut to the line.
+  - A chevron in the tertiary colour ends the line: right while it's folded, down while it's open.
+- **CONS-039** Open, the talk sits under the line, beside a 2px rule in the strong border colour under the line's glyph. Each message is under its speaker's name (11px, medium, tertiary): `Claude` for the asker, the consultant's name for the copy. The asker's words are Markdown in the secondary colour, the copy's in the text colour, both 13px on 20px lines and selectable, with 8px between messages. A round that's still unanswered when a later one was asked, or whose copy stopped, says `No answer` in the tertiary colour. Every round shows in full.
+- **CONS-040** An answer shows point by point: a blank line ends a paragraph, each list item is a point (a level deeper for each two spaces before its marker, indented 16px a level, its marker `•` or its number in the tertiary colour), a heading is its words in bold, and a fenced block, a table or a quote is one point as written. Rules are left out. Each point's **source** shows under it, 11px in the tertiary colour, its brackets dropped: the bracket that ends the point (a full stop after it stays in the point) when one of its words names a source: `brain`, `brain.md`, `lessons`, `lessons.md`, `mock`, `ticket`, `spec`, a file (a name with an extension of two to five letters, `15-motion.md`), a spec's id (`MOTION-036`) or a ticket's (`T-41`). Other brackets, and sources inside a point, stay where they are.
+- **CONS-041** A point that starts `Assumption:` (or `**Assumption:**`, any emphasis) shows the word `Assumption` in orange at medium weight, then the rest in the colour of its place. Only the word is orange.
+
+### Open, folded and moving
+
+- **CONS-042** A block is open while its copy is consulting and folded otherwise, including every block the chat opened with. A click on its line opens or folds it at once, and what the user chose holds while the chat is up: a block they opened doesn't fold under them, and one they folded doesn't open again. A round that joins a folded block opens it while the copy works, unless the user opened or folded it.
+- **CONS-043** When a block's copy stops consulting while the chat is up, the talk fades over 180ms while the block folds down to its line over 320ms (`--ease-out`), as the working line folds away (MOTION-040), and the done dot fades in over 300ms; a stop's or failure's cross springs in as a tool's does (MOTION-042). Under reduced motion and in parity shots it's folded at once.
+- **CONS-044** The block arrives as a tool run does (CHAT-040). A round's ask or answer that comes in while the chat is up fades up 4px over 280ms, whole, not word by word.
+- **CONS-045** While a block of Claude's turn is consulting, the working line says `Consulting UX` (MOTION-040), its dots on the one clock with the block's (MOTION-039).
+
 ## Not covered yet
 
-- **The consultation in the asker's chat** (part 2): a block built from the Agent call, the copy's `.meta.json`, the SendMessage rounds and the hand-backs, with the hand-back line and its task notification folded into it, and each round's answer taken from the hand-back, not the copy's last text.
 - **The consultant's card** on the board (part 3), where its owner makes and edits it instead of writing the data folder by hand.
 - **The owner's review** (part 4): the closing blocks' lessons and assumptions, accepted into `lessons.md` or turned down. Expect about four assumptions a round, and copies that disagree with each other.
 - **What's new** slides for the release that ships consultants.

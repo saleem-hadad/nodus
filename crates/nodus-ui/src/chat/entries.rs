@@ -90,7 +90,8 @@ impl ChatView {
         let at = first.map_or(0., ChatEntry::at);
         let (arrival, duration) = match (row.kind, first) {
             (RowKind::User(_), _) => (Arrival::Pop, Duration::from_millis(420)),
-            (RowKind::Tools(..), _) | (_, Some(ChatEntry::Notice { .. } | ChatEntry::Error { .. })) => {
+            (RowKind::Tools(..), _)
+            | (_, Some(ChatEntry::Notice { .. } | ChatEntry::Error { .. } | ChatEntry::Consult { .. })) => {
                 (Arrival::Fade, Duration::from_millis(280))
             }
             (_, Some(ChatEntry::Text { markdown, .. })) => (Arrival::Words, look::words_duration(markdown)),
@@ -763,6 +764,7 @@ impl ChatView {
                 answered,
                 ..
             } => self.render_page(&title, view_id.as_deref(), answered.is_some(), t, cx),
+            ChatEntry::Consult { id, consult, .. } => self.render_consult(&id, &consult, t, window, cx),
             ChatEntry::User { .. } | ChatEntry::Tool { .. } => div().into_any_element(),
         }
     }
@@ -1024,7 +1026,8 @@ impl ChatView {
 
     /// What the working line says Claude is doing (MOTION-040): `Thinking…`
     /// while the last row is the user's, what the tool it's running does,
-    /// or `Working…`.
+    /// `Consulting UX` while a consultant's copy works (CONS-045), or
+    /// `Working…`.
     fn doing(&self) -> String {
         if matches!(self.rows.last().map(|r| r.kind), Some(RowKind::User(_))) {
             return "Thinking…".to_owned();
@@ -1039,6 +1042,9 @@ impl ChatView {
                     failed: false,
                     ..
                 } => return look::doing(name, detail),
+                ChatEntry::Consult { consult, .. } if consult.state() == nodus_domain::ConsultState::Working => {
+                    return format!("Consulting {}", consult.title());
+                }
                 _ => {}
             }
         }

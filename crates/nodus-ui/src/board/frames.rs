@@ -46,7 +46,8 @@ pub(crate) fn groupable(n: &FlowNode) -> bool {
             | NodeKind::Tile { .. }
             | NodeKind::Goal { .. }
             | NodeKind::Rail { .. }
-            | NodeKind::Ticket { .. } => false,
+            | NodeKind::Ticket { .. }
+            | NodeKind::Consultant { .. } => false,
         }
 }
 
@@ -309,6 +310,7 @@ impl BoardCanvas {
         let mut goals = Vec::new();
         let mut docs = Vec::new();
         let mut rails = Vec::new();
+        let mut consultants = Vec::new();
         for (id, to) in moved {
             let Some(n) = self.node(id) else { continue };
             let (x, y) = (js::round(to.x), js::round(to.y));
@@ -345,6 +347,7 @@ impl BoardCanvas {
                 NodeKind::Goal { .. } => goals.push((id.clone(), Point { x, y })),
                 NodeKind::Doc { .. } => docs.push((id.clone(), Point { x, y })),
                 NodeKind::Rail { .. } => rails.push((id.clone(), Point { x, y })),
+                NodeKind::Consultant { .. } => consultants.push((id.clone(), Point { x, y })),
                 NodeKind::Ticket { .. } | NodeKind::Archive { .. } | NodeKind::Pad | NodeKind::Note { index: None } => {
                 }
             }
@@ -370,6 +373,7 @@ impl BoardCanvas {
             self.move_shapes(&shapes, cx);
         }
         self.move_rails(&rails, cx);
+        self.move_consultants(&consultants, cx);
     }
 
     // ---- resizing a frame (FRAME-013) --------------------------------------------------

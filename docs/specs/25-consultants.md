@@ -2,16 +2,21 @@
 
 Added after 1.0.44. A **consultant** is an expert on one topic, such as UX, written by one of a project's people (its **owner**). Any session in the project consults it mid-work instead of guessing or stopping for the user. Each consultant is a **brain** its owner writes, kept by Nodus in its own data folder and never in the repository. Each consultation is a fresh copy of a read-only Claude Code agent that answers from the brain, the lessons its owner accepted and the project's own docs, says where every point came from, and ends with a short block of proposed lessons and assumptions.
 
-The plan has six parts: a spike (T-82, draft pull request "Spike: consultant agents", never merged), consultants running as plugin agents (part 1, below), the consultation in the asker's chat (part 2, below), the consultant's card on the board, the owner's review of lessons, and What's new. Parts 3 and 4 are under "Not covered yet".
+The plan has six parts: a spike (T-82, draft pull request "Spike: consultant agents", never merged), consultants running as plugin agents (part 1, below), the consultation in the asker's chat (part 2, below), the consultant's card on the board (part 3, below), the owner's review of lessons, and What's new. Part 4 is under "Not covered yet".
 
 Sources (new files marked so):
-- `crates/nodus-views/src/consultants.rs` (new): a project's consultants read from the data folder, each one's agent file and the note sessions get. `consultants/agent.md` (new): how a copy answers and its closing block.
+- `crates/nodus-board/src/consultants.rs` (new): a project's consultants read from the data folder (moved from nodus-views in part 3), made and put away, and their cards on the board, following the folder.
+- `crates/nodus-views/src/consultants.rs` (new): each consultant's agent file and the note sessions get. `consultants/agent.md` (new): how a copy answers and its closing block.
 - `crates/nodus-views/src/skill.rs`: the project's copy of Nodus's plugin (`write_project_plugin`), beside the shared one (VIEW-159).
 - `crates/nodus-sessions/src/launch.rs`: `BoardTools.consultants` (`--add-dir` and the note), `append_system_prompt`.
 - `crates/nodus-core/src/nodus.rs`: `spawn_session`, `project_plugin`.
 - `crates/nodus-domain/src/consult.rs` (new): a consultation's rounds, its state, the closing block read apart, an answer's points and their sources (part 2); `chat.rs`: `ChatEntry::Consult`.
 - `crates/nodus-transcripts/src/consult.rs` (new): a copy's transcript followed as it grows; `chat.rs`: the consultation read from the asker's transcript.
 - `crates/nodus-ui/src/chat/consult.rs` (new): the block in the chat; `view.rs`: what's open, folding and arriving.
+- `crates/nodus-domain/src/consultant.rs` (new): a consultant's card as `state.json` keeps it and as the board draws it, the consultations going on now, and the mark on a chat with one (part 3). `crates/nodus-store/src/state.rs`: the board's `consultants`.
+- `crates/nodus-transcripts/src/consulting.rs` (new): the consultations a running session has going on now, read with its chat's parsing.
+- `crates/nodus-core/src/consultants.rs` (new): `window.api.consultants`; `nodus.rs`: the board reads the data folder, and a chat with a consultant starts as its agent.
+- `crates/nodus-ui/src/board/consultants.rs`, `consultant_dialog.rs`, `cards/consultant.rs` (new): the card's menu and requests, New › Consultant…, and the card. `edges.rs` and `render.rs`: the line and its light.
 
 ## Part 1 · Consultants run as plugin agents
 
@@ -120,9 +125,48 @@ Added in T-84 (16's CHAT-055). The mock the user picked is the view "Consultant:
 - **CONS-044** The block arrives as a tool run does (CHAT-040). A round's ask or answer that comes in while the chat is up fades up 4px over 280ms, whole, not word by word.
 - **CONS-045** While a block of Claude's turn is consulting, the working line says `Consulting UX` (MOTION-040), its dots on the one clock with the block's (MOTION-039).
 
+## Part 3 · The consultant's card on the board
+
+Added in T-85. The mock the user picked is the view "Consultant: mock, round 2", tab 4, "A card, like a session's"; the first mock's tab 1 shows the card in context, with its brain as a doc card beside it. Each of a project's consultants has a card on its board, built as a session card is. Its owner makes it there, writes its brain in the doc editor, and can ask it themselves.
+
+### The card
+
+- **CONS-050** A board's `consultants` sit in `state.json` after `docs`, keyed by id: a lenient record map (SHAPE-030), left out while empty. `BoardConsultant { id, name, x, y, createdAt }`, `name` the consultant's folder's name (CONS-002). A record this version can't read is kept as it was and written back, and a version from before consultants keeps the whole map as a field it doesn't know. The card is only where the consultant sits: the consultant is its folder (CONS-001). As a board loads, its cards follow its project's consultants' folder: a consultant without a card gets one, right of the rightmost card (else right of the dock) at the nearest free spot, and a card whose consultant has gone goes too. A board keeps at most 100. The board's snapshot gives each card with its brain's `Owner:` and `Ask me about:` lines (CONS-003) and its brain's path.
+- **CONS-053** A server's board has no consultants (CONS-017): no cards, no New › Consultant…, and every `consultants:*` command fails with `Consultants aren’t on server boards yet`.
+- **CONS-054** A card is dragged as a goal's tile is and saved where it lands, rounded. One dropped on the archive or the note pad goes back. Things put on the board keep clear of it. It isn't glued into groups, framed or linked, as a goal's tile isn't.
+- **CONS-055** The card is 264 × 132, a session card's surface (the raised fill, corners of 14px, the small shadow, the accent ring while selected or dragged) and padding (14px top, 16px sides). Its first row is a round badge, 30px with a 1.5px ring in the secondary colour and its initials in it (11px, semibold: the first letter of each of its first two words, else its first two letters, in capitals: `UX`, `AD` for `api-design`), then its name as the chat writes it (CONS-031) at 15px semibold, and under it `Owner: <owner>`, or `No owner named in its brain`, 12px in the secondary colour. Under that, `Ask me about: <topics>` (its name when its brain says none) in the tertiary colour. Its foot, over a hairline, is its status line and `Ask UX…`. A new card pops in as a card does (MOTION-010).
+- **CONS-057** The status line is a dot and words: `1 consulting now`, `2 consulting now` in the text colour, with the working dot (MOTION-039's breathing, 7px) while any session consults it; `Idle` in the tertiary colour, with a resting dot in the strong border colour, while none does. It counts sessions, from CONS-060. Its tooltip names them: `Settings sheet is consulting UX`, `Consulting UX: Settings sheet, Docs search`, or `No session is consulting UX now`.
+- **CONS-059** A press on the status line while it counts any moves the board to the first session consulting it, as a search jump does (BOARD-036).
+
+### Making one, and its brain
+
+- **CONS-051** New › Consultant… is in the New grid's first group, after the coordinator (BOARD-147), with the graduation cap and `An expert sessions consult`. It opens the New consultant dialog: `Name` (`For example: UX`), `Owner` (`Who writes its brain`) and `Ask it about` (`For example: UI, layout, copy, empty states`), then `Kept in Nodus’s data folder, never in this repository. Every session on this board can consult it, and you can ask it yourself from its card.` The name becomes the consultant's folder's name: lowercase, each run of spaces or underscores a hyphen (`UX` is `ux`, `API design` is `api-design`). Under the name, the dialog says `Sessions consult it as nodus:consult-ux`, or `A consultant’s name is letters, digits, spaces and hyphens, up to 50` when it won't make one (CONS-002), and `Create` waits for a name that will. `Create`, or Return in any field, makes the consultant: its folder and its brain, never written over (`This project already has a consultant named UX`). Its card goes mid-view at the nearest free spot, and the dialog closes; a failure stays in the dialog as `Couldn’t create it: <why>`. Esc, `Cancel` and the backdrop close it.
+- **CONS-052** A new brain is its two lines, then a heading and a line saying what to write:
+  ```
+  Owner: Saleem
+  Ask me about: UI, layout, copy, empty states
+
+  # How we do UX here
+
+  Write how you think, in your own words: what you always do, what you never do, and why. Every consultation reads this whole file before it answers.
+  ```
+  An empty owner leaves its line out, an empty `Ask it about` writes the name (`Ask me about: UX`), and a line break in either is a space. An empty `lessons.md` is made beside it, so a copy's first read of it (CONS-013) doesn't fail; the owner's review fills it (part 4). Nothing is written in the project, so `git status` stays clean (CONS-023).
+- **CONS-056** A consultant's brain opens in the doc editor as a doc card (spec 24) whose path is the brain's own, absolute, with `/` between its parts: the one file a doc card follows outside its project (DOC-005 still refuses every other). Everything else is a doc's: it's saved as typed (DOC-052), followed on disk (DOC-050), reads `Saved` (git doesn't list it), and has its comments and its Claude. Its short path is `ux/brain.md`. New › Consultant… puts the brain's card beside the consultant's and opens it, with the caret at the start of the line that says what to write. `Edit brain` on the card's menu, and a double-click on the card, put it there when the board hasn't one for it, then bring it into view and open it.
+- **CONS-058** `Delete consultant…` asks `Delete the UX consultant?` (`Sessions stop consulting it once they start again. Its brain and lessons leave this project for Nodus’s consultants-deleted folder, where you can still find them.`, `Delete` in red). Its folder moves to `<userData>/consultants-deleted/<project id>/<name>-<ms>`, where nothing reads it, its card goes, and so do its brain's doc cards, their Claudes stopped. A session started before then keeps the agent until it restarts (CONS-010). The menu is `Ask UX…`, `Edit brain`, a line, then `Delete consultant…`; a read-only board's card has none.
+
+### Consulting now
+
+- **CONS-060** While a board has consultants, each of its running Claude cards (not archived, its process live) is read for the consultations going on now: its transcript read as its chat reads it (CONS-030…CONS-036), from where the last read stopped, the copies' transcripts included. A consultation counts while its block is consulting (CONS-036), once a session and consultant however many blocks it has; a session whose process stops isn't read any more, as no copy works on without it. One with a consultant that has no card on the board counts nothing. The board's snapshot gives them as `consults: [{ session, consultant }]`, read again as any card's transcript change reloads the board (BOARD-184's watcher).
+- **CONS-061** While a session consults a consultant, a dotted line runs between its card and the consultant's, as a talk's line is drawn (BOARD-184: 1.5px dots, 4.5px apart, in the strong border colour, between the facing sides). It goes when the consultation ends.
+- **CONS-062** Along the line, MOTION-044's light runs out from the asking card to the consultant's (900ms, a message's run, then going out over 350ms), rests 150ms, then runs back with the answer, again and again, 2.8s a round, as the mock's does. Parity shots and reduced motion hold it still, halfway out.
+
+### Asking it yourself
+
+- **CONS-070** `Ask UX…` on the card, or in its menu, starts a session beside the card titled `Ask UX`, marked `consultantOf: "ux"` on its node, and opens it. It runs as a fresh copy of the consultant: as it starts (and every time it starts again) it gets `--agent nodus:consult-ux`, so Claude Code runs it as the agent itself, its prompt, read-only tools and model (CONS-012, CONS-013), while the project's plugin has that agent. One whose consultant has gone starts as a plain session.
+- **CONS-071** Its `--append-system-prompt` (CONS-021) also tells it: `The user asks you here directly, in a chat of their own on the Nodus board, not a session at work: answer them as the consultant, in plain words, and leave out the closing <consultation> block. The rest of your rules hold.`
+
 ## Not covered yet
 
-- **The consultant's card** on the board (part 3), where its owner makes and edits it instead of writing the data folder by hand.
 - **The owner's review** (part 4): the closing blocks' lessons and assumptions, accepted into `lessons.md` or turned down. Expect about four assumptions a round, and copies that disagree with each other.
 - **What's new** slides for the release that ships consultants.
 - **Consultants on a server** (spec 18). A server's data folder is 0700 under `nodus` (SRV-003), and its sessions run as `nodus-run`, which reads nothing of `nodus`'s (SRV-005). So neither the project's plugin nor the brains could be read there. They'd need a folder `nodus-run` can read but not change, as uploads have (`2750 nodus:nodus-run`), written by `serve`. Until then a server's sessions get no consultants (CONS-017). By those modes the shared plugin's folder (VIEW-159) is in the same place, and this part doesn't change that.
@@ -130,3 +174,5 @@ Added in T-84 (16's CHAT-055). The mock the user picked is the view "Consultant:
 - **Backing the rules with permissions.** Copies are told to read nothing outside the project, but nothing stops them. And `--add-dir` lets the asking session itself change the brain in `acceptEdits`. A `Read(<folder>/**)` allow rule in place of `--add-dir`, or deny rules for Edit there and for `~/.claude/projects`, could close both. They're untested, and so are their paths on Windows.
 - **A smaller read of finished tickets** than `list_rails`, whose answer was 59 KB in the spike and which copies grepped as a file.
 - **A rail that requires a consultation** before a ticket finishes.
+- **Consultants in the board tools.** `list_board` and `look_at_board` don't show consultants' cards yet, and a session can't make one.
+- **A consultant's card in frames and groups** (CONS-054), and its count of consultations this week (the first mock's `14 this week`).

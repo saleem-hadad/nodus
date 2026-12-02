@@ -586,6 +586,12 @@ impl BoardCanvas {
             NodeKind::Tile { .. } => self.open_tile(id, cx),
             // GOAL-034: a double-click opens a goal's session.
             NodeKind::Goal { .. } => self.open_goal(id, cx),
+            // CONS-056: a double-click opens a consultant's brain.
+            NodeKind::Consultant { .. } => {
+                if !self.read_only() {
+                    self.edit_brain(id, cx);
+                }
+            }
             // SHAPE-012: a double-click writes in a shape that holds words.
             NodeKind::Shape { index } => {
                 if self.board.as_ref().is_some_and(|b| b.shapes[*index].kind.has_text()) {
@@ -889,6 +895,7 @@ impl BoardCanvas {
                         | NodeKind::Rail { .. }
                         | NodeKind::Doc { .. }
                         | NodeKind::Ticket { .. }
+                        | NodeKind::Consultant { .. }
                 )
             {
                 let pos = n.position;
@@ -1092,6 +1099,10 @@ impl BoardCanvas {
             .iter()
             .filter(|n| matches!(n.kind, NodeKind::Goal { .. }))
             .collect();
+        let moved_consultants: Vec<&FlowNode> = moved
+            .iter()
+            .filter(|n| matches!(n.kind, NodeKind::Consultant { .. }))
+            .collect();
         let moved_rails: Vec<&FlowNode> = moved
             .iter()
             .filter(|n| matches!(n.kind, NodeKind::Rail { .. }))
@@ -1258,6 +1269,24 @@ impl BoardCanvas {
                 bounced.push((n.id.clone(), Point { x: goal.x, y: goal.y }));
             }
         }
+        // CONS-054: so does a consultant's card.
+        for n in &moved_consultants {
+            let NodeKind::Consultant { index } = n.kind else {
+                continue;
+            };
+            let Some(consultant) = board.consultants.get(index) else {
+                continue;
+            };
+            if is_in_archive(n.position, zone, n.size) || is_on_pad(n.position, pad, n.size) {
+                bounced.push((
+                    n.id.clone(),
+                    Point {
+                        x: consultant.x,
+                        y: consultant.y,
+                    },
+                ));
+            }
+        }
         // RAIL-027: so does a rail.
         for n in &moved_rails {
             let NodeKind::Rail { index } = n.kind else { continue };
@@ -1355,6 +1384,11 @@ impl BoardCanvas {
             .filter(|n| !is_bounced(&n.id))
             .map(|n| (n.id.clone(), n.position))
             .collect();
+        let consultants_moved: Vec<(String, Point)> = moved_consultants
+            .iter()
+            .filter(|n| !is_bounced(&n.id))
+            .map(|n| (n.id.clone(), n.position))
+            .collect();
         let docs_moved: Vec<(String, Point)> = moved_docs
             .iter()
             .filter(|n| !is_bounced(&n.id))
@@ -1388,6 +1422,7 @@ impl BoardCanvas {
             c.move_tiles(&tiles_moved, cx);
             c.move_goals(&goals_moved, cx);
             c.move_rails(&rails_moved, cx);
+            c.move_consultants(&consultants_moved, cx);
             for (rail, notes) in onto_rails {
                 c.notes_to_rail(&rail, notes, cx);
             }

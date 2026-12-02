@@ -128,7 +128,10 @@ pub fn write_project_plugin(user_data: &Path, project_id: &str, version: &str) -
     write_if_changed(&dir.join("skills").join("views").join("SKILL.md"), &skill_markdown())?;
     for consultant in &found {
         let file = agents.join(format!("{}.md", consultant.agent()));
-        write_if_changed(&file, &consultant.agent_markdown(&folder.join(&consultant.name)))?;
+        write_if_changed(
+            &file,
+            &consultants::agent_markdown(consultant, &folder.join(&consultant.name)),
+        )?;
     }
     Ok(Some(ProjectPlugin {
         plugin_dir: dir,

@@ -149,6 +149,9 @@ pub struct DocEditor {
     /// none until it's read, and while it's gone or can't be edited.
     base: Option<String>,
     loaded: bool,
+    /// DOC-064, CONS-052: the caret was put on the line a new doc starts on
+    /// as its text came in, so the open that follows leaves it there.
+    placed: bool,
     sel: Range<usize>,
     /// The caret is the selection's start.
     reversed: bool,
@@ -228,6 +231,7 @@ impl DocEditor {
             text: String::new(),
             base: None,
             loaded: false,
+            placed: false,
             sel: 0..0,
             reversed: false,
             goal_x: None,
@@ -398,15 +402,32 @@ impl DocEditor {
         self.text = editor_text(&file.text);
         self.rev += 1;
         self.base = Some(self.text.clone());
-        let end = self.text.len();
-        self.set_sel(end..end, false);
+        // DOC-064, CONS-052: a new doc's caret on the line it starts on.
+        let at = match super::take_caret_line(&self.doc_id, cx) {
+            Some(line) => {
+                self.placed = true;
+                super::line_start(&self.text, line)
+            }
+            None => self.text.len(),
+        };
+        self.set_sel(at..at, false);
         self.check_git(cx);
     }
 
-    /// DOC-030: the caret at the end of the text, as the doc opens.
-    pub fn caret_to_end(&mut self, cx: &mut Context<'_, Self>) {
-        let end = self.text.len();
-        self.set_sel(end..end, false);
+    /// DOC-030: the doc just opened: the caret at the end of its text, or,
+    /// for a new doc (DOC-064, CONS-052), on the line it starts on, whether
+    /// its text came in first or comes later.
+    pub fn opened(&mut self, cx: &mut Context<'_, Self>) {
+        if std::mem::take(&mut self.placed) {
+            return;
+        }
+        let line = if self.loaded {
+            super::take_caret_line(&self.doc_id, cx)
+        } else {
+            None
+        };
+        let at = line.map_or(self.text.len(), |line| super::line_start(&self.text, line));
+        self.set_sel(at..at, false);
         cx.notify();
     }
 

@@ -13,10 +13,11 @@
 //! starts, so a lesson written into the file would never reach the sessions
 //! already running (CONS-011).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-/// The consultants' folder in the app's data folder.
-pub const CONSULTANTS_DIR: &str = "consultants";
+pub use nodus_board::consultants::{
+    CONSULTANTS_DIR, Consultant, consultants_folder, is_consultant_name, read_consultants,
+};
 
 /// What a copy may use: it only reads (CONS-012). The board tools are
 /// deferred, so it loads them with ToolSearch first.
@@ -37,114 +38,21 @@ pub const CONSULTANT_MODEL: &str = "opus";
 /// `{{lessons}}` to fill (CONS-013, CONS-014).
 const RULES: &str = include_str!("consultants/agent.md");
 
-/// One of a project's consultants, as its brain's first lines say.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Consultant {
-    /// Its folder's name, which names its agent.
-    pub name: String,
-    /// Its brain's `Owner:` line, when it has one.
-    pub owner: Option<String>,
-    /// Its brain's `Ask me about:` line, when it has one.
-    pub ask_me_about: Option<String>,
-}
-
-impl Consultant {
-    /// The agent's file name without `.md`, and the name after `nodus:`.
-    pub fn agent(&self) -> String {
-        format!("consult-{}", self.name)
-    }
-
-    /// What the agent says it knows: its `Ask me about:` line, else its name.
-    fn topics(&self) -> &str {
-        self.ask_me_about.as_deref().unwrap_or(&self.name)
-    }
-
-    fn owner(&self) -> &str {
-        self.owner.as_deref().unwrap_or("one of this project's people")
-    }
-
-    /// The agent's description, which is how the asking session knows when
-    /// to consult it (CONS-012).
-    pub fn description(&self) -> String {
-        format!(
-            "The {name} consultant for this project, written by {owner}. Ask me about: {topics}. Consult me mid-work when your task touches any of these, instead of guessing or stopping to ask the user, or when the user tells you to. I only read, and say where each answer comes from.",
-            name = self.name,
-            owner = self.owner(),
-            topics = self.topics()
-        )
-    }
-
-    /// Its agent file, for a consultant whose brain is in `folder` (CONS-012).
-    pub fn agent_markdown(&self, folder: &Path) -> String {
-        let path = |file: &str| folder.join(file).to_string_lossy().into_owned();
-        let prompt = RULES
-            .replace("{{name}}", &self.name)
-            .replace("{{owner}}", self.owner())
-            .replace("{{brain}}", &path("brain.md"))
-            .replace("{{lessons}}", &path("lessons.md"));
-        // A JSON string is a YAML double-quoted scalar, so any line reads back as written.
-        let description = serde_json::to_string(&self.description()).unwrap_or_default();
-        format!(
-            "---\nname: {agent}\ndescription: {description}\ntools: {tools}\nmodel: {CONSULTANT_MODEL}\n---\n\n{prompt}",
-            agent = self.agent(),
-            tools = CONSULTANT_TOOLS.join(", "),
-        )
-    }
-}
-
-/// A project's consultants' folder, `<userData>/consultants/<project id>`.
-/// None for an id that could reach outside it.
-pub fn consultants_folder(user_data: &Path, project_id: &str) -> Option<PathBuf> {
-    let safe = !project_id.is_empty()
-        && project_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    safe.then(|| user_data.join(CONSULTANTS_DIR).join(project_id))
-}
-
-/// Whether a folder's name can name an agent (CONS-002); the chat reads
-/// consultations by the same rule (CONS-030).
-pub use nodus_domain::is_consultant_name;
-
-/// The consultants in `folder`, by name: each folder with a well-named
-/// `brain.md` in it (CONS-002). A missing folder has none.
-pub fn read_consultants(folder: &Path) -> Vec<Consultant> {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return Vec::new();
-    };
-    let mut consultants: Vec<Consultant> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().to_str()?.to_owned();
-            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
-                return None;
-            }
-            if !is_consultant_name(&name) {
-                tracing::warn!("[consultants] left out {name}: a consultant's folder is named with a-z, 0-9 and -");
-                return None;
-            }
-            let brain = std::fs::read_to_string(entry.path().join("brain.md")).ok()?;
-            Some(Consultant {
-                owner: brain_line(&brain, "Owner:"),
-                ask_me_about: brain_line(&brain, "Ask me about:"),
-                name,
-            })
-        })
-        .collect();
-    consultants.sort_by(|a, b| a.name.cmp(&b.name));
-    consultants
-}
-
-/// The first line of `brain` that starts with `label`, case aside, after it
-/// (CONS-003). An empty one counts as none.
-fn brain_line(brain: &str, label: &str) -> Option<String> {
-    brain.lines().find_map(|line| {
-        let line = line.trim();
-        let head = line.get(..label.len())?;
-        head.eq_ignore_ascii_case(label)
-            .then(|| line[label.len()..].trim().to_owned())
-            .filter(|rest| !rest.is_empty())
-    })
+/// A consultant's agent file, for one whose brain is in `folder` (CONS-012).
+pub fn agent_markdown(consultant: &Consultant, folder: &Path) -> String {
+    let path = |file: &str| folder.join(file).to_string_lossy().into_owned();
+    let prompt = RULES
+        .replace("{{name}}", &consultant.name)
+        .replace("{{owner}}", consultant.owner())
+        .replace("{{brain}}", &path("brain.md"))
+        .replace("{{lessons}}", &path("lessons.md"));
+    // A JSON string is a YAML double-quoted scalar, so any line reads back as written.
+    let description = serde_json::to_string(&consultant.description()).unwrap_or_default();
+    format!(
+        "---\nname: {agent}\ndescription: {description}\ntools: {tools}\nmodel: {CONSULTANT_MODEL}\n---\n\n{prompt}",
+        agent = consultant.agent(),
+        tools = CONSULTANT_TOOLS.join(", "),
+    )
 }
 
 /// What every session started in the project is told about its
@@ -178,41 +86,9 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_owner_and_topics_from_the_brain() {
-        let brain = "Owner: Saleem (for now)\n  ask me about:  colour, motion \n\n## Colour\n\nOwner: someone else\n";
-        assert_eq!(brain_line(brain, "Owner:").as_deref(), Some("Saleem (for now)"));
-        assert_eq!(brain_line(brain, "Ask me about:").as_deref(), Some("colour, motion"));
-        assert_eq!(brain_line("Owner:\n", "Owner:"), None);
-        assert_eq!(brain_line("Own", "Owner:"), None);
-        assert_eq!(brain_line("Ownér: x", "Owner:"), None);
-    }
-
-    #[test]
-    fn names_are_what_an_agent_can_be_called() {
-        for name in ["ux", "api-design", "a11y", "2d"] {
-            assert!(is_consultant_name(name), "{name}");
-        }
-        for name in ["", "UX", "-ux", "ux design", "ux/..", "ux.md", "ü", &"a".repeat(51)] {
-            assert!(!is_consultant_name(name), "{name}");
-        }
-    }
-
-    #[test]
-    fn a_project_id_stays_inside_the_folder() {
-        let data = Path::new("/data");
-        assert_eq!(
-            consultants_folder(data, "74eca52d-a9c9"),
-            Some(PathBuf::from("/data/consultants/74eca52d-a9c9"))
-        );
-        for id in ["", "..", "a/b", "a\\b", "."] {
-            assert_eq!(consultants_folder(data, id), None, "{id}");
-        }
-    }
-
-    #[test]
     fn the_agent_file_has_its_description_tools_model_and_rules() {
         let folder = Path::new("/data/consultants/p1/ux");
-        let file = ux().agent_markdown(folder);
+        let file = agent_markdown(&ux(), folder);
         let (front, prompt) = file.strip_prefix("---\n").unwrap().split_once("\n---\n\n").unwrap();
         let lines: Vec<&str> = front.lines().collect();
         assert_eq!(lines[0], "name: consult-ux");
@@ -249,7 +125,7 @@ mod tests {
             owner: None,
             ask_me_about: Some("words: \"buttons\", menus\tand # headings".into()),
         };
-        let file = odd.agent_markdown(Path::new("/d"));
+        let file = agent_markdown(&odd, Path::new("/d"));
         let line = file.lines().nth(2).unwrap();
         let description: String = serde_json::from_str(line.strip_prefix("description: ").unwrap()).unwrap();
         assert_eq!(description, odd.description());
@@ -261,28 +137,6 @@ mod tests {
             ask_me_about: None,
         };
         assert!(bare.description().contains("Ask me about: security."));
-    }
-
-    #[test]
-    fn reads_a_projects_consultants_by_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path();
-        for (name, brain) in [
-            ("ux", Some("Owner: Saleem\nAsk me about: colour\n")),
-            ("api", Some("Just thoughts.\n")),
-            ("empty", None),
-            ("Bad Name", Some("Owner: x\n")),
-        ] {
-            std::fs::create_dir_all(folder.join(name)).unwrap();
-            if let Some(brain) = brain {
-                std::fs::write(folder.join(name).join("brain.md"), brain).unwrap();
-            }
-        }
-        std::fs::write(folder.join("notes.md"), "not a consultant").unwrap();
-        let names: Vec<String> = read_consultants(folder).into_iter().map(|c| c.name).collect();
-        assert_eq!(names, vec!["api", "ux"]);
-        assert_eq!(read_consultants(folder)[1].ask_me_about.as_deref(), Some("colour"));
-        assert!(read_consultants(&folder.join("missing")).is_empty());
     }
 
     #[test]

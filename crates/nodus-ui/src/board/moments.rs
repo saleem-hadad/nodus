@@ -318,6 +318,7 @@ impl Moments {
         ids.extend(board.notes.iter().map(|n| n.id.clone()));
         ids.extend(board.views.iter().map(|v| v.id.clone()));
         ids.extend(board.docs.iter().map(|d| d.id.clone()));
+        ids.extend(board.consultants.iter().map(|c| c.id.clone()));
         let first = !self.seeded;
         self.seeded = true;
         if !first && !still {
@@ -481,6 +482,8 @@ impl Moments {
         {
             pops.push(c.node.session_id.clone());
         }
+        // CONS-055: a consultant's card pops in as a card does.
+        pops.extend(board.consultants.iter().filter(|c| is_new(&c.id)).map(|c| c.id.clone()));
         for (session, mut items) in batches {
             if items.len() > MAX_DRAWN {
                 pops.extend(items.into_iter().filter(|n| n.what != What::Link).map(|n| n.id));
@@ -873,6 +876,8 @@ mod tests {
             rails: vec![],
             tickets: vec![],
             docs: vec![],
+            consultants: vec![],
+            consults: vec![],
             viewport: None,
             offline: false,
         }

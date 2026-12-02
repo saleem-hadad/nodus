@@ -280,6 +280,8 @@ pub struct BoardCanvas {
     pub doc_dialog: Option<super::docs::NewDocAsk>,
     /// The New coordinator dialog is up (spec 22).
     pub coordinator_dialog: bool,
+    /// The New consultant dialog is up (CONS-051).
+    pub consultant_dialog: bool,
     /// Rails' fields, cards and dialogs (spec 23).
     pub(crate) rails: super::rails::RailsUi,
 
@@ -414,6 +416,7 @@ impl BoardCanvas {
             goal_dialog: None,
             doc_dialog: None,
             coordinator_dialog: false,
+            consultant_dialog: false,
             rails: super::rails::RailsUi::default(),
             flash: None,
             flash_timer: None,
@@ -1233,6 +1236,7 @@ impl BoardCanvas {
             || self.goal_dialog.is_some()
             || self.doc_dialog.is_some()
             || self.coordinator_dialog
+            || self.consultant_dialog
             || self.rails.dialog_open()
             || self.search_open
             // ACT-053: the actions rail's dialog, menu or delete confirmation.

@@ -140,6 +140,16 @@ pub struct GoalNode<'a> {
     pub running: Option<nodus_domain::SessionStatus>,
 }
 
+/// A consultant's card (CONS-055): the card as the board has it, and the
+/// sessions consulting it now (CONS-060).
+pub struct ConsultantNode<'a> {
+    pub node: NodeState,
+    pub consultant: &'a nodus_domain::ConsultantCard,
+    pub consulting: Vec<(String, nodus_domain::SessionStatus)>,
+    /// A read-only board's consultant can't be asked (SRV-028).
+    pub read_only: bool,
+}
+
 /// A doc card (spec 24): the doc, its file and what its face says once
 /// it's been read, its status line with whether the file is gone (DOC-022),
 /// and, open in place (DOC-030), what its message line says (DOC-033).
@@ -381,6 +391,18 @@ impl BoardActions {
         self.with(cx, BoardCanvas::show_coordinator);
     }
 
+    /// CONS-070: Ask on a consultant's card: a chat with a fresh copy.
+    pub fn ask_consultant(&self, id: &str, cx: &mut App) {
+        let id = id.to_owned();
+        self.with(cx, move |c, cx| c.ask_consultant(&id, cx));
+    }
+
+    /// CONS-059: a consultant's line of sessions, to show the first.
+    pub fn show_consulting(&self, id: &str, cx: &mut App) {
+        let id = id.to_owned();
+        self.with(cx, move |c, cx| c.show_consulting(&id, cx));
+    }
+
     /// TOOL-117: moves the board to the card of the session that started
     /// one, as BOARD-036's jump does.
     pub fn show_starter(&self, session_id: &str, cx: &mut App) {
@@ -586,6 +608,12 @@ pub trait NodeRenderers: 'static {
     fn doc(&self, node: DocNode<'_>, board: &BoardCx, window: &mut Window, cx: &mut App) -> AnyElement {
         let _ = (board, window);
         placeholder(&node.node, node.doc.path.clone(), cx)
+    }
+
+    /// A consultant's card (CONS-055).
+    fn consultant(&self, node: ConsultantNode<'_>, board: &BoardCx, window: &mut Window, cx: &mut App) -> AnyElement {
+        let _ = (board, window);
+        placeholder(&node.node, node.consultant.title(), cx)
     }
 
     /// `ViewNode` (spec 04): the views' own renderer ([`ViewRenderer`])

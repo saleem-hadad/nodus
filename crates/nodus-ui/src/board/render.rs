@@ -25,8 +25,8 @@ use super::layout::{note_pad_rect, pad_sheet_spot};
 use super::moments::{self, Arrival};
 use super::node_view::{self, NodeView};
 use super::nodes::{
-    ArchiveNode, BoardCx, CardNode, DocNode, GoalNode, NodeRenderers, NodeState, NoteNode, PadNode, ShapeNode,
-    StackPlace, StackStyle, TileNode, ViewNode, renderers,
+    ArchiveNode, BoardCx, CardNode, ConsultantNode, DocNode, GoalNode, NodeRenderers, NodeState, NoteNode, PadNode,
+    ShapeNode, StackPlace, StackStyle, TileNode, ViewNode, renderers,
 };
 use super::scene::{FlowNode, NodeKind, paint_order};
 use super::section::SectionProps;
@@ -186,7 +186,11 @@ impl BoardCanvas {
             {
                 Motion::Size(DOC_GROW_MS)
             }
-            NodeKind::Tile { .. } | NodeKind::Goal { .. } | NodeKind::Doc { .. } | NodeKind::Ticket { .. } => {
+            NodeKind::Tile { .. }
+            | NodeKind::Goal { .. }
+            | NodeKind::Doc { .. }
+            | NodeKind::Ticket { .. }
+            | NodeKind::Consultant { .. } => {
                 if self.moving_section {
                     Motion::None
                 } else {
@@ -282,6 +286,7 @@ impl BoardCanvas {
                 | NodeKind::Tile { .. }
                 | NodeKind::Goal { .. }
                 | NodeKind::Doc { .. }
+                | NodeKind::Consultant { .. }
         );
         NodeMoment {
             arrival: arrives.then(|| self.moments.arrival(&node.id, now)).flatten(),
@@ -503,6 +508,28 @@ impl BoardCanvas {
                         node: state,
                         goal,
                         running,
+                    },
+                    board,
+                    window,
+                    cx,
+                )
+            }
+            NodeKind::Consultant { index } => {
+                let consultant = &snapshot.consultants[*index];
+                // CONS-060: the sessions consulting it now, by their titles.
+                let consulting = snapshot
+                    .consults
+                    .iter()
+                    .filter(|c| c.consultant == consultant.name)
+                    .filter_map(|c| snapshot.cards.iter().find(|card| card.node.session_id == c.session))
+                    .map(|card| (super::cards::present::title(card), card.status))
+                    .collect();
+                renderers.consultant(
+                    ConsultantNode {
+                        node: state,
+                        consultant,
+                        consulting,
+                        read_only: self.read_only(),
                     },
                     board,
                     window,
@@ -897,7 +924,8 @@ impl BoardCanvas {
                     }
                     EdgeKind::Lineage => (t.border_strong, 1.5 * z, None, false),
                     // BOARD-184: dotted, holding still. SCHED-037: as a tile's.
-                    EdgeKind::Talk | EdgeKind::Schedule | EdgeKind::Goal => {
+                    // CONS-061: a consultation's, as a talk's.
+                    EdgeKind::Talk | EdgeKind::Schedule | EdgeKind::Goal | EdgeKind::Consult => {
                         (t.border_strong, 1.5 * z, Some((1.0 * z, 4.5 * z, 0.0)), true)
                     }
                 };
@@ -909,6 +937,7 @@ impl BoardCanvas {
                     round,
                     span,
                     pulses,
+                    shuttle: e.kind == EdgeKind::Consult,
                 })
             })
             .collect()
@@ -958,6 +987,33 @@ pub(super) struct EdgePaint {
     span: (f64, f64),
     /// MOTION-035, MOTION-044: lights running along it.
     pulses: Vec<Pulse>,
+    /// CONS-062: a light going to and fro along it while it lasts (a
+    /// consultation).
+    shuttle: bool,
+}
+
+/// CONS-062: one way of a consultation's light: out to the consultant,
+/// then back with the answer.
+const SHUTTLE_MS: f64 = 1400.0;
+
+/// CONS-062: the consultation's light `elapsed` ms into its loop: out
+/// from the asker for the first half, back from the consultant for the
+/// second, each a message's run (MOTION-044) and a rest. Still, it sits
+/// halfway out.
+fn shuttle(elapsed: f64, frozen: bool) -> Option<Pulse> {
+    if frozen {
+        return Some(Pulse {
+            ms: moments::PULSE_TRAVEL_MS / 2.0,
+            backwards: false,
+        });
+    }
+    let at = elapsed.rem_euclid(2.0 * SHUTTLE_MS);
+    let (ms, backwards) = if at < SHUTTLE_MS {
+        (at, false)
+    } else {
+        (at - SHUTTLE_MS, true)
+    };
+    (ms < moments::PULSE_MS).then_some(Pulse { ms, backwards })
 }
 
 /// A light running along an edge.
@@ -1266,11 +1322,13 @@ impl Render for BoardCanvas {
         let (cw, ch) = self.canvas_size();
         let marching = edge_paths
             .iter()
-            .any(|e| e.dash.is_some_and(|(_, _, period)| period > 0.0) && on_canvas(&e.pts, cw, ch));
+            .any(|e| (e.shuttle || e.dash.is_some_and(|(_, _, period)| period > 0.0)) && on_canvas(&e.pts, cw, ch));
         if marching && !frozen {
             crate::components::ambient::request_frame(window, cx);
         }
         let elapsed = self.clock.elapsed().as_secs_f64() * 1000.0;
+        // CONS-062: a consultation's light holds still with the rest.
+        let still = frozen || cx.reduce_motion();
 
         let me = cx.entity();
         let vp = self.viewport;
@@ -1337,6 +1395,11 @@ impl Render for BoardCanvas {
                     paint_edge(edge, bounds.origin, phase, window);
                     for pulse in &edge.pulses {
                         paint_pulse(edge, bounds.origin, *pulse, vp.zoom, window);
+                    }
+                    if edge.shuttle
+                        && let Some(pulse) = shuttle(elapsed, still)
+                    {
+                        paint_pulse(edge, bounds.origin, pulse, vp.zoom, window);
                     }
                 }
             },
@@ -1444,6 +1507,7 @@ impl Render for BoardCanvas {
         // DOC-062: and the New doc dialog.
         views_layer.extend(super::doc_dialog::render(self, window, cx));
         views_layer.extend(super::coordinator_dialog::render(self, window, cx));
+        views_layer.extend(super::consultant_dialog::render(self, window, cx));
         // Spec 23: rails' dialogs.
         views_layer.extend(super::rail_dialogs::render(self, window, cx));
 
@@ -1521,5 +1585,22 @@ impl Render for BoardCanvas {
             .children(views_layer)
             .children(reconnecting)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cons_062_a_consultations_light_goes_out_then_back() {
+        let at = |ms: f64| shuttle(ms, false).map(|p| (p.ms, p.backwards));
+        assert_eq!(at(0.0), Some((0.0, false)));
+        assert_eq!(at(1000.0), Some((1000.0, false)));
+        assert_eq!(at(1300.0), None, "resting at the consultant");
+        assert_eq!(at(1500.0), Some((100.0, true)));
+        assert_eq!(at(2800.0 + 10.0), Some((10.0, false)), "round again");
+        let still = shuttle(5000.0, true).unwrap();
+        assert_eq!((still.ms, still.backwards), (moments::PULSE_TRAVEL_MS / 2.0, false));
     }
 }

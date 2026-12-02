@@ -81,6 +81,10 @@ pub enum NodeKind {
     Ticket {
         index: usize,
     },
+    /// Index into the board's consultants (CONS-055): its card.
+    Consultant {
+        index: usize,
+    },
 }
 
 /// One node as React Flow held it.
@@ -602,6 +606,33 @@ pub fn build_nodes(input: BuildInput<'_>) -> Vec<FlowNode> {
             clip: None,
         });
     }
+    // CONS-055: consultants' cards, with the goals.
+    for (index, consultant) in board.consultants.iter().enumerate() {
+        let p = prev_by_id.get(consultant.id.as_str());
+        let held_here = p.is_some_and(|p| p.dragging || busy.contains(&consultant.id));
+        out.push(FlowNode {
+            id: consultant.id.clone(),
+            kind: NodeKind::Consultant { index },
+            position: match p {
+                Some(p) if held_here => p.position,
+                _ => Point {
+                    x: consultant.x,
+                    y: consultant.y,
+                },
+            },
+            size: Size {
+                w: nodus_domain::BoardConsultant::W,
+                h: nodus_domain::BoardConsultant::H,
+            },
+            hidden: false,
+            z: 0,
+            draggable: true,
+            selectable: true,
+            selected: selected_of(&consultant.id),
+            dragging: dragging_of(&consultant.id),
+            clip: None,
+        });
+    }
     // DOC-020: doc cards, with cards, notes and views at z 0. DOC-030,
     // DOC-031: an open one is its open size and stacks above compact cards
     // (XCARD-032), unless it's in the session window (DOC-035).
@@ -836,6 +867,8 @@ mod tests {
             rails: vec![],
             tickets: vec![],
             docs: vec![],
+            consultants: vec![],
+            consults: vec![],
             viewport: None,
             offline: false,
         }

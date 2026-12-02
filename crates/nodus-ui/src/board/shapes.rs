@@ -60,7 +60,8 @@ pub(crate) fn attachable(node: &FlowNode) -> bool {
             | NodeKind::Section { .. }
             | NodeKind::Tile { .. }
             | NodeKind::Goal { .. }
-            | NodeKind::Ticket { .. } => false,
+            | NodeKind::Ticket { .. }
+            | NodeKind::Consultant { .. } => false,
         }
 }
 

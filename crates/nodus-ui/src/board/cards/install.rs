@@ -13,8 +13,8 @@ use super::{
     BoardEnv, CardActions, Resized, StackView, TerminalHost, Z, archive_zone, note, note_pad, session_card, shape, tile,
 };
 use crate::board::nodes::{
-    self, ArchiveNode, BoardActions, BoardCx, CardNode, DocNode, GoalNode, NodeRenderers, NoteNode, PadNode, ShapeNode,
-    StackPlace, TileNode,
+    self, ArchiveNode, BoardActions, BoardCx, CardNode, ConsultantNode, DocNode, GoalNode, NodeRenderers, NoteNode,
+    PadNode, ShapeNode, StackPlace, TileNode,
 };
 use crate::parity;
 use crate::platform::Platform;
@@ -222,6 +222,12 @@ impl CardActions for CanvasActions {
     }
     fn show_starter(&self, session_id: &str, cx: &mut App) {
         self.0.show_starter(session_id, cx);
+    }
+    fn ask_consultant(&self, id: &str, cx: &mut App) {
+        self.0.ask_consultant(id, cx);
+    }
+    fn show_consulting(&self, id: &str, cx: &mut App) {
+        self.0.show_consulting(id, cx);
     }
 }
 
@@ -468,6 +474,11 @@ impl NodeRenderers for CardRenderers {
     fn goal(&self, node: GoalNode<'_>, board: &BoardCx, window: &mut Window, cx: &mut App) -> AnyElement {
         let env = env(board, node.node.zoom, window, cx);
         super::goal::render(&env, &node, window, cx)
+    }
+
+    fn consultant(&self, node: ConsultantNode<'_>, board: &BoardCx, window: &mut Window, cx: &mut App) -> AnyElement {
+        let env = env(board, node.node.zoom, window, cx);
+        super::consultant::render(&env, &node, window, cx)
     }
 
     fn doc(&self, node: DocNode<'_>, board: &BoardCx, window: &mut Window, cx: &mut App) -> AnyElement {

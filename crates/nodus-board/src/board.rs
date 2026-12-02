@@ -40,6 +40,9 @@ pub struct Board {
     /// turn ends. In memory only (SESS-157).
     pub(crate) archive_when_done: Mutex<HashSet<String>>,
     pub(crate) clock: Clock,
+    /// The data folder consultants are read from (CONS-001): the app's, on
+    /// its own boards; none on a server (CONS-017).
+    pub(crate) consultants: Option<std::path::PathBuf>,
 }
 
 /// How long a run may take to start before a board load counts it as ended
@@ -66,6 +69,7 @@ impl Board {
             watcher,
             archive_when_done: Mutex::new(HashSet::new()),
             clock: real_clock(),
+            consultants: None,
         }
     }
 
@@ -226,6 +230,8 @@ impl Board {
             crate::frames::prune_groups(board);
             // SCHED-024: and the tiles follow the project's scheduled actions.
             crate::tiles::sync(board, project, now, None);
+            // CONS-050: and consultants' cards the data folder's consultants.
+            let consultants = self.sync_consultant_cards(project_id, board);
             // SESS-078
             project.opened_at = Some(now);
             let snapshot = BoardSnapshot {
@@ -246,6 +252,8 @@ impl Board {
                 rails: sorted(board.rails.values(), |r| r.created_at),
                 tickets: sorted(board.tickets.values(), |t| t.created_at),
                 docs: sorted(board.docs.values(), |d| d.created_at),
+                consultants,
+                consults: Vec::new(),
                 viewport: board.viewport,
                 offline: false,
             };
@@ -277,9 +285,12 @@ impl Board {
         let talks = nodus_transcripts::peers::talks(&peers, || {
             nodus_transcripts::peers::Registry::read(self.transcripts.home())
         });
+        // CONS-060: and the consultations going on now.
+        let consults = self.live_consults(&nodes, &repo_path, &snapshot.consultants);
         Ok(BoardSnapshot {
             cards,
             talks,
+            consults,
             ..snapshot
         })
     }

@@ -73,10 +73,12 @@ pub enum Icon {
     FileText,
     /// Lucide `message-square`: a doc's comments (spec 24).
     MessageSquare,
+    /// Lucide `graduation-cap`: a consultant (spec 25).
+    GraduationCap,
 }
 
 impl Icon {
-    const ALL: [Self; 59] = [
+    const ALL: [Self; 60] = [
         Self::ChevronLeft,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -136,6 +138,7 @@ impl Icon {
         Self::Ticket,
         Self::FileText,
         Self::MessageSquare,
+        Self::GraduationCap,
     ];
 
     pub fn name(self) -> &'static str {
@@ -199,6 +202,7 @@ impl Icon {
             Self::Ticket => "ticket",
             Self::FileText => "file-text",
             Self::MessageSquare => "message-square",
+            Self::GraduationCap => "graduation-cap",
         }
     }
 
@@ -347,6 +351,9 @@ impl Icon {
             }
             Self::MessageSquare => {
                 r#"<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/>"#
+            }
+            Self::GraduationCap => {
+                r#"<path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z"/><path d="M22 10v6"/><path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/>"#
             }
         }
     }

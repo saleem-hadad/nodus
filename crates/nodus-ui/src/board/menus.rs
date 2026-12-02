@@ -229,6 +229,14 @@ impl BoardCanvas {
             NodeKind::Shape { index } => self.shape_menu(&board.shapes[*index], &me),
             NodeKind::Tile { index } => self.tile_menu(&board.tiles[*index], &me),
             NodeKind::Goal { index } => self.goal_menu(&board.goals[*index], &me),
+            // CONS-056…CONS-058: a consultant's menu; a read-only board's has none.
+            NodeKind::Consultant { index } => {
+                let items = self.consultant_menu(&board.consultants[*index], &me);
+                if items.is_empty() {
+                    return;
+                }
+                items
+            }
             NodeKind::Doc { index } => self.doc_menu(&board.docs[*index], &board.project.repo_path, &me),
             // RAIL-030: a rail's menu; a read-only board's has none.
             NodeKind::Rail { index } => {

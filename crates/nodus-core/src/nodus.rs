@@ -350,13 +350,20 @@ impl Nodus {
             let sink: Arc<dyn EventSink> = Arc::new(broadcast.clone());
             let sessions = Arc::new(CoreSessions(core.clone()));
             let transcripts = Arc::new(Transcripts::new(config.home.clone()));
-            let board = Arc::new(Board::new(
+            let board = Board::new(
                 Arc::clone(&store),
                 Arc::clone(&transcripts),
                 Arc::clone(&sessions) as _,
                 Arc::clone(&sink),
                 config.runtime.clone(),
-            ));
+            );
+            // CONS-050: the app's boards show its data folder's consultants;
+            // a server's have none (CONS-017).
+            let board = Arc::new(if config.hosting.is_none() {
+                board.with_consultants(config.user_data.clone())
+            } else {
+                board
+            });
             let views = Views::new(ViewsConfig {
                 user_data: config.user_data.clone(),
                 store: Arc::clone(&store),
@@ -725,6 +732,11 @@ impl Nodus {
         crate::GoalsApi { nodus: self }
     }
 
+    /// `window.api.consultants` (spec 25, part 3).
+    pub fn consultants(&self) -> crate::ConsultantsApi<'_> {
+        crate::ConsultantsApi { nodus: self }
+    }
+
     /// Report a Problem (13).
     pub fn feedback(&self) -> crate::FeedbackApi<'_> {
         crate::FeedbackApi { nodus: self }
@@ -916,6 +928,17 @@ impl Inner {
             ),
             None => (self.claude_plugin.clone(), None),
         };
+        // CONS-070: a chat with a consultant runs as a fresh copy of its agent.
+        if let Some(agent) = self.consultant_chat(
+            &opts.project_id,
+            &opts.session_id,
+            plugin.as_deref().map(std::path::Path::new),
+        ) {
+            opts.extra_args
+                .get_or_insert_with(Vec::new)
+                .extend(["--agent".to_owned(), agent]);
+            launch::append_system_prompt(&mut opts.extra_args, crate::consultants::CHAT_NOTE);
+        }
         let spawned = self
             .host
             .spawn_session(&opts, move |opts, host| {

@@ -439,7 +439,7 @@ fn card_closer(me: &WeakEntity<BoardCanvas>, of: &CardFor) -> impl Fn(&mut Windo
         me,
         match of {
             CardFor::Edit(_) => |r: &mut RailsUi| r.edit = None,
-            CardFor::Draft(_) => |r: &mut RailsUi| r.draft = None,
+            CardFor::Draft(_) => RailsUi::close_draft,
         },
     )
 }

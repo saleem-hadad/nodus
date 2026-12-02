@@ -346,6 +346,10 @@ impl ViewTools for CoreViewTools {
                 .map_err(|err| err.to_string())
         })
     }
+
+    fn remove_view(&self, project_id: &str, view_id: &str) -> Result<(), String> {
+        self.0.remove(project_id, view_id).map_err(|err| err.to_string())
+    }
 }
 
 /// What notifications say about a session, from its transcript (`readSession`).

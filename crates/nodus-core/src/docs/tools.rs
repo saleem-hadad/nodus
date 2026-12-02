@@ -1,10 +1,11 @@
-//! What the board tools' `create_doc`, `open_doc` and `list_board` ask of
-//! the core (DOC-130…DOC-134): the docs' files, as it follows them.
+//! What the board tools' `create_doc`, `open_doc`, `list_board` and
+//! `change_board` ask of the core (DOC-130…DOC-134, TOOL-126): the docs'
+//! files, as it follows them.
 
 use std::collections::HashMap;
 use std::sync::Weak;
 
-use nodus_domain::DocFace;
+use nodus_domain::{BoardDoc, DocFace};
 
 use crate::nodus::Inner;
 
@@ -21,6 +22,14 @@ impl nodus_tools::DocTools for CoreDocTools {
     fn written(&self, project_id: &str, doc_id: &str, by: &str) {
         if let Some(core) = self.0.upgrade() {
             core.docs.written_by(project_id, doc_id, by);
+        }
+    }
+
+    /// TOOL-126, as `docs:remove` does (DOC-027).
+    fn removed(&self, project_id: &str, gone: &[BoardDoc]) {
+        if let Some(core) = self.0.upgrade() {
+            core.stop_doc_claudes(gone);
+            core.follow_docs(project_id);
         }
     }
 

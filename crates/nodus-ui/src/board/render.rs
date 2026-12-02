@@ -116,6 +116,55 @@ fn card_glow(angle: f64, opacity: f32, w: f32, h: f32, z: f32) -> AnyElement {
         .into_any_element()
 }
 
+/// BOARD-196: Claude's colour, the sparkle's, round a thing a session's
+/// board tool just changed: in at once, then fading out, `t` 0…1 through
+/// its glow, for a node `w`×`h` px at `z` with corners of `radius` units.
+/// Its widths are board units, never under their size in screen px, so it
+/// reads on a board zoomed out.
+fn tool_glow(t: f32, w: f32, h: f32, z: f32, radius: f32) -> AnyElement {
+    let at_least = |n: f32| (n * z).max(n);
+    let out = at_least(3.0);
+    let corner = px(radius * z + out);
+    let ring = move |width: f32| {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .rounded(corner)
+            .border(px(at_least(width)))
+            .border_color(ai::SPARKLE)
+    };
+    div()
+        .absolute()
+        .left(px(-out))
+        .top(px(-out))
+        .w(px(w + 2.0 * out))
+        .h(px(h + 2.0 * out))
+        .group_opacity((t / 0.06).min(1.0) * (1.0 - motion::ease_in_out(t)))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .blur(px(at_least(8.0)))
+                .child(ring(4.0)),
+        )
+        .child(ring(1.5))
+        .into_any_element()
+}
+
+/// The corners a node's glow follows, in board units.
+fn glow_corner(kind: &NodeKind) -> f32 {
+    match kind {
+        NodeKind::Card { .. } => 14.0,
+        NodeKind::Shape { .. } => 6.0,
+        NodeKind::Note { .. } => 4.0,
+        _ => 12.0,
+    }
+}
+
 /// DOC-030: how long a doc takes to open in place or fold back.
 pub const DOC_GROW_MS: u64 = 300;
 
@@ -356,6 +405,11 @@ impl BoardCanvas {
         };
         let id = node.id.clone();
         let element_id = ElementId::Name(format!("node-{id}").into());
+        // BOARD-196: what a session's board tool just changed glows.
+        let glow = self.glow_at(&id, Instant::now()).map(|t| {
+            window.request_animation_frame();
+            tool_glow(t, w, h, z, glow_corner(&node.kind))
+        });
         let content: AnyElement = match &node.kind {
             NodeKind::Archive { count } => {
                 let view = self.node_view(&id, renderers, cx);
@@ -643,6 +697,7 @@ impl BoardCanvas {
                 .top(px(top))
                 .w(px(w))
                 .h(px(h))
+                .children(glow)
                 .child(content)
                 .child(header)
                 .children(zones)
@@ -660,6 +715,7 @@ impl BoardCanvas {
                 .w(px(w))
                 .h(px(h))
                 .when(node.dragging, |d| d.cursor(CursorStyle::ClosedHand))
+                .children(glow)
                 .child(content)
                 .children(zone)
                 .into_any_element();
@@ -686,6 +742,7 @@ impl BoardCanvas {
             .when(node.dragging, |d| d.cursor(CursorStyle::ClosedHand))
             .children(moment.ring.map(|t| done_ring(t, w, h, z)))
             .children(moment.news.map(|t| news_glow(t, w, h, z)))
+            .children(glow)
             .child(content);
         let wrapper = moment.apply(wrapper, &node.kind, z);
         let wrapper = if click_through {
@@ -1251,6 +1308,10 @@ impl Render for BoardCanvas {
         // Spec 15: moments run at the display's rate, and only while they last.
         self.moments.tick(Instant::now());
         if self.moments.active() {
+            window.request_animation_frame();
+        }
+        // BOARD-196: a link a session's tool changed glows as nodes do.
+        if self.glowing(Instant::now()) {
             window.request_animation_frame();
         }
         self.init_viewport(cx);

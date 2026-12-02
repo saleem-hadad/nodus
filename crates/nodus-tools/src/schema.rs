@@ -8,6 +8,7 @@ use nodus_domain::{
 };
 use serde_json::{Value, json};
 
+use crate::change::{DOES, LINES};
 use crate::drawing::DRAWN_KINDS;
 
 /// The server's name in Claude Code: its tools are `mcp__nodus__<tool>` (TOOL-001).
@@ -21,10 +22,11 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// and since then the shapes and links (TOOL-110), looking at the board
 /// and drawing on it unasked (TOOL-114), rails (RAIL-135), docs
 /// (DOC-137), frames (TOOL-116), making rails (RAIL-151), starting
-/// sessions (TOOL-117) and making a ticket (RAIL-152). Claude Code keeps
+/// sessions (TOOL-117), making a ticket (RAIL-152) and changing what's
+/// on the board (TOOL-122). Claude Code keeps
 /// only the first 2,048 characters of them, so the chat's sentences come
 /// first (TOOLCHAT-004) and the whole stays under that.
-pub const INSTRUCTIONS: &str = "Nodus is the board of Claude Code sessions the user runs this session from. The user reads this session as a chat, which can show more than text. To show a chart, stats, a table or a text layout, call show_visual (or a ```visual block with the same JSON). To ask the user questions, call ask (or use a ```questions block) instead of AskUserQuestion or prose, then end your turn: the answers arrive as their next message. For a mockup, a comparison or a small tool that needs HTML, call show_page to put a page beside your card; the nodus:views skill says how to write one. Prefer show_visual and ask; don't repeat in words what they show. Besides session cards, the board holds sticky notes and views. When the user asks you to put something on the board or note it, use create_note; read their notes with list_notes, and write one unasked only to help them come back to something later. For a view, dashboard, chart or other custom UI on the board, use create_view, which hands the building to the view’s own session; list_views, get_view and update_view find and change views. Pass another project (list_projects) to note tools for its board. Add a project (create_project), archive yourself (archive_self) or start a session or helper (create_session, a card, not a subagent) when the user asks. The board also holds shapes, frames (create_frame) and links; list_board shows what is where, and what your card is linked to. look_at_board shows the board as a picture, with pictures and sketches words can’t describe: look when the user points at something there. Draw with draw_on_board when asked, and on your own when a small sketch, picture or mark would say it better than words: keep it small, near your card. update_drawing and erase_from_board change and remove drawings, the user’s only when they ask. Rails are work queues (create_rail, list_rails): add_tickets adds tickets, create_ticket one, loose or on a rail. To write a spec, plan or doc, call create_doc instead of replying with it; it goes on the board. open_doc puts up a file.";
+pub const INSTRUCTIONS: &str = "Nodus is the board of Claude Code sessions the user runs this session from. The user reads this session as a chat, which can show more than text. To show a chart, stats, a table or a text layout, call show_visual (or a ```visual block with the same JSON). To ask the user questions, call ask (or use a ```questions block) instead of AskUserQuestion or prose, then end your turn: the answers arrive as their next message. For a mockup, a comparison or a small tool that needs HTML, call show_page to put a page beside your card; the nodus:views skill says how to write one. Prefer show_visual and ask; don't repeat in words what they show. Besides session cards, the board holds sticky notes and views. When the user asks you to put something on the board or note it, use create_note; read their notes with list_notes, and write one unasked only to help them come back to something later. For a view, dashboard, chart or other custom UI, use create_view, which hands the building to the view’s own session; list_views, get_view and update_view find and change views. Pass another project (list_projects) to note tools for its board. Add a project (create_project), archive yourself (archive_self) or start a session or helper (create_session, a card, not a subagent) when the user asks. The board also holds shapes, frames (create_frame) and links; list_board shows what is where, and what your card is linked to. look_at_board shows the board as a picture, with sketches words can’t describe: look when the user points at something there. Draw with draw_on_board when asked, and on your own when a small sketch, picture or mark says it better: keep it small, near your card. change_board moves, lines up, colours, links, groups, frames or removes anything, update_drawing and erase_from_board drawings; the user’s only when they ask. Rails are work queues (create_rail, list_rails): add_tickets adds tickets, create_ticket one, loose or on a rail. To write a spec, plan or doc, call create_doc instead of replying with it. open_doc puts up a file.";
 
 /// The `--mcp-config` for every claude process (TOOL-002). Claude Code expands
 /// the `${…}` from the environment `hookEnv` gives it, so the token never
@@ -36,9 +38,10 @@ pub const BOARD_MCP_CONFIG: &str = concat!(
 );
 
 /// Every session's tools: 0.9.4's six, then the drawing tools (TOOL-101,
-/// TOOL-111), create_frame (TOOL-116), create_rail (RAIL-151),
-/// create_session (TOOL-117) and create_ticket (RAIL-152).
-pub const COMMON_TOOL_NAMES: [&str; 15] = [
+/// TOOL-111) with change_board (TOOL-122), create_frame (TOOL-116),
+/// create_rail (RAIL-151), create_session (TOOL-117) and create_ticket
+/// (RAIL-152).
+pub const COMMON_TOOL_NAMES: [&str; 16] = [
     "create_note",
     "update_note",
     "list_notes",
@@ -50,6 +53,7 @@ pub const COMMON_TOOL_NAMES: [&str; 15] = [
     "draw_on_board",
     "update_drawing",
     "erase_from_board",
+    "change_board",
     "create_frame",
     "create_rail",
     "create_session",
@@ -89,7 +93,7 @@ pub const COORDINATOR_TOOL_NAMES: [&str; 2] = ["start_session", "message_session
 /// Allow rules that let a session use every board tool it has without asking
 /// (TOOL-003): `--allowedTools`, one argument each, in the order the tools
 /// are listed.
-pub const BOARD_TOOL_RULES: [&str; 40] = [
+pub const BOARD_TOOL_RULES: [&str; 41] = [
     "mcp__nodus__create_note",
     "mcp__nodus__update_note",
     "mcp__nodus__list_notes",
@@ -101,6 +105,7 @@ pub const BOARD_TOOL_RULES: [&str; 40] = [
     "mcp__nodus__draw_on_board",
     "mcp__nodus__update_drawing",
     "mcp__nodus__erase_from_board",
+    "mcp__nodus__change_board",
     "mcp__nodus__create_frame",
     "mcp__nodus__create_rail",
     "mcp__nodus__create_session",
@@ -411,6 +416,61 @@ fn drawing_tools() -> Vec<Value> {
             }
         }),
     ]
+}
+
+/// Every session's tool for changing what's on the board, after the
+/// drawing tools (TOOL-122).
+fn change_board_tool() -> Value {
+    let colors: Vec<&str> = FolderColor::ALL.iter().map(|c| c.as_str()).collect();
+    json!({
+        "name": "change_board",
+        "description": "Changes what is already on the user’s Nodus board, by the ids list_board gives: moves things, resizes them, lines them up, recolours notes, shapes, links and frames, restyles shapes, links and unlinks two things, glues things into a group or ungroups them, puts things in a frame, and takes things off the board (cards go to the archive, the rest is deleted). Give every change in one call, in order. The call is checked whole first: if any change can’t be made, nothing changes and the error says which. What you change glows on the board, and one ⌘Z takes back all you changed in a turn. Use it when the user asks for the board to be rearranged, tidied, recoloured, linked, grouped, framed or cleared; change the user’s own things only when they ask. Returns the ids it changed, archived and deleted.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "changes": {
+                    "type": "array",
+                    "description": "The changes, made in order, each on the board as the ones before left it.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "do": {
+                                "type": "string",
+                                "enum": DOES,
+                                "description": "move: ids to x, y (the top left of the box round them) or by dx, dy, with what is glued to them and what frames hold. resize: each of ids to w by h. line_up: ids in the order given, in a row, a column or a grid (as), gap apart, from x, y or where they are. color: ids to color. restyle: shapes’ kind, fill, edge, text_size or bold. link: an arrow from from to to, with label. unlink: the links between from and to, or the links in ids. group: glues ids together. ungroup: takes apart the groups ids are in. frame: puts ids in the frame frame, which grows to hold them. remove: takes ids off the board: cards to the archive; notes, shapes, links, views, docs (their files stay) and frames (what they hold stays) deleted."
+                            },
+                            "ids": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "What it changes: the ids of cards (their session ids), notes, views, shapes, docs, frames, rails or links from list_board, or \"self\" for your card."
+                            },
+                            "x": number_property("move: where their left edge goes; line_up: where the line starts. Board coordinates, as list_board gives them."),
+                            "y": number_property("move: where their top edge goes; line_up: where the line starts."),
+                            "dx": number_property("move: how far right instead (negative: left)."),
+                            "dy": number_property("move: how far down instead (negative: up)."),
+                            "w": number_property("resize: the new width."),
+                            "h": number_property("resize: the new height."),
+                            "as": { "type": "string", "enum": LINES, "description": "line_up: row (tops lined up), column (left edges lined up) or grid. Defaults to row." },
+                            "gap": number_property("line_up: the space between them. Defaults to 32."),
+                            "columns": { "type": "integer", "minimum": 1, "description": "line_up as a grid: how many across. Defaults to the square root of how many there are, rounded up." },
+                            "color": { "type": "string", "enum": colors, "description": "color: the colour. Shapes and links come in graphite, red, orange, green, blue and purple; notes and frames in those, pink and yellow. link: the arrow’s colour." },
+                            "kind": enum_property(ShapeKind::BODIES, ShapeKind::as_str, "restyle: an outline’s new kind."),
+                            "fill": enum_property(ShapeFill::ALL, ShapeFill::as_str, "restyle: an outline’s new fill."),
+                            "edge": enum_property(ShapeEdge::ALL, ShapeEdge::as_str, "restyle: an outline’s new edge."),
+                            "text_size": enum_property(TextSize::ALL, TextSize::as_str, "restyle: how big its words are."),
+                            "bold": boolean_property("restyle: whether its words are bold."),
+                            "from": { "type": "string", "description": "link, unlink: what the arrow starts at, an id from list_board or \"self\"." },
+                            "to": { "type": "string", "description": "link, unlink: what it points at, given the same way." },
+                            "label": { "type": "string", "description": "link: a few words on the arrow." },
+                            "frame": { "type": "string", "description": "frame: the frame’s id from list_board." }
+                        },
+                        "required": ["do"]
+                    }
+                }
+            },
+            "required": ["changes"]
+        }
+    })
 }
 
 /// Every session's frame tool, after the drawing tools (TOOL-116, FRAME-041).
@@ -1132,6 +1192,7 @@ impl ToolLists {
     pub(crate) fn new() -> Self {
         let mut session = common_tools();
         session.extend(drawing_tools());
+        session.push(change_board_tool());
         session.push(frame_tool());
         session.push(create_rail_tool());
         session.push(create_session_tool());

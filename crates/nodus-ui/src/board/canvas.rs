@@ -346,6 +346,10 @@ pub struct BoardCanvas {
     /// each step being recorded began (BOARD-192).
     pub(crate) history: nodus_board::drawing::BoardHistory,
     pub(crate) recording: Vec<Option<BoardSnapshot>>,
+    /// BOARD-196: what sessions' board tools just changed, by id, glowing
+    /// since then; and the timer that lets the glow go.
+    pub(crate) glows: HashMap<String, Instant>,
+    pub(crate) glow_timer: Option<Task<()>>,
     /// A link whose label the menu asked to write, opened when next drawn.
     pub(crate) pending_link_label: Option<String>,
     /// The board was read-only when last drawn (SRV-028).
@@ -372,6 +376,8 @@ impl BoardCanvas {
                 StateEvent::ShowNode(id) => this.show_node(id, cx),
                 StateEvent::JumpToNode(id) => this.jump_to_node(id, cx),
                 StateEvent::Fork(from) => this.fork_session(from, cx),
+                StateEvent::ToolChange { session_id, change } => this.tool_changed(session_id, change, cx),
+                StateEvent::TurnEnded(session_id) => this.history.end_turn(session_id),
             }),
         ];
         let mut canvas = Self {
@@ -466,6 +472,8 @@ impl BoardCanvas {
             overlays: super::overlays::Overlays::default(),
             history: nodus_board::drawing::BoardHistory::default(),
             recording: Vec::new(),
+            glows: HashMap::new(),
+            glow_timer: None,
             pending_link_label: None,
             read_only_seen: false,
             presence: super::presence::PresenceOut::default(),

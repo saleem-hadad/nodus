@@ -3,8 +3,8 @@
 Added after 1.0.12; 0.9.4 had none of this. `nodus-server` runs the whole core (projects, boards, sessions, views, git, actions) on a Linux machine with no window. The desktop app connects to it over one WebSocket and shows the server projects each person picks beside their local ones. Every call about a server project goes to its server; everything else stays local. With no server added, none of this runs. Setting one up is in [`docs/server.md`](../server.md).
 
 Sources:
-- `crates/nodus-server/src/`: `serve.rs` (starting up, the core's config), `net.rs` (where it listens, the `Host` allowlist), `http.rs` (the routes), `socket.rs` (the WebSocket), `dispatch.rs`, `calls.rs` (answering calls), `auth.rs`, `setup.rs`, `store.rs`, `audit.rs` (members, devices, tokens, the setup code, the audit log), `manifest.rs`, `github.rs`, `app_key.rs` (the GitHub App), `hosting.rs`, `credential.rs` (sessions' tokens, installation tokens, git's credential helper, the `gh` shim), `pool.rs` (Claude accounts), `files.rs` (uploads and files), `presence.rs`, `terminals.rs` (working together), `update.rs` (updating itself), `data.rs` (the data folder, the sessions' environment)
-- `crates/nodus-wire/src/` (`PROTOCOL`, the routes, frames and calls, presence frames; `client.rs`, the client under the app's)
+- `crates/nodus-server/src/`: `serve.rs` (starting up, the core's config), `net.rs` (where it listens, the `Host` allowlist), `http.rs` (the routes), `socket.rs` (the WebSocket), `dispatch.rs`, `calls.rs` (answering calls), `auth.rs`, `setup.rs`, `store.rs`, `audit.rs` (members, devices, tokens, the setup code, the audit log), `manifest.rs`, `github.rs`, `app_key.rs` (the GitHub App), `hosting.rs`, `credential.rs` (sessions' tokens, installation tokens, git's credential helper, the `gh` shim), `pool.rs` (Claude accounts), `files.rs` (uploads and files), `presence.rs`, `terminals.rs` (working together), `call.rs` (board calls), `update.rs` (updating itself), `data.rs` (the data folder, the sessions' environment)
+- `crates/nodus-wire/src/` (`PROTOCOL`, the routes, frames and calls, presence frames, `call_socket.rs` for board calls; `client.rs`, the client under the app's)
 - `crates/nodus-remote/src/lib.rs` (the app's connection to one server)
 - `crates/nodus-core/src/hosting.rs` (what a server's core does differently), `routing.rs` (local core or server), `servers.rs`, `servers/` (the app's servers), `pool.rs` (checking a Claude token), `prompts.rs` (who sent a prompt)
 - `crates/nodus-host` (`host --socket`, `exec`, `trust`; 02)
@@ -124,11 +124,12 @@ The server reuses what the app already has: `nodus-core`'s headless config (`Nod
 
 | Route | Auth | What |
 |---|---|---|
-| `GET /api/hello` | none | `{ name, version, protocol, needsSetup }` |
+| `GET /api/hello` | none | `{ name, version, protocol, needsSetup, features, calls }` (SRV-222, SRV-187) |
 | `GET /api/prove?nonce=…&hint=…` | none | `{ proof }`: that the server keeps a token's hash (SRV-030) |
 | `POST /api/setup/claim` | the setup code | `{ token }`: a setup token (SRV-060) |
 | `POST /api/auth/device`, `POST /api/auth/device/poll` | none, or a setup token in the wizard | GitHub device sign-in (SRV-041). The poll names a random handle the server gave, never the user code. |
 | `GET /api/ws` | device or setup token | the WebSocket (SRV-023) |
+| `GET /api/call` | device token | a board's call socket (SRV-188) |
 | `POST /api/github/setup/nonce` | setup or device token | a single-use nonce, good for 10 minutes |
 | `GET /github/setup/start?nonce=…&owner=…`, `GET /github/setup/callback` | an unused nonce, then GitHub's code with that nonce as `state` | creating the GitHub App (SRV-062) |
 | `PUT /api/uploads?name=…`, `GET /api/files/<id>` | device token | uploads, board pictures and views' pages (SRV-163). Only ids the server issued are looked up. |
@@ -137,7 +138,7 @@ The server reuses what the app already has: `nodus-core`'s headless config (`Nod
   - A request body is at most 64 KB, uploads aside.
 - **SRV-023** **The WebSocket.** JSON text frames, written as JavaScript writes them (`nodus_domain::json`). A frame over 4 MB closes the connection. There are three kinds:
   - Call, from the app: `{ "id": 7, "call": "board:load", "args": {…} }`. The answer is `{ "id": 7, "ok": … }` or `{ "id": 7, "err": { "channel", "message" } }`.
-  - Event, from the server: `{ "ev": "pty-data", "p": {…} }`, named after the core's `ev:*` channels, plus the server's own: `server-notice` (SRV-042, SRV-103), `accounts-changed`, `presence` (SRV-180), `pty-size` (SRV-144) and `server-update` (SRV-200).
+  - Event, from the server: `{ "ev": "pty-data", "p": {…} }`, named after the core's `ev:*` channels, plus the server's own: `server-notice` (SRV-042, SRV-103), `accounts-changed`, `presence` (SRV-180), `pty-size` (SRV-144), `server-update` (SRV-200) and `call` (SRV-192).
   - Presence, from the app: `{ "presence": {…} }` (SRV-180).
   Calls start in the order they came, each up to its first wait at once, so keys typed reach a session in order.
 - **SRV-024** Call names are the core's channel names, the ones `CommandError` carries (`board:load`, `session:create`, `views:call`, `git:status`, …). Arguments are an object named as the app's API names them (`{ "projectId", "sessionId" }`), and answers are the serde forms the domain types already have. `Event` serializes to the wire's form. Besides the core's calls, a connection makes `watch` and `session:close` (SRV-026), an app reads a card's chat and queue with `session:chat`, `session:queue`, `session:set-queue` and `session:enqueue` (SRV-166, SRV-167), and the server answers its own:
@@ -148,7 +149,7 @@ The server reuses what the app already has: `nodus-core`'s headless config (`Nod
   - Claude accounts: `accounts:list`, `accounts:add`, `accounts:rename`, `accounts:remove`.
   A setup token may make only `setup:status`, `setup:name` and `github:installations`; every other call needs a device token. Every member may make every call (SRV-040).
 - **SRV-025** **What the server answers:** everything about its projects, which is projects, groups, board, sessions, views, git, actions, goals, rails (SRV-221) and the coordinator (SRV-241). What stays on the app: settings, zoom, local storage, capture, voice, the app's own updates, menus, Report a Problem and revealing a folder. A call the server doesn't answer fails with `Not available on a server`.
-- **SRV-026** **Who gets which events.** A connection gets a project's events only after `watch { projects: [ids] }`, and each `watch` replaces the last. It gets a session's `pty-data` only between `session:open` and `session:close`, or until it disconnects. Status, agents, usage, `queue` and `board-changed` go to every connection watching the project; `projects-changed`, `accounts-changed` and `server-update` go to every connection. `watch`, `session:open` and `session:close` take effect at exactly their place in the stream of events.
+- **SRV-026** **Who gets which events.** A connection gets a project's events only after `watch { projects: [ids] }`, and each `watch` replaces the last. It gets a session's `pty-data` only between `session:open` and `session:close`, or until it disconnects. Status, agents, usage, `queue`, `board-changed` and `call` go to every connection watching the project, and `call` also as a connection starts watching it (SRV-192); `projects-changed`, `accounts-changed` and `server-update` go to every connection. `watch`, `session:open` and `session:close` take effect at exactly their place in the stream of events.
 - **SRV-027** `protocol` is an integer, `PROTOCOL` in `nodus-wire`: 2 (1 until presence, `pty-size` and ink by the stroke came; SRV-144). It isn't the session host's protocol (02). The app reads the hello first and doesn't talk to a server of another protocol. Its status then says `This server runs Nodus <v>. Update it in Settings → Servers.`, or `This server runs a newer Nodus. Update the app.` for a newer one (UI-309, UI-315). `server:update` is the one call it makes across protocols (UPD-095).
 - **SRV-028** **Dropped connection.** The app keeps showing the last board, read-only, under a `Reconnecting…` pill (UI-313, UI-314), from the snapshot it keeps in `server-boards/<projectId>.json` (01). Calls fail at once meanwhile with `Not connected to the server`. It tries again after 1, 2, 4… seconds, at most every 30. Once back it sends `watch` before anything else, reloads the boards it shows, and opens the terminals that were open again, which replay from the host's buffer (TERM-111).
 - **SRV-029** **Tailscale access rules.** A tailnet isn't always just the team, and the server runs Claude in auto mode. With `--tailscale`, the installer prints this policy before it joins, and `docs/server.md` gives it too:
@@ -351,6 +352,68 @@ Sessions on a server run on Claude accounts its members add, from `claude setup-
 - **SRV-184** **Concurrent edits.** Saves are per-object patches (`board:save-nodes`, `board:save-note`, `board:save-shapes`, …), so the last write to each thing wins. Ink, which a local board saves as one whole list, goes a stroke at a time on a server board: `board:add-ink { projectId, strokes }` and `board:remove-ink { projectId, ids }` (INK-013, INKUI-028). Two people drawing at once keep both drawings. Undo on a server board takes back only that step's own strokes, on top of the ink as it is now.
 - **SRV-185** **Notifications.** "Needs attention" notifies only the card's starter: the app whose signed-in login is the card's `createdBy`. Terminals and views' brains never notify (HOST-207). Everyone still sees the status on the board.
 - **SRV-186** **Board changes are announced.** After every board edit a member makes through the server (cards moved, archived or removed, sections, notes, ink, shapes, links), every card started, and every view saved or removed, the server sends `board-changed` to everyone watching that project, and each app loads the board again (BOARD-183).
+
+### Calls
+
+Built after 1.0.45 (T-94), for saleem-hadad/nodus-feedback#26: the server's side. The app's side comes later (Not yet). The design follows the throwaway spike T-93 (draft PR #130), which measured TCP through the server.
+
+- **SRV-187** **A call per board.** Each server board has one live audio call that the members can join. The server only forwards audio: each app records, encodes, mixes and plays it.
+  - The hello says `calls: true`. A server from before leaves it out, which reads as false, and an app offers Join only where it's true.
+  - `PROTOCOL` stays 2 (SRV-027): an app from before still connects, and ignores `ev:call` as it ignores any event it doesn't know.
+- **SRV-188** **The call socket.** `GET /api/call`, upgraded to a WebSocket of its own beside `/api/ws`.
+  - It takes a device's token as `/api/ws` does, and the dev token. A setup token gets 403; no token, or one the server doesn't keep, 401.
+  - It has a writer of its own, apart from the main socket's single outbox, so board traffic never sits in front of audio.
+  - A frame over 4 KB closes it (1009).
+  - The server sends each frame at once (`TCP_NODELAY`) and keeps the socket's send buffer to 32 KB. A stalled listener's backlog then waits in the queue that drops the oldest (SRV-191), not in the kernel.
+  - Revoking its device, or removing its member, closes it, as it closes the main socket (SRV-042).
+- **SRV-189** **Joining and leaving.** Control frames are JSON text:
+
+| From | Frame | |
+|---|---|---|
+| app | `{ "join": { "project" } }` | into the project's call, out of any other |
+| app | `{ "leave": {} }` | out of the call |
+| server | `{ "joined": { "project", "slot" } }` | in, sending and heard as `slot` |
+| server | `{ "left": { "project", "otherDevice" } }` | out: it left, or joined another call. With `otherDevice: true`, its member joined from another device. |
+| server | `{ "refused": { "project", "message" } }` | `This call is full: 8 people are in it`, or `Unknown project <id>` |
+
+  - A socket is in one call at a time, named by its token as presence names connections (SRV-180). It stays in until it leaves or disconnects, whatever board its app's main socket is on.
+  - A member is in a call on one device. When another of their devices joins a call, any call, the earlier one comes out with `left` and `otherDevice: true`. A dev token's sockets are each their own, as on a board.
+  - Joining the call it's in answers `joined` again and changes nothing. Joining another answers `left`, then `joined`.
+  - Control frames the server doesn't know are ignored.
+- **SRV-190** **Audio frames** are binary: one 20 ms Opus packet each, after a 15-byte header, big-endian.
+
+| Bytes | |
+|---|---|
+| 0 | the version, 1 |
+| 1 | the sender's slot, `0`…`7` |
+| 2 | flags: 1 for a talk spurt's first frame, 2 for its last |
+| 3–6 | the sequence number: the sender's count of its frames, wrapping |
+| 7–14 | the send time, once the frame's last sample was in: µs since the Unix epoch, by the sender's clock |
+| 15… | the Opus packet, 1 to 1,275 bytes |
+
+  - The server forwards each frame to everyone else in the sender's call as it came, without decoding it. All it changes is byte 1: it writes the sender's slot there, whatever the sender put. Who's talking travels there, and never in a server message.
+  - Every version starts with the version and the slot, so a server forwards versions it doesn't know, and an app skips them.
+  - A frame from a socket in no call, or shorter than two bytes, goes nowhere.
+  - A socket gets the lowest free slot when it joins, and keeps it until it's out.
+- **SRV-191** **Limits.**
+  - A call holds at most 8 people (`CALL_LIMIT`), and the ninth is refused. A member's device taking over from their other one doesn't count twice.
+  - Each socket's outgoing audio waits in a queue of 50 frames, about a second of one person talking. When it's full, the oldest frame goes. So a slow listener holds up nobody else and nothing on the server, and hears the newest audio once it reads again.
+  - Replies are never dropped. A socket that leaves 32 of them unread is closed (1013), for its app to reconnect.
+- **SRV-192** **Who's in the call.** `ev:call { project, people: [{ login, device, slot, board }] }` goes on the main socket (SRV-023):
+  - to every connection watching the project (SRV-026) whenever its call changes: someone joins, leaves, disconnects or moves to another device, or someone in it opens another board, or none;
+  - to a connection as it starts watching a project, for each project new to its `watch`, before the watch is answered, even when nobody's in the call.
+  - `people` is in the order they joined.
+  - `board` is the project whose board that member's app has open on the same device, from its presence (SRV-180); null on none. The others can then show them dimmed while they're elsewhere. A dev token's call socket is never matched to a board.
+  - It says nothing about audio.
+- **SRV-193** **Tests** go in `crates/nodus-server/tests/call.rs`:
+  - two, then three, people in a call hearing only each other, each frame carrying its sender's slot;
+  - a listener that stops reading losing its oldest frames while another hears every frame in time;
+  - leaving, disconnecting, a second device taking over, eight in a call and the ninth refused, an unknown project, and a revoked device's call socket closing;
+  - the roster on each change, with boards, and on watch;
+  - setup tokens refused;
+  - the hello's `calls`.
+
+  `src/call.rs` tests the queue and the calls on their own.
 
 ## 12 · Updates and the audit log
 
@@ -572,6 +635,7 @@ Built after 1.0.45 (T-65). Code and tests: 22's `On a Nodus server's board`.
   - `files.rs`: uploads and files, ids the server didn't issue refused;
   - `pool.rs`: usage, a `rate_limit` moving the session, a failed account's sessions moved, waiting across a restart, a faked `StopFailure` without the session's own token changing nothing;
   - `together.rs`: presence named by token and relayed at most 20 times a second, dropped after 10 s or on disconnect; the terminal following the last typist; each prompt's sender; who allowed a view's command; two people drawing at once;
+  - `call.rs`: board calls (SRV-193);
   - `update.rs`, against a fake releases API and a throwaway key (`NODUS_DEV_UPDATE_KEY`, debug builds only): no key, a bad signature and an older version refused; the newest signed release installed, then the server exiting.
 - The app's automation driver has a `connect` command, so e2e flows can run on a server project.
 - The two users, the firewall and the install script were checked by hand on an Ubuntu 24.04 VM, not in CI.
@@ -588,6 +652,8 @@ What the design has that isn't built:
 - The new tile showing a clone's progress: Add from GitHub shows `Cloning…` in its dialog.
 - The exact steps for revoking a `setup-token` on Claude's side.
 - Capture to a server project (CAP-149), and local sessions' board tools reaching server boards (TOOL-033).
+- The app's side of calls (SRV-187): joining from the avatars, the mic sending only speech, the Mac audio engine that mixes and plays through the voice-processing unit, and Mute and Leave while on another board. Mac first; Windows later.
+- Audio over UDP and a nearer path. Through lon1 from the UAE, TCP gave the spike about 420 ms mouth to ear and 4–5 audible gaps a minute (T-93).
 - Until the release signing key is made (`docs/server.md`, for maintainers), no release carries the server: the install script refuses to download, and servers refuse to update.
 
 ## Not in this spec

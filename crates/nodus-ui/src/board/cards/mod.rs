@@ -473,6 +473,11 @@ pub trait CardActions {
     fn show_coordinator(&self, cx: &mut App) {
         let _ = cx;
     }
+    /// TOOL-117: moves the board to the card of the session that started
+    /// one.
+    fn show_starter(&self, session_id: &str, cx: &mut App) {
+        let _ = (session_id, cx);
+    }
 }
 
 /// The board's coordinator as cards show it (spec 22): its card wears its
@@ -560,6 +565,9 @@ pub struct BoardEnv {
     pub terminals: Option<Rc<dyn TerminalHost>>,
     /// The board's coordinator, when it has one (spec 22).
     pub coordinator: Option<Rc<Coordination>>,
+    /// The titles of the sessions that started cards on the board, by
+    /// session id (TOOL-117).
+    pub starters: Rc<std::collections::HashMap<String, String>>,
 }
 
 impl BoardEnv {

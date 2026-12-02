@@ -13,7 +13,7 @@ The members are the board's cards, so the user's own sessions take part too.
 Sources:
 - `crates/nodus-domain/src/coordinator.rs`: `BoardCoordinator`, `CoordinatorEvent`, a node's `inside`, `startedBy` and `noCoordinator`, and a report's and a coordinator message's text.
 - `crates/nodus-store/src/state.rs`: `coordinators`.
-- `crates/nodus-board/src/coordinator.rs`: the playbook, the member's note, the ask rules, starting one, starting sessions inside, members, events and reports. Also `create.rs` (`create_session_with`), `notes.rs` (`active_cards`) and `handlers.rs` (search).
+- `crates/nodus-board/src/coordinator.rs`: the playbook, the member's note, the ask rules, starting one, starting sessions inside (`start_by_session`, shared with `started.rs`'s `create_session`, 04 TOOL-117), members, events and reports. Also `create.rs` (`create_session_with`), `notes.rs` (`active_cards`) and `handlers.rs` (search).
 - `crates/nodus-core/src/coordinator.rs`: `window.api.coordinator`, events in from status and pull requests, the 5 s report loop, and the tools' work. Also `nodus.rs` (`spawn_session`, `follow_status`) and `drawer.rs`.
 - `crates/nodus-tools/src/schema.rs`, `server.rs`, `handlers.rs`: `start_session` and `message_session`, and `list_sessions` and `archive_sessions` for a coordinator.
 - `crates/nodus-capture/src/targets.rs`, `submit.rs`.
@@ -27,7 +27,7 @@ Sources:
   - `today { day, count }` counts the reports sent on a local day, the day as chrono's days from the Common Era.
 - **COORD-002** A node may say how it stands with the coordinator, in fields left out unless they apply:
   - `inside: true`: it's inside, kept in the board's cards but not drawn, as a run is (ACT-032).
-  - `startedBy`: the coordinator's session id when the coordinator started it.
+  - `startedBy`: the session that started it: the coordinator (COORD-033), or, after 1.0.41, any session through `create_session` (04 TOOL-117). It's what bounds sessions starting sessions (04 TOOL-119).
   - `noCoordinator: true`: the user took it out.
 - **COORD-003** The members are the board's Claude cards that aren't archived, the coordinator itself, a run (`runOf`), a view's brain or a terminal, and that the user hasn't taken out (`noCoordinator`). Those inside are members too.
 - **COORD-004** An inside session isn't drawn, and isn't among the active cards: note placement, `list_board`, `look_at_board`, obstacles. It's also left out of ⌘K search, capture's targets and capture's rightmost card. Views' pages still list it, as they do runs. The title bar's running count includes it. Archived, it goes to the archive like any card.
@@ -77,6 +77,7 @@ Sources:
 - **COORD-033** `start_session { title, prompt }` starts a Claude session inside the coordinator:
   - It runs in auto mode, opened out (it's an open card once shown), named `title` (cut to 60 UTF-16 units), on `prompt`, with `startedBy`, at the free spot beside the coordinator's card.
   - It answers `{ session_id, title, inside: true }`.
+  - After 1.0.41 it shares its start with `create_session` (04 TOOL-117, `start_by_session`), which starts an ordinary card on the board instead. The coordinator has both. A session it started inside it is one a session started, so it can start at most 2 sessions itself (04 TOOL-119).
   - Errors: `Give the session a title and a prompt`, and `Couldn’t start it: <why>`.
 - **COORD-034** `message_session { session_id, text }` sends a member `[Nodus] From the coordinator “<title>”:`, a blank line and the text, through `deliver`.
   - It answers `{ ok: true, queued }`, where `queued` says it waits for the member's turn to end.
@@ -109,7 +110,7 @@ Sources:
   - A report in the coordinator's chat is a quiet row per event, not the user's bubble. Each row is on the sunken surface with 8-unit corners: the member's status colour as a 7-unit dot, its title (12, medium), and the text (12, secondary) below, at most two lines.
   - A click on a member's row opens it beside the chat, in a pane while the session window is open, else in the window.
   - A coordinator's message in a member's chat is one such row without a dot.
-- **COORD-053** A member card's footer shows the `Network` icon (tertiary). Its tooltip is `Reports to <title>`, or `Started by <title>`. A press moves the board to the coordinator.
+- **COORD-053** A member card's footer shows the `Network` icon (tertiary). Its tooltip is `Reports to <title>`, or `Started by <title>`. A press moves the board to the coordinator. After 1.0.41 a card another session started says so with a mark of its own (04 TOOL-120), which a member the coordinator started doesn't show, since this one says it.
 - **COORD-054** A Claude card's menu, on a board with a coordinator (not archived or read-only):
   - The coordinator has `Stop coordinating`.
   - A member has `Tuck into <title>`, which puts it inside, and `Leave the coordinator`, which takes it out (an inside one comes out onto the board first).

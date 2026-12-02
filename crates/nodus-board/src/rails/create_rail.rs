@@ -17,13 +17,10 @@ use super::order::Tickets;
 use super::tools::{rail_json, rail_named, rails_of};
 use super::{PACE_RANGE, SIZE, put_rail, rail_obstacles, rail_rects, room_for_a_rail};
 use crate::board::Board;
-use crate::frames::{FRAME_MAX, board_frames, grown_to_hold, spot_in_section};
+use crate::frames::{At, grow_frame, slot_in_frame, tool_at};
 use crate::geometry::{Point, dock_rect, find_free_spot};
-use crate::notes::obstacles;
-use crate::shapes::{MAX_LINKS, holds, new_id, place_beside_session, save_links};
+use crate::shapes::{MAX_LINKS, new_id, place_beside_session, save_links};
 
-const AT: &str =
-    "at must be {\"x\": …, \"y\": …} in board coordinates as list_board gives them, or a frame’s id from list_board";
 const AFTER: &str = "after must be a list of the rails its arrows lead to, each a rail’s name from list_rails or {\"rail\": …, \"transfer\": \"move\" or \"copy\"}";
 const PROCESSOR: &str = "processor must be fresh (a fresh session for each ticket), session (one session takes them in turn) or none (no session: tickets pass straight on)";
 
@@ -34,33 +31,6 @@ pub struct MadeRail {
     pub answer: Value,
     pub rail_id: String,
     pub brain: bool,
-}
-
-/// Where the call puts the rail: near a point, or inside a frame.
-enum At {
-    Point(Point),
-    Frame(String),
-}
-
-fn at(board: &BoardState, args: &Value) -> Result<Option<At>, String> {
-    match args.get("at") {
-        None | Some(Value::Null) => Ok(None),
-        Some(at @ Value::Object(_)) => {
-            let n = |key: &str| at.get(key).and_then(Value::as_f64).filter(|n| n.is_finite());
-            match (n("x"), n("y")) {
-                (Some(x), Some(y)) => Ok(Some(At::Point(Point { x, y }))),
-                _ => Err(AT.into()),
-            }
-        }
-        Some(Value::String(id)) if board.sections.contains_key(id.as_str()) => Ok(Some(At::Frame(id.clone()))),
-        Some(Value::String(id)) if holds(board, id) || id == "self" => Err(format!(
-            "at: “{id}” isn’t a frame; at takes a frame’s id from list_board, or {{\"x\": …, \"y\": …}}"
-        )),
-        Some(Value::String(id)) if !id.is_empty() => Err(format!(
-            "at: there’s no frame with the id “{id}” on this board; list_board lists the frames"
-        )),
-        Some(_) => Err(AT.into()),
-    }
 }
 
 /// The name a call gives, trimmed: there, a string, at most 60 units, and
@@ -194,10 +164,6 @@ fn after(board: &BoardState, args: &Value) -> Result<Vec<(String, Option<Transfe
     Ok(out)
 }
 
-fn wholly_in(outer: Rect, r: Rect) -> bool {
-    r.x >= outer.x && r.y >= outer.y && r.x + r.w <= outer.x + outer.w && r.y + r.h <= outer.y + outer.h
-}
-
 /// A link's end held by `id`, at the middle of its box, as the drawing
 /// tools put one.
 fn end_on(id: &str, r: Rect) -> LinkEnd {
@@ -214,7 +180,7 @@ fn create(board: &mut BoardState, self_id: &str, args: &Value, now: f64) -> Resu
     let name = name(board, args)?;
     let (job, processor, pace, brain) = (job(args)?, processor(args)?, pace(args)?, brain(args)?);
     let after = after(board, args)?;
-    let at = at(board, args)?;
+    let at = tool_at(board, args)?;
     room_for_a_rail(board).map_err(|err| err.to_string())?;
     if board.links.values().count() + after.len() > MAX_LINKS {
         return Err("This board holds as many links as it can, so the rail can’t have arrows; leave after out".into());
@@ -235,36 +201,9 @@ fn create(board: &mut BoardState, self_id: &str, args: &Value, now: f64) -> Resu
             SIZE,
         ),
         Some(At::Frame(id)) => {
-            let frames = board_frames(board);
-            let Some(outer) = frames.iter().find(|(s, _)| s.id == id).map(|(_, r)| *r) else {
-                return Err(format!("at: there’s no frame with the id “{id}” on this board"));
-            };
-            // FRAME-024: the first free slot inside it, which it grows to
-            // hold; the frames inside it are in the way, those round it not.
-            let mut around = obstacles(board, None);
-            around.extend(board.goals.values().map(nodus_domain::BoardGoal::rect));
-            around.extend(
-                frames
-                    .iter()
-                    .filter(|(s, r)| s.id != id && wholly_in(outer, *r))
-                    .map(|(_, r)| *r),
-            );
-            let spot = spot_in_section(outer, &around, Some(dock), SIZE);
-            let grown = grown_to_hold(
-                outer,
-                Rect {
-                    x: spot.x,
-                    y: spot.y,
-                    w: SIZE.w,
-                    h: SIZE.h,
-                },
-            );
-            if grown.w > FRAME_MAX || grown.h > FRAME_MAX {
-                return Err(format!("at: the frame “{id}” has no room left for a rail"));
-            }
-            if grown != outer {
-                grows = Some((id, grown));
-            }
+            // FRAME-024: the first free slot inside it, which it grows to hold.
+            let (spot, grown) = slot_in_frame(board, &id, SIZE, "a rail")?;
+            grows = grown.map(|grown| (id, grown));
             spot
         }
     };
@@ -275,12 +214,8 @@ fn create(board: &mut BoardState, self_id: &str, args: &Value, now: f64) -> Resu
         .collect();
 
     // Everything checked: the frame grows, and the rail goes up.
-    if let Some((id, grown)) = grows
-        && let Some(s) = board.sections.get_mut(&id)
-    {
-        (s.x, s.y) = (grown.x, grown.y);
-        s.w = Some(js::round(grown.w));
-        s.h = Some(js::round(grown.h));
+    if let Some((id, grown)) = grows {
+        grow_frame(board, &id, grown);
     }
     let made = put_rail(board, &name, spot, now);
     let rail = board.rails.get_mut(&made.id).expect("just put up");

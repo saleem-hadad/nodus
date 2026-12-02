@@ -196,6 +196,16 @@ pub trait BoardToolHandlers: Send + Sync {
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
         Box::pin(async { Err(nodus_board::rails::NOT_ON_SERVERS.into()) })
     }
+    /// TOOL-117: `create_session`, another session on the board, started by
+    /// this one.
+    fn create_session<'a>(
+        &'a self,
+        _project_id: &'a str,
+        _self_id: &'a str,
+        _args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async { Err(crate::handlers::NO_SESSIONS_STARTED.into()) })
+    }
 }
 
 impl<H: BoardToolHandlers + ?Sized> BoardToolHandlers for Arc<H> {
@@ -338,6 +348,14 @@ impl<H: BoardToolHandlers + ?Sized> BoardToolHandlers for Arc<H> {
         args: &'a Value,
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
         (**self).create_rail(project_id, self_id, args)
+    }
+    fn create_session<'a>(
+        &'a self,
+        project_id: &'a str,
+        self_id: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        (**self).create_session(project_id, self_id, args)
     }
 }
 
@@ -559,6 +577,8 @@ impl<H: BoardToolHandlers> McpServer<H> {
             "create_frame" => handlers.create_frame(&project_id, session_id, args),
             // RAIL-151: rails too.
             "create_rail" => handlers.create_rail(&project_id, session_id, args).await,
+            // TOOL-117: and sessions.
+            "create_session" => handlers.create_session(&project_id, session_id, args).await,
             // RAIL-133
             "finish_ticket" => {
                 if !handlers.is_ticket_session(session_id) {

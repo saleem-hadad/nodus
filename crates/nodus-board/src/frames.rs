@@ -8,11 +8,12 @@
 use nodus_domain::js;
 use nodus_domain::{BoardGroup, BoardSection, FolderColor, Rect};
 use nodus_store::BoardState;
-use serde_json::Map;
+use serde_json::{Map, Value};
 
 use crate::geometry::{
-    CARD_H, CARD_W, EXPANDED_W, GAP, NEW_CARD_H, Point, Size, card_size, find_free_spot, intersects,
+    CARD_H, CARD_W, EXPANDED_W, GAP, NEW_CARD_H, Point, Size, card_size, dock_rect, find_free_spot, intersects,
 };
+use crate::notes::obstacles;
 use crate::shapes::holds;
 
 /// What a group can hold: anything on the board but a rail (RAIL-020).
@@ -274,6 +275,87 @@ pub fn grown_to_hold(frame: Rect, r: Rect) -> Rect {
         w: frame.w.max(r.x - frame.x + r.w + FRAME_PAD),
         h: frame.h.max(r.y - frame.y + r.h + FRAME_PAD),
         ..frame
+    }
+}
+
+const AT: &str =
+    "at must be {\"x\": …, \"y\": …} in board coordinates as list_board gives them, or a frame’s id from list_board";
+
+/// Where a board tool puts what it makes when its `at` says (RAIL-151,
+/// TOOL-117): near a point, or inside a frame.
+#[derive(Debug, Clone, PartialEq)]
+pub enum At {
+    Point(Point),
+    Frame(String),
+}
+
+/// A board tool's `at`: `{x, y}` in board coordinates as list_board gives
+/// them, or a frame's id from list_board; none when it's left out.
+pub fn tool_at(board: &BoardState, args: &Value) -> Result<Option<At>, String> {
+    match args.get("at") {
+        None | Some(Value::Null) => Ok(None),
+        Some(at @ Value::Object(_)) => {
+            let n = |key: &str| at.get(key).and_then(Value::as_f64).filter(|n| n.is_finite());
+            match (n("x"), n("y")) {
+                (Some(x), Some(y)) => Ok(Some(At::Point(Point { x, y }))),
+                _ => Err(AT.into()),
+            }
+        }
+        Some(Value::String(id)) if board.sections.contains_key(id.as_str()) => Ok(Some(At::Frame(id.clone()))),
+        Some(Value::String(id)) if holds(board, id) || id == "self" => Err(format!(
+            "at: “{id}” isn’t a frame; at takes a frame’s id from list_board, or {{\"x\": …, \"y\": …}}"
+        )),
+        Some(Value::String(id)) if !id.is_empty() => Err(format!(
+            "at: there’s no frame with the id “{id}” on this board; list_board lists the frames"
+        )),
+        Some(_) => Err(AT.into()),
+    }
+}
+
+fn wholly_in(outer: Rect, r: Rect) -> bool {
+    r.x >= outer.x && r.y >= outer.y && r.x + r.w <= outer.x + outer.w && r.y + r.h <= outer.y + outer.h
+}
+
+/// FRAME-024 for a board tool's `at`: the first free slot for something of
+/// `size` inside the frame `id`, clear of what's on the board and of the
+/// frames inside it (those round it aren't in the way), and the frame grown
+/// to hold it when it must grow. `what` is what goes in, for the error when
+/// it can't grow enough: `a rail`.
+pub fn slot_in_frame(board: &BoardState, id: &str, size: Size, what: &str) -> Result<(Point, Option<Rect>), String> {
+    let frames = board_frames(board);
+    let Some(outer) = frames.iter().find(|(s, _)| s.id == id).map(|(_, r)| *r) else {
+        return Err(format!("at: there’s no frame with the id “{id}” on this board"));
+    };
+    let mut around = obstacles(board, None);
+    around.extend(board.goals.values().map(nodus_domain::BoardGoal::rect));
+    around.extend(
+        frames
+            .iter()
+            .filter(|(s, r)| s.id != id && wholly_in(outer, *r))
+            .map(|(_, r)| *r),
+    );
+    let spot = spot_in_section(outer, &around, Some(dock_rect(board.archive)), size);
+    let grown = grown_to_hold(
+        outer,
+        Rect {
+            x: spot.x,
+            y: spot.y,
+            w: size.w,
+            h: size.h,
+        },
+    );
+    if grown.w > FRAME_MAX || grown.h > FRAME_MAX {
+        return Err(format!("at: the frame “{id}” has no room left for {what}"));
+    }
+    Ok((spot, (grown != outer).then_some(grown)))
+}
+
+/// A frame grown by [`slot_in_frame`], as the board keeps it.
+pub fn grow_frame(board: &mut BoardState, id: &str, grown: Rect) {
+    if let Some(s) = board.sections.get_mut(id) {
+        (s.x, s.y) = (grown.x, grown.y);
+        s.w = Some(js::round(grown.w));
+        s.h = Some(js::round(grown.h));
     }
 }
 

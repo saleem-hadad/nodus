@@ -222,6 +222,21 @@ impl BoardToolHandlers for Mock {
             )
         })
     }
+    fn create_session<'a>(
+        &'a self,
+        project_id: &'a str,
+        self_id: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        self.record(json!(["createSession", project_id, self_id, args]));
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            if args.get("prompt").is_none() {
+                return Err("prompt is required: the new session’s first message, its whole brief".into());
+            }
+            Ok(json!({ "session_id": "s2", "x": 2352, "y": 0 }))
+        })
+    }
     fn look_at_board(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Look, ToolError> {
         self.record(json!(["lookAtBoard", project_id, self_id, args]));
         if args.get("around") == Some(&json!("nope")) {
@@ -330,6 +345,8 @@ async fn protocol_gives_every_session_the_note_and_view_tools_and_action_runs_th
         "create_frame",
         // RAIL-151: making rails, after frames.
         "create_rail",
+        // TOOL-117: starting sessions, after rails.
+        "create_session",
         // RAIL-130: rails, after the drawing tools.
         "list_rails",
         "add_tickets",
@@ -470,6 +487,7 @@ fn protocol_allows_every_tool_by_name_and_keeps_the_token_out_of_the_config() {
             "mcp__nodus__erase_from_board",
             "mcp__nodus__create_frame",
             "mcp__nodus__create_rail",
+            "mcp__nodus__create_session",
             "mcp__nodus__list_rails",
             "mcp__nodus__add_tickets",
             "mcp__nodus__delete_ticket",
@@ -745,7 +763,7 @@ async fn tools_say_the_board_isnt_there_before_handlers_are_given() {
     let reply = call_none(&server).await;
     assert_eq!(reply["result"]["content"][0]["text"], "The board is not available");
     let tools = server.answer(RUN, &json!({ "id": 1, "method": "tools/list" })).await;
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 25);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 26);
 }
 
 async fn call_none(server: &McpServer<Mock>) -> Value {
@@ -872,7 +890,7 @@ async fn tools_describe_the_doc_tools_and_the_instructions_name_them() {
     assert!(
         instructions.contains("The board also holds shapes, frames (create_frame) and links (arrows between things)")
     );
-    assert_eq!(instructions.encode_utf16().count(), 2043);
+    assert_eq!(instructions.encode_utf16().count(), 2047);
 }
 
 #[tokio::test]
@@ -1013,6 +1031,77 @@ async fn tools_describe_create_rail_and_the_instructions_name_it() {
     // The sentences tightened for it keep their meaning.
     assert!(instructions.contains("use create_view, which hands the building to the view’s own session;"));
     assert!(instructions.contains("look_at_board shows the board as a picture, with pictures and sketches"));
+}
+
+#[tokio::test]
+async fn tools_start_sessions_on_this_sessions_own_board_passing_the_arguments_through() {
+    // TOOL-117: no project argument; the handlers check what Claude sent.
+    let server = server(Mock::default());
+    let args = json!({ "prompt": "Write the release notes.", "title": "Notes", "model": "haiku" });
+    let started = call(&server, "s1", "create_session", Some(args.clone())).await;
+    assert_eq!(parsed(&started)["session_id"], "s2");
+    let failed = call(&server, RUN, "create_session", Some(json!({ "title": "X" }))).await;
+    assert_eq!(failed["result"]["isError"], true);
+    assert_eq!(
+        text(&failed),
+        "prompt is required: the new session’s first message, its whole brief"
+    );
+    assert_eq!(
+        mock(&server).calls(),
+        [
+            json!(["createSession", "p1", "s1", args]),
+            json!(["createSession", "p1", RUN, { "title": "X" }]),
+        ]
+    );
+    let gone = call(&server, "gone", "create_session", Some(json!({ "prompt": "x" }))).await;
+    assert_eq!(text(&gone), "This session is no longer on a Nodus board");
+}
+
+#[tokio::test]
+async fn tools_describe_create_session_and_the_instructions_name_it() {
+    // TOOL-117
+    let server = server(Mock::default());
+    let reply = server.answer("s1", &json!({ "id": 1, "method": "tools/list" })).await;
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let start = tools.iter().find(|t| t["name"] == "create_session").unwrap();
+    let description = start["description"].as_str().unwrap();
+    assert!(
+        description.starts_with("Starts another Claude Code session on the user’s Nodus board, as a card beside yours")
+    );
+    // It's the user's tokens: only when asked, and no waiting on it.
+    assert!(description.contains("never start one unasked"));
+    assert!(description.contains("you won’t hear from it"));
+    let schema = &start["inputSchema"];
+    assert_eq!(schema["required"], json!(["prompt"]));
+    let keys: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["prompt", "title", "model", "at"]);
+    assert_eq!(
+        schema["properties"]["model"]["enum"],
+        json!(["fable", "opus", "sonnet", "haiku"])
+    );
+    // at is a point, or a frame's id from list_board, as create_rail's is.
+    let at = schema["properties"]["at"]["anyOf"].as_array().unwrap();
+    assert_eq!(at[0]["required"], json!(["x", "y"]));
+    assert_eq!(at[1]["type"], "string");
+    let init = server.answer("s1", &json!({ "id": 2, "method": "initialize" })).await;
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    // A session the user asks for is a card, not one of Claude Code's subagents.
+    assert!(instructions.contains(
+        "Add a project (create_project), archive yourself (archive_self) or start a session or helper (create_session, a card, not a subagent) when the user asks."
+    ));
+    assert!(description.contains("Use it, not a subagent, when the user asks for another session"));
+    // The sentences tightened for it keep their meaning.
+    for kept in [
+        "call show_visual (or a ```visual block with the same JSON).",
+        "Prefer show_visual and ask; don't repeat in words what they show.",
+        "Besides session cards, the board holds sticky notes and views.",
+        "When the user asks you to put something on the board or note it, use create_note;",
+        "and write one unasked only to help them come back to something later.",
+        "For a view, dashboard, chart or other custom UI on the board, use create_view",
+        "Pass another project (list_projects) to note tools for its board.",
+    ] {
+        assert!(instructions.contains(kept), "{kept}");
+    }
 }
 
 #[tokio::test]

@@ -358,6 +358,7 @@ impl Nodus {
                 projects: Arc::new(CoreProjects(core.clone())),
                 views: Arc::new(CoreViewTools(views.clone())),
                 coordinators: Some(Arc::new(crate::coordinator::CoreCoordinatorTools(core.clone()))),
+                starter: Some(Arc::new(crate::coordinator::CoreCoordinatorTools(core.clone()))),
                 rails: Some(Arc::new(crate::rails::CoreRailTools(core.clone()))),
                 docs: Some(Arc::new(crate::docs::CoreDocTools(core.clone()))),
                 clock: nodus_board::real_clock(),

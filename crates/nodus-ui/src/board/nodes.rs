@@ -377,6 +377,13 @@ impl BoardActions {
         self.with(cx, BoardCanvas::show_coordinator);
     }
 
+    /// TOOL-117: moves the board to the card of the session that started
+    /// one, as BOARD-036's jump does.
+    pub fn show_starter(&self, session_id: &str, cx: &mut App) {
+        let id = session_id.to_owned();
+        self.with(cx, move |c, cx| c.jump_to_card(&id, None, cx));
+    }
+
     /// SHAPE-050: a shape's words need it `h` tall. It's drawn first, so the
     /// board hears it after the frame.
     pub fn fit_shape(&self, shape_id: &str, h: f64, cx: &mut App) {

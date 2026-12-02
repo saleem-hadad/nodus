@@ -9,6 +9,7 @@
 //! - [`layout`]: where things go (ports of `layout.ts`, `sections.ts`,
 //!   `notes.ts`).
 
+mod answer;
 pub mod bar;
 pub mod canvas;
 pub mod cards;

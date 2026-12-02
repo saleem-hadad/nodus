@@ -466,10 +466,10 @@ impl BoardNode {
     }
 
     /// RAIL-140: kept in the board's cards but not drawn there: inside the
-    /// coordinator (COORD-004), working for a rail, or a doc's Claude
-    /// (DOC-083).
+    /// coordinator (COORD-004), working for a rail, a doc's Claude
+    /// (DOC-083), or behind an answer bubble (ASK-050).
     pub fn off_board(&self) -> bool {
-        self.inside() || self.rail().is_some() || self.doc_of().is_some()
+        self.inside() || self.rail().is_some() || self.doc_of().is_some() || self.answer_bubble()
     }
 }
 

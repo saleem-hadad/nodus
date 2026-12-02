@@ -39,9 +39,11 @@ pub fn waiting_count(state: &State, is_live: impl Fn(&str) -> bool, status: impl
     let mut count = 0;
     for board in state.boards.values() {
         for node in board.nodes.values() {
-            // A view's brain isn't on the board, nor is a doc's Claude (DOC-083).
+            // A view's brain isn't on the board, nor is a doc's Claude (DOC-083) or
+            // an answer bubble's session (ASK-050).
             if node.view_of.as_deref().is_some_and(|v| !v.is_empty())
                 || node.doc_of().is_some()
+                || node.answer_bubble()
                 || node.archived
                 || !is_live(&node.session_id)
             {
@@ -314,9 +316,11 @@ impl Notify {
             let project_id = state.project_id_for_session(session_id)?;
             let project = state.projects.iter().find(|p| p.id == project_id)?;
             let node = state.boards.get(project_id)?.nodes.get(session_id)?;
-            // DOC-083: nor does a doc's Claude, whose doc says it needs you.
+            // DOC-083: nor does a doc's Claude, whose doc says it needs you, nor
+            // an answer bubble's session, whose bubble does (ASK-050).
             if node.view_of.as_deref().is_some_and(|v| !v.is_empty())
                 || node.doc_of().is_some()
+                || node.answer_bubble()
                 || node.kind == Some(SessionKind::Terminal)
             {
                 return None;

@@ -694,7 +694,7 @@ impl BoardToolHandlers for StoreHandlers {
             .filter(|i| {
                 nodes
                     .get(&i.id)
-                    .is_none_or(|n| n.rail().is_none() && n.doc_of().is_none())
+                    .is_none_or(|n| n.rail().is_none() && n.doc_of().is_none() && !n.answer_bubble())
             })
             .collect();
         let mut value = serde_json::to_value(items).map_err(ToolError::of)?;

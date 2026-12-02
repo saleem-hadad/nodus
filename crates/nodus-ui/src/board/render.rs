@@ -1493,6 +1493,8 @@ impl Render for BoardCanvas {
         let shape_bar = self.render_shape_bar(window, cx);
         // SEL-001, ASK-020: the bar over what else is picked.
         let selection_bar = self.render_selection_bar(window, cx);
+        // ASK-053: and the answer bubble beside it.
+        let answer_bubble = self.render_answer_bubble(window, cx);
         let mut spot = if read_only {
             Vec::new()
         } else {
@@ -1575,6 +1577,7 @@ impl Render for BoardCanvas {
             .children(ink_dock)
             .children(shape_bar)
             .children(selection_bar)
+            .children(answer_bubble)
             .children(shape_menu)
             .children(read_only_cover)
             .children(following)

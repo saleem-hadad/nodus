@@ -25,7 +25,11 @@ pub fn running_counts<'a>(
         if !is_live(&node.session_id) {
             continue;
         }
-        if is_set(node.view_of.as_deref()) || is_set(node.run_of.as_deref()) || node.doc_of().is_some() {
+        if is_set(node.view_of.as_deref())
+            || is_set(node.run_of.as_deref())
+            || node.doc_of().is_some()
+            || node.answer_bubble()
+        {
             running.background += 1;
         } else if node.kind == Some(SessionKind::Terminal) {
             running.terminals += 1;
@@ -45,7 +49,12 @@ pub fn working_and_waiting<'a>(
 ) -> (u32, u32) {
     let (mut working, mut waiting) = (0, 0);
     for node in nodes {
-        if is_set(node.view_of.as_deref()) || node.doc_of().is_some() || node.archived || !is_live(&node.session_id) {
+        if is_set(node.view_of.as_deref())
+            || node.doc_of().is_some()
+            || node.answer_bubble()
+            || node.archived
+            || !is_live(&node.session_id)
+        {
             continue;
         }
         match status(&node.session_id) {

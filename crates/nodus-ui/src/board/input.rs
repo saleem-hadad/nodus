@@ -1676,6 +1676,10 @@ impl BoardCanvas {
                 if self.stop_following(cx) {
                     return true;
                 }
+                // ASK-063: then the answer bubble closes.
+                if self.close_answer(cx) {
+                    return true;
+                }
                 // INKUI-023: the ink puts its tool down or lets go of its stroke first.
                 if self.ink_escape(cx) {
                     return false;

@@ -81,29 +81,40 @@ pub struct Picked {
     pub into: Option<String>,
     /// Where a new session's card goes: beside what's picked.
     pub beside: Point,
+    /// ASK-069: Claude can pick an answer here; not on a server board yet.
+    pub answers: bool,
 }
 
-/// What an ask from the selection bar becomes (ASK-030).
+/// What an ask from the selection bar becomes (ASK-030, ASK-040).
 #[derive(Debug, Clone, PartialEq)]
 pub enum AskOutcome {
     /// The text, sent into the one live session picked alone.
     Into { session_id: String, text: String },
-    /// A new session on the text, given what's picked, its card at `at`.
+    /// ASK-040: Claude picks whether it's an answer in a bubble or a new
+    /// session, its card at `at`, and the chip shows the pick.
+    Pick { text: String, at: Point },
+    /// ASK-069: a new session on the text, given what's picked, its card at
+    /// `at`, where Claude can't answer in a bubble (a server board).
     Session { text: String, at: Point },
 }
 
-/// ASK-030: what an ask becomes, from its text and what's picked: what the
-/// bottom bar's Return does with that selection, a new session's card
-/// beside the selection. Part 3 adds Claude's pick (Answer, Change or
-/// Session) here.
+/// ASK-030, ASK-040: what an ask becomes, from its text and what's picked:
+/// the one live session picked alone gets the text; anything else goes to
+/// Claude's pick, Answer or Session (Change comes in part 6), or straight
+/// to a new session beside the selection where there's no Answer.
 pub fn ask_outcome(text: &str, picked: &Picked) -> AskOutcome {
+    let text = text.to_owned();
     match &picked.into {
         Some(id) => AskOutcome::Into {
             session_id: id.clone(),
-            text: text.to_owned(),
+            text,
+        },
+        None if picked.answers => AskOutcome::Pick {
+            text,
+            at: picked.beside,
         },
         None => AskOutcome::Session {
-            text: text.to_owned(),
+            text,
             at: picked.beside,
         },
     }
@@ -111,11 +122,12 @@ pub fn ask_outcome(text: &str, picked: &Picked) -> AskOutcome {
 
 /// Where a session the bars start goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Place {
+pub(crate) enum Place {
     /// BAR-026: below the sessions picked, else in view.
     Default,
-    /// ASK-031: beside what's picked.
-    Beside(Point),
+    /// ASK-031: beside what's picked. The selection stays when `keep`, so
+    /// the chip stays live (ASK-044).
+    Beside { at: Point, keep: bool },
     /// BUBBLE-030: on the bubble's spot, which goes as context too; the
     /// board stays where it is.
     Spot(Point),
@@ -298,7 +310,7 @@ impl BoardCanvas {
     /// all of whose things are picked, the links between what's picked, and
     /// the area of the shapes, pictures and ink. `docs` are the docs' files
     /// as read, for their titles and first lines (ASK-007); none to count.
-    fn bar_context(&self, docs: Option<&DocFiles>) -> (Vec<nodus_domain::SessionCard>, Vec<ContextItem>) {
+    pub(crate) fn bar_context(&self, docs: Option<&DocFiles>) -> (Vec<nodus_domain::SessionCard>, Vec<ContextItem>) {
         let Some(board) = &self.board else {
             return (Vec::new(), Vec::new());
         };
@@ -543,15 +555,37 @@ impl BoardCanvas {
         effort: Option<SessionEffort>,
         cx: &mut Context<'_, Self>,
     ) -> Task<bool> {
-        let (sources, mut context) = self.bar_context(Some(&self.state.read(cx).docs));
-        let had_context = !context.is_empty();
+        let started = self.start_bar_card(text, place, model, effort, None, cx);
+        cx.spawn(async move |_, _| {
+            started.await;
+            true
+        })
+    }
+
+    /// [`Self::start_bar_session`], giving the new card's session id; none
+    /// when it couldn't start (its prompt is a note then). `given` is the
+    /// sessions picked and the context as an ask took them (ASK-046); with
+    /// none, the selection's now.
+    pub(crate) fn start_bar_card(
+        &mut self,
+        text: &str,
+        place: Place,
+        model: Option<SessionModel>,
+        effort: Option<SessionEffort>,
+        given: Option<(Vec<nodus_domain::SessionCard>, Vec<ContextItem>)>,
+        cx: &mut Context<'_, Self>,
+    ) -> Task<Option<String>> {
+        let (sources, mut context) = given.unwrap_or_else(|| self.bar_context(Some(&self.state.read(cx).docs)));
+        // ASK-031, ASK-044: the selection clears when there was context,
+        // but for the selection bar's chip, which stays live with it.
+        let clears = !context.is_empty() && !matches!(place, Place::Beside { keep: true, .. });
         let follow = !matches!(place, Place::Spot(_));
         let spot = match place {
             Place::Spot(at) => {
                 context.extend(self.bubble_spot(at));
                 at
             }
-            Place::Beside(at) => at,
+            Place::Beside { at, .. } => at,
             Place::Default => {
                 let dock = self.dock();
                 let preferred = if sources.is_empty() {
@@ -602,7 +636,7 @@ impl BoardCanvas {
         cx.spawn(async move |this, cx| {
             let created =
                 crate::board::on_core(&rt, async move { nodus.sessions().create(&project_id, &opts).await }).await;
-            let _ = this.update(cx, |c, cx| match created {
+            this.update(cx, |c, cx| match created {
                 Ok(card) => {
                     let id = card.node.session_id.clone();
                     c.state.update(cx, |s, cx| {
@@ -615,12 +649,13 @@ impl BoardCanvas {
                             cx,
                         );
                     });
-                    if had_context {
+                    if clears {
                         c.clear_selection(cx);
                     }
                     if follow {
                         c.ensure_visible(pos, NEW_CARD_SIZE, cx);
                     }
+                    Some(id)
                 }
                 Err(err) => {
                     c.state.update(cx, |s, cx| s.save_note(note, cx));
@@ -634,9 +669,11 @@ impl BoardCanvas {
                         ),
                         cx,
                     );
+                    None
                 }
-            });
-            true
+            })
+            .ok()
+            .flatten()
         })
     }
 
@@ -762,7 +799,7 @@ impl BoardCanvas {
     /// ASK-030: what's picked, as an ask reads it: the session it would
     /// send into, and where a new session's card would go, beside `bounds`
     /// (what's picked) and clear of what's on the board.
-    pub(crate) fn picked(&self, bounds: Rect) -> Picked {
+    pub(crate) fn picked(&self, bounds: Rect, cx: &gpui::App) -> Picked {
         let obstacles: Vec<Rect> = self
             .nodes
             .iter()
@@ -785,19 +822,46 @@ impl BoardCanvas {
         Picked {
             into: self.bar_into(),
             beside,
+            // ASK-069: not on a server board yet.
+            answers: !self.on_server(cx),
         }
     }
 
-    /// ASK-030, ASK-031: Return in the selection bar's field. True when
-    /// its text should clear.
+    /// ASK-043: what's picked, as a key that changes when the selection
+    /// does: the ids of what the selection bar is over, and the ink stroke.
+    pub(crate) fn selection_key(&self) -> Vec<String> {
+        let mut key: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|n| pickable(n))
+            .map(|n| n.id.clone())
+            .collect();
+        key.extend(self.overlays.ink.selected.iter().map(|s| format!("ink:{s}")));
+        key.sort();
+        key
+    }
+
+    /// The model and effort Settings give new sessions (MODEL-022).
+    pub(crate) fn settings_model(&self, cx: &gpui::App) -> (Option<SessionModel>, Option<SessionEffort>) {
+        let settings = self.state.read(cx).settings.as_ref();
+        (
+            settings.and_then(nodus_domain::AppSettings::session_model),
+            settings.and_then(nodus_domain::AppSettings::session_effort),
+        )
+    }
+
+    /// ASK-030, ASK-031, ASK-040: Return in the selection bar's field. True
+    /// when its text should clear.
     pub fn submit_ask(&mut self, text: &str, bounds: Rect, cx: &mut Context<'_, Self>) -> Task<bool> {
-        match ask_outcome(text, &self.picked(bounds)) {
+        match ask_outcome(text, &self.picked(bounds, cx)) {
             AskOutcome::Into { session_id, text } => self.submit_from_bar(Submission::Into { session_id, text }, cx),
+            AskOutcome::Pick { text, at } => {
+                self.pick_ask(text, bounds, at, cx);
+                Task::ready(true)
+            }
             AskOutcome::Session { text, at } => {
-                let settings = self.state.read(cx).settings.as_ref();
-                let model = settings.and_then(nodus_domain::AppSettings::session_model);
-                let effort = settings.and_then(nodus_domain::AppSettings::session_effort);
-                self.start_bar_session(&text, Place::Beside(at), model, effort, cx)
+                let (model, effort) = self.settings_model(cx);
+                self.start_bar_session(&text, Place::Beside { at, keep: false }, model, effort, cx)
             }
         }
     }
@@ -1016,6 +1080,7 @@ mod tests {
         let picked = Picked {
             into: Some("s1".into()),
             beside: Point { x: 10.0, y: 20.0 },
+            answers: true,
         };
         assert_eq!(
             ask_outcome("why red?", &picked),
@@ -1027,11 +1092,21 @@ mod tests {
     }
 
     #[test]
-    fn ask_031_else_a_new_session_beside_what_is_picked() {
-        let picked = Picked {
+    fn ask_040_else_claude_picks_what_it_becomes() {
+        let mut picked = Picked {
             into: None,
             beside: Point { x: 10.0, y: 20.0 },
+            answers: true,
         };
+        assert_eq!(
+            ask_outcome("tidy these", &picked),
+            AskOutcome::Pick {
+                text: "tidy these".into(),
+                at: Point { x: 10.0, y: 20.0 }
+            }
+        );
+        // ASK-069: on a server board, a new session beside what's picked.
+        picked.answers = false;
         assert_eq!(
             ask_outcome("tidy these", &picked),
             AskOutcome::Session {

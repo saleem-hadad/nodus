@@ -174,6 +174,9 @@ impl AppState {
                 if !was_archived {
                     card.node.archived_at = Some(now);
                 }
+                // ASK-062: an answer bubble's session is an ordinary card in
+                // the archive, as the core keeps it.
+                card.node.set_answer_bubble(false);
             }
             if card.node.archived {
                 card.node.section_id = None;

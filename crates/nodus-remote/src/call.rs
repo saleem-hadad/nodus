@@ -496,8 +496,6 @@ mod tests {
         let server = fake(true).await;
         let (remote, _events) = connected(&server.url).await;
         let (link, mut events) = remote.join_call("p1").unwrap();
-        // Not in yet: nothing to tell.
-        assert!(!link.set_prompting(true));
         assert_eq!(next(&mut events).await, CallLinkEvent::Joined(3));
         assert!(link.set_prompting(true));
         assert!(link.set_prompting(false));
@@ -509,6 +507,12 @@ mod tests {
             *server.joins.lock().unwrap(),
             ["p1", "prompting true", "prompting false"]
         );
+
+        // Not in: nothing to tell. (Checked after leaving, not before the
+        // join answers: the fake answers at once, so that would race.)
+        link.leave();
+        assert_eq!(next(&mut events).await, CallLinkEvent::Ended(CallEnd::Left));
+        assert!(!link.set_prompting(true));
     }
 
     #[tokio::test(flavor = "multi_thread")]

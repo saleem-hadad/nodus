@@ -24,6 +24,13 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
+        version: "1.0.52",
+        title: "Server boards open smoothly",
+        text: "Opening a server board no longer freezes the app while its views load.",
+        light: shot!("1.0.52-views-light"),
+        dark: shot!("1.0.52-views-dark"),
+    },
+    Slide {
         version: "1.0.51",
         title: "Smoother calls",
         text: "Calls on server boards lag less and cut out less when the network is patchy.",

@@ -16,7 +16,8 @@
 //! all this are `nodus-wire`'s.
 //!
 //! A board's call has a socket of its own, which [`Remote::join_call`]
-//! opens and keeps open ([`call`]).
+//! opens and keeps open, with its audio over UDP where the server offers it
+//! and UDP gets through ([`call`]).
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;

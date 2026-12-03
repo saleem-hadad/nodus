@@ -422,7 +422,7 @@ Built after 1.0.45 (T-94), for saleem-hadad/nodus-feedback#26: the server's side
 
 #### Audio over UDP
 
-Built after 1.0.50 (T-126): the server and the wire. The app's side, SRV-199, is the ticket after it. Over TCP one lost packet holds up everything behind it for 300–570 ms, and the app's jitter buffer never gets to use Opus's in-band FEC, since nothing is ever missing, only late (T-93). Over UDP a lost packet is let go. The server stays in the middle; joining, leaving and the roster stay on the call socket.
+Built after 1.0.50: the server and the wire in T-126, the app's side (SRV-199) in T-127. Over TCP one lost packet holds up everything behind it for 300–570 ms, and the app's jitter buffer never gets to use Opus's in-band FEC, since nothing is ever missing, only late (T-93). Over UDP a lost packet is let go. The server stays in the middle; joining, leaving and the roster stay on the call socket.
 
 - **SRV-194** **Offered.** The server listens for UDP at each address it listens on, on the same port number as its HTTP: 7420, or the port a test server got. When it can't, it logs `no call audio over UDP` and calls stay on their call sockets.
   - `joined` gains `udp: { port, ticket }` (SRV-189) while the server listens for UDP. `ticket` is 16 bytes as 32 lowercase hex digits. The app sends to the address its call socket reached, on `port` (`CallClient::udp_address`).
@@ -449,11 +449,14 @@ Built after 1.0.50 (T-126): the server and the wire. The app's side, SRV-199, is
   - on its call socket otherwise: before it sends either, after a `try`, after 3 s of quiet, and at once when it sends audio on its call socket.
   - Its audio waits in the same queue of 50 that drops the oldest (SRV-191) whichever way it goes, and the way is chosen as each frame leaves. Replies always go on the call socket.
 - **SRV-198** **Dropped.** A datagram over 1,306 bytes, one too short to have a version and slot after the ticket, one whose ticket is unknown, a probe cut short, a kind the server doesn't know, and an `answer` sent to the server all go nowhere, unanswered and unlogged. An unknown ticket teaches the server nothing.
-- **SRV-199** **The app's side** (the ticket after T-126 builds it in `CallLink`; the timings are `nodus_wire::call_socket::UDP_*`):
-  - After each `joined` with an offer, it sends `try` every 0.25 s. On the first answer it's on UDP: it sends its audio and an `on` every second, talking or not, as datagrams. With no answer in 2 s it stays on its call socket and tries again every 30 s.
-  - On UDP, 3 s with no datagram from the server (`answer` or audio) takes it back to its call socket, where it sends its audio again; it tries UDP again after 30 s.
+- **SRV-199** **The app's side** (T-127, in `nodus_remote::CallLink`; the timings are `nodus_wire::call_socket::UDP_*`):
+  - After each `joined` with an offer, it sends `try` every 0.25 s. On the first answer it's on UDP: it says `on` at once and then every second, talking or not, and sends its audio as datagrams. With no answer in 2 s it stays on its call socket and tries again every 30 s.
+  - On UDP, 3 s with no datagram from the server (`answer` or audio) takes it back to its call socket, where it sends its audio again, still in the call. It says `try` once as it goes, so a server that still hears it sends on the call socket at once rather than after its own 3 s (SRV-197). It tries UDP again after 30 s.
   - It takes audio from both its call socket and UDP whatever it's on, so frames on their way while either side switches still play. The jitter buffer orders them by sequence number.
-  - With no offer, from a server from before or one that can't listen for UDP, it stays on its call socket.
+  - Its UDP socket is its own for each ticket, on any local port, connected to the offer's address, so only the server's datagrams come in; one with another ticket, from an earlier stay, goes nowhere. Joining again on the same call socket answers the same ticket, which carries on. A call socket opened again after a drop gets a new ticket and tries UDP from the start.
+  - With no offer, from a server from before or one that can't listen for UDP, or when no UDP socket opens, it stays on its call socket.
+  - `CallLink::over_udp` says which way its audio goes; the UI shows nothing of it.
+  - Tests go in `crates/nodus-remote/src/call.rs`, against a fake server whose UDP answers or drops every datagram, on shorter timings: the audio moving to UDP once probes are answered, with `on`s, audio taken both ways and another ticket's dropped, and a new ticket after a reconnect; staying on the call socket with no offer and while UDP is blocked, trying again after the wait and moving once answered; and going back to the call socket when UDP goes quiet mid-call, still in it, then to UDP again once it's time to try.
 
 ## 12 · Updates and the audit log
 

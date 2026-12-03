@@ -4,6 +4,8 @@
 //!
 //! Ports `src/main/index.ts` and `src/main/menu.ts`.
 
+mod app_log;
+
 fn main() {
     let args: Vec<String> = std::env::args_os()
         .skip(1)
@@ -18,14 +20,19 @@ fn main() {
 }
 
 /// The app: its data folder (`NODUS_USER_DATA`, else the OS's app data
-/// folder, PLAT-003/PLAT-004), then the window. Anything else on the command
-/// line is ignored, as Electron ignored what macOS passes it.
+/// folder, PLAT-003/PLAT-004), its log there (PLAT-142), then the window.
+/// Anything else on the command line is ignored, as Electron ignored what
+/// macOS passes it.
 fn app() -> i32 {
     let Some(user_data) = nodus_store::user_data_dir() else {
         return 1;
     };
+    app_log::start(&user_data);
     match nodus_ui::run(user_data) {
         Ok(()) => 0,
-        Err(_) => 1,
+        Err(err) => {
+            tracing::error!("[app] couldn't start: {err:#}");
+            1
+        }
     }
 }

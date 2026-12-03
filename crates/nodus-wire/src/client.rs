@@ -11,6 +11,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
+use std::time::Instant;
 
 use futures_util::{SinkExt, StreamExt};
 use nodus_domain::Event;
@@ -519,6 +520,8 @@ impl Drop for Client {
 /// Opens a WebSocket at `path` on `address`, with `token` as `Authorization:
 /// Bearer` once the server has proved it's the token's (SRV-030), taking
 /// frames of up to `max_frame` bytes. `no_delay` sends each frame at once.
+/// Each step is logged with how long it took (SRV-248): connecting,
+/// signing in (the proof) and the socket's upgrade.
 async fn open(
     address: &str,
     token: &str,
@@ -531,22 +534,70 @@ async fn open(
         .parse()
         .map_err(|_| ConnectError::Address(address.to_owned()))?;
     let request = ClientRequestBuilder::new(uri).with_header("Authorization", format!("Bearer {token}"));
-    let mut stream = TcpStream::connect(&authority).await?;
-    prove(&mut stream, &authority, token).await?;
+    let step = Step::new(&authority, path);
+    let mut stream = step.done("connected", "couldn't connect", TcpStream::connect(&authority).await)?;
+    let step = step.next();
+    step.done(
+        "signed in",
+        "sign-in failed",
+        prove(&mut stream, &authority, token).await,
+    )?;
     if no_delay {
         stream.set_nodelay(true)?;
     }
     let config = WebSocketConfig::default()
         .max_message_size(Some(max_frame))
         .max_frame_size(Some(max_frame));
-    let (socket, _) = tokio_tungstenite::client_async_with_config(request, stream, Some(config))
+    let step = step.next();
+    let upgraded = tokio_tungstenite::client_async_with_config(request, stream, Some(config))
         .await
         .map_err(|err| match err {
             tungstenite::Error::Http(response) => ConnectError::Refused(response.status().as_u16()),
             tungstenite::Error::Io(err) => ConnectError::Io(err),
             err => ConnectError::Protocol(err.to_string()),
-        })?;
+        });
+    let (socket, _) = step.done("socket open", "socket refused", upgraded)?;
     Ok(socket)
+}
+
+/// One step of opening a socket, timed from its start, for its log line.
+struct Step<'a> {
+    authority: &'a str,
+    path: &'a str,
+    started: Instant,
+}
+
+impl<'a> Step<'a> {
+    fn new(authority: &'a str, path: &'a str) -> Self {
+        Self {
+            authority,
+            path,
+            started: Instant::now(),
+        }
+    }
+
+    /// The step after this one, timed from now.
+    fn next(self) -> Self {
+        Self::new(self.authority, self.path)
+    }
+
+    /// Logs how the step went, `done` or `failed` with why, and passes
+    /// `result` on.
+    fn done<T, E: Into<ConnectError>>(
+        &self,
+        done: &str,
+        failed: &str,
+        result: Result<T, E>,
+    ) -> Result<T, ConnectError> {
+        let (authority, path) = (self.authority, self.path);
+        let ms = self.started.elapsed().as_millis();
+        let result = result.map_err(Into::into);
+        match &result {
+            Ok(_) => tracing::info!("[wire] {authority}{path}: {done} ({ms} ms)"),
+            Err(err) => tracing::warn!("[wire] {authority}{path}: {failed} ({ms} ms): {err}"),
+        }
+        result
+    }
 }
 
 /// What a server's call socket brings (SRV-187).

@@ -12,6 +12,7 @@
 //! read-only, while the server can't be reached (SRV-028).
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use nodus_domain::{
     BoardSnapshot, CreateSessionOptions, NodePatch, Project, ProjectPatch, QueuedPrompt, SessionCard, Viewport,
@@ -146,25 +147,48 @@ impl Route {
     /// `board:load` for a server board: the server's snapshot with this
     /// person's own viewport and expanded cards (SRV-164). While the server
     /// can't be reached, the last snapshot, marked `offline` (SRV-028).
+    /// Its first state since the server connected is logged, and every
+    /// failure, with how long it took (SRV-248).
     pub(crate) async fn load_board(&self) -> CommandResult<BoardSnapshot> {
         let project_id = self.project_id();
         let remotes = &self.nodus.inner.remotes;
-        let (snapshot, offline) = match self
+        let started = Instant::now();
+        let loaded = self
             .call::<BoardSnapshot>(Request::BoardLoad {
                 project_id: project_id.clone(),
             })
-            .await
-        {
+            .await;
+        let ms = started.elapsed().as_millis();
+        let (snapshot, offline) = match loaded {
             Ok(snapshot) => {
+                if remotes.first_state(&project_id) {
+                    tracing::info!(
+                        "[remote] board {project_id}: first state ({ms} ms): {} cards, {} views",
+                        snapshot.cards.len(),
+                        snapshot.views.len()
+                    );
+                }
                 remotes.keep_board(&project_id, &snapshot, &self.nodus.inner.runtime);
                 remotes.keep_statuses(&snapshot.cards);
                 (snapshot, false)
             }
             Err(err) if unreachable(&err) => match remotes.last_board(&project_id) {
-                Some(snapshot) => (snapshot, true),
-                None => return Err(err),
+                Some(snapshot) => {
+                    tracing::warn!(
+                        "[remote] board {project_id}: no state ({ms} ms): {}; showing its last one, read-only",
+                        err.message
+                    );
+                    (snapshot, true)
+                }
+                None => {
+                    tracing::warn!("[remote] board {project_id}: no state ({ms} ms): {}", err.message);
+                    return Err(err);
+                }
             },
-            Err(err) => return Err(err),
+            Err(err) => {
+                tracing::warn!("[remote] board {project_id}: no state ({ms} ms): {}", err.message);
+                return Err(err);
+            }
         };
         for card in &snapshot.cards {
             self.remember(&card.node.session_id);

@@ -10,7 +10,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nodus_domain::{Event, ServerInfo, ServerState, ServerUpdateStatus};
 use nodus_remote::wire::client::{self as http, Client, ConnectError};
@@ -193,10 +193,18 @@ async fn nonce(url: String, token: String, workflows: bool) -> CommandResult<Non
         .map_err(|err| CommandError::new("github:nonce", answered(err)))
 }
 
+/// Logged with how long it took (SRV-248), but never the code it gives.
 async fn start(url: String, setup_token: Option<String>, device_name: String) -> CommandResult<SignInStarted> {
-    http::start_sign_in(&url, setup_token.as_deref(), &device_name)
-        .await
-        .map_err(|err| CommandError::new("auth:start", answered(err)))
+    let started = Instant::now();
+    let answer = http::start_sign_in(&url, setup_token.as_deref(), &device_name).await;
+    let ms = started.elapsed().as_millis();
+    answer
+        .inspect(|_| tracing::info!("[remote] {url}: sign-in started ({ms} ms)"))
+        .map_err(|err| {
+            let err = CommandError::new("auth:start", answered(err));
+            tracing::warn!("[remote] {url}: sign-in didn't start ({ms} ms): {}", err.message);
+            err
+        })
 }
 
 /// A route's failure in the server's words, or why it couldn't be reached.
@@ -242,8 +250,13 @@ impl ServersApi<'_> {
     pub async fn hello(&self, url: &str) -> CommandResult<Hello> {
         const CHANNEL: &str = "servers:hello";
         let url = server_url(url).ok_or_else(|| CommandError::new(CHANNEL, format!("Not a server address: {url}")))?;
+        let started = Instant::now();
         let hello = self.nodus.on_core(http::hello(&url)).await.map_err(|err| {
             let reason = err.to_string();
+            tracing::warn!(
+                "[remote] {url}: no hello ({} ms): {reason}",
+                started.elapsed().as_millis()
+            );
             CommandError::new(
                 CHANNEL,
                 CheckError::Unreachable {
@@ -253,6 +266,12 @@ impl ServersApi<'_> {
                 .to_string(),
             )
         })?;
+        tracing::info!(
+            "[remote] {url}: hello ({} ms): Nodus {}, protocol {}",
+            started.elapsed().as_millis(),
+            hello.version,
+            hello.protocol
+        );
         if hello.protocol != PROTOCOL {
             return Err(CommandError::new(
                 CHANNEL,
@@ -339,10 +358,15 @@ impl ServersApi<'_> {
             .nodus
             .on_core(http::poll_sign_in(&url, handle))
             .await
-            .map_err(|err| CommandError::new(CHANNEL, answered(err)))?;
+            .map_err(|err| {
+                let err = CommandError::new(CHANNEL, answered(err));
+                tracing::warn!("[remote] {url}: sign-in didn't answer: {}", err.message);
+                err
+            })?;
         Ok(match polled {
             wire::SignInPoll::Pending { interval } => SignIn::Pending { interval },
             wire::SignInPoll::SignedIn { token, member, .. } => {
+                tracing::info!("[remote] {url}: signed in as {}", member.login);
                 self.forget_setup(&url);
                 let server = self
                     .add_as(&url, &token, Some((&member.login, member.github_id)))
@@ -351,7 +375,10 @@ impl ServersApi<'_> {
             }
             wire::SignInPoll::Refused { message }
             | wire::SignInPoll::Denied { message }
-            | wire::SignInPoll::Expired { message } => SignIn::Ended { message },
+            | wire::SignInPoll::Expired { message } => {
+                tracing::warn!("[remote] {url}: sign-in ended: {message}");
+                SignIn::Ended { message }
+            }
         })
     }
 

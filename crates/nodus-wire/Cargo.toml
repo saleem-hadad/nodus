@@ -11,8 +11,9 @@ publish.workspace = true
 
 [features]
 # A client over the frames, on tokio: for the app's own client, the server's
-# command line and tests. The frames themselves need none of it.
-client = ["dep:futures-util", "dep:getrandom", "dep:tokio", "dep:tokio-tungstenite"]
+# command line and tests. The frames themselves need none of it. Opening a
+# socket logs its steps, which the app writes to app.log (SRV-248).
+client = ["dep:futures-util", "dep:getrandom", "dep:tokio", "dep:tokio-tungstenite", "dep:tracing"]
 
 [dependencies]
 nodus-domain.workspace = true
@@ -26,6 +27,7 @@ futures-util = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["net", "sync", "time"] }
 tokio-tungstenite = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread"] }

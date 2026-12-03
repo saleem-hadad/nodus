@@ -625,6 +625,8 @@ impl Nodus {
     /// downloaded on macOS, starts the swap that puts it in once the app has
     /// gone (UPD-057, `will-quit`). Capture's key hook (step 1) is capture's.
     pub fn shutdown(&self) {
+        // PLAT-142: so a log that ends without it ended in a crash.
+        tracing::info!("[app] quitting");
         // Step 1: capture's key hook and permission poll (CAP-039).
         self.inner.capture.stop();
         self.inner.close_rails();

@@ -97,6 +97,15 @@ It owns the native application menu on macOS, and the same menu as a popup from 
 - **PLAT-035** Windows logoff or shutdown: Electron does not emit `before-quit`, so `shutdown()` does not run, and a state change saved within the last 300 ms may be lost (Electron documented behavior; verify).
 - **PLAT-036** With no main window, menu items that send menu commands do nothing; for example ⌘N, ⌘, and ⌘W are dropped. `Capture…` still opens the panel, `Check for Updates…` still runs its check (its `settings` command is dropped), and Quit, `Quit and Stop Sessions`, `Star on GitHub`, Hide, Services and the other native items still work. `Report a Problem…` sends a command too, so it does nothing without a main window (in 0.9.4, `Report a Bug…` opened the browser either way).
 
+### The app's log
+
+- **PLAT-142** The app writes its own log, `<userData>/app.log` (added after 1.0.51; the Electron app had none). It's what a person sends with a problem report: macOS `~/Library/Application Support/Nodus/app.log`, Windows `%APPDATA%\Nodus\app.log`.
+  - Each line is written as `host.log`'s are (HOST-034): the time as ISO-8601 UTC with milliseconds, a space, the level (`INFO`, `WARN`, `ERROR`), a space, then the message, with any fields after it as ` name=value`. Line breaks inside a message become spaces.
+  - Only Nodus's own crates' lines, at info and above, go in; its dependencies' don't. Each line reaches the file as it's logged, so the lines before a crash are there.
+  - The first line of each launch is `[app] Nodus <version> on <os> <arch>`; quitting normally logs `[app] quitting` (PLAT-032), so a log that ends without it ended in a crash. A panic is logged as `PANIC thread '<name>' at <file>:<line>: <message>`, before the usual message on stderr.
+  - It stays small: one place in the code writes at most 10 lines a minute, and the next line from there says how many were left out (`(<n> more like it left out)`). Once `app.log` reaches 4 MB, at launch or later, it moves to `app.old.log`, replacing the one before, and a new one starts.
+  - No line holds a token, a setup or sign-in code, or anything else secret. A server's join steps are SRV-248.
+
 ### Application menu: structure
 
 - **PLAT-037** macOS menu bar, in order: **Nodus** (app menu), **File**, **Edit**, **View**, **Window**, **Help**. Windows has no visible menu bar. The same menu, with Windows' item set (**File**, **Edit**, **View**, **Window**, **Help**), opens as a popup from the title bar's ☰ button (PLAT-060).
@@ -403,6 +412,7 @@ It owns the native application menu on macOS, and the same menu as a popup from 
 | `server-boards/<projectId>.json` | each server board's last snapshot, for opening it read-only while its server is away (SRV-028); added after 1.0.12 | 01 |
 | `server-files/<serverId>/<id>` | a server's files kept here once fetched or uploaded: its boards' pictures (SRV-163); added after 1.0.12 | 01, 14 |
 | `updates/` | downloaded updates | 06 |
+| `app.log`, `app.old.log` | the app's log, and the one before it (PLAT-142); added after 1.0.51 | 01 |
 | `Local State` | Chromium JSON; Windows: `os_crypt.encrypted_key` | 01 (read only) |
 | `Preferences` | Chromium JSON; page zoom, spellcheck dictionaries | 01 (read only) |
 | `Local Storage/leveldb/` | Chromium localStorage for `file://` | 01 (read only) |

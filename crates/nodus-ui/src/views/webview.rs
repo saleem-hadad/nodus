@@ -1,8 +1,9 @@
 //! One frame's webview (spec 04, "wry: the frame"): a wry child of the
 //! board's window (WKWebView on macOS, WebView2 on Windows) that loads the
 //! frame's shell (`shell.rs`) on the views' scheme, serves the page from the
-//! core (`Views::serve_page`, VIEW-018…021), keeps to its own view
-//! (VIEW-028), and hands what the shell relays to [`Incoming`].
+//! core without waiting for it (`Views::serve_page_later`, VIEW-018…021,
+//! VIEW-182), keeps to its own view (VIEW-028), and hands what the shell
+//! relays to [`Incoming`].
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -11,10 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{Bounds, Pixels, RenderImage, Rgba, Window};
-use nodus_core::Nodus;
+use nodus_core::{Nodus, PageResponse};
 use tokio::sync::mpsc::UnboundedSender;
 use wry::http::{Request, Response};
-use wry::{NewWindowResponse, WebViewBuilder};
+use wry::{NewWindowResponse, RequestAsyncResponder, WebViewBuilder};
 
 use super::shell;
 
@@ -23,6 +24,22 @@ use super::shell;
 pub struct Incoming {
     pub frame: u64,
     pub body: String,
+}
+
+/// The answer to a frame's request, for the main thread to give
+/// ([`Answer::give`], VIEW-182): WebKit wants its scheme tasks answered
+/// there, where an answer can't race the webview stopping the request, and
+/// wry would send WebView2's there anyway.
+pub struct Answer {
+    responder: RequestAsyncResponder,
+    response: Response<Cow<'static, [u8]>>,
+}
+
+impl Answer {
+    /// Hands the response to the webview. On the main thread only.
+    pub fn give(self) {
+        self.responder.respond(self.response);
+    }
 }
 
 /// What a frame's shell document shows.
@@ -81,6 +98,7 @@ impl PageWebview {
         background: Option<Rgba>,
         nodus: Nodus,
         tx: UnboundedSender<Incoming>,
+        answers: UnboundedSender<Answer>,
     ) -> anyhow::Result<Self> {
         let shell_state = Arc::new(Mutex::new(ShellState {
             view_id: view_id.to_owned(),
@@ -96,7 +114,15 @@ impl PageWebview {
         #[cfg(target_os = "macos")]
         let press_tx = tx.clone();
         let builder = WebViewBuilder::new()
-            .with_custom_protocol(shell::SCHEME.into(), move |_, req| serve(&nodus, &serve_state, &req))
+            // VIEW-182: called on the window's thread (inside WebView2's
+            // WebResourceRequested event, or as WebKit starts a scheme
+            // task), so it returns at once; the answer comes back there.
+            .with_asynchronous_custom_protocol(shell::SCHEME.into(), move |_, req, responder| {
+                let answers = answers.clone();
+                serve(&nodus, &serve_state, &req, move |response| {
+                    let _ = answers.send(Answer { responder, response });
+                });
+            })
             .with_url(url)
             .with_ipc_handler(move |req: Request<String>| {
                 // Only the shell speaks for the page (VIEW-044).
@@ -448,22 +474,39 @@ fn parse_hex(s: &str) -> Option<(u8, u8, u8, u8)> {
 }
 
 /// The views' scheme: this frame's shell, else the page as the core serves
-/// it, status and headers as they are (VIEW-019, VIEW-020).
-fn serve(nodus: &Nodus, shell_state: &Mutex<ShellState>, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+/// it, status and headers as they are (VIEW-019, VIEW-020). It returns at
+/// once and `answer` gets the response: the shell's now, the page's later,
+/// from the core's runtime, so no request waits on the caller's thread
+/// (VIEW-182).
+fn serve(
+    nodus: &Nodus,
+    shell_state: &Mutex<ShellState>,
+    req: &Request<Vec<u8>>,
+    answer: impl FnOnce(Response<Cow<'static, [u8]>>) + Send + 'static,
+) {
     let url = req.uri().to_string();
     let html = shell_state.lock().ok().and_then(|s| {
         shell::is_shell(&url, &s.view_id, s.frame)
             .then(|| shell::shell_html(&s.view_id, s.version, &s.title, &s.background))
     });
     if let Some(html) = html {
-        return Response::builder()
-            .status(200)
-            .header("Content-Type", "text/html; charset=utf-8")
-            .header("Cache-Control", "no-store")
-            .body(Cow::Owned(html.into_bytes()))
-            .unwrap_or_else(|_| Response::new(Cow::Borrowed(&[][..])));
+        answer(
+            Response::builder()
+                .status(200)
+                .header("Content-Type", "text/html; charset=utf-8")
+                .header("Cache-Control", "no-store")
+                .body(Cow::Owned(html.into_bytes()))
+                .unwrap_or_else(|_| Response::new(Cow::Borrowed(&[][..]))),
+        );
+        return;
     }
-    let page = nodus.views().serve_page(&url);
+    nodus
+        .views()
+        .serve_page_later(&url, move |page| answer(page_response(page)));
+}
+
+/// The response for a page the core served.
+fn page_response(page: PageResponse) -> Response<Cow<'static, [u8]>> {
     let mut builder = Response::builder().status(page.status);
     for (name, value) in &page.headers {
         builder = builder.header(*name, value.as_str());
@@ -482,5 +525,62 @@ mod tests {
         assert_eq!(css_color(crate::theme::Tokens::LIGHT.bg_elevated), "#ffffff");
         assert_eq!(css_color(crate::theme::Tokens::DARK.bg_elevated), "#2a2a2d");
         assert_eq!(parse_hex("#2a2a2d"), Some((0x2a, 0x2a, 0x2d, 255)));
+    }
+
+    /// VIEW-182: the handler gives a frame its shell at once, and its page
+    /// later, from the core's runtime rather than the handler's thread, as
+    /// `serve_page` serves it. (A slow server's page: nodus-server's
+    /// `tests/remote.rs`.)
+    #[test]
+    fn answers_a_page_off_the_handlers_thread() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let nodus = Nodus::start(nodus_core::NodusConfig {
+            env: nodus_core::EnvSource::Given(nodus_platform::Env::from_process()),
+            home: dir.path().join("home"),
+            ..nodus_core::NodusConfig::new(dir.path().join("userData"), runtime.handle().clone())
+        })
+        .unwrap();
+        let view_id = "6f1c2d3e-4a5b-4c6d-8e7f-901a2b3c4d5e";
+        let shell_state = Mutex::new(ShellState {
+            view_id: view_id.to_owned(),
+            frame: 1,
+            version: 1,
+            title: "Orders".to_owned(),
+            background: "transparent".to_owned(),
+        });
+        let (sent, answers) = std::sync::mpsc::channel();
+        let ask = |url: &str| {
+            let sent = sent.clone();
+            let req = Request::builder().uri(url).body(Vec::new()).unwrap();
+            serve(&nodus, &shell_state, &req, move |res| {
+                let _ = sent.send((std::thread::current().id(), res));
+            });
+        };
+        let here = std::thread::current().id();
+
+        ask(&shell::shell_url(view_id, 1));
+        let (on, shell) = answers.try_recv().expect("the shell is answered at once");
+        assert_eq!((on, shell.status().as_u16()), (here, 200));
+        assert!(String::from_utf8_lossy(shell.body()).contains("Orders"));
+
+        let url = shell::page_url(view_id, 1);
+        ask(&url);
+        let (on, page) = answers
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the page is answered");
+        assert_ne!(on, here);
+        let served = nodus.views().serve_page(&url);
+        assert_eq!(page.status().as_u16(), served.status);
+        assert_eq!(page.body().as_ref(), served.body.as_bytes());
+        for (name, value) in &served.headers {
+            assert_eq!(
+                page.headers().get(*name).map(|v| v.to_str().unwrap()),
+                Some(value.as_str())
+            );
+        }
     }
 }

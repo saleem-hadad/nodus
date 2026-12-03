@@ -14,7 +14,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nodus_core::domain::{
     BoardSnapshot, ChatEntry, CreateSessionOptions, Event, NodePatch, ProjectPatch, ServerState, SessionStatus,
@@ -32,6 +32,8 @@ const WAIT: Duration = Duration::from_secs(20);
 /// Long enough for the backoff to come round after a restart (1, 2, 4… s).
 const RECONNECT: Duration = Duration::from_secs(45);
 const TOKEN: &str = "a-dev-token";
+/// A frame at 60 Hz: how long the window's thread may give a request.
+const FRAME: Duration = Duration::from_micros(16_667);
 
 // ---------------------------------------------------------------------------
 // The world a test runs in.
@@ -278,6 +280,25 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// The server held where it is (SIGSTOP): still connected, answering
+/// nothing, as a slow or wedged server is, until this goes (SIGCONT).
+struct Frozen(u32);
+
+impl Frozen {
+    fn new(server: &Server) -> Self {
+        let pid = server.child.id();
+        let status = Command::new("kill").args(["-STOP", &pid.to_string()]).status().unwrap();
+        assert!(status.success());
+        Self(pid)
+    }
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        let _ = Command::new("kill").args(["-CONT", &self.0.to_string()]).status();
     }
 }
 
@@ -641,6 +662,45 @@ async fn a_server_projects_files_go_through_its_server() {
     assert!(page.body.contains("From the server"), "{}", page.body);
     assert!(page.header("Content-Security-Policy").is_some());
     assert!(!world.root().join("app/views").join(&view.id).exists());
+
+    // VIEW-182: while the server takes its time, the frame's request
+    // doesn't wait for it: `serve_page_later` returns at once and the page
+    // comes after the server's wait, as `serve_page` gives it: the last
+    // page seen, else the 503.
+    let unseen = within(app.views().create(
+        &project.id,
+        &serde_json::from_value(json!({ "description": "refunds", "x": 400, "y": 0 })).unwrap(),
+    ))
+    .await
+    .unwrap();
+    within(app.board().load(&project.id)).await.unwrap();
+    let frozen = Frozen::new(&server);
+    let mut later = Vec::new();
+    for id in [&view.id, &unseen.id] {
+        let url = format!("nodus-view://{id}/");
+        let (sent, mut answered) = tokio::sync::oneshot::channel();
+        let asked = Instant::now();
+        app.views().serve_page_later(&url, move |page| {
+            let _ = sent.send((page, asked.elapsed()));
+        });
+        let took = asked.elapsed();
+        assert!(took < FRAME, "the request waited {took:?}");
+        assert!(answered.try_recv().is_err(), "answered before it returned");
+        let (app, url) = (app.clone(), url.clone());
+        later.push((
+            answered,
+            tokio::task::spawn_blocking(move || app.views().serve_page(&url)),
+        ));
+    }
+    let mut statuses = Vec::new();
+    for (answered, served) in later {
+        let (page, after) = within(answered).await.unwrap();
+        assert!(after > Duration::from_secs(2), "answered after {after:?}");
+        assert_eq!(page, within(served).await.unwrap());
+        statuses.push((page.status, page.body.contains("From the server")));
+    }
+    assert_eq!(statuses, [(200, true), (503, false)]);
+    drop(frozen);
 
     // Files dropped on a server terminal are uploaded; their server paths
     // are what's typed.

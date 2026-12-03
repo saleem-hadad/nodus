@@ -15,7 +15,7 @@ use nodus_domain::{
     SessionStatus,
 };
 use nodus_platform::secrets::{decode_base64, encode_base64};
-use nodus_remote::{GithubRepo, Remote, RemoteEvent, RemoteEvents, Request};
+use nodus_remote::{FileBody, GithubRepo, Remote, RemoteEvent, RemoteEvents, Request};
 use nodus_sessions::notify::About;
 use nodus_store::ServerRecord;
 use nodus_views::PageResponse;
@@ -681,20 +681,41 @@ impl Nodus {
 
     /// A server view's page, from its server and nowhere else (SRV-163):
     /// asked for with `GET /api/files/<viewId>`, waiting at most
-    /// [`PAGE_WAIT`] (the frame's request waits on it). While the server
-    /// can't be reached, the last page it gave, else a 503 that says so.
+    /// [`PAGE_WAIT`] on this thread. While the server can't be reached, the
+    /// last page it gave, else a 503 that says so.
     pub(crate) fn server_page(&self, server_id: &str, view_id: &str) -> PageResponse {
         let (sent, answer) = std::sync::mpsc::channel();
-        let remote = self.inner.remotes.get(server_id);
-        let id = view_id.to_owned();
+        let download = self.download_page(server_id, view_id);
         self.inner.runtime.spawn(async move {
-            let page = match remote {
-                Some(remote) => remote.download(&id).await.ok(),
-                None => None,
-            };
-            let _ = sent.send(page);
+            let _ = sent.send(download.await);
         });
         let fetched = answer.recv_timeout(PAGE_WAIT).ok().flatten();
+        self.server_page_from(view_id, fetched)
+    }
+
+    /// [`Self::server_page`], with the wait on the core's runtime instead
+    /// of a thread of the caller's (VIEW-182).
+    pub(crate) async fn server_page_later(&self, server_id: &str, view_id: &str) -> PageResponse {
+        let download = self.download_page(server_id, view_id);
+        let fetched = tokio::time::timeout(PAGE_WAIT, download).await.ok().flatten();
+        self.server_page_from(view_id, fetched)
+    }
+
+    /// A server view's page as its server gives it; none when it can't.
+    fn download_page(&self, server_id: &str, view_id: &str) -> impl Future<Output = Option<FileBody>> + use<> {
+        let remote = self.inner.remotes.get(server_id);
+        let id = view_id.to_owned();
+        async move {
+            match remote {
+                Some(remote) => remote.download(&id).await.ok(),
+                None => None,
+            }
+        }
+    }
+
+    /// The page a server view's frame gets for what its server gave in
+    /// time (`fetched`), kept for while it can't be reached.
+    fn server_page_from(&self, view_id: &str, fetched: Option<FileBody>) -> PageResponse {
         let pages = &self.inner.remotes.pages;
         match fetched.filter(|body| body.status == 200) {
             Some(body) => {

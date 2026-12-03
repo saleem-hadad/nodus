@@ -315,4 +315,27 @@ impl ViewsApi<'_> {
         }
         self.nodus.inner.views.serve_page(url)
     }
+
+    /// [`Self::serve_page`] without making the caller wait (VIEW-182), for
+    /// the webview's handler, which runs on the window's thread: it returns
+    /// at once, and `done` gets the same page later, from the core's
+    /// runtime: a server's after its wait there, a local one read on its
+    /// blocking pool.
+    pub fn serve_page_later(&self, url: &str, done: impl FnOnce(PageResponse) + Send + 'static) {
+        let nodus = self.nodus.clone();
+        if let Some(view_id) = nodus_views::view_id_from_url(url)
+            && let Some(server_id) = self.nodus.view_server(view_id)
+        {
+            let view_id = view_id.to_owned();
+            self.nodus.inner.runtime.spawn(async move {
+                done(nodus.server_page_later(&server_id, &view_id).await);
+            });
+            return;
+        }
+        let url = url.to_owned();
+        self.nodus
+            .inner
+            .runtime
+            .spawn_blocking(move || done(nodus.inner.views.serve_page(&url)));
+    }
 }

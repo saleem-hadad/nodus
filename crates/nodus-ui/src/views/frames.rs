@@ -17,7 +17,7 @@ use gpui::{
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::swap::Place;
-use super::webview::{Incoming, PageWebview};
+use super::webview::{Answer, Incoming, PageWebview};
 use crate::board::canvas::BoardCanvas;
 
 /// Which frame of a view: its card's, or the large window's (a view can
@@ -143,6 +143,9 @@ pub struct Frames {
     next_id: u64,
     pub tx: UnboundedSender<Incoming>,
     rx: Option<UnboundedReceiver<Incoming>>,
+    /// The answers to the frames' requests, which the core gives off the
+    /// main thread and the webviews take on it (VIEW-182).
+    pub answers: UnboundedSender<Answer>,
     /// The view open large (VIEW-147).
     pub large: Option<String>,
     dark: Option<bool>,
@@ -163,6 +166,13 @@ pub fn frames(cx: &mut App) -> Rc<RefCell<Frames>> {
         return g.0.clone();
     }
     let (tx, rx) = unbounded_channel();
+    let (answers, mut answered) = unbounded_channel::<Answer>();
+    cx.spawn(async move |_| {
+        while let Some(answer) = answered.recv().await {
+            answer.give();
+        }
+    })
+    .detach();
     let frames = Rc::new(RefCell::new(Frames {
         project_id: None,
         canvas: None,
@@ -171,6 +181,7 @@ pub fn frames(cx: &mut App) -> Rc<RefCell<Frames>> {
         next_id: 1,
         tx,
         rx: Some(rx),
+        answers,
         large: None,
         dark: None,
         check_scheduled: false,
@@ -341,6 +352,7 @@ pub fn sync_board(canvas: &mut BoardCanvas, window: &mut Window, cx: &mut Contex
                     view.has_background().then_some(t.bg_elevated),
                     nodus.clone(),
                     f.tx.clone(),
+                    f.answers.clone(),
                 );
                 match made {
                     Ok(web) => f.frames.push(Frame {

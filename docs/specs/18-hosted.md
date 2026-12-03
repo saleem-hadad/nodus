@@ -579,9 +579,9 @@ Built after 1.0.44 (T-64). Code and tests: 23's `On a Nodus server's board`.
   - a rail's one session gets a card's worktree (SRV-122), and its tickets' turns run in it, as SESS-217's does on a Mac;
   - a brain gets a card's worktree too, which it reads and never commits to (RAIL-165).
 - **SRV-226** **Their tools.** `serve` answers their board tools (SRV-146), and takes each request only with the session's own token (SRV-143). The token names the session, and so its board and its ticket.
-  - `list_rails`, `add_tickets`, `create_rail`, `create_ticket` and `delete_ticket` work on a server's board as on a Mac (RAIL-131…RAIL-152), each on the caller's own board.
+  - `list_rails`, `add_tickets`, `create_rail`, `create_ticket`, `delete_ticket` and, after 1.0.52, `mark_ticket_done` work on a server's board as on a Mac (RAIL-131…RAIL-152, RAIL-171), each on the caller's own board.
   - `finish_ticket` goes to a session whose node has `ticket` when it connects (RAIL-130), and the brain's five tools go to a rail's brain.
-  - A report is kept only on the ticket the token's session works on (RAIL-063), so another session can't report on a ticket.
+  - A report is kept only on the ticket the token's session works on (RAIL-063), so another session can't report on a ticket; it can mark one done with `mark_ticket_done` (RAIL-171), as a member's `Mark done` does.
   - What a session makes with these tools records the session's starter (SRV-183): none for a rail's own sessions (SRV-228).
 - **SRV-227** **Turns and the Stop hook's hand-over.** A server session's queue is its host's, which hands the next prompt over at `Stop` (QUEUE-005, SRV-167), and its hooks reach `serve` with its token. `serve`'s core reads them as the app's does:
   - a turn ends with `Stop` or `StopFailure` (RAIL-064, RAIL-085);

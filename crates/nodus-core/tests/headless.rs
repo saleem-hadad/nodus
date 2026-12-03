@@ -2577,6 +2577,12 @@ async fn rails_take_tickets_from_claude_and_finish_them_when_it_reports() {
     let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
     let theirs = names(&mcp(port, &token, &planner, &list).await);
     assert!(theirs.contains(&"add_tickets".to_owned()) && !theirs.contains(&"finish_ticket".to_owned()));
+    // RAIL-171: every session can mark a ticket done, right after delete_ticket.
+    let after_delete = |tools: &[String]| {
+        let at = tools.iter().position(|t| t == "delete_ticket")?;
+        tools.get(at + 1).cloned()
+    };
+    assert_eq!(after_delete(&theirs).as_deref(), Some("mark_ticket_done"));
 
     // TICKET-016, RAIL-132: Claude puts a ticket on a rail; it starts at once.
     let added = tool(
@@ -2606,6 +2612,7 @@ async fn rails_take_tickets_from_claude_and_finish_them_when_it_reports() {
     let (port, token) = hook_target(&world.env_of(&worker));
     let theirs = names(&mcp(port, &token, &worker, &list).await);
     assert_eq!(theirs.last().map(String::as_str), Some("finish_ticket"));
+    assert_eq!(after_delete(&theirs).as_deref(), Some("mark_ticket_done"));
     hook(port, &token, &worker, "UserPromptSubmit", &json!({ "prompt": "go" })).await;
     let finished = tool(
         port,
@@ -2622,6 +2629,20 @@ async fn rails_take_tickets_from_claude_and_finish_them_when_it_reports() {
     .await
     .unwrap();
     assert_eq!(finished, json!({ "ok": true, "ticket": "T-1" }));
+    // RAIL-171: it can't mark its own working ticket done, which would stop
+    // the turn asking.
+    let marked = tool(
+        port,
+        &token,
+        &worker,
+        "mark_ticket_done",
+        json!({ "rail": "code", "ticket": "T-1", "summary": "Done." }),
+    )
+    .await;
+    assert_eq!(
+        marked,
+        Err("That’s the ticket you’re working on: use finish_ticket".to_owned())
+    );
     assert_eq!(
         ticket_now(&nodus, &project.id, &id).await.unwrap().status,
         TicketStatus::Working

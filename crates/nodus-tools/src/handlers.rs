@@ -99,12 +99,21 @@ pub const NO_SESSIONS_STARTED: &str = "Sessions can’t start other sessions her
 
 /// What the rail tools ask of nodus-core (RAIL-053): a step of the board's
 /// rails once tickets were put on one or taken off, so the ready ones start
-/// at once; and a rail's brain's tools (RAIL-134), which step it too, and
-/// deliver a retry.
+/// at once; a rail's brain's tools (RAIL-134), which step it too, and
+/// deliver a retry; and `mark_ticket_done` (RAIL-171), which waits for the
+/// step under way as `Mark done` does, and delivers what its arrows send.
 pub trait RailTools: Send + Sync {
     fn tickets_changed(&self, project_id: &str);
     fn brain_tool<'a>(&'a self, brain: &'a str, tool: &'a str, args: &'a Value)
     -> BoxFuture<'a, Result<Value, String>>;
+    /// RAIL-171: `mark_ticket_done`, under the rails' step, what its
+    /// arrows send Claude cards delivered; it answers what the tool does.
+    fn mark_done<'a>(
+        &'a self,
+        project_id: &'a str,
+        self_id: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, String>>;
     /// RAIL-151: a rail `create_rail` made gets its brain, as `Give it a
     /// brain` gives one (RAIL-120); why it couldn't start, when it can't.
     fn give_brain<'a>(&'a self, project_id: &'a str, rail_id: &'a str) -> BoxFuture<'a, Result<(), String>>;
@@ -500,6 +509,26 @@ impl BoardToolHandlers for StoreHandlers {
             rails.tickets_changed(project_id);
         }
         Ok(deleted)
+    }
+
+    /// RAIL-171: as `Mark done` does, with the call's report. Where nothing
+    /// steps the rails, the board does it alone, and its arrows' messages
+    /// to Claude cards go nowhere.
+    fn mark_ticket_done<'a>(
+        &'a self,
+        project_id: &'a str,
+        self_id: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            match &self.rails {
+                Some(rails) => rails
+                    .mark_done(project_id, self_id, args)
+                    .await
+                    .map_err(ToolError::from),
+                None => Ok(self.board.mark_ticket_done_from(project_id, self_id, args)?.answer),
+            }
+        })
     }
 
     /// RAIL-133

@@ -1002,11 +1002,11 @@ async fn post(port: &str, path: &str, headers: &[(&str, &str)], body: &str) -> (
     (status, response.text().await.unwrap_or_default())
 }
 
-/// A finish_ticket call as `session_id`, with `token`.
-async fn finish_ticket_as(port: &str, token: &str, session_id: &str) -> (u16, String) {
+/// A board tool call as `session_id`, with `token`.
+async fn tool_as(port: &str, token: &str, session_id: &str, name: &str, arguments: &Value) -> (u16, String) {
     let bearer = format!("Bearer {token}");
     let body = json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call",
-        "params": { "name": "finish_ticket", "arguments": { "summary": "Not mine", "done": true } } });
+        "params": { "name": name, "arguments": arguments } });
     post(
         port,
         "/mcp",
@@ -1014,6 +1014,20 @@ async fn finish_ticket_as(port: &str, token: &str, session_id: &str) -> (u16, St
         &body.to_string(),
     )
     .await
+}
+
+/// A tool call's answer: whether it's an error, and its text.
+fn tool_text(said: &str) -> (bool, String) {
+    let reply: Value = serde_json::from_str(said).unwrap_or_else(|_| panic!("{said}"));
+    let result = &reply["result"];
+    let text = result["content"][0]["text"].as_str().unwrap_or_default().to_owned();
+    (result["isError"] == true, text)
+}
+
+/// A finish_ticket call as `session_id`, with `token`.
+async fn finish_ticket_as(port: &str, token: &str, session_id: &str) -> (u16, String) {
+    let report = json!({ "summary": "Not mine", "done": true });
+    tool_as(port, token, session_id, "finish_ticket", &report).await
 }
 
 /// Waits for a `board-changed` about the project among `events`.
@@ -1158,6 +1172,129 @@ async fn a_ticket_runs_in_its_own_server_worktree_and_moves_along_an_arrow() {
     // Its commit is the bot's.
     let author = plain_git(&worktrees.join(&short), &["log", "-1", "--format=%an|%cn|%s"]);
     assert_eq!(author.trim(), format!("{BOT}|{BOT}|Work of {session}"));
+}
+
+/// RAIL-171, RAIL-136: mark_ticket_done on a server's board, as on a Mac's:
+/// another session marks a working ticket done over the wire with its own
+/// token, the ticket's session is stopped, and the rail's arrow moves it
+/// on with the call's summary; the ticket's own session is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_session_marks_a_ticket_done_over_the_wire() {
+    let world = World::new(&[("Alpha", "tok-alpha")]).await;
+    let _host = world.host();
+    let server = world.serve();
+    let (alice, _a) = server.connect(ALICE_TOKEN).await;
+    let project = world.shop(&alice).await;
+    let build = new_rail(&alice, &project, 0.0).await;
+    let review = new_rail(&alice, &project, 700.0).await;
+    // Review waits, so the ticket stays there to be looked at.
+    let _: BoardRail = call(
+        &alice,
+        Request::RailsChange {
+            project_id: project.id.clone(),
+            rail_id: review.id.clone(),
+            patch: json!({ "paused": true }),
+        },
+    )
+    .await;
+    let link: nodus_domain::BoardLink = serde_json::from_value(json!({
+        "id": "l1", "from": { "node": build.id }, "to": { "node": review.id },
+        "color": "graphite", "createdAt": 1
+    }))
+    .unwrap();
+    let _: Value = call(
+        &alice,
+        Request::BoardSaveLinks {
+            project_id: project.id.clone(),
+            links: vec![link],
+        },
+    )
+    .await;
+    // A card of Alice's: the other session.
+    let card: SessionCard = call(
+        &alice,
+        Request::SessionCreate {
+            project_id: project.id.clone(),
+            opts: serde_json::from_value(json!({ "x": 0, "y": 900, "name": "Mine" })).unwrap(),
+        },
+    )
+    .await;
+    let mine = world.started(&card.node.session_id, 1).await;
+
+    // A ticket whose session holds, working.
+    world.mode("hold");
+    let added = add_ticket(&alice, &project, &build, "First step", &[]).await;
+    let session = session_of(&alice, &project, &added.id).await;
+    let start = world.started(&session, 1).await;
+    let port = start.env["NODUS_PORT"].clone();
+    let args = json!({
+        "rail": build.name,
+        "ticket": "T-1",
+        "summary": "Merged by hand.",
+        "pull_requests": ["https://github.com/acme/shop/pull/12"],
+        "send_to": [review.name]
+    });
+
+    // Its own session, mid-try, is sent to finish_ticket.
+    let (status, said) = tool_as(&port, &start.env["NODUS_TOKEN"], &session, "mark_ticket_done", &args).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        tool_text(&said),
+        (
+            true,
+            "That’s the ticket you’re working on: use finish_ticket".to_owned()
+        )
+    );
+    let still = ticket(&board(&alice, &project).await, &added.id).unwrap();
+    assert_eq!(still.status, TicketStatus::Working);
+
+    // Another session marks it done, with its own token.
+    let (status, said) = tool_as(
+        &port,
+        &mine.env["NODUS_TOKEN"],
+        &card.node.session_id,
+        "mark_ticket_done",
+        &args,
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (failed, text) = tool_text(&said);
+    assert!(!failed, "{said}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        json!({ "ok": true, "ticket": "T-1" })
+    );
+    let moved = board_until(&alice, &project, |b| {
+        ticket(b, &added.id).filter(|t| t.rail == review.id)
+    })
+    .await;
+    assert_eq!(moved.status, TicketStatus::Waiting);
+    assert_eq!(moved.passed, vec![build.id.clone()]);
+    assert_eq!(moved.results.summary.as_deref(), Some("Merged by hand."));
+    assert!(
+        moved
+            .results
+            .prs
+            .contains(&"https://github.com/acme/shop/pull/12".to_owned()),
+        "{:?}",
+        moved.results.prs
+    );
+    // Once more, it isn't on Build any longer.
+    let (_, said) = tool_as(
+        &port,
+        &mine.env["NODUS_TOKEN"],
+        &card.node.session_id,
+        "mark_ticket_done",
+        &args,
+    )
+    .await;
+    assert_eq!(
+        tool_text(&said),
+        (
+            true,
+            format!("T-1 isn’t on “{}”. It’s on “{}”.", build.name, review.name)
+        )
+    );
 }
 
 /// SRV-224, SRV-223 (RAIL-072): a need's pull request, which the server

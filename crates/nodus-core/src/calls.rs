@@ -326,6 +326,16 @@ impl CallsApi<'_> {
             true
         })
     }
+
+    /// For the test driver: the voice unit hears you start or stop talking
+    /// while muted (VOICE-057). False with no call's audio started.
+    pub fn stand_in_muted_talk(&self, talking: bool) -> bool {
+        let call = lock(&self.calls().active).as_ref().and_then(|a| a.call.clone());
+        call.is_some_and(|call| {
+            call.stand_in_muted_talk(talking);
+            true
+        })
+    }
 }
 
 /// One join, from asking for the microphone until the call ends.
@@ -443,6 +453,9 @@ impl CallTask {
         let mut status = call.watch();
         self.status(&status.borrow_and_update());
         let mut slot = None;
+        // What the server's roster says of a voice prompt here (UI-348):
+        // nothing on each new call socket, until it's told.
+        let mut told_prompting = false;
         loop {
             tokio::select! {
                 command = self.commands.recv() => match command {
@@ -457,6 +470,8 @@ impl CallTask {
                     Some(CallLinkEvent::Joined(joined)) => {
                         slot = Some(joined);
                         self.joined(joined);
+                        told_prompting = false;
+                        tell_prompting(link, call.status().prompting, &mut told_prompting);
                     }
                     Some(CallLinkEvent::Reconnecting) => self.reconnecting(),
                     Some(CallLinkEvent::Audio(frame)) => hear(call, &frame, slot),
@@ -478,7 +493,14 @@ impl CallTask {
                     };
                     link.send_audio(header.frame(&frame.opus));
                 }
-                Ok(()) = status.changed() => self.status(&status.borrow_and_update()),
+                Ok(()) = status.changed() => {
+                    let prompting = {
+                        let now = status.borrow_and_update();
+                        self.status(&now);
+                        now.prompting
+                    };
+                    tell_prompting(link, prompting, &mut told_prompting);
+                }
             }
         }
     }
@@ -546,6 +568,14 @@ fn hear(call: &Call, frame: &[u8], mine: Option<u8>) {
             opus: opus.to_vec(),
         },
     );
+}
+
+/// UI-348: tells the server a voice prompt started or stopped, when its
+/// roster says otherwise; nothing while the link isn't in.
+fn tell_prompting(link: &CallLink, prompting: bool, told: &mut bool) {
+    if prompting != *told && link.set_prompting(prompting) {
+        *told = prompting;
+    }
 }
 
 /// SRV-192: the senders no longer in the call go: their buffers and levels.

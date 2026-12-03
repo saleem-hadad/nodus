@@ -13,7 +13,9 @@
 //!   listener holds up nobody, and board traffic never sits in front of
 //!   audio.
 //! - Whenever a project's call changes, everyone watching the project hears
-//!   `ev:call` on the main socket, through the core's events.
+//!   `ev:call` on the main socket, through the core's events. That includes
+//!   someone's voice prompt starting or stopping, which their app says on
+//!   its call socket.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -79,6 +81,8 @@ struct Line {
     out: Arc<Outbox>,
     /// The call it's in, and its slot there.
     call: Option<(String, u8)>,
+    /// Its app says a voice prompt is recording (`prompting`).
+    prompting: bool,
 }
 
 #[derive(Default)]
@@ -111,6 +115,7 @@ impl Calls {
             member,
             out,
             call: None,
+            prompting: false,
         };
         self.lock().lines.insert(connection, line);
     }
@@ -199,6 +204,21 @@ impl Calls {
                 other_device: false,
             });
             self.tell(&mut state, &left);
+        }
+    }
+
+    /// `prompting { on }`: its app's voice prompt started or stopped. The
+    /// call it's in, if any, tells its watchers.
+    fn prompting(&self, connection: u64, on: bool) {
+        let mut state = self.lock();
+        let Some(line) = state.lines.get_mut(&connection) else {
+            return;
+        };
+        if std::mem::replace(&mut line.prompting, on) == on {
+            return;
+        }
+        if let Some((project, _)) = line.call.clone() {
+            self.tell(&mut state, &project);
         }
     }
 
@@ -292,12 +312,14 @@ fn roster(state: &State, presences: &Presences, project: &str) -> CallRoster {
         call.people
             .iter()
             .filter_map(|(connection, &slot)| {
-                let who = &state.lines.get(connection)?.who;
+                let line = state.lines.get(connection)?;
+                let who = &line.who;
                 Some(CallPerson {
                     login: who.login.clone(),
                     device: who.device.clone(),
                     slot,
                     board: presences.board_of(who),
+                    prompting: line.prompting,
                 })
             })
             .collect()
@@ -499,6 +521,7 @@ where
                     }
                 }
                 Some(CallControl::Leave {}) => server.calls.leave(connection),
+                Some(CallControl::Prompting { on }) => server.calls.prompting(connection, on),
                 // A newer app's.
                 None => {}
             },
@@ -835,5 +858,28 @@ mod tests {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(f.told().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_roster_says_who_is_talking_to_claude() {
+        let f = Fixture::new();
+        let _octo = f.line(1, "octo", "d-octo", Some(1));
+        let _alice = f.line(2, "alice", "d-alice", Some(2));
+        // Said before it's in a call: kept for when it joins.
+        f.calls.prompting(2, true);
+        assert!(f.told().is_empty());
+        f.calls.join(1, "p1");
+        f.calls.join(2, "p1");
+        let prompting = |roster: &CallRoster| roster.people.iter().map(|p| p.prompting).collect::<Vec<_>>();
+        assert_eq!(prompting(f.told().last().unwrap()), [false, true]);
+
+        f.calls.prompting(1, true);
+        assert_eq!(f.told().iter().map(prompting).collect::<Vec<_>>(), [vec![true, true]]);
+        // The same again tells nobody.
+        f.calls.prompting(1, true);
+        assert!(f.told().is_empty());
+        f.calls.prompting(2, false);
+        assert_eq!(f.told().iter().map(prompting).collect::<Vec<_>>(), [vec![true, false]]);
+        assert_eq!(prompting(&f.calls.roster("p1")), [true, false]);
     }
 }

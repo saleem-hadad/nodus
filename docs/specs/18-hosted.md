@@ -372,6 +372,7 @@ Built after 1.0.45 (T-94), for saleem-hadad/nodus-feedback#26: the server's side
 |---|---|---|
 | app | `{ "join": { "project" } }` | into the project's call, out of any other |
 | app | `{ "leave": {} }` | out of the call |
+| app | `{ "prompting": { "on" } }` | a voice prompt started (`true`) or stopped recording: the roster says it (SRV-192). Added after 1.0.49 (T-97, UI-348); no answer |
 | server | `{ "joined": { "project", "slot" } }` | in, sending and heard as `slot` |
 | server | `{ "left": { "project", "otherDevice" } }` | out: it left, or joined another call. With `otherDevice: true`, its member joined from another device. |
 | server | `{ "refused": { "project", "message" } }` | `This call is full: 8 people are in it`, or `Unknown project <id>` |
@@ -380,6 +381,7 @@ Built after 1.0.45 (T-94), for saleem-hadad/nodus-feedback#26: the server's side
   - A member is in a call on one device. When another of their devices joins a call, any call, the earlier one comes out with `left` and `otherDevice: true`. A dev token's sockets are each their own, as on a board.
   - Joining the call it's in answers `joined` again and changes nothing. Joining another answers `left`, then `joined`.
   - Control frames the server doesn't know are ignored.
+  - `prompting` belongs to the socket: said before it joins, it's kept for when it does, and a socket opened again starts without it, so the app says it again after each `joined`. Saying the same again changes nothing.
 - **SRV-190** **Audio frames** are binary: one 20 ms Opus packet each, after a 15-byte header, big-endian.
 
 | Bytes | |
@@ -399,17 +401,19 @@ Built after 1.0.45 (T-94), for saleem-hadad/nodus-feedback#26: the server's side
   - A call holds at most 8 people (`CALL_LIMIT`), and the ninth is refused. A member's device taking over from their other one doesn't count twice.
   - Each socket's outgoing audio waits in a queue of 50 frames, about a second of one person talking. When it's full, the oldest frame goes. So a slow listener holds up nobody else and nothing on the server, and hears the newest audio once it reads again.
   - Replies are never dropped. A socket that leaves 32 of them unread is closed (1013), for its app to reconnect.
-- **SRV-192** **Who's in the call.** `ev:call { project, people: [{ login, device, slot, board }] }` goes on the main socket (SRV-023):
-  - to every connection watching the project (SRV-026) whenever its call changes: someone joins, leaves, disconnects or moves to another device, or someone in it opens another board, or none;
+- **SRV-192** **Who's in the call.** `ev:call { project, people: [{ login, device, slot, board, prompting }] }` goes on the main socket (SRV-023):
+  - to every connection watching the project (SRV-026) whenever its call changes: someone joins, leaves, disconnects or moves to another device, someone in it opens another board, or none, or someone's voice prompt starts or stops;
   - to a connection as it starts watching a project, for each project new to its `watch`, before the watch is answered, even when nobody's in the call.
   - `people` is in the order they joined.
   - `board` is the project whose board that member's app has open on the same device, from its presence (SRV-180); null on none. The others can then show them dimmed while they're elsewhere. A dev token's call socket is never matched to a board.
+  - `prompting` is true while that person's app says a voice prompt records (SRV-189), so the others can show they're talking to Claude (UI-348). A roster that leaves it out, from a server built before it, reads as false.
   - It says nothing about audio.
 - **SRV-193** **Tests** go in `crates/nodus-server/tests/call.rs`:
   - two, then three, people in a call hearing only each other, each frame carrying its sender's slot;
   - a listener that stops reading losing its oldest frames while another hears every frame in time;
   - leaving, disconnecting, a second device taking over, eight in a call and the ninth refused, an unknown project, and a revoked device's call socket closing;
   - the roster on each change, with boards, and on watch;
+  - a voice prompt in one app's call showing in another's roster, and going (UI-348);
   - setup tokens refused;
   - the hello's `calls`.
 

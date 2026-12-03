@@ -646,6 +646,12 @@ impl CallClient {
         self.control(&CallControl::Leave {})
     }
 
+    /// Whether a voice prompt is recording, for the call's roster; the
+    /// server doesn't answer.
+    pub fn prompting(&self, on: bool) -> bool {
+        self.control(&CallControl::Prompting { on })
+    }
+
     fn control(&self, control: &CallControl) -> bool {
         self.outbox.send(Message::text(control.to_text())).is_ok()
     }

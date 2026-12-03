@@ -115,6 +115,13 @@ impl CallLink {
             .is_some_and(|client| client.send_audio(frame))
     }
 
+    /// Tells the server whether a voice prompt is recording, for its roster
+    /// (UI-348). False while it isn't in: the core says it again after each
+    /// [`CallLinkEvent::Joined`].
+    pub fn set_prompting(&self, on: bool) -> bool {
+        lock(&self.client).as_ref().is_some_and(|client| client.prompting(on))
+    }
+
     /// Out of the call: the server hears at once, and the events end with
     /// [`CallEnd::Left`].
     pub fn leave(&self) {
@@ -400,6 +407,10 @@ mod tests {
                             self.joins.lock().unwrap().push(project.clone());
                             Message::text(CallReply::Joined { project, slot: 3 }.to_text())
                         }
+                        Some(nodus_wire::CallControl::Prompting { on }) => {
+                            self.joins.lock().unwrap().push(format!("prompting {on}"));
+                            continue;
+                        }
                         _ => continue,
                     },
                     Message::Text(text) => {
@@ -478,6 +489,26 @@ mod tests {
         assert_eq!(next(&mut events).await, CallLinkEvent::Ended(CallEnd::Left));
         assert!(!link.send_audio(frame(3)));
         assert!(events.next().await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn says_when_a_voice_prompt_records_once_its_in() {
+        let server = fake(true).await;
+        let (remote, _events) = connected(&server.url).await;
+        let (link, mut events) = remote.join_call("p1").unwrap();
+        // Not in yet: nothing to tell.
+        assert!(!link.set_prompting(true));
+        assert_eq!(next(&mut events).await, CallLinkEvent::Joined(3));
+        assert!(link.set_prompting(true));
+        assert!(link.set_prompting(false));
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while server.joins.lock().unwrap().len() < 3 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            *server.joins.lock().unwrap(),
+            ["p1", "prompting true", "prompting false"]
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

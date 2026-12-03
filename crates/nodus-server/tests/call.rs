@@ -2,8 +2,9 @@
 //! only to the others in the same call, a slow listener losing its oldest
 //! frames without slowing anyone, leaving, disconnecting and a second
 //! device, the `ev:call` roster on the main socket, setup tokens refused,
-//! and the hello's `calls`. Then the app's side (UI-343…UI-347): app cores
-//! on stand-in voice units joining, hearing, muting, moving and leaving.
+//! and the hello's `calls`. Then the app's side (UI-343…UI-348): app cores
+//! on stand-in voice units joining, hearing, muting, moving and leaving,
+//! and a voice prompt showing in the roster.
 //!
 //! The real binary on loopback, as `together.rs` runs it, with three members
 //! signed in already: Octo (on two devices), Alice and Bob. The projects are
@@ -736,7 +737,12 @@ async fn the_hello_says_calls() {
 /// a test feeds the call stands in for the room while it lasts.
 struct StandIn {
     allowed: bool,
+    tap: Tap,
 }
+
+/// The call's tap once an app's call has started, for a test to record a
+/// voice prompt on (VOICE-047).
+type Tap = Arc<Mutex<Option<Arc<CallTap>>>>;
 
 impl CallAudio for StandIn {
     fn allowed(&self) -> CallFuture<'_, bool> {
@@ -744,8 +750,12 @@ impl CallAudio for StandIn {
     }
 
     fn start(&self) -> Result<VoiceCall, VoiceCallError> {
+        let kept = Arc::clone(&self.tap);
         VoiceCall::with_device(
-            |tap| Ok(Box::new(Room::start(tap))),
+            move |tap| {
+                *kept.lock().unwrap() = Some(Arc::clone(&tap));
+                Ok(Box::new(Room::start(tap)))
+            },
             Box::new(nodus_voice::call::now_us),
         )
     }
@@ -838,6 +848,12 @@ impl HostLauncher for NoHost {
 /// An app's core, headless, with a data folder of its own and the voice
 /// unit stood in for: the microphone `allowed` or not.
 async fn app(world: &World, name: &str, allowed: bool) -> Nodus {
+    tapped_app(world, name, allowed).await.0
+}
+
+/// [`app`], and its call's tap once it has one.
+async fn tapped_app(world: &World, name: &str, allowed: bool) -> (Nodus, Tap) {
+    let tap = Tap::default();
     let home = world.root().join(format!("{name}-home"));
     let vars: std::collections::BTreeMap<String, String> = [
         ("PATH", "/usr/bin:/bin".to_owned()),
@@ -853,12 +869,15 @@ async fn app(world: &World, name: &str, allowed: bool) -> Nodus {
         home,
         host_launcher: Some(Arc::new(NoHost)),
         secrets: Some(Arc::new(SafeStorage::with_mac_password(b"a test password"))),
-        call_audio: Some(Arc::new(StandIn { allowed })),
+        call_audio: Some(Arc::new(StandIn {
+            allowed,
+            tap: Arc::clone(&tap),
+        })),
         ..NodusConfig::new(world.root().join(name), tokio::runtime::Handle::current())
     })
     .unwrap();
     nodus.launch().await.unwrap();
-    nodus
+    (nodus, tap)
 }
 
 /// An app signed in to the server at `url` as `token`'s member, with
@@ -1046,6 +1065,37 @@ async fn no_microphone_another_device_and_no_call_here() {
 
     let err = laptop.calls().join("no-such-project").await.unwrap_err();
     assert_eq!(err.message, NO_CALL_HERE);
+}
+
+/// UI-348: while a voice prompt records in Alice's call, the roster says
+/// so on Bob's side, until it stops.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_voice_prompt_shows_in_the_roster() {
+    let world = World::new(true);
+    let server = world.serve();
+    let shop = world.project(&server, "shop").await;
+    let (alice, tap) = tapped_app(&world, "alice", true).await;
+    link(&alice, &server.url, ALICE_TOKEN, &[&shop]).await;
+    let (bob, mut bobs) = signed_in(&world, &server.url, "bob", BOB_TOKEN, &[&shop]).await;
+    alice.calls().join(&shop.id).await.unwrap();
+    bob.calls().join(&shop.id).await.unwrap();
+    let roster = app_roster(&mut bobs, &shop.id, |r| r.people.len() == 2).await;
+    assert!(roster.people.iter().all(|p| !p.prompting));
+
+    let tap = tap.lock().unwrap().clone().expect("Alice's call started");
+    let prompting = |r: &CallRoster| {
+        r.people
+            .iter()
+            .map(|p| (p.login.clone(), p.prompting))
+            .collect::<Vec<_>>()
+    };
+    tap.set_prompting(true);
+    my_call(&alice, |c| c.is_some_and(|c| c.prompting)).await;
+    let roster = app_roster(&mut bobs, &shop.id, |r| r.people.iter().any(|p| p.prompting)).await;
+    assert_eq!(prompting(&roster), [("alice".into(), true), ("bob".into(), false)]);
+    tap.set_prompting(false);
+    let roster = app_roster(&mut bobs, &shop.id, |r| r.people.iter().all(|p| !p.prompting)).await;
+    assert_eq!(roster.people.len(), 2);
 }
 
 /// UI-343: a server whose hello doesn't say `calls` (one from before) has

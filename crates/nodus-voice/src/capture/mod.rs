@@ -10,7 +10,12 @@
 //!   (echo cancellation, noise suppression, AGC where the device or Windows
 //!   provides them) is applied, converted by Windows to 48 kHz mono float.
 //!
-//! On Windows the device runs on a thread of its own that owns it, so a
+//! A call (VOICE-046) has the microphone and the speaker: on the Mac it
+//! shares the voice unit with dictation; on Windows it opens WASAPI clients
+//! of its own on the default microphone and speaker, in the communications
+//! category too.
+//!
+//! On Windows each device runs on a thread of its own that owns it, so a
 //! [`Source`] can be stopped from anywhere; on the Mac the shared unit is
 //! started by whoever needs it first and stopped when the last lets go.
 
@@ -41,13 +46,18 @@ pub fn open_default(sink: Sink) -> Result<Box<dyn Source>, OpenError> {
     }
 }
 
-/// Joins a call to the voice unit (VOICE-046); calls are on the Mac for now.
+/// Joins a call to the default microphone and speaker (VOICE-046): the
+/// voice unit on the Mac, WASAPI on Windows; elsewhere there are no calls.
 pub(crate) fn open_call(tap: Arc<CallTap>) -> Result<Box<dyn CallDevice>, CallError> {
     #[cfg(target_os = "macos")]
     {
         mac::open_call(tap)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        windows::open_call(tap)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         drop(tap);
         Err(CallError::NotOnThisPlatform)

@@ -279,10 +279,148 @@ fn leaving_lets_go_of_the_device() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 #[test]
-fn calls_are_on_the_mac_for_now() {
+fn calls_are_on_the_mac_and_windows_for_now() {
     let err = Call::start().unwrap_err();
     assert_eq!(err, CallError::NotOnThisPlatform);
-    assert_eq!(err.to_string(), "Calls are on the Mac for now.");
+    assert_eq!(err.to_string(), "Calls are on the Mac and Windows for now.");
+}
+
+/// On Windows a call opens the default microphone and speaker (VOICE-046).
+/// Where there are none (CI's runners), it says the microphone couldn't
+/// open, never that calls aren't on Windows; `NODUS_CALL_DEVICES=1` says
+/// there are. Where there are, both run, checked without a sound: speech
+/// fed into the capture goes out at the capture's pace, and someone's
+/// frames of silence play on the speaker.
+#[cfg(windows)]
+#[test]
+fn a_call_opens_the_default_devices_on_windows() {
+    use nodus_voice::call::{encoder, now_us};
+    let mut call = match Call::start() {
+        Ok(call) => call,
+        Err(err) => {
+            assert!(matches!(err, CallError::Microphone(_)), "{err:?}");
+            assert!(std::env::var_os("NODUS_CALL_DEVICES").is_none(), "{err}");
+            return;
+        }
+    };
+    assert_eq!(Call::start().unwrap_err(), CallError::AlreadyInACall);
+    let mut frames = call.take_frames().unwrap();
+    call.set_muted(false);
+    let start = Instant::now();
+    // 3.5 s for the capture to take in: room noise for the detector's
+    // floor, then a word.
+    call.feed(&room(RATE * 2));
+    call.feed(&speech(RATE, -22.0));
+    call.feed(&room(RATE / 2));
+    // Meanwhile someone's silence comes in as it's made, for 3 s.
+    let mut encoder = encoder();
+    let mut packet = vec![0u8; 1276];
+    let mut out = Vec::new();
+    for seq in 0..150u32 {
+        let due = start + Duration::from_micros(u64::from(seq) * FRAME_US);
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        let len = encoder.encode(&[0.0; FRAME], FRAME, &mut packet).unwrap();
+        call.hear(
+            1,
+            Frame {
+                seq,
+                start: seq == 0,
+                end: seq == 149,
+                sent_us: now_us(),
+                opus: packet[..len].to_vec(),
+            },
+        );
+        out.extend(std::iter::from_fn(|| frames.try_recv().ok()));
+    }
+    while !out.last().is_some_and(|f| f.end) && start.elapsed() < Duration::from_secs(8) {
+        match frames.try_recv() {
+            Ok(frame) => out.push(frame),
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    assert!(out.len() >= 40, "{} frames", out.len());
+    assert!(out[0].start && out.last().unwrap().end);
+    // The word ends 3 s into what was fed: it went out as it was captured.
+    assert!(start.elapsed() >= Duration::from_secs(3), "{:?}", start.elapsed());
+    let stats = call.stats(1).unwrap();
+    assert!(stats.played >= 75, "{stats:?}");
+    assert_eq!(call.status().device_error, None);
+    // A voice prompt records on a client of its own; the call stops
+    // sending while it does (VOICE-047).
+    let recording = nodus_voice::Recording::start().unwrap();
+    assert!(call.status().prompting);
+    recording.cancel();
+    assert!(!call.status().prompting);
+    // Leaving lets go: another call can join.
+    drop(call);
+    drop(Call::start().unwrap());
+}
+
+/// Two people on a call, only when asked: Alice on a stand-in device, Bob on
+/// this machine's default microphone and speaker, with the speaker looped
+/// back into the microphone (a virtual cable, as the call-audio workflow
+/// installs). Alice talks; Bob's speaker plays her, his microphone hears
+/// it and his call sends it, and Alice hears it back from him.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs the default speaker looped back into the default microphone"]
+#[allow(clippy::print_stderr)] // A live check says what it found.
+fn two_people_hear_each_other_on_windows() {
+    use nodus_voice::call::now_us;
+    let mut bob = Call::start().expect("the default devices open");
+    let mut bob_frames = bob.take_frames().unwrap();
+    bob.set_muted(false);
+    let tap = Arc::new(Mutex::new(None));
+    let t = tap.clone();
+    let mut alice = Call::with_device(
+        move |tap| {
+            *t.lock().unwrap() = Some(tap);
+            Ok(Box::new(Device {
+                muted: Arc::default(),
+                stopped: Arc::default(),
+            }))
+        },
+        Box::new(now_us),
+    )
+    .unwrap();
+    let alice_device = tap.lock().unwrap().take().unwrap();
+    let mut alice_frames = alice.take_frames().unwrap();
+    alice.set_muted(false);
+    // Room noise for her detector's floor, 3 s of talk (Bob's detector
+    // finds its floor in the first of it), then time for it to come back.
+    let says = [room(RATE * 2), speech(RATE * 3, -22.0), room(RATE * 3)].concat();
+    let mut heard = Vec::new();
+    let mut out = [0.0f32; 480];
+    let (mut alice_sent, mut bob_sent) = (0, 0);
+    let start = Instant::now();
+    // Alice's device, 10 ms at a time, and the server between them.
+    for (i, chunk) in says.chunks(480).enumerate() {
+        let due = start + Duration::from_millis(10 * i as u64);
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        alice_device.input(chunk);
+        alice_device.output(&mut out);
+        heard.extend_from_slice(&out);
+        while let Ok(frame) = alice_frames.try_recv() {
+            alice_sent += 1;
+            bob.hear(1, frame);
+        }
+        while let Ok(frame) = bob_frames.try_recv() {
+            bob_sent += 1;
+            alice.hear(2, frame);
+        }
+    }
+    let bob_played = bob.stats(1).map_or(0, |s| s.played);
+    let alice_played = alice.stats(2).map_or(0, |s| s.played);
+    let loudest = heard.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    eprintln!(
+        "Alice sent {alice_sent} frames and Bob's speaker played {bob_played}; \
+         Bob's microphone sent {bob_sent} and Alice played {alice_played}, loudest {loudest}; {:?}",
+        bob.status()
+    );
+    assert!(alice_sent >= 100, "Alice talks");
+    assert!(bob_played >= alice_sent * 9 / 10, "Bob's speaker plays her");
+    assert!(bob_sent >= 50, "Bob's microphone hears it");
+    assert!(alice_played >= 50 && loudest > 0.05, "Alice hears Bob");
 }

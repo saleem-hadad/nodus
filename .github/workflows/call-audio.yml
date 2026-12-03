@@ -66,7 +66,23 @@ jobs:
           }
           throw "VB-CABLE's endpoints didn't appear"
 
+      # Windows' privacy settings keep desktop apps off the microphone on
+      # the runners (E_ACCESSDENIED): let them on.
+      - name: Let desktop apps use the microphone
+        shell: pwsh
+        run: |
+          $store = "SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+          foreach ($key in @("HKLM:\$store", "HKCU:\$store", "HKLM:\$store\NonPackaged", "HKCU:\$store\NonPackaged")) {
+            New-Item -Path $key -Force | Out-Null
+            Set-ItemProperty -Path $key -Name Value -Value "Allow"
+          }
+          $policy = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy"
+          New-Item -Path $policy -Force | Out-Null
+          Set-ItemProperty -Path $policy -Name LetAppsAccessMicrophone -Value 1 -Type DWord
+
       - run: cargo test -p nodus-voice
+        env:
+          NODUS_CALL_DEVICES: "1"
 
       - name: Two people on a call through the cable
         run: cargo test -p nodus-voice --test call -- --ignored --nocapture

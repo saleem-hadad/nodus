@@ -289,9 +289,10 @@ fn calls_are_on_the_mac_and_windows_for_now() {
 
 /// On Windows a call opens the default microphone and speaker (VOICE-046).
 /// Where there are none (CI's runners), it says the microphone couldn't
-/// open, never that calls aren't on Windows. Where there are, both run,
-/// checked without a sound: speech fed into the capture goes out at the
-/// capture's pace, and someone's frames of silence play on the speaker.
+/// open, never that calls aren't on Windows; `NODUS_CALL_DEVICES=1` says
+/// there are. Where there are, both run, checked without a sound: speech
+/// fed into the capture goes out at the capture's pace, and someone's
+/// frames of silence play on the speaker.
 #[cfg(windows)]
 #[test]
 fn a_call_opens_the_default_devices_on_windows() {
@@ -300,6 +301,7 @@ fn a_call_opens_the_default_devices_on_windows() {
         Ok(call) => call,
         Err(err) => {
             assert!(matches!(err, CallError::Microphone(_)), "{err:?}");
+            assert!(std::env::var_os("NODUS_CALL_DEVICES").is_none(), "{err}");
             return;
         }
     };

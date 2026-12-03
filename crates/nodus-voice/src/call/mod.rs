@@ -1,11 +1,14 @@
-//! A server board's call, its audio (VOICE-046…VOICE-060): Mac only for
-//! now, with no network and no UI here. The app carries [`Frame`]s over the
-//! call socket and draws [`CallStatus`].
+//! A server board's call, its audio (VOICE-046…VOICE-060): on the Mac and
+//! Windows, with no network and no UI here. The app carries [`Frame`]s over
+//! the call socket and draws [`CallStatus`].
 //!
-//! - The microphone and speaker are the voice-processing unit dictation
-//!   uses: one unit, shared (`capture::mac`), so a voice prompt and the call
-//!   hear the same capture and the call plays on its output side, where
-//!   Apple's echo cancellation can take it back out of the microphone.
+//! - On the Mac the microphone and speaker are the voice-processing unit
+//!   dictation uses: one unit, shared (`capture::mac`), so a voice prompt
+//!   and the call hear the same capture and the call plays on its output
+//!   side, where Apple's echo cancellation can take it back out of the
+//!   microphone. On Windows they're WASAPI clients of the call's own in the
+//!   communications category (`capture::windows`), whose echo cancellation
+//!   takes what the call plays back out.
 //! - [`Sender`]: 20 ms frames through voice detection ([`VoiceDetector`],
 //!   [`Gate`]) and Opus, out through a channel the caller reads.
 //! - [`Mixer`]: a [`Jitter`] buffer per sender, summed and soft-clipped
@@ -100,8 +103,8 @@ impl Default for CallStatus {
 /// Why the call's audio couldn't start.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CallError {
-    /// Windows joins calls later.
-    #[error("Calls are on the Mac for now.")]
+    /// Off the Mac and Windows.
+    #[error("Calls are on the Mac and Windows for now.")]
     NotOnThisPlatform,
     /// One call at a time: leave it before joining another.
     #[error("Already in a call.")]
@@ -223,7 +226,7 @@ impl CallTap {
 }
 
 /// The call's hold on its audio device: the shared voice unit on the Mac,
-/// or a test's stand-in.
+/// the default microphone and speaker on Windows, or a test's stand-in.
 pub trait CallDevice: Send + Sync {
     /// The call was muted or unmuted.
     fn set_muted(&self, muted: bool);
@@ -247,7 +250,8 @@ impl std::fmt::Debug for Call {
 }
 
 impl Call {
-    /// Joins, muted, on the voice unit dictation shares (macOS); elsewhere
+    /// Joins, muted, on the voice unit dictation shares (macOS) or the
+    /// default microphone and speaker (Windows); elsewhere
     /// [`CallError::NotOnThisPlatform`].
     pub fn start() -> Result<Self, CallError> {
         Self::with_device(crate::capture::open_call, Box::new(now_us))

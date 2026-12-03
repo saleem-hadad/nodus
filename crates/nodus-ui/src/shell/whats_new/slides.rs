@@ -24,6 +24,13 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
+        version: "1.0.51",
+        title: "Smoother calls",
+        text: "Calls on server boards lag less and cut out less when the network is patchy.",
+        light: shot!("1.0.51-calls-udp-light"),
+        dark: shot!("1.0.51-calls-udp-dark"),
+    },
+    Slide {
         version: "1.0.50",
         title: "Calls on server boards",
         text: "Click the headphones to talk with your team. The talker’s pointer glows where they point.",

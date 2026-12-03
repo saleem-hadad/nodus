@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nodus_domain::focus::is_focusing;
 use nodus_domain::{
@@ -15,7 +15,7 @@ use nodus_domain::{
     SessionStatus,
 };
 use nodus_platform::secrets::{decode_base64, encode_base64};
-use nodus_remote::{FileBody, GithubRepo, Remote, RemoteEvent, RemoteEvents, Request};
+use nodus_remote::{FileBody, GithubRepo, OFFLINE, Remote, RemoteEvent, RemoteEvents, Request, TIMED_OUT};
 use nodus_sessions::notify::About;
 use nodus_store::ServerRecord;
 use nodus_views::PageResponse;
@@ -124,11 +124,14 @@ impl ServersApi<'_> {
             .nodus
             .on_core(nodus_remote::check(&url, token))
             .await
-            .map_err(|err| CommandError::new(CHANNEL, err.to_string()))?;
-        let sealed = self
-            .nodus
-            .seal(token)
-            .ok_or_else(|| CommandError::new(CHANNEL, CANNOT_SAVE_TOKEN))?;
+            .map_err(|err| {
+                tracing::warn!("[remote] {url}: not added: {err}");
+                CommandError::new(CHANNEL, err.to_string())
+            })?;
+        let sealed = self.nodus.seal(token).ok_or_else(|| {
+            tracing::warn!("[remote] {url}: not added: {CANNOT_SAVE_TOKEN}");
+            CommandError::new(CHANNEL, CANNOT_SAVE_TOKEN)
+        })?;
         let login = who.map(|(login, _)| login.to_owned());
         let github_id = who.map(|(_, id)| id);
         let record = self.nodus.inner.store.update(|state| {
@@ -151,6 +154,7 @@ impl ServersApi<'_> {
             state.servers.push(record.clone());
             record
         });
+        tracing::info!("[remote] {}: added as server {}", record.url, record.id);
         self.nodus.connect_server(&record, token);
         Ok(self.nodus.inner.remotes.info(&record))
     }
@@ -190,6 +194,18 @@ impl ServersApi<'_> {
     /// focus and archive are this app's own. Its events come from now on. A
     /// project already linked is brought back from the archive.
     pub async fn link(&self, server_id: &str, project_id: &str) -> CommandResult<Project> {
+        let linked = self.link_project(server_id, project_id).await;
+        match &linked {
+            Ok(_) => tracing::info!("[remote] server {server_id}: project {project_id} linked"),
+            Err(err) => tracing::warn!(
+                "[remote] server {server_id}: project {project_id} not linked: {}",
+                err.message
+            ),
+        }
+        linked
+    }
+
+    async fn link_project(&self, server_id: &str, project_id: &str) -> CommandResult<Project> {
         const CHANNEL: &str = "servers:link";
         let theirs = self
             .server_projects(server_id, CHANNEL)
@@ -378,6 +394,9 @@ pub(crate) struct Remotes {
     /// Servers that don't read transcripts out, with the version they ran
     /// when they said so (SRV-166).
     no_chat: Mutex<HashMap<String, Option<String>>>,
+    /// Server boards whose first state since their server connected has
+    /// been logged (SRV-248); reloads after it aren't.
+    logged: Mutex<HashSet<String>>,
 }
 
 impl Remotes {
@@ -395,6 +414,7 @@ impl Remotes {
             statuses: Mutex::default(),
             queues: Mutex::default(),
             no_chat: Mutex::default(),
+            logged: Mutex::default(),
         }
     }
 
@@ -419,7 +439,14 @@ impl Remotes {
     }
 
     fn fail(&self, server_id: &str, reason: &str) {
+        tracing::warn!("[remote] server {server_id}: not connecting: {reason}");
         lock(&self.failed).insert(server_id.to_owned(), reason.to_owned());
+    }
+
+    /// Whether this is a server board's first state since its server
+    /// connected, which is logged (SRV-248).
+    pub(crate) fn first_state(&self, project_id: &str) -> bool {
+        lock(&self.logged).insert(project_id.to_owned())
     }
 
     pub(crate) fn close(&self, server_id: &str) {
@@ -684,41 +711,50 @@ impl Nodus {
     /// [`PAGE_WAIT`] on this thread. While the server can't be reached, the
     /// last page it gave, else a 503 that says so.
     pub(crate) fn server_page(&self, server_id: &str, view_id: &str) -> PageResponse {
+        let started = Instant::now();
         let (sent, answer) = std::sync::mpsc::channel();
         let download = self.download_page(server_id, view_id);
         self.inner.runtime.spawn(async move {
             let _ = sent.send(download.await);
         });
-        let fetched = answer.recv_timeout(PAGE_WAIT).ok().flatten();
-        self.server_page_from(view_id, fetched)
+        let fetched = answer
+            .recv_timeout(PAGE_WAIT)
+            .unwrap_or_else(|_| Err(TIMED_OUT.to_owned()));
+        self.server_page_from(view_id, started, fetched)
     }
 
     /// [`Self::server_page`], with the wait on the core's runtime instead
     /// of a thread of the caller's (VIEW-182).
     pub(crate) async fn server_page_later(&self, server_id: &str, view_id: &str) -> PageResponse {
+        let started = Instant::now();
         let download = self.download_page(server_id, view_id);
-        let fetched = tokio::time::timeout(PAGE_WAIT, download).await.ok().flatten();
-        self.server_page_from(view_id, fetched)
+        let fetched = tokio::time::timeout(PAGE_WAIT, download)
+            .await
+            .unwrap_or_else(|_| Err(TIMED_OUT.to_owned()));
+        self.server_page_from(view_id, started, fetched)
     }
 
-    /// A server view's page as its server gives it; none when it can't.
-    fn download_page(&self, server_id: &str, view_id: &str) -> impl Future<Output = Option<FileBody>> + use<> {
+    /// A server view's page as its server gives it, or why it can't.
+    fn download_page(&self, server_id: &str, view_id: &str) -> impl Future<Output = Result<FileBody, String>> + use<> {
         let remote = self.inner.remotes.get(server_id);
         let id = view_id.to_owned();
         async move {
             match remote {
-                Some(remote) => remote.download(&id).await.ok(),
-                None => None,
+                Some(remote) => remote.download(&id).await.map_err(|err| err.message),
+                None => Err(OFFLINE.to_owned()),
             }
         }
     }
 
     /// The page a server view's frame gets for what its server gave in
-    /// time (`fetched`), kept for while it can't be reached.
-    fn server_page_from(&self, view_id: &str, fetched: Option<FileBody>) -> PageResponse {
+    /// time (`fetched`), kept for while it can't be reached. Logged with
+    /// how long it took since `started` (SRV-248).
+    fn server_page_from(&self, view_id: &str, started: Instant, fetched: Result<FileBody, String>) -> PageResponse {
+        let ms = started.elapsed().as_millis();
         let pages = &self.inner.remotes.pages;
-        match fetched.filter(|body| body.status == 200) {
-            Some(body) => {
+        let why = match fetched {
+            Ok(body) if body.status == 200 => {
+                tracing::info!("[remote] view {view_id}: page ({ms} ms): {} bytes", body.body.len());
                 let page = PageResponse {
                     status: body.status,
                     headers: PAGE_HEADERS
@@ -728,14 +764,19 @@ impl Nodus {
                     body: String::from_utf8_lossy(&body.body).into_owned(),
                 };
                 lock(pages).insert(view_id.to_owned(), page.clone());
-                page
+                return page;
             }
-            None => lock(pages).get(view_id).cloned().unwrap_or_else(|| PageResponse {
-                status: 503,
-                headers: vec![("Content-Type", "text/plain;charset=UTF-8".to_owned())],
-                body: PAGE_AWAY.to_owned(),
-            }),
-        }
+            Ok(body) => format!("the server answered {}", body.status),
+            Err(why) => why,
+        };
+        let kept = lock(pages).get(view_id).cloned();
+        let instead = if kept.is_some() { "the last page" } else { "a 503" };
+        tracing::warn!("[remote] view {view_id}: no page ({ms} ms): {why}; showing {instead}");
+        kept.unwrap_or_else(|| PageResponse {
+            status: 503,
+            headers: vec![("Content-Type", "text/plain;charset=UTF-8".to_owned())],
+            body: PAGE_AWAY.to_owned(),
+        })
     }
 
     /// Linked projects get their server's name, colour and actions, from
@@ -875,6 +916,11 @@ async fn pass_on(core: Weak<Inner>, server_id: String, mut events: RemoteEvents)
                             .map(|p| p.id.clone())
                             .collect()
                     });
+                    // SRV-248: gone, so the state its boards get once it's
+                    // back is logged as a first one.
+                    if was_up {
+                        lock(&core.remotes.logged).retain(|id| !linked.contains(id));
+                    }
                     for project_id in linked {
                         let _ = core.events.send(Event::BoardChanged { project_id });
                     }

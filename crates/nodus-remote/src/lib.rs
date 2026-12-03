@@ -20,7 +20,7 @@
 //! and UDP gets through ([`call`]).
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nodus_domain::{Event, ServerState};
 use nodus_wire::client::{Client, ConnectError, Events, Received, hello};
@@ -437,6 +437,7 @@ impl Remote {
     pub fn close(&self) {
         self.task.abort();
         if let Some(client) = lock(&self.shared.client).take() {
+            tracing::info!("[remote] {}: closing the socket", self.shared.url);
             client.close();
         }
         self.shared.status.send_if_modified(|status| {
@@ -489,22 +490,49 @@ enum Failed {
     Refused(Hello),
 }
 
-/// The hello, checked, then the WebSocket.
+/// The hello, checked, then the WebSocket. Each step is logged with how
+/// long it took (SRV-248); the socket's own steps are the wire's.
 async fn attempt(url: &str, token: &str) -> Result<(Hello, Client, Events), Failed> {
+    let started = Instant::now();
     let said = match tokio::time::timeout(CONNECT_TIMEOUT, hello(url)).await {
         Ok(Ok(said)) => said,
-        Ok(Err(err)) => return Err(Failed::Unreachable(err.to_string(), None)),
-        Err(_) => return Err(Failed::Unreachable(TIMED_OUT.to_owned(), None)),
+        Ok(Err(err)) => {
+            tracing::warn!("[remote] {url}: no hello ({} ms): {err}", ms(started));
+            return Err(Failed::Unreachable(err.to_string(), None));
+        }
+        Err(_) => {
+            tracing::warn!("[remote] {url}: no hello ({} ms): {TIMED_OUT}", ms(started));
+            return Err(Failed::Unreachable(TIMED_OUT.to_owned(), None));
+        }
     };
+    tracing::info!(
+        "[remote] {url}: hello ({} ms): Nodus {}, protocol {}{}",
+        ms(started),
+        said.version,
+        said.protocol,
+        if said.needs_setup { ", waiting to be set up" } else { "" }
+    );
     if said.protocol != PROTOCOL {
+        tracing::warn!("[remote] {url}: the app speaks protocol {PROTOCOL}, so it won't connect");
         return Err(Failed::Mismatch(said));
     }
+    let started = Instant::now();
     match tokio::time::timeout(CONNECT_TIMEOUT, Client::connect(url, token)).await {
         Ok(Ok((client, events))) => Ok((said, client, events)),
         Ok(Err(ConnectError::Refused(401))) => Err(Failed::Refused(said)),
         Ok(Err(err)) => Err(Failed::Unreachable(err.to_string(), Some(said))),
-        Err(_) => Err(Failed::Unreachable(TIMED_OUT.to_owned(), Some(said))),
+        Err(_) => {
+            // The wire logs each step as it ends, so the last of them says
+            // where this one stopped.
+            tracing::warn!("[remote] {url}: no socket ({} ms): {TIMED_OUT}", ms(started));
+            Err(Failed::Unreachable(TIMED_OUT.to_owned(), Some(said)))
+        }
     }
+}
+
+/// Milliseconds since `started`, for a log line.
+fn ms(started: Instant) -> u128 {
+    started.elapsed().as_millis()
 }
 
 /// Connects, passes the events on until the connection drops, and does it
@@ -512,6 +540,10 @@ async fn attempt(url: &str, token: &str) -> Result<(Hello, Client, Events), Fail
 async fn keep_connected(shared: Arc<Shared>) {
     let mut failures = 0u32;
     loop {
+        match failures {
+            0 => tracing::info!("[remote] {}: connecting", shared.url),
+            n => tracing::info!("[remote] {}: connecting, try {}", shared.url, n.saturating_add(1)),
+        }
         let status = match attempt(&shared.url, &shared.token).await {
             Ok((said, client, events)) => {
                 if connected(&shared, said.clone(), client, events).await {
@@ -551,6 +583,8 @@ async fn keep_connected(shared: Arc<Shared>) {
 /// One connection, from `watch` to its end. False when it went before it
 /// was up.
 async fn connected(shared: &Shared, said: Hello, client: Client, mut events: Events) -> bool {
+    let url = &shared.url;
+    let started = Instant::now();
     let client = Arc::new(client);
     // `watch` goes first, before the client is anyone else's, so every call
     // made on this connection comes after it.
@@ -565,13 +599,28 @@ async fn connected(shared: &Shared, said: Hello, client: Client, mut events: Eve
         watching
     };
     let up = match watching {
-        Some(answer) => matches!(
-            tokio::time::timeout(timeout_for(&Request::Watch { projects: Vec::new() }), answer).await,
-            Ok(Ok(_))
-        ),
+        Some(answer) => {
+            let watched = tokio::time::timeout(timeout_for(&Request::Watch { projects: Vec::new() }), answer).await;
+            match watched {
+                Ok(Ok(_)) => true,
+                Ok(Err(err)) => {
+                    tracing::warn!("[remote] {url}: watch failed ({} ms): {}", ms(started), err.message);
+                    false
+                }
+                Err(_) => {
+                    tracing::warn!("[remote] {url}: watch failed ({} ms): {TIMED_OUT}", ms(started));
+                    false
+                }
+            }
+        }
         None => true,
     };
     if up {
+        let watching = lock(&shared.watched).len();
+        tracing::info!(
+            "[remote] {url}: connected ({} ms); projects watched: {watching}",
+            ms(started)
+        );
         shared.set(Status {
             state: ServerState::Connected,
             hello: Some(said),
@@ -583,6 +632,14 @@ async fn connected(shared: &Shared, said: Hello, client: Client, mut events: Eve
                 Received::Notice(notice) => RemoteEvent::Notice(notice),
             });
         }
+        let closed = client.closed().await;
+        let code = closed.code.map(|code| format!(", code {code}")).unwrap_or_default();
+        let why = if closed.reason.is_empty() { "" } else { ": " };
+        tracing::warn!(
+            "[remote] {url}: socket closed after {} s{code}{why}{}",
+            started.elapsed().as_secs(),
+            closed.reason
+        );
     }
     let mut current = lock(&shared.client);
     if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &client)) {

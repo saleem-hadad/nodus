@@ -13,6 +13,8 @@ publish.workspace = true
 nodus-host.workspace = true
 nodus-store.workspace = true
 nodus-ui.workspace = true
+# app.log (PLAT-142): the app's own subscriber for the crates' lines.
+tracing.workspace = true
 
 # Nodus.exe's icon and version strings (build.rs, Windows only).
 [build-dependencies]

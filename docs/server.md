@@ -78,6 +78,8 @@ The server runs Claude in auto mode, so it should reach none of your team's devi
 
 To join a server someone else set up, ask a member to invite your GitHub login, then **Connect to Server…** and sign in with GitHub.
 
+If joining goes wrong, the app's log says which step it stopped at: `app.log`, in `~/Library/Application Support/Nodus` on a Mac (Finder → Go → Go to Folder…) and `%APPDATA%\Nodus` on Windows (type it in File Explorer's address bar). Drag it into a GitHub issue (Help → Report a Problem… makes one), or send it to whoever helps you. It holds no tokens.
+
 Later, **Add from GitHub on <server>…** adds more projects: it's in the menu beside **New Project** on the projects grid, with **Connect to Server…**, and in the **New** menu of that server's boards. Settings → Servers manages members, devices, Claude accounts and the GitHub App, and shows recent activity.
 
 ## Calls

@@ -19,10 +19,14 @@
 //! server → client   { "ev": "server-notice", "p": { "kind": "…", "message": "…" } }
 //! client → server   { "presence": { "project": "…", "cursor": { "x", "y" } | null, "viewport": … | null } }
 //! server → client   { "ev": "presence", "p": { "project": "…", "peers": [ … ] } }   (SRV-180)
+//! server → client   { "ev": "call", "p": { "project": "…", "people": [ … ] } }      (SRV-192)
 //! ```
+//!
+//! A board's call has a socket of its own ([`CALL_PATH`], [`call_socket`]).
 
 mod auth;
 mod call;
+pub mod call_socket;
 #[cfg(feature = "client")]
 pub mod client;
 pub mod files;
@@ -35,6 +39,7 @@ use serde::{Deserialize, Serialize};
 
 pub use auth::*;
 pub use call::{CALLS, NOT_AVAILABLE, Request, SETUP_CALLS, Spot};
+pub use call_socket::{CALL_LIMIT, CALL_PATH, CallControl, CallReply};
 pub use files::{FILES_PATH, MAX_UPLOAD, UPLOADS_PATH, Upload};
 pub use frame::{Answer, CallError, CallFrame, Frame, FrameError};
 pub use pool::{ACCOUNT_FAILED, AccountState, ClaudeAccount, UsageWindow};
@@ -78,6 +83,11 @@ pub struct Hello {
     /// which reads as none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+    /// Whether its boards have calls (SRV-187): [`CALL_PATH`] and `ev:call`.
+    /// A server from before leaves it out, which reads as false, so an app
+    /// offers Join only where it's true.
+    #[serde(default)]
+    pub calls: bool,
 }
 
 /// SRV-222: a server's boards have rails, which its core steps.

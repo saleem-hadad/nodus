@@ -60,6 +60,9 @@ struct State {
 pub(crate) struct Presences {
     me: Weak<Presences>,
     state: Mutex<State>,
+    /// Marked whenever a connection comes onto a board, moves to another
+    /// or goes off: what calls show of where people are (SRV-192).
+    moves: watch::Sender<()>,
 }
 
 impl Presences {
@@ -69,6 +72,7 @@ impl Presences {
         let presences = Arc::new_cyclic(|me| Self {
             me: me.clone(),
             state: Mutex::new(State::default()),
+            moves: watch::channel(()).0,
         });
         let me = Arc::downgrade(&presences);
         tokio::spawn(async move {
@@ -101,6 +105,7 @@ impl Presences {
         let Some(project) = frame.project else {
             if let Some(gone) = state.peers.shift_remove(&connection) {
                 self.relay(&mut state, &gone.project);
+                self.moves.send_replace(());
             }
             return;
         };
@@ -128,11 +133,13 @@ impl Presences {
                         last: now,
                     },
                 );
+                self.moves.send_replace(());
                 None
             }
         };
         if let Some(left) = moved_from {
             self.relay(&mut state, &left);
+            self.moves.send_replace(());
         }
         self.relay(&mut state, &project);
     }
@@ -143,7 +150,22 @@ impl Presences {
         state.slots.remove(&connection);
         if let Some(gone) = state.peers.shift_remove(&connection) {
             self.relay(&mut state, &gone.project);
+            self.moves.send_replace(());
         }
+    }
+
+    /// The board `who`'s app is on: the one its newest connection there
+    /// last named. None while it's on none.
+    pub(crate) fn board_of(&self, who: &Identity) -> Option<String> {
+        let state = self.lock();
+        let peer = state.peers.values().rev().find(|peer| peer.who == *who)?;
+        Some(peer.project.clone())
+    }
+
+    /// Changes whenever a connection comes onto a board, moves to another
+    /// or goes off one.
+    pub(crate) fn moves(&self) -> watch::Receiver<()> {
+        self.moves.subscribe()
     }
 
     /// Takes off every peer whose last frame is older than the timeout.
@@ -158,6 +180,9 @@ impl Presences {
             }
             fresh
         });
+        if !boards.is_empty() {
+            self.moves.send_replace(());
+        }
         for project in boards {
             self.relay(&mut state, &project);
         }
@@ -342,6 +367,29 @@ mod tests {
         assert_eq!(logins(&told(&mut alice).unwrap()), ["octo"]);
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(told(&mut alice).unwrap().peers.is_empty());
+    }
+
+    /// SRV-192: which board a device is on, and a mark whenever someone
+    /// comes onto a board, moves or goes, but not as their pointer moves.
+    #[tokio::test(start_paused = true)]
+    async fn says_which_board_a_device_is_on() {
+        let presences = Presences::start();
+        let mut moves = presences.moves();
+        presences.connect(1);
+        assert_eq!(presences.board_of(&who("alice")), None);
+        presences.frame(1, who("alice"), on("p1", 0.0));
+        assert_eq!(presences.board_of(&who("alice")).as_deref(), Some("p1"));
+        assert!(moves.has_changed().unwrap());
+        moves.borrow_and_update();
+        presences.frame(1, who("alice"), on("p1", 5.0));
+        assert!(!moves.has_changed().unwrap());
+        presences.frame(1, who("alice"), on("p2", 5.0));
+        assert!(moves.has_changed().unwrap());
+        assert_eq!(presences.board_of(&who("alice")).as_deref(), Some("p2"));
+        moves.borrow_and_update();
+        presences.disconnect(1);
+        assert!(moves.has_changed().unwrap());
+        assert_eq!(presences.board_of(&who("alice")), None);
     }
 
     #[tokio::test(start_paused = true)]

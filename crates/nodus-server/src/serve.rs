@@ -13,6 +13,7 @@ use nodus_updater::{BoxFuture, HttpResponse, Platform, RunOutput, System};
 use tokio::net::TcpListener;
 
 use crate::auth::Auth;
+use crate::call::Calls;
 use crate::data::{self, ServerEnv};
 use crate::hosting::ServerHosting;
 use crate::http;
@@ -58,6 +59,8 @@ pub(crate) struct Server {
     pub hosts: Hosts,
     /// Who is on which board (SRV-180).
     pub presences: Arc<Presences>,
+    /// Each board's call (SRV-187).
+    pub calls: Arc<Calls>,
     /// Whose size each session's terminal follows (SRV-144).
     pub terminals: Terminals,
     /// Updating the server from the app (SRV-200).
@@ -148,6 +151,12 @@ async fn run(options: ServeOptions, log: &Logger) -> Result<(), String> {
     tokio::spawn(crate::pool::run(Arc::clone(&hosting.pool), nodus.clone()));
 
     let updates = crate::update::Updates::new(auth.github.api());
+    let presences = Presences::start();
+    // SRV-192: `ev:call` reaches the main sockets as the core's events do.
+    let calls = Calls::start(Arc::clone(&presences), {
+        let nodus = nodus.clone();
+        move |event| nodus.emit(event)
+    });
     let server = Arc::new(Server {
         nodus: nodus.clone(),
         uploads,
@@ -156,7 +165,8 @@ async fn run(options: ServeOptions, log: &Logger) -> Result<(), String> {
         hosting,
         run_home,
         hosts: Hosts::new(&tailscale, address.ip()),
-        presences: Presences::start(),
+        presences,
+        calls,
         terminals: Terminals::default(),
         updates,
         sessions: Mutex::new(HashMap::new()),

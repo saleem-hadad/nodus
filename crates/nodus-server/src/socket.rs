@@ -162,10 +162,10 @@ pub(crate) async fn serve(server: Arc<Server>, socket: Socket, who: Who) {
     }
 }
 
-/// Who a connection is on a board (SRV-180): its member's login and its
-/// device, from its token. A development token is `dev`, each connection a
-/// device of its own.
-fn identity(server: &Server, who: &Who, connection: u64) -> Option<Identity> {
+/// Who a connection is on a board (SRV-180) and in a call (SRV-189): its
+/// member's login and its device, from its token. A development token is
+/// `dev`, each connection a device of its own.
+pub(crate) fn identity(server: &Server, who: &Who, connection: u64) -> Option<Identity> {
     match who {
         Who::Device { id, .. } => Some(Identity {
             login: server.auth.login_of(who)?,
@@ -375,6 +375,8 @@ impl Forwarder {
             | Event::BoardToolChange { project_id, .. }
             | Event::View { project_id, .. } => self.watched.contains(project_id),
             Event::RunFinished(run) => self.watched.contains(&run.project_id),
+            // SRV-192: who's in the project's call.
+            Event::Call(roster) => self.watched.contains(&roster.project),
             // SRV-105: the pool is the whole server's, so every member's.
             // SRV-200: so is an update.
             Event::ProjectsChanged | Event::AccountsChanged { .. } | Event::ServerUpdate { .. } => true,
@@ -405,7 +407,17 @@ impl Forwarder {
     async fn control(&mut self, control: Control, events: &mut broadcast::Receiver<Event>) -> bool {
         match control {
             Control::Watch { id, projects } => {
-                self.watched = projects.into_iter().collect();
+                let watched: HashSet<String> = projects.into_iter().collect();
+                let started: Vec<String> = watched.difference(&self.watched).cloned().collect();
+                self.watched = watched;
+                // SRV-192: who's in the call of each project it starts
+                // watching, before the answer.
+                for project in started {
+                    let text = Frame::Event(Event::Call(self.server.calls.roster(&project))).to_text();
+                    if self.outbox.send(Outgoing::Text(text)).await.is_err() {
+                        return false;
+                    }
+                }
                 self.answer(id, Ok(Value::Null)).await
             }
             Control::Open {

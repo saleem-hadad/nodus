@@ -1,7 +1,8 @@
 //! A client over the frames: connects to a server's WebSocket with a token,
 //! makes calls, and hands out the events the server sends it. The server's
 //! command line and its tests use it; the app's client builds timeouts and
-//! reconnecting on top (SRV-028).
+//! reconnecting on top (SRV-028). [`CallClient`] is the same for a board's
+//! call socket (SRV-187).
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -21,10 +22,12 @@ use tokio_tungstenite::tungstenite::http::Uri;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, ClientRequestBuilder, Message};
 
+use crate::call_socket::MAX_CALL_FRAME;
 use crate::{
-    CallError, CallFrame, Frame, GITHUB_NONCE_PATH, HELLO_PATH, Hello, HttpError, MAX_FRAME, Nonce, NonceRequest,
-    Notice, PORT, PROVE_PATH, Proof, Request, SETUP_CLAIM_PATH, SIGN_IN_PATH, SIGN_IN_POLL_PATH, SOCKET_PATH,
-    SetupClaim, SetupClaimed, SignInPoll, SignInPollRequest, SignInStart, SignInStarted,
+    CALL_PATH, CallControl, CallError, CallFrame, CallReply, Frame, GITHUB_NONCE_PATH, HELLO_PATH, Hello, HttpError,
+    MAX_FRAME, Nonce, NonceRequest, Notice, PORT, PROVE_PATH, Proof, Request, SETUP_CLAIM_PATH, SIGN_IN_PATH,
+    SIGN_IN_POLL_PATH, SOCKET_PATH, SetupClaim, SetupClaimed, SignInPoll, SignInPollRequest, SignInStart,
+    SignInStarted,
 };
 
 /// What a call waiting when the connection goes fails with.
@@ -399,23 +402,7 @@ impl Client {
     /// the only place a token goes (SRV-022), once the server has proved
     /// it's the token's (SRV-030).
     pub async fn connect(address: &str, token: &str) -> Result<(Self, Events), ConnectError> {
-        let authority = authority(address)?;
-        let uri: Uri = format!("ws://{authority}{SOCKET_PATH}")
-            .parse()
-            .map_err(|_| ConnectError::Address(address.to_owned()))?;
-        let request = ClientRequestBuilder::new(uri).with_header("Authorization", format!("Bearer {token}"));
-        let mut stream = TcpStream::connect(&authority).await?;
-        prove(&mut stream, &authority, token).await?;
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(MAX_FRAME))
-            .max_frame_size(Some(MAX_FRAME));
-        let (socket, _) = tokio_tungstenite::client_async_with_config(request, stream, Some(config))
-            .await
-            .map_err(|err| match err {
-                tungstenite::Error::Http(response) => ConnectError::Refused(response.status().as_u16()),
-                tungstenite::Error::Io(err) => ConnectError::Io(err),
-                err => ConnectError::Protocol(err.to_string()),
-            })?;
+        let socket = open(address, token, SOCKET_PATH, MAX_FRAME, false).await?;
         let (mut sink, stream) = socket.split();
 
         let (outbox, mut sending) = mpsc::unbounded_channel::<Message>();
@@ -523,6 +510,168 @@ impl Client {
 }
 
 impl Drop for Client {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// Opens a WebSocket at `path` on `address`, with `token` as `Authorization:
+/// Bearer` once the server has proved it's the token's (SRV-030), taking
+/// frames of up to `max_frame` bytes. `no_delay` sends each frame at once.
+async fn open(
+    address: &str,
+    token: &str,
+    path: &str,
+    max_frame: usize,
+    no_delay: bool,
+) -> Result<tokio_tungstenite::WebSocketStream<TcpStream>, ConnectError> {
+    let authority = authority(address)?;
+    let uri: Uri = format!("ws://{authority}{path}")
+        .parse()
+        .map_err(|_| ConnectError::Address(address.to_owned()))?;
+    let request = ClientRequestBuilder::new(uri).with_header("Authorization", format!("Bearer {token}"));
+    let mut stream = TcpStream::connect(&authority).await?;
+    prove(&mut stream, &authority, token).await?;
+    if no_delay {
+        stream.set_nodelay(true)?;
+    }
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(max_frame))
+        .max_frame_size(Some(max_frame));
+    let (socket, _) = tokio_tungstenite::client_async_with_config(request, stream, Some(config))
+        .await
+        .map_err(|err| match err {
+            tungstenite::Error::Http(response) => ConnectError::Refused(response.status().as_u16()),
+            tungstenite::Error::Io(err) => ConnectError::Io(err),
+            err => ConnectError::Protocol(err.to_string()),
+        })?;
+    Ok(socket)
+}
+
+/// What a server's call socket brings (SRV-187).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallReceived {
+    /// An audio frame from someone else in the call, with their slot written
+    /// in; [`crate::call_socket::AudioHeader::read`] reads it.
+    Audio(Vec<u8>),
+    Reply(CallReply),
+}
+
+/// What the call socket brings, in the order it came.
+pub struct CallEvents {
+    received: mpsc::UnboundedReceiver<CallReceived>,
+}
+
+impl CallEvents {
+    /// The next frame; none once the socket has closed and every frame
+    /// before that has been taken.
+    pub async fn next(&mut self) -> Option<CallReceived> {
+        self.received.recv().await
+    }
+
+    /// The next frame that has arrived, without waiting.
+    pub fn try_next(&mut self) -> Option<CallReceived> {
+        self.received.try_recv().ok()
+    }
+}
+
+/// One connection to a server's call socket ([`CALL_PATH`], SRV-187): into
+/// a board's call and out, and audio frames out. Sends from any task.
+pub struct CallClient {
+    outbox: mpsc::UnboundedSender<Message>,
+    closed: watch::Receiver<Option<Closed>>,
+}
+
+impl CallClient {
+    /// Opens the call socket at `address` with a device's `token`, as
+    /// [`Client::connect`] opens the main one. It's in no call until
+    /// [`CallClient::join`].
+    pub async fn connect(address: &str, token: &str) -> Result<(Self, CallEvents), ConnectError> {
+        let socket = open(address, token, CALL_PATH, MAX_CALL_FRAME, true).await?;
+        let (mut sink, mut stream) = socket.split();
+        let (outbox, mut sending) = mpsc::unbounded_channel::<Message>();
+        tokio::spawn(async move {
+            while let Some(message) = sending.recv().await {
+                let closing = matches!(message, Message::Close(_));
+                if sink.send(message).await.is_err() || closing {
+                    break;
+                }
+            }
+        });
+        let (received, receiving) = mpsc::unbounded_channel();
+        let (ended, closed) = watch::channel(None);
+        tokio::spawn(async move {
+            let mut closed = Closed::default();
+            while let Some(message) = stream.next().await {
+                let frame = match message {
+                    Ok(Message::Binary(audio)) => CallReceived::Audio(audio.to_vec()),
+                    Ok(Message::Text(text)) => match CallReply::read(text.as_str()) {
+                        Some(reply) => CallReceived::Reply(reply),
+                        // A newer server's.
+                        None => continue,
+                    },
+                    Ok(Message::Close(frame)) => {
+                        if let Some(frame) = frame {
+                            closed = Closed {
+                                code: Some(frame.code.into()),
+                                reason: frame.reason.to_string(),
+                            };
+                        }
+                        break;
+                    }
+                    Ok(_) => continue,
+                    Err(err) => {
+                        closed.reason = err.to_string();
+                        break;
+                    }
+                };
+                let _ = received.send(frame);
+            }
+            ended.send_replace(Some(closed));
+        });
+        Ok((Self { outbox, closed }, CallEvents { received: receiving }))
+    }
+
+    /// Into `project`'s call, out of any other; the server answers
+    /// [`CallReply::Joined`] or [`CallReply::Refused`]. False once the
+    /// socket has gone.
+    pub fn join(&self, project: &str) -> bool {
+        self.control(&CallControl::Join {
+            project: project.to_owned(),
+        })
+    }
+
+    /// Out of the call; the server answers [`CallReply::Left`].
+    pub fn leave(&self) -> bool {
+        self.control(&CallControl::Leave {})
+    }
+
+    fn control(&self, control: &CallControl) -> bool {
+        self.outbox.send(Message::text(control.to_text())).is_ok()
+    }
+
+    /// Sends an audio frame ([`crate::call_socket::AudioHeader::frame`]) to
+    /// everyone else in the call. False once the socket has gone.
+    pub fn send_audio(&self, frame: Vec<u8>) -> bool {
+        self.outbox.send(Message::binary(frame)).is_ok()
+    }
+
+    /// Closes the socket, which takes it out of its call.
+    pub fn close(&self) {
+        let _ = self.outbox.send(Message::Close(None));
+    }
+
+    /// Waits until the socket has closed, from either side.
+    pub async fn closed(&self) -> Closed {
+        let mut closed = self.closed.clone();
+        match closed.wait_for(Option::is_some).await {
+            Ok(ended) => ended.clone().unwrap_or_default(),
+            Err(_) => Closed::default(),
+        }
+    }
+}
+
+impl Drop for CallClient {
     fn drop(&mut self) {
         self.close();
     }

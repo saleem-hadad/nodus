@@ -24,7 +24,8 @@
 //!   A member updates it from the app: it installs the newest signed
 //!   release and exits, for systemd to start it again (SRV-200). Uploads
 //!   go in `--uploads`, a folder the sessions can read, else in
-//!   `<data>/uploads` (SRV-163).
+//!   `<data>/uploads` (SRV-163). Each board has a live audio call, on a
+//!   socket of its own that the server only forwards (SRV-187).
 //! - `setup-code`: a fresh setup code, while the server has no member yet,
 //!   which cancels every earlier code and setup token (SRV-060).
 //! - `host`: the session host, as the app runs it (`Nodus host …`), or on
@@ -36,6 +37,7 @@
 mod app_key;
 mod audit;
 mod auth;
+mod call;
 mod calls;
 mod credential;
 mod data;

@@ -276,6 +276,8 @@ impl Auth {
             protocol: PROTOCOL,
             needs_setup: self.needs_setup(),
             features: nodus_wire::FEATURES.iter().map(|&f| f.to_owned()).collect(),
+            // SRV-187: its boards have calls.
+            calls: true,
         }
     }
 

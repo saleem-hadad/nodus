@@ -39,6 +39,31 @@ pub struct Presence {
     pub peers: Vec<PresencePeer>,
 }
 
+/// `ev:call`: who is in a server board's call (SRV-192), sent to everyone
+/// watching the project whenever it changes. Nothing about audio: who's
+/// talking travels in the audio frames' slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallRoster {
+    /// The project whose call it is.
+    pub project: String,
+    /// Everyone in it, in the order they joined; none once it's empty.
+    pub people: Vec<CallPerson>,
+}
+
+/// Someone in a board's call: one of a member's devices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallPerson {
+    /// Their GitHub login, from their device's token.
+    pub login: String,
+    pub device: String,
+    /// The slot their audio frames carry.
+    pub slot: u8,
+    /// The board their app is on, by its project id; none while it's on
+    /// none. They stay in the call on another board, shown dimmed there.
+    pub board: Option<String>,
+}
+
 /// The colours presence picks from: bright enough on both themes, and far
 /// enough apart to tell two people apart.
 pub const PRESENCE_COLORS: [&str; 10] = [
@@ -87,6 +112,31 @@ mod tests {
         assert_eq!(
             crate::json::to_string(&presence).unwrap(),
             r##"{"project":"p1","peers":[{"login":"octo","device":"d1","color":"#0090ff","cursor":{"x":10.5,"y":-2},"viewport":null}]}"##
+        );
+    }
+
+    #[test]
+    fn a_call_roster_goes_over_the_wire_with_null_for_no_board() {
+        let roster = CallRoster {
+            project: "p1".into(),
+            people: vec![
+                CallPerson {
+                    login: "octo".into(),
+                    device: "d1".into(),
+                    slot: 0,
+                    board: Some("p2".into()),
+                },
+                CallPerson {
+                    login: "alice".into(),
+                    device: "d2".into(),
+                    slot: 1,
+                    board: None,
+                },
+            ],
+        };
+        assert_eq!(
+            crate::json::to_string(&roster).unwrap(),
+            r#"{"project":"p1","people":[{"login":"octo","device":"d1","slot":0,"board":"p2"},{"login":"alice","device":"d2","slot":1,"board":null}]}"#
         );
     }
 }

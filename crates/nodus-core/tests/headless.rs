@@ -19,7 +19,7 @@ use nodus_core::domain::{
 use nodus_core::{AppShell, BoxFuture, EnvSource, HostLauncher, Nodus, NodusConfig, ReplaceChoice};
 use nodus_host_proto::HostPaths;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
@@ -33,11 +33,14 @@ const WAIT: Duration = Duration::from_secs(20);
 #[derive(Default)]
 struct InProcessHost {
     started: Mutex<Vec<JoinHandle<i32>>>,
+    /// The socket the last host started listens on.
+    socket: Mutex<Option<PathBuf>>,
 }
 
 impl HostLauncher for InProcessHost {
     fn start(&self, paths: &HostPaths) -> std::io::Result<()> {
         nodus_host_proto::ensure_private_dir(&paths.dir)?;
+        *self.socket.lock().unwrap() = Some(paths.socket.clone());
         let (log, _lines) = nodus_host::Logger::memory();
         let args = [
             paths.socket.to_string_lossy().into_owned(),
@@ -52,6 +55,42 @@ impl HostLauncher for InProcessHost {
 impl InProcessHost {
     fn count(&self) -> usize {
         self.started.lock().unwrap().len()
+    }
+
+    /// A live session's queue as the host keeps it, from the welcome it
+    /// gives a connection (QUEUE-004). The hello is on another protocol, so
+    /// the connection never counts as an app.
+    async fn queue(&self, session_id: &str) -> Vec<QueuedPrompt> {
+        let socket = self.socket.lock().unwrap().clone().expect("a host started");
+        let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+        stream
+            .write_all(b"{\"type\":\"hello\",\"protocol\":0}\n")
+            .await
+            .unwrap();
+        let mut line = String::new();
+        tokio::io::BufReader::new(stream).read_line(&mut line).await.unwrap();
+        let welcome: Value = serde_json::from_str(&line).unwrap();
+        let session = welcome["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["sessionId"] == session_id);
+        session
+            .and_then(|s| s.get("queue"))
+            .map(|queue| serde_json::from_value(queue.clone()).unwrap())
+            .unwrap_or_default()
+    }
+
+    /// Waits until the host holds `items` as a session's queue: the app
+    /// says `Event::Queue` as it sends them, before the host has read them.
+    async fn holds(&self, session_id: &str, items: &[QueuedPrompt]) {
+        tokio::time::timeout(WAIT, async {
+            while self.queue(session_id).await != items {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the host never held {items:?}"));
     }
 
     /// Waits for every host started to exit, and gives their exit codes.
@@ -843,6 +882,7 @@ async fn queued_prompts_go_to_claude_when_its_turn_ends() {
     events
         .until(|e| *e == queue_event(&[first.clone(), second.clone()]))
         .await;
+    world.host.holds(&id, &[first.clone(), second.clone()]).await;
 
     // The turn ends: the host answers the Stop hook with the first, and the
     // card carries on working.
@@ -867,6 +907,9 @@ async fn queued_prompts_go_to_claude_when_its_turn_ends() {
     events.until(|e| *e == queue_event(&[])).await;
     let third = sessions.enqueue(&id, "and push").await.unwrap();
     events.until(|e| *e == queue_event(std::slice::from_ref(&third))).await;
+    // The host's echo of the emptied queue reaches the app before its Stop
+    // does, and doesn't take the third back out of the app's.
+    world.host.holds(&id, std::slice::from_ref(&third)).await;
     hook(port, &token, &id, "Stop", &json!({})).await;
     events.until(|e| *e == queue_event(&[])).await;
     events.printed(&id, "and push\x1b[201~").await;

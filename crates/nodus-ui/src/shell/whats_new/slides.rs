@@ -24,6 +24,13 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
+        version: "1.0.50",
+        title: "Calls on server boards",
+        text: "Click the headphones to talk with your team. The talker’s pointer glows where they point.",
+        light: shot!("1.0.50-call-light"),
+        dark: shot!("1.0.50-call-dark"),
+    },
+    Slide {
         version: "1.0.49",
         title: "Claude changes the board",
         text: "Select things and ask Claude to tidy, sort or recolour them. {⌘Z} takes it back.",

@@ -26,11 +26,14 @@
 //!                                                  adds a server (SRV-060) and links its projects by
 //!                                                  name or id ("link":"all" for every one); gives
 //!                                                  {server, linked}
-//! {"cmd":"call"}                                   this app's board call (UI-343…UI-347):
-//!                                                  {mine: {phase, slot, muted, me, levels…} | null,
+//! {"cmd":"call"}                                   this app's board call (UI-343…UI-349):
+//!                                                  {mine: {phase, slot, muted, prompting,
+//!                                                  talkingWhileMuted, mutedHint, me, levels…} | null,
 //!                                                  people, joining, notice, stats: {slot: counts}}
 //! {"cmd":"call-feed","path":"/…/speech.wav"}     what the call's microphone hears next
 //!                                                  (48 kHz mono WAV), as if someone spoke
+//! {"cmd":"call-muted-talk","talking":true}         the voice unit hears you start (or stop)
+//!                                                  talking while muted (VOICE-057, UI-349)
 //! {"cmd":"open","project":"storefront"}          a project's board, by name
 //! {"cmd":"board","project":"storefront"}         that board as the core has it (cards, notes, ink, views)
 //! {"cmd":"doc","path":"docs/intent.md","x":400,"y":300}   a doc card put on the open board
@@ -601,6 +604,15 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
             }
             Ok(json!({ "seconds": seconds }))
         }
+        // The voice unit's muted-speech signal, which no speaker can set off
+        // either: `You’re muted` shows under Mute (UI-349).
+        "call-muted-talk" => {
+            let talking = command.get("talking").and_then(Value::as_bool).unwrap_or(true);
+            if !nodus.calls().stand_in_muted_talk(talking) {
+                return Err("not in a call".into());
+            }
+            Ok(json!({ "talking": talking }))
+        }
         "open" => {
             // A project's board by name, as a double-click on its folder opens it.
             let name = command.get("project").and_then(Value::as_str).unwrap_or_default();
@@ -1068,9 +1080,9 @@ async fn connect(nodus: &nodus_core::Nodus, command: &Value, cx: &mut AsyncApp) 
 /// this app's call, by slot, wherever the app is.
 fn call_state(nodus: &nodus_core::Nodus, cx: &mut AsyncApp) -> Value {
     let mine = nodus.calls().current();
-    let (people, joining, notice, in_mine) = cx.update(|cx| {
+    let (people, joining, notice, in_mine, muted_hint) = cx.update(|cx| {
         let Some(shell) = window::main_shell(cx) else {
-            return (Vec::new(), false, None, Vec::new());
+            return (Vec::new(), false, None, Vec::new(), false);
         };
         let state = shell.read(cx).state.read(cx);
         let project = state
@@ -1079,6 +1091,7 @@ fn call_state(nodus: &nodus_core::Nodus, cx: &mut AsyncApp) -> Value {
             .map(str::to_owned)
             .or_else(|| mine.as_ref().map(|c| c.project_id.clone()));
         let peers = state.peers.read(cx);
+        let muted_hint = peers.muted_hint();
         let in_mine = mine
             .as_ref()
             .map_or_else(Vec::new, |c| peers.call_people(&c.project_id).to_vec());
@@ -1090,8 +1103,9 @@ fn call_state(nodus: &nodus_core::Nodus, cx: &mut AsyncApp) -> Value {
                     .notice(&project)
                     .map(|n| json!({ "message": n.message, "microphone": n.microphone })),
                 in_mine,
+                muted_hint,
             ),
-            None => (Vec::new(), false, None, in_mine),
+            None => (Vec::new(), false, None, in_mine, muted_hint),
         }
     });
     let slots: Vec<u8> = in_mine.iter().map(|p| p.slot).collect();
@@ -1110,7 +1124,8 @@ fn call_state(nodus: &nodus_core::Nodus, cx: &mut AsyncApp) -> Value {
     let mine = mine.map(|c| {
         json!({
             "server": c.server_id, "project": c.project_id, "phase": format!("{:?}", c.phase),
-            "slot": c.slot, "muted": c.muted, "prompting": c.prompting, "me": c.me,
+            "slot": c.slot, "muted": c.muted, "prompting": c.prompting,
+            "talkingWhileMuted": c.talking_while_muted, "mutedHint": muted_hint, "me": c.me,
             "levels": c.levels, "deviceError": c.device_error,
         })
     });

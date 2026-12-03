@@ -6,6 +6,7 @@
 //! ```text
 //! client → server   text     { "join": { "project": "p1" } }
 //!                            { "leave": {} }
+//!                            { "prompting": { "on": true } }
 //! server → client   text     { "joined": { "project": "p1", "slot": 2 } }
 //!                            { "left": { "project": "p1", "otherDevice": false } }
 //!                            { "refused": { "project": "p1", "message": "…" } }
@@ -109,6 +110,10 @@ pub enum CallControl {
     Join { project: String },
     /// Out of the call it's in.
     Leave {},
+    /// A voice prompt started or stopped recording: the roster says it
+    /// (`nodus_domain::CallPerson::prompting`). A server from before
+    /// ignores it.
+    Prompting { on: bool },
 }
 
 /// What the server says on the call socket, as JSON text.
@@ -206,10 +211,14 @@ mod tests {
         assert_eq!(CallControl::read(&join.to_text()), Some(join));
         assert_eq!(CallControl::Leave {}.to_text(), r#"{"leave":{}}"#);
         assert_eq!(CallControl::read(r#"{"leave":{}}"#), Some(CallControl::Leave {}));
+        let prompting = CallControl::Prompting { on: true };
+        assert_eq!(prompting.to_text(), r#"{"prompting":{"on":true}}"#);
+        assert_eq!(CallControl::read(&prompting.to_text()), Some(prompting));
         for wrong in [
             r#"{"join":{"project":""}}"#,
             r#"{"join":{}}"#,
             r#"{"mute":{}}"#,
+            r#"{"prompting":{}}"#,
             "[1]",
             "",
         ] {

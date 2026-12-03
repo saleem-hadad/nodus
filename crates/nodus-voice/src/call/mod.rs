@@ -362,6 +362,13 @@ impl Call {
     pub fn feed(&self, samples: &[f32]) {
         lock(&self.tap.fed).extend(samples.iter().copied());
     }
+
+    /// The voice unit's muted-speech signal (VOICE-057), as if it heard
+    /// someone start or stop talking: for the app's test driver, for the
+    /// same reason as [`Call::feed`].
+    pub fn stand_in_muted_talk(&self, talking: bool) {
+        self.tap.set_talking_while_muted(Some(talking));
+    }
 }
 
 impl Drop for Call {

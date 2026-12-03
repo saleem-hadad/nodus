@@ -62,6 +62,10 @@ pub struct CallPerson {
     /// The board their app is on, by its project id; none while it's on
     /// none. They stay in the call on another board, shown dimmed there.
     pub board: Option<String>,
+    /// A voice prompt of theirs is recording, so the call doesn't hear
+    /// them: they're talking to Claude. A server from before leaves it out.
+    #[serde(default)]
+    pub prompting: bool,
 }
 
 /// The colours presence picks from: bright enough on both themes, and far
@@ -125,18 +129,25 @@ mod tests {
                     device: "d1".into(),
                     slot: 0,
                     board: Some("p2".into()),
+                    prompting: false,
                 },
                 CallPerson {
                     login: "alice".into(),
                     device: "d2".into(),
                     slot: 1,
                     board: None,
+                    prompting: true,
                 },
             ],
         };
         assert_eq!(
             crate::json::to_string(&roster).unwrap(),
-            r#"{"project":"p1","people":[{"login":"octo","device":"d1","slot":0,"board":"p2"},{"login":"alice","device":"d2","slot":1,"board":null}]}"#
+            r#"{"project":"p1","people":[{"login":"octo","device":"d1","slot":0,"board":"p2","prompting":false},{"login":"alice","device":"d2","slot":1,"board":null,"prompting":true}]}"#
         );
+        // From a server before talking to Claude was said.
+        let before: CallRoster =
+            serde_json::from_str(r#"{"project":"p1","people":[{"login":"octo","device":"d1","slot":0,"board":null}]}"#)
+                .unwrap();
+        assert!(!before.people[0].prompting);
     }
 }

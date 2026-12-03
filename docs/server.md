@@ -78,6 +78,16 @@ To join a server someone else set up, ask a member to invite your GitHub login, 
 
 Later, **Add from GitHub on <server>…** adds more projects: it's in the menu beside **New Project** on the projects grid, with **Connect to Server…**, and in the **New** menu of that server's boards. Settings → Servers manages members, devices, Claude accounts and the GitHub App, and shows recent activity.
 
+## Calls
+
+Each server board has a live audio call, so you can talk the work through while you look at the same board. Calls are on the Mac for now.
+
+- **Joining.** Click the headphones beside the people on the board. You join muted: click the mic to talk. Only speech is sent, and echo cancellation keeps the call out of your microphone, so the Mac's speakers work without headphones. Up to 8 people fit in a call.
+- **Who's talking.** Their avatar's ring swells with their voice, and their pointer glows faintly on the board. Click their avatar to follow them, and their glowing pointer walks you through what they're talking about.
+- **Talking to Claude.** While you record a voice prompt, the call doesn't hear you, and a small mark on your avatar tells the others. If you talk while muted, **You're muted** shows under the mic.
+- **Other boards.** You stay in the call when you open another board or the grid. A chip there shows who's talking, with Mute and Leave.
+- **The network.** Audio goes through the server on a socket of its own, on the same port as the app. The server only forwards it and keeps none of it.
+
 ## The two users
 
 - **`nodus`** runs the server itself (`nodus.service`). It keeps the boards, the members and their devices, the GitHub App's private key, the Claude accounts and the audit log in `/home/nodus`, which only it can read. It never runs anything inside a project.

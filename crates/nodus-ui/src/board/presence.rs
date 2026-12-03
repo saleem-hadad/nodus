@@ -16,6 +16,10 @@
 //!   its server last said (`ev:call`), and this app's own call from the
 //!   core, levels and all, live here too, so a voice moving a ring redraws
 //!   the title bar and not the board's nodes.
+//! - The call's finishing touches: the pointer of someone talking glows
+//!   under it with their voice (BOARD-198), someone's voice prompt marks
+//!   their avatar (UI-348), and talking while muted says so under Mute
+//!   (UI-349).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -23,8 +27,9 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    PathBuilder, Rgba, StatefulInteractiveElement, Styled, Task, Window, canvas, deferred, div, point, px,
+    AnyElement, App, Bounds, BoxShadow, Context, Corners, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, PathBuilder, Rgba, StatefulInteractiveElement, Styled, Task, Window, canvas, deferred,
+    div, point, px, size,
 };
 use nodus_core::PRESENCE_EVERY;
 use nodus_core::{CallPhase, MICROPHONE_REFUSED, MyCall, Nodus};
@@ -66,6 +71,18 @@ const SWELL_ALPHA: f32 = 0.45;
 const AWAY_OPACITY: f32 = 0.45;
 /// Below this, nobody is talking, so the chip shows no speaker (UI-346).
 const TALKING: f32 = 0.05;
+/// The glow under a talker's pointer (BOARD-198): a soft disc this wide at
+/// 0.6 of it, growing to 1.4 of it at full voice, in their colour at this
+/// strength, blurred this much, centred this far from the tip. Faint, as
+/// the board's ambient motion is.
+const GLOW: f32 = 30.0;
+const GLOW_ALPHA: f32 = 0.24;
+const GLOW_BLUR: f32 = 6.0;
+const GLOW_AT: (f32, f32) = (3.0, 5.0);
+/// The glow fades in up to this level, so it comes and goes with the voice.
+const GLOW_FULL_FROM: f32 = 0.2;
+/// How long `You’re muted` stays once you've stopped talking (UI-349).
+const MUTED_HINT_FOR: Duration = Duration::from_secs(2);
 
 /// A pointer on its way from where it was drawn to where it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -164,6 +181,10 @@ pub struct Peers {
     my_login: Option<String>,
     notice: Option<CallNotice>,
     notice_timer: Option<Task<()>>,
+    /// UI-349: `You’re muted` shows under Mute, and what takes it away once
+    /// the talking stops.
+    muted_hint: bool,
+    muted_hint_timer: Option<Task<()>>,
 }
 
 impl Peers {
@@ -182,6 +203,8 @@ impl Peers {
             my_login: None,
             notice: None,
             notice_timer: None,
+            muted_hint: false,
+            muted_hint_timer: None,
         }
     }
 
@@ -250,7 +273,37 @@ impl Peers {
         }
         self.mine = call;
         self.learn_my_login();
+        self.hint_muted_talk(cx);
         cx.notify();
+    }
+
+    /// UI-349: whether `You’re muted` shows under Mute.
+    pub fn muted_hint(&self) -> bool {
+        self.muted_hint
+    }
+
+    /// UI-349: talking muted, as the voice unit hears it (VOICE-057), shows
+    /// the hint at once; it goes [`MUTED_HINT_FOR`] after the talking
+    /// stops, or at once on unmuting or leaving.
+    fn hint_muted_talk(&mut self, cx: &mut Context<'_, Self>) {
+        let call = self.mine.as_ref();
+        let muted = call.is_some_and(|c| c.muted);
+        if muted && call.is_some_and(|c| c.talking_while_muted == Some(true)) {
+            self.muted_hint = true;
+            self.muted_hint_timer = None;
+        } else if !muted {
+            self.muted_hint = false;
+            self.muted_hint_timer = None;
+        } else if self.muted_hint && self.muted_hint_timer.is_none() {
+            self.muted_hint_timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(MUTED_HINT_FOR).await;
+                let _ = this.update(cx, |peers, cx| {
+                    peers.muted_hint = false;
+                    peers.muted_hint_timer = None;
+                    cx.notify();
+                });
+            }));
+        }
     }
 
     /// Your login, from the call's roster by your slot.
@@ -654,15 +707,17 @@ impl BoardCanvas {
     }
 
     /// The others' pointers, each in its colour with its login, over the
-    /// nodes and the ink. A gliding one asks for the next frame for
-    /// [`Peers`] alone.
+    /// nodes and the ink, and a glow under the pointer of someone talking
+    /// in this app's call (BOARD-198). A gliding one asks for the next
+    /// frame for [`Peers`] alone; so do the call's levels.
     pub(crate) fn render_cursors(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
         let peers = self.peers(cx);
         let now = Instant::now();
         let (w, h) = self.canvas_size();
         let mut gliding = false;
-        let cursors: Vec<(f32, f32, Hsla, String)> = peers
-            .read(cx)
+        let read = peers.read(cx);
+        let talking = talking_in(read.my_call(), read.call_people(&self.project_id), &self.project_id);
+        let cursors: Vec<(f32, f32, Hsla, String, f32)> = read
             .on_board(&self.project_id)
             .iter()
             .filter_map(|peer| {
@@ -670,7 +725,11 @@ impl BoardCanvas {
                 gliding |= moving;
                 let (x, y) = viewport::to_screen(self.viewport, at.x, at.y);
                 let shown = (-40.0..w + 40.0).contains(&x) && (-40.0..h + 40.0).contains(&y);
-                shown.then(|| (x as f32, y as f32, peer.color, peer.login.clone()))
+                let level = talking
+                    .iter()
+                    .find(|(login, device, _)| *login == peer.login && *device == peer.device)
+                    .map_or(0.0, |(_, _, level)| *level);
+                shown.then(|| (x as f32, y as f32, peer.color, peer.login.clone(), level))
             })
             .collect();
         if gliding {
@@ -682,12 +741,18 @@ impl BoardCanvas {
         }
         let arrows = cursors
             .iter()
-            .map(|(x, y, color, _)| (*x, *y, *color))
+            .map(|(x, y, color, _, level)| (*x, *y, *color, *level))
             .collect::<Vec<_>>();
         let pointers = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                for (x, y, color) in &arrows {
+                // Every glow under every pointer.
+                for (x, y, color, level) in &arrows {
+                    if *level > 0.0 {
+                        paint_glow(window, bounds.origin + point(px(*x), px(*y)), *color, *level);
+                    }
+                }
+                for (x, y, color, _) in &arrows {
                     paint_pointer(window, bounds.origin + point(px(*x), px(*y)), *color);
                 }
             },
@@ -696,7 +761,7 @@ impl BoardCanvas {
         .top_0()
         .left_0()
         .size_full();
-        let labels = cursors.into_iter().map(|(x, y, color, login)| {
+        let labels = cursors.into_iter().map(|(x, y, color, login, _)| {
             div()
                 .absolute()
                 .left(px(x + 11.))
@@ -788,6 +853,47 @@ impl BoardCanvas {
                 .into_any_element(),
         )
     }
+}
+
+/// BOARD-198: who's talking in `call`, this app's, on `project`'s board,
+/// whose `people` are in it, each device once with their level: nobody
+/// unless this app is in that call.
+fn talking_in(call: Option<&MyCall>, people: &[CallPerson], project: &str) -> Vec<(String, String, f32)> {
+    let Some(call) = call.filter(|c| c.project_id == project && c.phase != CallPhase::Joining) else {
+        return Vec::new();
+    };
+    people
+        .iter()
+        .filter(|p| Some(p.slot) != call.slot)
+        .map(|p| (p.login.clone(), p.device.clone(), call.level(p.slot)))
+        .filter(|(_, _, level)| *level > TALKING)
+        .collect()
+}
+
+/// BOARD-198: how wide a glow is at `level` (0–1), and how strong its
+/// colour.
+fn glow(level: f32) -> (f32, f32) {
+    let level = level.clamp(0.0, 1.0);
+    let across = GLOW * (0.6 + 0.8 * level);
+    (across, GLOW_ALPHA * (level / GLOW_FULL_FROM).min(1.0))
+}
+
+/// BOARD-198: a soft disc in `color` under a pointer whose tip is at `tip`,
+/// sized by `level` (0–1), and fading in with it.
+fn paint_glow(window: &mut Window, tip: gpui::Point<gpui::Pixels>, color: Hsla, level: f32) {
+    let (across, alpha) = glow(level);
+    let centre = tip + point(px(GLOW_AT.0), px(GLOW_AT.1));
+    window.paint_drop_shadows(
+        Bounds::centered_at(centre, size(px(across), px(across))),
+        Corners::all(px(across / 2.)),
+        &[BoxShadow {
+            color: color.opacity(alpha),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(GLOW_BLUR),
+            spread_radius: px(0.),
+            inset: false,
+        }],
+    );
 }
 
 /// An arrow pointer with its tip at `tip`: filled in `color`, edged white.
@@ -887,8 +993,19 @@ struct Face {
     filled: bool,
     /// Their voice, 0–1: the ring swells with it.
     level: f32,
+    /// Their voice prompt is recording (UI-348): a mark instead of the swell.
+    prompting: bool,
     /// Following them, for someone on the board.
     on_click: Option<FaceClick>,
+}
+
+impl Face {
+    /// UI-348: talking to Claude: the mark, and the tooltip saying so.
+    fn talking_to_claude(mut self) -> Self {
+        self.prompting = true;
+        self.tip.push_str(" · talking to Claude");
+        self
+    }
 }
 
 /// A ring `width` wide just outside a circle `size` across, in `color`: a
@@ -905,10 +1022,26 @@ fn swell(size: f32, width: f32, color: Hsla) -> impl IntoElement {
         .border_color(color)
 }
 
+/// UI-348: a voice prompt recording: a speech bubble on the title bar's
+/// surface, over the avatar's bottom right.
+fn claude_mark(t: Tokens) -> impl IntoElement {
+    div()
+        .absolute()
+        .right(px(-4.))
+        .bottom(px(-4.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(13.))
+        .rounded_full()
+        .bg(t.titlebar_surface)
+        .child(icon(Icon::MessageSquare, 9., 2., t.text_secondary))
+}
+
 fn face(id: (&'static str, usize), first: bool, f: Face, file: Option<PathBuf>, t: Tokens) -> AnyElement {
     // The avatar, 1.5px in, and its 2px ring.
     const SIZE: f32 = 20. + 2. * (1.5 + 2.);
-    let halo = (f.level > 0.0).then(|| swell(SIZE, f.level * SWELL, f.color.opacity(SWELL_ALPHA)));
+    let halo = (f.level > 0.0 && !f.prompting).then(|| swell(SIZE, f.level * SWELL, f.color.opacity(SWELL_ALPHA)));
     div()
         .id(id)
         .relative()
@@ -929,6 +1062,7 @@ fn face(id: (&'static str, usize), first: bool, f: Face, file: Option<PathBuf>, 
                 .when(f.filled, |d| d.bg(f.color))
                 .child(crate::servers::avatar(&f.login, file, 20., t)),
         )
+        .when(f.prompting, |d| d.child(claude_mark(t)))
         .into_any_element()
 }
 
@@ -948,6 +1082,7 @@ fn follow_face(peers: &Entity<Peers>, project: &str, peer: &Peer, followed: Opti
         dim: false,
         filled: following,
         level,
+        prompting: false,
         on_click: Some(Box::new(move |cx: &mut App| {
             peers.update(cx, |p, cx| p.toggle_follow(&project, &them, cx));
         })),
@@ -997,6 +1132,47 @@ fn mute_button(id: &'static str, size: f32, muted: bool, peers: &Entity<Peers>, 
     let peers = peers.clone();
     call_button(id, glyph, size, color, tip.to_owned(), t)
         .on_click(move |_, _, cx| peers.read(cx).toggle_mute())
+        .into_any_element()
+}
+
+/// UI-349: `You’re muted` hanging 8px under a Mute button `size` tall,
+/// centred under it, while `show`. It takes no clicks.
+fn with_muted_hint(button: AnyElement, size: f32, show: bool, t: Tokens) -> AnyElement {
+    if !show {
+        return button;
+    }
+    let pill = div()
+        .id("titlebar-call-muted")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .h(px(28.))
+        .pl(px(9.))
+        .pr(px(11.))
+        .rounded(px(14.))
+        .map(|d| frosted(d, rgba_mix(t.bg_elevated, 0.86), 20., 1.6))
+        .shadow(t.md())
+        .font_family(fonts::UI)
+        .text_size(TEXT_SM)
+        .text_color(t.text_primary)
+        .whitespace_nowrap()
+        .child(icon(Icon::MicOff, 13., 2., t.status_waiting))
+        .child("You’re muted");
+    // As wide as the button: the pill overflows it evenly on both sides.
+    let hint = div()
+        .absolute()
+        .top(px(size + 8.))
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .child(pill);
+    div()
+        .relative()
+        .flex_none()
+        .child(button)
+        .child(deferred(hint).with_priority(50))
         .into_any_element()
 }
 
@@ -1151,6 +1327,7 @@ fn away_chip(
     call: &MyCall,
     board: &str,
     speaker: Option<(Hsla, f32)>,
+    muted_hint: bool,
     peers: &Entity<Peers>,
     state: &Entity<AppState>,
     t: Tokens,
@@ -1197,7 +1374,13 @@ fn away_chip(
                 .on_click(open)
                 .child(format!("On call · {board}")),
         )
-        .child(mute_button("titlebar-call-chip-mute", 18., call.muted, peers, t))
+        .child(with_muted_hint(
+            mute_button("titlebar-call-chip-mute", 18., call.muted, peers, t),
+            // 8px under the chip, which holds the 18px button 2px in.
+            20.,
+            muted_hint,
+            t,
+        ))
         .child(leave_button("titlebar-call-chip-leave", 18., peers, t))
         .into_any_element()
 }
@@ -1254,7 +1437,7 @@ pub fn title_bar_people(state: &Entity<AppState>, cx: &mut App) -> Option<AnyEle
                 let person = read.call_people(&call.project_id).iter().find(|p| p.slot == *slot)?;
                 Some((login_color(&person.login), *level))
             });
-        parts.push(away_chip(call, &board, speaker, &peers, state, t));
+        parts.push(away_chip(call, &board, speaker, read.muted_hint(), &peers, state, t));
     }
 
     if let Some(project) = project {
@@ -1266,12 +1449,17 @@ pub fn title_bar_people(state: &Entity<AppState>, cx: &mut App) -> Option<AnyEle
         let mut call_faces: Vec<Face> = Vec::new();
         let mut in_the_call: Vec<String> = Vec::new();
         if let Some(call) = in_call {
-            parts.push(mute_button("titlebar-call-mute", 22., call.muted, &peers, t));
+            parts.push(with_muted_hint(
+                mute_button("titlebar-call-mute", 22., call.muted, &peers, t),
+                22.,
+                read.muted_hint(),
+                t,
+            ));
             parts.push(leave_button("titlebar-call-leave", 22., &peers, t));
             // UI-345: you first, your ring on what you send.
             if let Some(login) = &my_login {
                 let reconnecting = read.reconnecting_long();
-                call_faces.push(Face {
+                let me = Face {
                     login: login.clone(),
                     color: login_color(login),
                     tip: if reconnecting {
@@ -1282,8 +1470,11 @@ pub fn title_bar_people(state: &Entity<AppState>, cx: &mut App) -> Option<AnyEle
                     dim: reconnecting,
                     filled: false,
                     level: call.me,
+                    prompting: false,
                     on_click: None,
-                });
+                };
+                // UI-348: yours as the voice unit says it, before the server.
+                call_faces.push(if call.prompting { me.talking_to_claude() } else { me });
                 in_the_call.push(login.clone());
             }
             for person in read.call_people(&project) {
@@ -1292,7 +1483,7 @@ pub fn title_bar_people(state: &Entity<AppState>, cx: &mut App) -> Option<AnyEle
                 }
                 let level = call.level(person.slot);
                 let here = people.iter().find(|p| p.login == person.login);
-                call_faces.push(match here {
+                let f = match here {
                     Some(peer) => follow_face(&peers, &project, peer, followed.as_deref(), level),
                     None => Face {
                         login: person.login.clone(),
@@ -1301,8 +1492,20 @@ pub fn title_bar_people(state: &Entity<AppState>, cx: &mut App) -> Option<AnyEle
                         dim: true,
                         filled: false,
                         level,
+                        prompting: false,
                         on_click: None,
                     },
+                };
+                // UI-348: `@login · talking to Claude` on the board, the
+                // away tip and the same elsewhere.
+                call_faces.push(match (person.prompting, here) {
+                    (false, _) => f,
+                    (true, Some(_)) => Face {
+                        tip: format!("@{}", person.login),
+                        ..f
+                    }
+                    .talking_to_claude(),
+                    (true, None) => f.talking_to_claude(),
                 });
                 in_the_call.push(person.login.clone());
             }
@@ -1415,7 +1618,64 @@ mod tests {
             device: format!("d-{login}"),
             slot,
             board: board.map(Into::into),
+            prompting: false,
         }
+    }
+
+    fn my_call(project: &str, phase: CallPhase, slot: u8, levels: Vec<(u8, f32)>) -> MyCall {
+        MyCall {
+            server_id: "s".into(),
+            project_id: project.into(),
+            phase,
+            slot: Some(slot),
+            muted: true,
+            prompting: false,
+            talking_while_muted: None,
+            me: 0.9,
+            levels,
+            device_error: None,
+        }
+    }
+
+    #[test]
+    fn glows_under_whoever_talks_in_your_call_on_its_board() {
+        let people = [
+            person("me", 0, Some("p")),
+            person("ana", 1, Some("p")),
+            person("ben", 2, None),
+            person("cy", 3, Some("p")),
+        ];
+        // Ana and Ben talk, Cy barely: never you, whatever you send.
+        let call = my_call("p", CallPhase::In, 0, vec![(1, 0.6), (2, 0.3), (3, 0.02)]);
+        assert_eq!(
+            talking_in(Some(&call), &people, "p"),
+            [("ana".into(), "d-ana".into(), 0.6), ("ben".into(), "d-ben".into(), 0.3)]
+        );
+        // Reconnecting keeps the levels it has.
+        let reconnecting = MyCall {
+            phase: CallPhase::Reconnecting,
+            ..call.clone()
+        };
+        assert_eq!(talking_in(Some(&reconnecting), &people, "p").len(), 2);
+        // Not your call's board, joining, or no call: no glow.
+        assert!(talking_in(Some(&call), &people, "other").is_empty());
+        let joining = MyCall {
+            phase: CallPhase::Joining,
+            ..call
+        };
+        assert!(talking_in(Some(&joining), &people, "p").is_empty());
+        assert!(talking_in(None, &people, "p").is_empty());
+    }
+
+    #[test]
+    fn a_glow_grows_and_fades_in_with_the_voice() {
+        let (quiet, quiet_alpha) = glow(0.1);
+        let (loud, loud_alpha) = glow(1.0);
+        assert!((quiet - 20.4).abs() < 1e-4, "{quiet}");
+        assert!((loud - 42.0).abs() < 1e-4, "{loud}");
+        assert!((quiet_alpha - GLOW_ALPHA / 2.).abs() < 1e-4);
+        assert_eq!(loud_alpha, GLOW_ALPHA);
+        assert_eq!(glow(3.0), glow(1.0));
     }
 
     fn server(calls: bool, state: ServerState) -> nodus_domain::ServerInfo {

@@ -1194,6 +1194,292 @@ async fn rail_084_retry_and_mark_done() {
     );
 }
 
+/// A ticket on `rail_id` that needs the user after its fresh session's
+/// failed tries, the session `session` still on it.
+fn needing_you(f: &Fixture, rail_id: &str, brief: &str, session: &str) -> BoardTicket {
+    let t = add(f, rail_id, brief);
+    f.put(node(
+        session,
+        json!({ "rail": rail_id, "ticket": t.id, "createdByApp": true }),
+    ));
+    f.store.update(|s| {
+        let ticket = s.board_mut("p").tickets.get_mut(&t.id).unwrap();
+        ticket.status = TicketStatus::NeedsYou;
+        ticket.tries = 2;
+        ticket.sessions = vec![session.into()];
+        ticket.reason = Some("Checks failed: the footer test passes".into());
+    });
+    f.board.ticket("p", &t.id).unwrap()
+}
+
+/// RAIL-171: another session marks a ticket that needs the user done, as
+/// Mark done does, with the report it gives: its summary and pull requests
+/// on the ticket's results, and its send_to picking the arrows that act.
+#[tokio::test]
+async fn rail_171_another_session_marks_a_ticket_that_needs_you_done_with_its_report() {
+    let f = Fixture::new();
+    let (router, fixer, building) = router_board(&f, Transfer::Move, Transfer::Move);
+    let t = needing_you(&f, &router.id, "Fix the footer", B);
+    f.store.update(|s| {
+        let node = s.board_mut("p").nodes.get_mut(B).unwrap();
+        node.set_prs(&[nodus_domain::CardPr::found("https://github.com/a/b/pull/7").unwrap()]);
+    });
+    f.put(node(C, json!({ "createdByApp": true })));
+    let marked = f
+        .board
+        .mark_ticket_done_from(
+            "p",
+            C,
+            &json!({
+                "rail": "rail",
+                "ticket": "T-1",
+                "summary": "  The fix was merged by hand in #9.  ",
+                "pull_requests": [
+                    "https://github.com/a/b/pull/9",
+                    "https://example.com/not-a-pr",
+                    "https://github.com/a/b/pull/9"
+                ],
+                "send_to": ["Rail 3"]
+            }),
+        )
+        .unwrap();
+    assert_eq!(marked.answer, json!({ "ok": true, "ticket": "T-1" }));
+    // RAIL-065: done on Router with the report's summary, its pull
+    // requests and then its card's; RAIL-148: it moved along the one arrow
+    // send_to picked.
+    let moved = f.board.ticket("p", &t.id).unwrap();
+    assert_eq!(
+        (moved.rail.as_str(), moved.status),
+        (building.id.as_str(), TicketStatus::Waiting)
+    );
+    assert_eq!(moved.passed, std::slice::from_ref(&router.id));
+    assert_eq!(
+        moved.results.summary.as_deref(),
+        Some("The fix was merged by hand in #9.")
+    );
+    assert_eq!(
+        moved.results.prs,
+        ["https://github.com/a/b/pull/9", "https://github.com/a/b/pull/7"]
+    );
+    assert!(on_rail(&f, &fixer.id).is_empty(), "Fixer gets nothing");
+    // RAIL-105, RAIL-106: the card and the note hear of it.
+    assert_eq!(
+        marked
+            .messages
+            .iter()
+            .map(|m| m.session_id.as_str())
+            .collect::<Vec<_>>(),
+        [A]
+    );
+    assert_eq!(note_text(&f), "Routed\n• Fix the footer (#9, #7)");
+    // RAIL-066: its fresh session is stopped; the caller isn't.
+    assert_eq!(f.sessions.log(), [format!("stop:{B}")]);
+    // RAIL-133: moved on, it isn't its old session's to report on, or to
+    // mark done there.
+    assert_eq!(
+        f.board
+            .finish_ticket_from(B, &json!({ "done": true, "summary": "Late." }))
+            .unwrap_err(),
+        nodus_board::rails::NOT_ON_A_TICKET
+    );
+}
+
+/// RAIL-171: a ticket's own session whose try is over (it needs the user)
+/// marks it done, and isn't stopped while it asks; finish_ticket points it
+/// there (RAIL-133).
+#[tokio::test]
+async fn rail_171_a_tickets_own_session_marks_it_done_once_its_try_is_over() {
+    let f = Fixture::new();
+    let r = rail(&f);
+    let t = needing_you(&f, &r.id, "Split the export", A);
+    let report = json!({ "done": true, "summary": "Opened #1068, part 1 of 2." });
+    assert_eq!(
+        f.board.finish_ticket_from(A, &report).unwrap_err(),
+        "T-1’s try is over, so finish_ticket can’t report on it. Use mark_ticket_done to mark it done."
+    );
+    assert_eq!(f.board.ticket("p", &t.id).unwrap().report, None);
+    let marked = f
+        .board
+        .mark_ticket_done_from(
+            "p",
+            A,
+            &json!({ "ticket": "Split the export", "summary": "Opened #1068, part 1 of 2.",
+                     "pull_requests": ["https://github.com/a/b/pull/1068"] }),
+        )
+        .unwrap();
+    assert_eq!(marked.answer, json!({ "ok": true, "ticket": "T-1" }));
+    assert!(marked.messages.is_empty());
+    let done = f.board.ticket("p", &t.id).unwrap();
+    assert_eq!((done.status, done.done_at), (TicketStatus::Done, Some(NOW)));
+    assert_eq!(done.results.summary.as_deref(), Some("Opened #1068, part 1 of 2."));
+    assert_eq!(done.results.prs, ["https://github.com/a/b/pull/1068"]);
+    assert_eq!((done.reason, done.tries), (None, 0));
+    assert!(f.sessions.log().is_empty(), "it's mid-turn, asking");
+    assert_eq!(
+        f.node(A).unwrap().ticket(),
+        Some(t.id.clone()),
+        "RAIL-066: its node stays"
+    );
+    // Done, both tools say so.
+    assert_eq!(
+        f.board.finish_ticket_from(A, &report).unwrap_err(),
+        "T-1 is done already"
+    );
+    assert_eq!(
+        f.board
+            .mark_ticket_done_from("p", A, &json!({ "ticket": "T-1", "summary": "Again." }))
+            .unwrap_err(),
+        "T-1 is done already"
+    );
+}
+
+/// RAIL-171: a working ticket's own session can't mark it done, which would
+/// stop the turn asking; another session can, and its session is stopped
+/// first, as Mark done stops it.
+#[tokio::test]
+async fn rail_171_another_session_marking_a_working_ticket_stops_its_session_first() {
+    let f = Fixture::new();
+    let r = rail(&f);
+    let t = add(&f, &r.id, "Add the export");
+    f.put(node(A, json!({ "rail": r.id, "ticket": t.id, "createdByApp": true })));
+    f.store.update(|s| {
+        let ticket = s.board_mut("p").tickets.get_mut(&t.id).unwrap();
+        ticket.status = TicketStatus::Working;
+        ticket.tries = 1;
+        ticket.sessions = vec![A.into()];
+    });
+    let args = json!({ "ticket": "T-1", "summary": "Done by hand." });
+    assert_eq!(
+        f.board.mark_ticket_done_from("p", A, &args).unwrap_err(),
+        nodus_board::rails::YOURS_AT_WORK
+    );
+    assert_eq!(f.board.ticket("p", &t.id).unwrap().status, TicketStatus::Working);
+    assert!(f.sessions.log().is_empty());
+    // Its finish_ticket is as it was.
+    assert_eq!(
+        f.board
+            .finish_ticket_from(A, &json!({ "done": true, "summary": "Did it." }))
+            .unwrap(),
+        json!({ "ok": true, "ticket": "T-1" })
+    );
+
+    f.put(node(B, json!({ "createdByApp": true })));
+    f.board.mark_ticket_done_from("p", B, &args).unwrap();
+    let done = f.board.ticket("p", &t.id).unwrap();
+    assert_eq!(done.status, TicketStatus::Done);
+    assert_eq!(done.results.summary.as_deref(), Some("Done by hand."));
+    assert_eq!(f.sessions.log(), [format!("stop:{A}")]);
+}
+
+/// RAIL-171: what mark_ticket_done refuses, each leaving the board as it was.
+#[tokio::test]
+async fn rail_171_mark_ticket_done_refuses_what_it_cant_mark() {
+    let f = Fixture::new();
+    let code = rail(&f);
+    let review = rail(&f);
+    let t1 = add(&f, &code.id, "Same");
+    add(&f, &code.id, "same");
+    add(&f, &review.id, "On review");
+    let done = add(&f, &code.id, "Finished");
+    f.store
+        .update(|s| s.board_mut("p").tickets.get_mut(&done.id).unwrap().status = TicketStatus::Done);
+    let loose = f
+        .board
+        .add_loose_ticket("p", Point { x: 400.0, y: 120.0 }, &NewTicket::from_you("Loose"))
+        .unwrap();
+    let held = add(&f, &code.id, "Held");
+    f.store.update(|s| {
+        let ticket = s.board_mut("p").tickets.get_mut(&held.id).unwrap();
+        ticket.rail = String::new();
+        ticket.view = Some("v1".into());
+    });
+    // A session dropped on the rail made its own ticket (RAIL-137): it has
+    // no finish_ticket, so it's told to end its turn.
+    let dropped = add(&f, &code.id, "Dropped");
+    f.put(node(
+        D,
+        json!({ "rail": code.id, "ticket": dropped.id, "createdByApp": true }),
+    ));
+    f.store.update(|s| {
+        let ticket = s.board_mut("p").tickets.get_mut(&dropped.id).unwrap();
+        ticket.status = TicketStatus::Working;
+        ticket.sessions = vec![D.into()];
+        ticket.source = nodus_domain::TicketSource::from(TicketSourceKind::Session, D, "Dropped");
+    });
+    f.put(node(B, json!({ "createdByApp": true })));
+    let before = f.board.rails_and_tickets("p").1;
+    let summary = "Done.";
+    let cases = [
+        (
+            B,
+            json!({ "rail": "Rail", "summary": summary }),
+            nodus_board::rails::SAY_WHICH_TICKET.to_owned(),
+        ),
+        (
+            B,
+            json!({ "ticket": "T-1", "summary": summary }),
+            "Say which rail: Rail or Rail 2".to_owned(),
+        ),
+        (
+            B,
+            json!({ "rail": "Rail", "ticket": "T-3", "summary": summary }),
+            "T-3 isn’t on “Rail”. It’s on “Rail 2”.".to_owned(),
+        ),
+        (
+            B,
+            json!({ "rail": "Rail", "ticket": "SAME", "summary": summary }),
+            "More than one ticket on “Rail” is called “SAME”: T-1 and T-2. Name the one to mark done by its number."
+                .to_owned(),
+        ),
+        (
+            B,
+            json!({ "rail": "Rail", "ticket": "T-4", "summary": summary }),
+            "T-4 is done already".to_owned(),
+        ),
+        (
+            B,
+            json!({ "ticket": loose.label(), "summary": summary }),
+            nodus_board::rails::NOT_ON_A_RAIL.to_owned(),
+        ),
+        (
+            B,
+            json!({ "ticket": held.id, "summary": summary }),
+            nodus_board::rails::IN_A_VIEW.to_owned(),
+        ),
+        (
+            B,
+            json!({ "rail": "Rail", "ticket": "T-1", "summary": "  " }),
+            "Say what was done in summary".to_owned(),
+        ),
+        (
+            B,
+            json!({ "rail": "Rail", "ticket": "T-1", "summary": summary, "send_to": ["Rail 2"] }),
+            "There’s no arrow from “Rail” to “Rail 2”. It sends to no other rail, so leave send_to out.".to_owned(),
+        ),
+        (
+            B,
+            json!({ "rail": "Rail", "ticket": "T-1", "summary": summary, "send_to": [3] }),
+            "send_to lists rails by name, as list_rails gives them in after".to_owned(),
+        ),
+        (
+            D,
+            json!({ "rail": "Rail", "ticket": dropped.label(), "summary": summary }),
+            "That’s the ticket you’re working on: end your turn with a short summary of what you did and checked"
+                .to_owned(),
+        ),
+    ];
+    for (by, args, said) in cases {
+        assert_eq!(
+            f.board.mark_ticket_done_from("p", by, &args).unwrap_err(),
+            said,
+            "{args}"
+        );
+    }
+    assert_eq!(f.board.rails_and_tickets("p").1, before, "nothing changed");
+    assert_eq!(f.board.ticket("p", &t1.id).unwrap().report, None);
+    assert!(f.sessions.log().is_empty());
+}
+
 #[tokio::test]
 async fn rail_068_a_rails_session_works_on_a_ticket_from_the_turn_its_prompt_starts() {
     let f = Fixture::new();

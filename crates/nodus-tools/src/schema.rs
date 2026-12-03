@@ -60,8 +60,9 @@ pub const COMMON_TOOL_NAMES: [&str; 16] = [
     "create_ticket",
 ];
 
-/// Every session's rail tools, after the drawing tools (RAIL-130, RAIL-150).
-pub const RAIL_TOOL_NAMES: [&str; 3] = ["list_rails", "add_tickets", "delete_ticket"];
+/// Every session's rail tools, after the drawing tools (RAIL-130, RAIL-150,
+/// RAIL-171).
+pub const RAIL_TOOL_NAMES: [&str; 4] = ["list_rails", "add_tickets", "delete_ticket", "mark_ticket_done"];
 
 /// Every session's doc tools, after the rail tools (DOC-136).
 pub const DOC_TOOL_NAMES: [&str; 2] = ["create_doc", "open_doc"];
@@ -93,7 +94,7 @@ pub const COORDINATOR_TOOL_NAMES: [&str; 2] = ["start_session", "message_session
 /// Allow rules that let a session use every board tool it has without asking
 /// (TOOL-003): `--allowedTools`, one argument each, in the order the tools
 /// are listed.
-pub const BOARD_TOOL_RULES: [&str; 41] = [
+pub const BOARD_TOOL_RULES: [&str; 42] = [
     "mcp__nodus__create_note",
     "mcp__nodus__update_note",
     "mcp__nodus__list_notes",
@@ -113,6 +114,7 @@ pub const BOARD_TOOL_RULES: [&str; 41] = [
     "mcp__nodus__list_rails",
     "mcp__nodus__add_tickets",
     "mcp__nodus__delete_ticket",
+    "mcp__nodus__mark_ticket_done",
     "mcp__nodus__create_doc",
     "mcp__nodus__open_doc",
     "mcp__nodus__create_view",
@@ -975,7 +977,7 @@ fn coordinator_tools() -> Vec<Value> {
     ]
 }
 
-/// Every session's rail tools (RAIL-131, RAIL-132, RAIL-150).
+/// Every session's rail tools (RAIL-131, RAIL-132, RAIL-150, RAIL-171).
 fn rail_tools() -> Vec<Value> {
     vec![
         json!({
@@ -1020,6 +1022,21 @@ fn rail_tools() -> Vec<Value> {
                     "ticket": { "type": "string", "description": "The ticket on that rail, as T-41, by its id, or by its title." }
                 },
                 "required": ["ticket"]
+            }
+        }),
+        json!({
+            "name": "mark_ticket_done",
+            "description": "Marks a ticket on a rail on this session’s Nodus board done, as its Mark done does, with your report: a two- or three-sentence summary of what was done, and the pull requests’ URLs. A session working on it is stopped first. Then its rail’s arrows send it on to the next rails; send_to picks which of them it goes to, and [] keeps it done on this rail. Use it when the user asks for a ticket to be marked done, such as one whose work was finished after its try ended. Not for the ticket you’re working on: report on that one with finish_ticket.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "rail": { "type": "string", "description": "The rail’s id or name, from list_rails. Leave out when the board has one rail." },
+                    "ticket": { "type": "string", "description": "The ticket on that rail, as T-41, by its id, or by its title." },
+                    "summary": { "type": "string", "description": "Two or three sentences on what was done and checked." },
+                    "pull_requests": { "type": "array", "items": { "type": "string" }, "description": "The pull requests’ URLs." },
+                    "send_to": { "type": "array", "items": { "type": "string" }, "description": "The rails this ticket goes on to, by name, from those its rail's arrows lead to (list_rails gives them as after). [] keeps it done on this rail. Leave it out to send it along every arrow." }
+                },
+                "required": ["ticket", "summary"]
             }
         }),
     ]

@@ -2726,6 +2726,14 @@ impl nodus_tools::RailTools for FakeRails {
     ) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move { Err(format!("{tool} isn’t faked here")) })
     }
+    fn mark_done<'a>(
+        &'a self,
+        _project_id: &'a str,
+        _self_id: &'a str,
+        _args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async { Err("mark_ticket_done isn’t faked here".to_owned()) })
+    }
     fn give_brain<'a>(&'a self, _project_id: &'a str, rail_id: &'a str) -> BoxFuture<'a, Result<(), String>> {
         self.brains.lock().unwrap().push(rail_id.to_owned());
         let fail = self.fail.clone();
@@ -3418,6 +3426,183 @@ async fn delete_ticket_takes_a_ticket_off_its_rail_through_the_server() {
     // The other rail's, by its title.
     delete("s1", json!({ "rail": "Review", "ticket": "fix the footer" })).await;
     assert!(f.board.ticket("p1", &footer.id).is_none());
+}
+
+/// RAIL-171: mark_ticket_done's handler, which marks a ticket on a rail done
+/// as Mark done does, from any session, with the report the call gives.
+mod mark_ticket_done_handlers {
+    use nodus_domain::TicketStatus;
+
+    use super::*;
+
+    /// Code, whose arrow moves its tickets to Review, and Release, which
+    /// gets none; T-1 "Add the export" on Code.
+    fn code_and_review(f: &Fixture) -> nodus_domain::BoardTicket {
+        put_rail(f, "code", "Code", 1.0);
+        put_rail(f, "review", "Review", 2.0);
+        put_rail(f, "release", "Release", 3.0);
+        f.board.save_links(
+            "p1",
+            &[BoardLink {
+                id: "on".into(),
+                from: LinkEnd::on("code"),
+                to: LinkEnd::on("review"),
+                color: InkColor::Graphite,
+                label: String::new(),
+                by: None,
+                transfer: None,
+                created_at: 1.0,
+                style: Default::default(),
+                extra: Default::default(),
+            }],
+        );
+        f.board
+            .add_ticket("p1", "code", &nodus_board::rails::NewTicket::from_you("Add the export"))
+            .unwrap()
+    }
+
+    /// The ticket worked on by `worker`, its fresh session, now `status`.
+    fn worked_by(f: &Fixture, ticket_id: &str, status: TicketStatus) {
+        let mut worker = node("worker", 0.0);
+        worker.set_rail(Some("code"));
+        worker.set_ticket(Some(ticket_id));
+        f.add("p1", worker);
+        f.store.update(|s| {
+            let t = s.board_mut("p1").tickets.get_mut(ticket_id).unwrap();
+            t.status = status;
+            t.tries = 2;
+            t.sessions = vec!["worker".into()];
+            if status == TicketStatus::NeedsYou {
+                t.reason = Some("Checks failed: the export test passes".into());
+            }
+        });
+    }
+
+    /// Another session, through the server as a session calls it, marks a
+    /// ticket that needs the user done: the call's summary and pull
+    /// requests are its results, and send_to picks the arrow that moves it.
+    #[tokio::test]
+    async fn another_session_marks_a_ticket_that_needs_you_done_through_the_server() {
+        let f = Fixture::new();
+        let ticket = code_and_review(&f);
+        worked_by(&f, &ticket.id, TicketStatus::NeedsYou);
+        let server = McpServer::new("1.0.53", Some(f.handlers));
+        let mark = |args: Value| {
+            let server = &server;
+            async move {
+                server
+                    .answer(
+                        "s1",
+                        &json!({ "id": 1, "method": "tools/call", "params": { "name": "mark_ticket_done", "arguments": args } }),
+                    )
+                    .await
+            }
+        };
+        // A rail Code doesn't lead to is refused, and nothing changes.
+        let refused =
+            mark(json!({ "ticket": "T-1", "rail": "Code", "summary": "Merged.", "send_to": ["Release"] })).await;
+        assert_eq!(refused["result"]["isError"], true);
+        assert_eq!(
+            refused["result"]["content"][0]["text"],
+            "There’s no arrow from “Code” to “Release”. It can send to: Review."
+        );
+        assert_eq!(f.board.ticket("p1", &ticket.id).unwrap().status, TicketStatus::NeedsYou);
+
+        let reply = mark(json!({
+            "ticket": "add the export",
+            "rail": "code",
+            "summary": "The export was merged by hand in #93.",
+            "pull_requests": ["https://github.com/o/shop/pull/93", "https://example.com/not-a-pr"],
+            "send_to": ["Review"]
+        }))
+        .await;
+        assert!(reply["result"].get("isError").is_none(), "{reply}");
+        let answer: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(answer, json!({ "ok": true, "ticket": "T-1" }));
+        // Done on Code, then moved along its arrow to Review.
+        let moved = f.board.ticket("p1", &ticket.id).unwrap();
+        assert_eq!((moved.rail.as_str(), moved.status), ("review", TicketStatus::Waiting));
+        assert_eq!(moved.passed, ["code"]);
+        assert_eq!(
+            moved.results.summary.as_deref(),
+            Some("The export was merged by hand in #93.")
+        );
+        assert_eq!(moved.results.prs, ["https://github.com/o/shop/pull/93"]);
+        // RAIL-066: its fresh session is stopped.
+        assert_eq!(*f.sessions.log.lock().unwrap(), ["stop:worker"]);
+    }
+
+    /// A ticket's own session whose try is over marks it done, and isn't
+    /// stopped while it asks; finish_ticket points it there. A working
+    /// ticket's own session can't, and another's call stops its session
+    /// first. A done or loose ticket is refused.
+    #[tokio::test]
+    async fn a_tickets_own_session_marks_it_done_once_its_try_is_over() {
+        let f = Fixture::new();
+        let ticket = code_and_review(&f);
+        worked_by(&f, &ticket.id, TicketStatus::NeedsYou);
+        let summary = json!({ "done": true, "summary": "Opened #1068, part 1 of 2." });
+        assert_eq!(
+            err(f.handlers.finish_ticket("worker", &summary)),
+            "T-1’s try is over, so finish_ticket can’t report on it. Use mark_ticket_done to mark it done."
+        );
+        let args = json!({ "ticket": "T-1", "rail": "Code", "summary": "Opened #1068, part 1 of 2.", "send_to": [] });
+        assert_eq!(
+            f.handlers.mark_ticket_done("p1", "worker", &args).await.unwrap(),
+            json!({ "ok": true, "ticket": "T-1" })
+        );
+        let done = f.board.ticket("p1", &ticket.id).unwrap();
+        assert_eq!((done.rail.as_str(), done.status), ("code", TicketStatus::Done));
+        assert_eq!(done.results.summary.as_deref(), Some("Opened #1068, part 1 of 2."));
+        assert!(f.sessions.log.lock().unwrap().is_empty(), "it's mid-turn, asking");
+        for by in ["worker", "s1"] {
+            assert_eq!(
+                err(f.handlers.mark_ticket_done("p1", by, &args).await),
+                "T-1 is done already"
+            );
+        }
+        assert_eq!(err(f.handlers.finish_ticket("worker", &summary)), "T-1 is done already");
+
+        // A working one: its own session is sent to finish_ticket, which
+        // works as it did; another's call stops it first.
+        let second = f
+            .board
+            .add_ticket("p1", "code", &nodus_board::rails::NewTicket::from_you("Add the import"))
+            .unwrap();
+        f.store.update(|s| s.board_mut("p1").nodes.shift_remove("worker"));
+        worked_by(&f, &second.id, TicketStatus::Working);
+        let args = json!({ "ticket": "T-2", "rail": "Code", "summary": "Merged by hand." });
+        assert_eq!(
+            err(f.handlers.mark_ticket_done("p1", "worker", &args).await),
+            "That’s the ticket you’re working on: use finish_ticket"
+        );
+        assert_eq!(
+            f.handlers.finish_ticket("worker", &summary).unwrap(),
+            json!({ "ok": true, "ticket": "T-2" })
+        );
+        f.handlers.mark_ticket_done("p1", "s1", &args).await.unwrap();
+        let done = f.board.ticket("p1", &second.id).unwrap();
+        assert_eq!(done.rail, "review", "every arrow acts without send_to");
+        assert_eq!(done.results.summary.as_deref(), Some("Merged by hand."));
+        assert_eq!(*f.sessions.log.lock().unwrap(), ["stop:worker"]);
+
+        // A loose one is done on no rail: Mark done's words.
+        let loose = f
+            .board
+            .add_loose_ticket(
+                "p1",
+                nodus_board::geometry::Point { x: 0.0, y: 0.0 },
+                &nodus_board::rails::NewTicket::from_you("Loose"),
+            )
+            .unwrap();
+        assert_eq!(
+            err(f
+                .handlers
+                .mark_ticket_done("p1", "s1", &json!({ "ticket": loose.label(), "summary": "x" }))
+                .await),
+            nodus_board::rails::NOT_ON_A_RAIL
+        );
+    }
 }
 
 /// RAIL-152: create_ticket's handler, which puts one ticket on a rail or

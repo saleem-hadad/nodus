@@ -6,6 +6,8 @@
 //! idle, resumed when stopped, queued while it works), then steps the board,
 //! so a moved ticket's next rail starts it at once.
 
+use nodus_board::rails::RailMessage;
+
 use crate::Nodus;
 
 impl Nodus {
@@ -13,7 +15,14 @@ impl Nodus {
     /// arrows. Tickets done one after another act in that order, since
     /// each acts as it's done.
     pub(crate) async fn act_on_outputs(&self, project_id: &str, ticket_id: &str) {
-        for message in self.inner.board.send_along(project_id, ticket_id) {
+        let messages = self.inner.board.send_along(project_id, ticket_id);
+        self.deliver_rail_messages(project_id, messages).await;
+    }
+
+    /// RAIL-105, RAIL-107: what a rail's arrows send Claude cards,
+    /// delivered; then the board is stepped.
+    pub(crate) async fn deliver_rail_messages(&self, project_id: &str, messages: Vec<RailMessage>) {
+        for message in messages {
             if let Err(err) = self
                 .sessions()
                 .deliver(project_id, &message.session_id, &message.text)

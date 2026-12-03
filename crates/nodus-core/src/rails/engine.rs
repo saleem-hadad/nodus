@@ -553,6 +553,22 @@ impl Nodus {
         }
         Ok(ticket)
     }
+
+    /// RAIL-171 `mark_ticket_done`: done as `Mark done` does it, waiting for
+    /// the step under way, with the report the session's call gives; the
+    /// board sends it along its rail's arrows, and what they send Claude
+    /// cards is delivered.
+    pub(crate) async fn mark_ticket_done_by(
+        &self,
+        project_id: &str,
+        self_id: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let _step = self.inner.rails.step.lock().await;
+        let marked = self.inner.board.mark_ticket_done_from(project_id, self_id, args)?;
+        self.deliver_rail_messages(project_id, marked.messages).await;
+        Ok(marked.answer)
+    }
 }
 
 #[cfg(test)]

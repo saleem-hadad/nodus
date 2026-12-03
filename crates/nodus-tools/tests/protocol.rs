@@ -56,6 +56,15 @@ impl BoardToolHandlers for Mock {
         self.record(json!(["finishTicket", self_id, args]));
         Ok(json!({ "ok": true, "ticket": "T-1" }))
     }
+    fn mark_ticket_done<'a>(
+        &'a self,
+        project_id: &'a str,
+        self_id: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        self.record(json!(["markTicketDone", project_id, self_id, args]));
+        Box::pin(async { Ok(json!({ "ok": true, "ticket": "T-1" })) })
+    }
     fn is_rail_brain(&self, session_id: &str) -> bool {
         session_id == BRAIN
     }
@@ -373,6 +382,8 @@ async fn protocol_gives_every_session_the_note_and_view_tools_and_action_runs_th
         "add_tickets",
         // RAIL-150
         "delete_ticket",
+        // RAIL-171
+        "mark_ticket_done",
         // DOC-136: docs, after the rail tools.
         "create_doc",
         "open_doc",
@@ -490,6 +501,44 @@ async fn tools_keep_finish_ticket_to_a_ticket_session() {
     }
 }
 
+#[tokio::test]
+async fn tools_let_every_session_mark_a_ticket_done() {
+    // RAIL-171: any session, a ticket's and a brain's too, on its own board.
+    let server = server(Mock::default());
+    let args = json!({ "rail": "Code", "ticket": "T-1", "summary": "Merged #12." });
+    for session in ["s1", RUN, TICKET, BRAIN, DOC_CLAUDE] {
+        let reply = call(&server, session, "mark_ticket_done", Some(args.clone())).await;
+        assert_eq!(parsed(&reply), json!({ "ok": true, "ticket": "T-1" }), "{session}");
+    }
+    assert_eq!(
+        mock(&server).called("markTicketDone"),
+        ["s1", RUN, TICKET, BRAIN, DOC_CLAUDE]
+            .map(|session| json!(["markTicketDone", "p1", session, args]))
+            .to_vec()
+    );
+    // Its description and inputs, word for word.
+    let listed = server.answer("s1", &json!({ "id": 1, "method": "tools/list" })).await;
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "mark_ticket_done")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        tool["description"],
+        "Marks a ticket on a rail on this session’s Nodus board done, as its Mark done does, with your report: a two- or three-sentence summary of what was done, and the pull requests’ URLs. A session working on it is stopped first. Then its rail’s arrows send it on to the next rails; send_to picks which of them it goes to, and [] keeps it done on this rail. Use it when the user asks for a ticket to be marked done, such as one whose work was finished after its try ended. Not for the ticket you’re working on: report on that one with finish_ticket."
+    );
+    assert_eq!(tool["inputSchema"]["required"], json!(["ticket", "summary"]));
+    let inputs: Vec<&str> = tool["inputSchema"]["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(inputs, ["rail", "ticket", "summary", "pull_requests", "send_to"]);
+}
+
 #[test]
 fn protocol_allows_every_tool_by_name_and_keeps_the_token_out_of_the_config() {
     assert_eq!(
@@ -514,6 +563,8 @@ fn protocol_allows_every_tool_by_name_and_keeps_the_token_out_of_the_config() {
             "mcp__nodus__list_rails",
             "mcp__nodus__add_tickets",
             "mcp__nodus__delete_ticket",
+            // RAIL-171
+            "mcp__nodus__mark_ticket_done",
             "mcp__nodus__create_doc",
             "mcp__nodus__open_doc",
             "mcp__nodus__create_view",
@@ -786,7 +837,7 @@ async fn tools_say_the_board_isnt_there_before_handlers_are_given() {
     let reply = call_none(&server).await;
     assert_eq!(reply["result"]["content"][0]["text"], "The board is not available");
     let tools = server.answer(RUN, &json!({ "id": 1, "method": "tools/list" })).await;
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 28);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 29);
 }
 
 async fn call_none(server: &McpServer<Mock>) -> Value {

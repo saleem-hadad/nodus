@@ -1,20 +1,21 @@
-//! What the board tools do with rails (RAIL-130…RAIL-133, RAIL-150), on the
-//! board: `list_rails`, `add_tickets` and `delete_ticket` from any session,
-//! and `finish_ticket` from a session working on a ticket. Errors are the
-//! words Claude reads.
+//! What the board tools do with rails (RAIL-130…RAIL-133, RAIL-150,
+//! RAIL-171), on the board: `list_rails`, `add_tickets`, `delete_ticket` and
+//! `mark_ticket_done` from any session, and `finish_ticket` from a session
+//! working on a ticket. Errors are the words Claude reads.
 
 use std::collections::HashMap;
 
 use nodus_domain::js::{slice_utf16, trim};
 use nodus_domain::{
-    BoardRail, BoardTicket, PrRef, TicketCheck, TicketReport, TicketSource, TicketSourceKind, label, parse_label,
+    BoardNode, BoardRail, BoardTicket, PrRef, TicketCheck, TicketReport, TicketSource, TicketSourceKind, TicketStatus,
+    label, parse_label,
 };
 use nodus_store::BoardState;
 use serde_json::{Map, Value, json};
 
 use super::order::Tickets;
 use super::outputs::{outputs_of, rails_after};
-use super::{NewTicket, delete_ticket};
+use super::{IN_A_VIEW, NOT_ON_A_RAIL, NewTicket, RailMessage, delete_ticket, finish_on, loose};
 use crate::board::Board;
 use crate::{BoardError, Effects};
 
@@ -27,6 +28,30 @@ pub const NOT_ON_A_TICKET: &str = "finish_ticket is only for a session working o
 pub const SEND_TO_NAMES: &str = "send_to lists rails by name, as list_rails gives them in after";
 /// RAIL-150: what `delete_ticket` says when it isn't told which ticket.
 pub const SAY_WHICH_TICKET: &str = "Say which ticket in ticket: T-41, its id or its title, as list_rails gives them";
+/// RAIL-171: what `mark_ticket_done` says of the ticket the caller's own
+/// try works on, which would stop the turn that asked.
+pub const YOURS_AT_WORK: &str = "That’s the ticket you’re working on: use finish_ticket";
+/// RAIL-171: the same, to a dropped session (RAIL-137), which has no
+/// `finish_ticket`.
+const YOURS_AS_YOUR_TURN_ENDS: &str =
+    "That’s the ticket you’re working on: end your turn with a short summary of what you did and checked";
+/// RAIL-171: what `mark_ticket_done` says without a summary.
+const SAY_WHAT_WAS_DONE: &str = "Say what was done in summary";
+
+/// RAIL-171: what `mark_ticket_done` and `finish_ticket` say of a ticket
+/// that's done.
+fn done_already(ticket: &BoardTicket) -> String {
+    format!("{} is done already", ticket.label())
+}
+
+/// RAIL-133: what `finish_ticket` says to a ticket's session once its try
+/// is over, pointing it to `mark_ticket_done` (RAIL-171).
+fn try_over(ticket: &BoardTicket) -> String {
+    format!(
+        "{}’s try is over, so finish_ticket can’t report on it. Use mark_ticket_done to mark it done.",
+        ticket.label()
+    )
+}
 
 /// A text field of a tool's arguments, trimmed; None when it isn't a string.
 pub(super) fn text<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -86,6 +111,19 @@ fn send_to_names(args: &Value) -> Result<Option<Vec<String>>, String> {
             .map(Some),
         Some(_) => Err(SEND_TO_NAMES.into()),
     }
+}
+
+/// RAIL-133, RAIL-171: the pull requests a report gives, each once; links
+/// that aren't pull requests are left out.
+fn pull_requests(args: &Value) -> Vec<String> {
+    let mut prs: Vec<String> = Vec::new();
+    for url in strings(args, "pull_requests") {
+        let url = trim(&url).to_owned();
+        if PrRef::parse(&url).is_some() && !prs.contains(&url) && prs.len() < BoardTicket::LINKS_MAX {
+            prs.push(url);
+        }
+    }
+    prs
 }
 
 /// RAIL-148: the rails `send_to` names, by id or name, as their ids, each
@@ -199,16 +237,22 @@ pub(super) fn find_need(board: &BoardState, need: &str, keys: &HashMap<String, S
         .map(|t| t.id.clone())
 }
 
+/// RAIL-150: the ticket a call names as `T-41` or by its id, anywhere on
+/// the board.
+fn named_ticket<'a>(board: &'a BoardState, asked: &str) -> Option<&'a BoardTicket> {
+    board.tickets.get(asked).or_else(|| {
+        let number = parse_label(asked)?;
+        board.tickets.values().find(|t| t.number == number)
+    })
+}
+
 /// RAIL-150: the ticket `delete_ticket` names on `rail`: `T-41` or its id
 /// anywhere on the board, or its title (case and spaces at the ends aside)
 /// among the rail's own tickets. One on another rail, or off the rails, is
-/// refused, saying where it is.
-fn ticket_on<'a>(board: &'a BoardState, rail: &BoardRail, asked: &str) -> Result<&'a BoardTicket, String> {
-    let named = board.tickets.get(asked).or_else(|| {
-        let number = parse_label(asked)?;
-        board.tickets.values().find(|t| t.number == number)
-    });
-    if let Some(ticket) = named {
+/// refused, saying where it is. `doing` is what the call does to it
+/// (`delete`), for when two have its title.
+fn ticket_on<'a>(board: &'a BoardState, rail: &BoardRail, asked: &str, doing: &str) -> Result<&'a BoardTicket, String> {
+    if let Some(ticket) = named_ticket(board, asked) {
         if ticket.rail == rail.id {
             return Ok(ticket);
         }
@@ -236,7 +280,7 @@ fn ticket_on<'a>(board: &'a BoardState, rail: &BoardRail, asked: &str) -> Result
             let labels: Vec<String> = many.iter().map(|t| t.label()).collect();
             let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
             Err(format!(
-                "More than one ticket on “{}” is called “{asked}”: {}. Name the one to delete by its number.",
+                "More than one ticket on “{}” is called “{asked}”: {}. Name the one to {doing} by its number.",
                 rail.name,
                 super::text::joined(&labels, "and")
             ))
@@ -257,8 +301,8 @@ fn delete_from(
 ) -> Result<Value, String> {
     let asked = text(args, "ticket").filter(|t| !t.is_empty()).ok_or(SAY_WHICH_TICKET)?;
     let rail = find_rail(&rails_of(board), text(args, "rail"))?;
-    let ticket = ticket_on(board, rail, asked)?;
-    let working_on = board.nodes.get(self_id).and_then(nodus_domain::BoardNode::ticket);
+    let ticket = ticket_on(board, rail, asked, "delete")?;
+    let working_on = board.nodes.get(self_id).and_then(BoardNode::ticket);
     if working_on.as_deref() == Some(ticket.id.as_str()) {
         return Err(format!(
             "{} is the ticket you’re working on. Report on it instead of deleting it.",
@@ -269,6 +313,68 @@ fn delete_from(
     let answer = json!({ "ok": true, "rail": rail.name, "ticket": ticket.label(), "title": ticket.title });
     delete_ticket(board, &id, now, effects);
     Ok(answer)
+}
+
+/// RAIL-130: whether a session on a ticket was started for it, and so has
+/// `finish_ticket`. A session dropped on a rail made its ticket itself
+/// (RAIL-137).
+fn started_for(ticket: &BoardTicket, session_id: &str) -> bool {
+    !(ticket.source.kind == TicketSourceKind::Session && ticket.source.id.as_deref() == Some(session_id))
+}
+
+/// RAIL-171 `mark_ticket_done`, on the board: the ticket a call names, as
+/// `delete_ticket` finds it (RAIL-150), and the report it's done with: the
+/// call's summary and pull requests, and its `send_to` as `finish_ticket`'s
+/// (RAIL-148). A loose or held ticket gets `Mark done`'s words, one that's
+/// done is refused, and so is the one the caller's own try works on, since
+/// marking it would stop the turn that asks.
+fn done_by(board: &BoardState, self_id: &str, args: &Value, now: f64) -> Result<(String, TicketReport), String> {
+    let asked = text(args, "ticket").filter(|t| !t.is_empty()).ok_or(SAY_WHICH_TICKET)?;
+    // TICKET-032, TICKET-053: it's done on a rail, which these aren't on.
+    match named_ticket(board, asked) {
+        Some(t) if t.is_loose() => return Err(NOT_ON_A_RAIL.into()),
+        Some(t) if t.held_by().is_some() => return Err(IN_A_VIEW.into()),
+        _ => {}
+    }
+    let rail = find_rail(&rails_of(board), text(args, "rail"))?;
+    let ticket = ticket_on(board, rail, asked, "mark done")?;
+    if ticket.is_done() {
+        return Err(done_already(ticket));
+    }
+    let working_on = board.nodes.get(self_id).and_then(BoardNode::ticket);
+    if working_on.as_deref() == Some(ticket.id.as_str()) && loose::at_work(board, ticket) {
+        return Err(if started_for(ticket, self_id) {
+            YOURS_AT_WORK
+        } else {
+            YOURS_AS_YOUR_TURN_ENDS
+        }
+        .into());
+    }
+    let summary = slice_utf16(text(args, "summary").unwrap_or_default(), 0, BoardTicket::SUMMARY_MAX);
+    if summary.is_empty() {
+        return Err(SAY_WHAT_WAS_DONE.into());
+    }
+    let send_to = match send_to_names(args)? {
+        Some(asked) => Some(picked_rails(&rail.name, &rails_after(board, &rail.id), &asked)?),
+        None => None,
+    };
+    let report = TicketReport {
+        at: now,
+        done: true,
+        summary,
+        checks: Vec::new(),
+        prs: pull_requests(args),
+        send_to,
+    };
+    Ok((ticket.id.clone(), report))
+}
+
+/// RAIL-171: what `mark_ticket_done` did: its answer, and the messages its
+/// rail's arrows send Claude cards (RAIL-105), for the core to deliver.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MarkedDone {
+    pub answer: Value,
+    pub messages: Vec<RailMessage>,
 }
 
 impl Board {
@@ -373,6 +479,34 @@ impl Board {
         Ok(deleted)
     }
 
+    /// RAIL-171 `mark_ticket_done`: a ticket on a rail of the session's
+    /// board done as `Mark done` does it (RAIL-084), with the call's report
+    /// (RAIL-065): a working one's session is stopped first, then its rail's
+    /// arrows act, along the ones `send_to` picks (RAIL-148). The caller's
+    /// own session isn't stopped: it's mid-turn, asking.
+    pub fn mark_ticket_done_from(&self, project_id: &str, self_id: &str, args: &Value) -> Result<MarkedDone, String> {
+        let now = self.now();
+        let mut effects = Effects::default();
+        let ticket = self.store.update(|state| {
+            let board = state.board_mut(project_id);
+            let (id, report) = done_by(board, self_id, args, now)?;
+            if let Some(t) = board.tickets.get_mut(&id) {
+                t.report = Some(report);
+            }
+            finish_on(board, &id, true, Some(self_id), now, &mut effects).map_err(|err| match err {
+                BoardError::Invalid(why) => why,
+                err => err.to_string(),
+            })
+        })?;
+        self.apply(effects);
+        self.rails_changed(project_id);
+        let messages = self.send_along(project_id, &ticket.id);
+        Ok(MarkedDone {
+            answer: json!({ "ok": true, "ticket": ticket.label() }),
+            messages,
+        })
+    }
+
     /// RAIL-130: whether a session works on a ticket it was started for,
     /// and so has `finish_ticket`. A session dropped on a rail wasn't
     /// (RAIL-137).
@@ -384,27 +518,35 @@ impl Board {
             let Some(board) = state.board(project_id) else {
                 return false;
             };
-            let Some(ticket) = board.nodes.get(session_id).and_then(nodus_domain::BoardNode::ticket) else {
+            let Some(ticket) = board.nodes.get(session_id).and_then(BoardNode::ticket) else {
                 return false;
             };
-            board.tickets.get(&ticket).is_some_and(|t| {
-                !(t.source.kind == TicketSourceKind::Session && t.source.id.as_deref() == Some(session_id))
-            })
+            board.tickets.get(&ticket).is_some_and(|t| started_for(t, session_id))
         })
     }
 
     /// RAIL-063, RAIL-133 `finish_ticket`: the session's report on the
     /// ticket it works on, kept until its turn ends. Links that aren't pull
     /// requests are left out. `send_to` picks which of its rail's arrows to
-    /// other rails act (RAIL-148).
+    /// other rails act (RAIL-148). Once its try is over, it's pointed to
+    /// `mark_ticket_done` (RAIL-171).
     pub fn finish_ticket_from(&self, session_id: &str, args: &Value) -> Result<Value, String> {
         let Some((project_id, ticket)) = self.ticket_of_session(session_id) else {
             return Err(NOT_ON_A_TICKET.into());
         };
-        // TICKET-037: a loose ticket's ▶ session reports as a rail's does.
-        let at_work = self.read_board(&project_id, |_, board| super::loose::at_work(board, &ticket));
-        if ticket.latest_session() != Some(session_id) || !at_work {
+        if ticket.latest_session() != Some(session_id) {
             return Err(NOT_ON_A_TICKET.into());
+        }
+        // TICKET-037: a loose ticket's ▶ session reports as a rail's does.
+        let at_work = self.read_board(&project_id, |_, board| loose::at_work(board, &ticket));
+        if !at_work {
+            // RAIL-171: one that needs the user on its rail is marked done
+            // instead; one moved on, or loose, isn't this session's to.
+            return Err(match ticket.status {
+                TicketStatus::Done => done_already(&ticket),
+                TicketStatus::NeedsYou if ticket.on_rail() => try_over(&ticket),
+                _ => NOT_ON_A_TICKET.into(),
+            });
         }
         let summary = slice_utf16(text(args, "summary").unwrap_or_default(), 0, BoardTicket::SUMMARY_MAX);
         if summary.is_empty() {
@@ -417,13 +559,6 @@ impl Board {
             })?),
             None => None,
         };
-        let mut prs: Vec<String> = Vec::new();
-        for url in strings(args, "pull_requests") {
-            let url = trim(&url).to_owned();
-            if PrRef::parse(&url).is_some() && !prs.contains(&url) && prs.len() < BoardTicket::LINKS_MAX {
-                prs.push(url);
-            }
-        }
         let checks: Vec<TicketCheck> = match args.get("checks") {
             Some(Value::Array(items)) => items
                 .iter()
@@ -443,7 +578,7 @@ impl Board {
             done: args.get("done") == Some(&Value::Bool(true)),
             summary,
             checks,
-            prs,
+            prs: pull_requests(args),
             send_to,
         };
         self.set_ticket_report(&project_id, &ticket.id, report);
@@ -493,7 +628,7 @@ mod tests {
             .rails
             .insert("review".into(), BoardRail::new("review", "Review", 0.0, 0.0, 2.0));
         let mut one = ticket("t1", 1, "code");
-        one.status = nodus_domain::TicketStatus::Working;
+        one.status = TicketStatus::Working;
         one.sessions = vec!["worker".into()];
         let mut two = ticket("t2", 2, "code");
         two.needs = vec!["t1".into()];

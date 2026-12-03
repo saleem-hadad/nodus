@@ -43,7 +43,7 @@ pub use arrows::RailMessage;
 pub use create_rail::MadeRail;
 pub use held::IN_A_VIEW;
 pub use order::Tickets;
-pub use tools::{NOT_ON_A_TICKET, SAY_WHICH_TICKET};
+pub use tools::{MarkedDone, NOT_ON_A_TICKET, SAY_WHICH_TICKET, YOURS_AT_WORK};
 
 use crate::archive::archive_node;
 use crate::board::Board;
@@ -321,6 +321,56 @@ pub fn delete_ticket(board: &mut BoardState, ticket_id: &str, now: f64, effects:
         t.brain_needs.shift_remove(ticket_id);
     }
     true
+}
+
+/// RAIL-065, RAIL-066: [`Board::finish`] on the board. `asking` is the
+/// session that asked for it mid-turn (`mark_ticket_done`, RAIL-171): its
+/// process is never stopped, even where a fresh rail's would be.
+pub(crate) fn finish_on(
+    board: &mut BoardState,
+    ticket_id: &str,
+    stop_working: bool,
+    asking: Option<&str>,
+    now: f64,
+    effects: &mut Effects,
+) -> Result<BoardTicket, BoardError> {
+    let Some(mut ticket) = board.tickets.get(ticket_id).cloned() else {
+        return Err(BoardError::Invalid(TICKET_GONE.into()));
+    };
+    if ticket.is_done() {
+        return Ok(ticket);
+    }
+    let card_prs: Vec<String> = ticket
+        .sessions
+        .iter()
+        .filter_map(|s| board.nodes.get(s))
+        .flat_map(BoardNode::prs)
+        .map(|pr| pr.url)
+        .collect();
+    let working = ticket.status == TicketStatus::Working;
+    outputs::ticket_done(&mut ticket, &card_prs, now);
+    // RAIL-124: and its rail's brain hears of it.
+    let summary = ticket.results.summary.clone().unwrap_or_default();
+    brain::heard(board, &ticket.rail, ticket_id, RailEventKind::Done, &summary, now);
+    // VIEW-178: and the brain of the view it was made in.
+    held::heard_done(board, &ticket, now);
+    let rails_own = board
+        .rails
+        .get(&ticket.rail)
+        .is_some_and(|r| r.session_id.as_deref() == ticket.latest_session());
+    if let Some(session) = ticket.latest_session()
+        && let Some(node) = board.nodes.get_mut(session)
+        && node.ticket().as_deref() == Some(ticket_id)
+    {
+        if rails_own {
+            node.set_ticket(None);
+        }
+        if ((working && stop_working) || (!rails_own && ticket.on_rail())) && asking != Some(session) {
+            effects.stop.push(session.to_owned());
+        }
+    }
+    board.tickets.insert(ticket.id.clone(), ticket.clone());
+    Ok(ticket)
 }
 
 /// TICKET-027, TICKET-030: a ticket taken off its rail by hand lets go of a
@@ -1091,44 +1141,14 @@ impl Board {
         let now = self.now();
         let mut effects = Effects::default();
         let ticket = self.store.update(|state| {
-            let board = state.board_mut(project_id);
-            let Some(mut ticket) = board.tickets.get(ticket_id).cloned() else {
-                return Err(BoardError::Invalid(TICKET_GONE.into()));
-            };
-            if ticket.is_done() {
-                return Ok(ticket);
-            }
-            let card_prs: Vec<String> = ticket
-                .sessions
-                .iter()
-                .filter_map(|s| board.nodes.get(s))
-                .flat_map(BoardNode::prs)
-                .map(|pr| pr.url)
-                .collect();
-            let working = ticket.status == TicketStatus::Working;
-            outputs::ticket_done(&mut ticket, &card_prs, now);
-            // RAIL-124: and its rail's brain hears of it.
-            let summary = ticket.results.summary.clone().unwrap_or_default();
-            brain::heard(board, &ticket.rail, ticket_id, RailEventKind::Done, &summary, now);
-            // VIEW-178: and the brain of the view it was made in.
-            held::heard_done(board, &ticket, now);
-            let rails_own = board
-                .rails
-                .get(&ticket.rail)
-                .is_some_and(|r| r.session_id.as_deref() == ticket.latest_session());
-            if let Some(session) = ticket.latest_session()
-                && let Some(node) = board.nodes.get_mut(session)
-                && node.ticket().as_deref() == Some(ticket_id)
-            {
-                if rails_own {
-                    node.set_ticket(None);
-                }
-                if (working && stop_working) || (!rails_own && ticket.on_rail()) {
-                    effects.stop.push(session.to_owned());
-                }
-            }
-            board.tickets.insert(ticket.id.clone(), ticket.clone());
-            Ok(ticket)
+            finish_on(
+                state.board_mut(project_id),
+                ticket_id,
+                stop_working,
+                None,
+                now,
+                &mut effects,
+            )
         })?;
         self.apply(effects);
         self.rails_changed(project_id);

@@ -405,7 +405,14 @@ mod tests {
                     Message::Text(text) if on_call => match nodus_wire::CallControl::read(text.as_str()) {
                         Some(nodus_wire::CallControl::Join { project }) => {
                             self.joins.lock().unwrap().push(project.clone());
-                            Message::text(CallReply::Joined { project, slot: 3 }.to_text())
+                            Message::text(
+                                CallReply::Joined {
+                                    project,
+                                    slot: 3,
+                                    udp: None,
+                                }
+                                .to_text(),
+                            )
                         }
                         Some(nodus_wire::CallControl::Prompting { on }) => {
                             self.joins.lock().unwrap().push(format!("prompting {on}"));

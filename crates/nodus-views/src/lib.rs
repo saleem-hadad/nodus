@@ -19,6 +19,10 @@
 //! it when asked or on a schedule. A brain stops after a few idle minutes and
 //! is resumed when it's next needed.
 //!
+//! It also writes Nodus's own Claude Code plugin, with the `nodus:views`
+//! skill, and a project's copy of it with an agent for each of the project's
+//! consultants (spec 25).
+//!
 //! # Wiring
 //!
 //! nodus-core builds one [`Views`] ([`ViewsConfig`]) and calls
@@ -34,6 +38,7 @@
 mod brains;
 mod check;
 mod command;
+mod consultants;
 mod page;
 mod runtime;
 mod serve;
@@ -52,10 +57,14 @@ pub use check::{
     clamp_every, clip, is_allowed, is_command_waiting, is_denied, is_view_id, normalize_commands, normalize_refresh,
 };
 pub use command::COMMAND_TIMEOUT;
+pub use consultants::{
+    CONSULTANT_MODEL, CONSULTANT_TOOLS, CONSULTANTS_DIR, Consultant, consultants_folder, is_consultant_name,
+    read_consultants, session_note,
+};
 pub use page::{BRIDGE, EMPTY_PAGE, THEME, VIEW_CSP, VIEW_GUIDE, VIEW_SCHEME, ViewBoot, build_view_page, script_json};
 pub use runtime::{PageError, Runtime};
 pub use serve::{PageResponse, view_id_from_url};
-pub use skill::{PLUGIN_DIR, skill_markdown, write_plugin};
+pub use skill::{PLUGIN_DIR, ProjectPlugin, skill_markdown, write_plugin, write_project_plugin};
 pub use views::{CommandRun, Views, ViewsConfig};
 
 /// Why something asked of a view failed, in the words the page, the card or

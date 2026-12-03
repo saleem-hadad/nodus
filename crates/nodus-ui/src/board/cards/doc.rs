@@ -314,7 +314,7 @@ fn render_open(
                 .line_height(fu(16.))
                 .text_color(t.text_secondary)
                 .truncate()
-                .child(SharedString::from(doc.path.clone())),
+                .child(SharedString::from(nodus_domain::shown_path(&doc.path))),
         )
         .child(role_chip(face.role.as_str(), &t))
         .child(div().flex_1())

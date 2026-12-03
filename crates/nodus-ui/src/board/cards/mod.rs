@@ -25,6 +25,7 @@ pub mod agent_deck;
 pub mod anim;
 pub mod archive_zone;
 pub mod border;
+pub mod consultant;
 pub mod coordinator;
 pub mod doc;
 pub mod drawer;
@@ -477,6 +478,18 @@ pub trait CardActions {
     /// one.
     fn show_starter(&self, session_id: &str, cx: &mut App) {
         let _ = (session_id, cx);
+    }
+    /// CONS-070: Ask on a consultant's card.
+    fn ask_consultant(&self, id: &str, cx: &mut App) {
+        let _ = (id, cx);
+    }
+    /// CONS-059: shows the sessions consulting a consultant.
+    fn show_consulting(&self, id: &str, cx: &mut App) {
+        let _ = (id, cx);
+    }
+    /// CONS-084: opens a consultant's review.
+    fn review_consultant(&self, id: &str, cx: &mut App) {
+        let _ = (id, cx);
     }
 }
 

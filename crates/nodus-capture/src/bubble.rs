@@ -108,19 +108,33 @@ pub async fn route_within(
     if js::trim(text).is_empty() {
         return Ok(None);
     }
+    let printed = quick_claude(env, bubble_args(text, project), timeout, "bubble").await?;
+    Ok(printed.as_deref().and_then(read_reply))
+}
+
+/// Runs a quick headless `claude` on `args`, outside any repository, and
+/// gives what it printed: `None` when it failed, or hadn't by `timeout`
+/// (it's stopped then). Fails only when Claude Code isn't installed. The
+/// bubble's route and the selection bar's pick (`crate::ask`) both ask so.
+pub(crate) async fn quick_claude(
+    env: &dyn ClaudeEnv,
+    args: Vec<String>,
+    timeout: Duration,
+    what: &str,
+) -> Result<Option<String>, ClaudeNotFound> {
     let claude = env.claude()?;
     // Stdin closed, or `claude -p` waits for piped input (CAP-069).
     let request = RunRequest::new(claude)
-        .args(bubble_args(text, project))
+        .args(args)
         .cwd(std::env::temp_dir())
         .env(env.spawn_env())
         .stdout(Capture::All)
         .stderr(Capture::First(0));
     Ok(tokio::select! {
         output = env.runner().run(request) => match output {
-            Ok(output) => read_reply(&output.stdout_text()),
+            Ok(output) => Some(output.stdout_text()),
             Err(err) => {
-                tracing::error!(%err, "[bubble] route failed");
+                tracing::error!(%err, "[{what}] quick claude failed");
                 None
             }
         },

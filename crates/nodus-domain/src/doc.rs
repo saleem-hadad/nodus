@@ -264,6 +264,15 @@ pub fn short_path(path: &str) -> String {
     }
 }
 
+/// The path an open doc's header shows: as the board keeps it, or for a
+/// file outside the project (a consultant's brain, CONS-056), its last two
+/// parts (`ux/brain.md`) rather than the data folder's whole path.
+pub fn shown_path(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let absolute = path.starts_with('/') || (bytes.len() > 2 && bytes[1] == b':' && bytes[2] == b'/');
+    if absolute { short_path(path) } else { path.to_owned() }
+}
+
 /// A line of the text as the face reads it: prose, or a line inside a
 /// fence, with the fence's language. Fence lines themselves and a front
 /// matter block are left out (DOC-010…DOC-013).

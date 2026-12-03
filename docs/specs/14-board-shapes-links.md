@@ -70,7 +70,7 @@ A **shape** is a thing on the board, like a note: a rectangle, ellipse, diamond,
 - **SHAPE-020** ⌫ / Delete deletes the selected shapes with the cards, notes and views selected beside them, and every link they held, as one change.
 - **SHAPE-021** The eraser takes shapes it passes over (within 6 screen px of the box) and links it passes over (within 6 screen px of the curve), with the ink, as one change. A shape's links go with it.
 - **SHAPE-022** A shape's right-click menu: **Edit text** (↩, for the kinds with words), then **Delete** (⌫), or **Delete N shapes** for a selection.
-- **SHAPE-040** ⌘Z / ⇧⌘Z take back and redo shape and link changes with the ink's, in one history of 100 steps (INKUI-021). A shape or link goes back one by one, as it was before the change, so things a session drew in the meantime stay. An empty text shape that goes as it's put down leaves no step.
+- **SHAPE-040** ⌘Z / ⇧⌘Z take back and redo shape and link changes with the ink's, in the board's one history of 100 steps, where everything else the user changes is too (INKUI-021, 09 BOARD-159, BOARD-191). A shape or link goes back one by one, only what the step changed on it (09 BOARD-193), so things a session drew in the meantime, and what it changed on the same shape, stay. An empty text shape that goes as it's put down leaves no step.
 
 ## Links
 
@@ -116,7 +116,8 @@ A **shape** is a thing on the board, like a note: a rectangle, ellipse, diamond,
   - **Colour**: a swatch of its fill ringed in its edge; a row of the six colours, which picks the colour as the palette does (SHAPE-015, SHAPE-017).
   - **Fill and edge** (a body's): Fill: Soft, None; Edge: Solid, Dashed, None.
   - **S**, **M**, **L**: its words' size. **B**: semibold or plain.
-  - Words on their own have Colour, the sizes and B.
+  - Then a separator and **✦** (Claude's sparkle, tooltip `Ask Claude (/)`), last (added after 1.0.46, 26 ASK-033): it turns the bar into the selection bar's field in place, the style buttons going and the field coming with the keyboard, as `/` does; Esc turns it back. The two bars never show at once.
+  - Words on their own have Colour, the sizes, B and ✦.
 - **LINK-030** With a link selected, the same bar shows over its middle (20px above it), else under it, else beside it, else above or under it and its ends, wherever it covers nothing on the board: **Curved**, **Right angles**, **Straight**; **Start** and **End**, each with a row of the five heads; **Solid**, **Dashed**; **Colour**; **Add a label**, a new label where its link has most room (halfway, else 0.3, 0.7, 0.2, 0.8 along), open for writing.
 - **SHAPE-071** A pop-out opens under its button and goes with a press on the board, Esc, a pick, or the button again. Bars and pop-outs keep 8px inside the canvas and clear of the prompt bar's row.
 

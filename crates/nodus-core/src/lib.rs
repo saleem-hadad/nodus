@@ -54,6 +54,7 @@ mod actions;
 mod app;
 mod board;
 mod capture;
+mod consultants;
 mod coordinator;
 #[cfg(test)]
 mod core_tests;
@@ -92,6 +93,7 @@ pub use app::AppApi;
 pub use board::BoardApi;
 pub use board::images_dir as board_images_dir;
 pub use capture::{CaptureApi, CaptureSystem, WindowSize};
+pub use consultants::{ConsultantsApi, NewConsultant};
 pub use coordinator::CoordinatorApi;
 pub use docs::{DocAsked, DocSave, DocsApi};
 pub use error::{CommandError, CommandResult};

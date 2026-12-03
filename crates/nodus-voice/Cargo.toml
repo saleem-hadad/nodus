@@ -1,6 +1,6 @@
 [package]
 name = "nodus-voice"
-description = "Voice prompts: speech to text through xAI"
+description = "Voice prompts (speech to text through xAI) and a call's audio"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -25,11 +25,13 @@ tracing.workspace = true
 reqwest = { workspace = true, features = ["multipart", "rustls-tls"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
 objc2-audio-toolbox = { workspace = true, features = [
     "AUComponent",
     "AudioComponent",
     "AudioOutputUnit",
     "AudioUnitProperties",
+    "block2",
     "objc2-core-audio-types",
 ] }
 objc2-core-audio-types = { workspace = true, features = ["CoreAudioBaseTypes"] }

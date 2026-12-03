@@ -22,11 +22,11 @@ Cross-domain owners: canvas mechanics, viewport, selection model, z-order, `ensu
 
 Seven overlays sit on the board:
 
-1. **Prompt bar** ("sidekick"): a frosted pill, bottom centre, with a round mic button beside it. Type and press Return to start a Claude session in auto mode; its card lands **expanded** in a free spot in view, with the words stuck on it as a note; if it can't start, the words become a note. `/` opens a two-item menu; `/view` and `/note` turn into a token at the start of the pill so the bar makes a view or a note instead (a note token has a colour swatch). With exactly one live Claude session selected, the bar shows its name as a token and Return sends the text into that session (a session waiting on a question is opened instead). With more selected (sessions, notes, views) the new session gets them as context, in a fixed Markdown template, ahead of the prompt. The toast, the selection bar and voice notices stack above the bar.
+1. **Prompt bar** ("sidekick"): a frosted pill, bottom centre, with a round mic button beside it. Type and press Return to start a Claude session in auto mode; its card lands **expanded** in a free spot in view, with the words stuck on it as a note; if it can't start, the words become a note. `/` opens a two-item menu; `/view` and `/note` turn into a token at the start of the pill so the bar makes a view or a note instead (a note token has a colour swatch). With exactly one live Claude session selected, the bar shows its name as a token and Return sends the text into that session (a session waiting on a question is opened instead). With more selected (sessions, notes, views) the new session gets them as context, in a fixed Markdown template, ahead of the prompt. The toast and voice notices stack above the bar.
 2. **⌘K search**: a Spotlight-like modal high on the window. Empty query lists the 30 latest sessions; typing searches every session's transcript (debounced, via 03) and shows rows with status, highlighted title, match count, time and up to a few snippets with highlighted ranges. ↑/↓, Return opens (centres and flashes a live card, or opens an archived one's transcript at the match), Tab marks rows, ⌘Return starts a new session from the marked rows (or the current one) through the merge dialog, focused on the query.
 3. **Merge dialog** ("New session from context"): summarizes each source session in a forked copy (03), showing per-session progress (Queued / Summarizing… / Ready / Failed) and an elapsed counter, then a review step to edit the combined handoff, write an instruction and a name; ⌘Return starts the session with `context + --- + instruction`.
-4. **Ink**: a vertical tool dock above the zoom controls (pointer, pen, arrow, rectangle, text, eraser, colour, clear) and a layer that draws pen strokes, arrows, rectangles and text labels over every card, sized so they keep the on-screen thickness they had when drawn. Pointer events are taken ahead of the board in the capture phase; the pointer tool selects, moves, recolours and deletes ink; ⌘Z/⇧⌘Z undo/redo up to 100 changes per board.
-5. **Selection bar**: a pill above the prompt bar while cards are selected: `N selected`, **New session from context**, **Group**, **Archive**, ×.
+4. **Ink**: a vertical tool dock above the zoom controls (pointer, pen, arrow, rectangle, text, eraser, colour, clear) and a layer that draws pen strokes, arrows, rectangles and text labels over every card, sized so they keep the on-screen thickness they had when drawn. Pointer events are taken ahead of the board in the capture phase; the pointer tool selects, moves, recolours and deletes ink; ⌘Z/⇧⌘Z undo/redo up to 100 changes per board, ink's among everything else's (09 BOARD-159).
+5. **Selection bar**: a bar over whatever is picked on the board, one thing too: ✦, a field to ask Claude about it (spec 26), then **New session from context** (sessions only), **Group** or **Ungroup**, **Frame**, **Archive**. Until 1.0.46 it was a pill above the prompt bar while cards were selected: `N selected`, **New session from context**, **Group**, **Archive**, ×.
 6. **Speaking to Claude on the spot** (added after 0.9.4): held still in the ring's middle (7), the board listens there, and letting go sends what was said at once: a marker waits on the spot while Claude (Haiku) decides in the background whether it's a session (and on which model: Haiku, Sonnet or Opus), a sticky note or a view, which then lands with its top left on the spot. The session runs on that model from then on, resumes included. Until 1.0.37 this came from two dock tools, a typed **bubble** and the **mic**, and the dock had a **loupe** after 1.0.31; all three were taken out after 1.0.37 (feedback #21).
 7. **The ring** (added after 1.0.37): a long press on the empty board opens a pie around the pointer of things to make there (session, terminal, note, shape, words, frame); a flick toward one and letting go makes it.
 
@@ -39,7 +39,7 @@ The theme follows `nativeTheme.themeSource` (System/Light/Dark, 01/08); the CSS 
 **Placement & stacking**
 
 - **BAR-001** The bar's column is anchored bottom-centre of the board area (the `.board-canvas` region under the title bar): horizontally centred, its bottom edge 20px above the board's bottom edge, width `max(300, min(672, boardWidth − 416))` px (clears the zoom controls on the left and the minimap on the right). It paints above the canvas, cards, ink dock, zoom controls and minimap (z 20), below modals (z 500). Only its children take pointer events; the empty parts of the column pass clicks through to the board.
-- **BAR-002** The column is a vertical stack, items centred horizontally, 10px apart, bottom-anchored, in this order top → bottom: the toast (when shown), the selection bar (SEL), the voice notice (05, when shown), the row (pill + mic). Each of the first three, when it appears, rises in: opacity 0 → 1 and `translateY(6px)` → 0 over 220ms `cubic-bezier(0.2, 0.8, 0.2, 1)`.
+- **BAR-002** The column is a vertical stack, items centred horizontally, 10px apart, bottom-anchored, in this order top → bottom: the toast (when shown), the voice notice (05, when shown), the row (pill + mic). Each of the first two, when it appears, rises in: opacity 0 → 1 and `translateY(6px)` → 0 over 220ms `cubic-bezier(0.2, 0.8, 0.2, 1)`. Until 1.0.46 the selection bar sat between the toast and the voice notice; it's over what's picked now (SEL-001).
 - **BAR-003** The row holds the pill and the mic button, 10px apart, centred, bottom-aligned (the 52px mic's bottom lines up with the pill's bottom). The pill's preferred width is 520px closed and 600px open (BAR-004), shrinking (never growing) when the row is narrower than `pill + 10 + 52`; the width change animates over 220ms `cubic-bezier(0.2, 0.8, 0.2, 1)`, the shadow change over 220ms `ease`.
 - **BAR-004** The pill is **open** while any of these holds: the field is focused; the field has text; a `/view` or `/note` token is set; a session token (into) shows; the voice phase is not `idle` (opening, recording or transcribing); one or more selected items count as context (`contextCount > 0`, BAR-024). Open = 600px preferred width and the large shadow.
 
@@ -78,8 +78,8 @@ The theme follows `nativeTheme.themeSource` (System/Light/Dark, 01/08); the CSS 
 **Selection-dependent modes (board wiring)**
 
 - **BAR-024** The board passes `into` = the selected card iff exactly one session-type card is selected, it is a Claude session (not a terminal), not archived, and no note **with non-blank text** and no view is selected (empty notes don't count). `contextCount` = selected non-terminal session cards (archived ones included, e.g. selected stack results) + selected notes with non-blank text + selected views.
-- **BAR-025** A `session` submission builds context items from the current selection, in this order: selected non-terminal session cards in board-card order (title = `cardTitle` = custom title, else Claude's title, else `New session`; branch = `meta.gitBranch`; last reply = `meta.lastAssistantText`; transcript = `meta.transcriptPath`), then selected notes with non-blank text in board-note order (raw text), then selected views in board-view order (title, description). The first prompt is `withContext(items, text)` (Data & formats).
-- **BAR-042** (after 1.0.17) Shapes, pictures and an ink stroke selected count too: `contextCount` adds one for each, and BAR-025's items end with an `area` item for them all: what they are in words (`1 picture, 2 shapes and 1 ink mark`) and the box around them, 40 units wider each way, for `look_at_board`. Sent into a session (BAR-011's `into`), the text goes with the same item ahead of it (`withContext([area], text)`).
+- **BAR-025** A `session` submission builds context items from the current selection, in this order: selected non-terminal session cards in board-card order (title = `cardTitle` = custom title, else Claude's title, else `New session`; branch = `meta.gitBranch`; last reply = `meta.lastAssistantText`; transcript = `meta.transcriptPath`), then selected notes with non-blank text in board-note order (raw text), then selected views in board-view order (title, description). The first prompt is `withContext(items, text)` (Data & formats). Since spec 26 (ASK-001…ASK-019) every item carries its id, and docs, loose tickets, rails, frames picked whole and the links between what's picked go too, after the views.
+- **BAR-042** (after 1.0.17) Shapes, pictures and an ink stroke selected count too: `contextCount` adds one for each, and BAR-025's items end with an `area` item for them all: what they are in words (`1 picture, 2 shapes and 1 ink mark`) and the box around them, 40 units wider each way, for `look_at_board`. Sent into a session (BAR-011's `into`), the text goes with the same item ahead of it (`withContext([area], text)`), and since spec 26 with the docs, tickets and rails picked too (ASK-016).
 - **BAR-026** The new session's card is placed at expanded size (720×750 flow units): preferred spot = `spotBelow(sources, dock, size)` when at least one session is in the context (x = mean of the sources' x, y = lowest source bottom + 96; moved right of the archive by 80 when that would overlap it, 09), otherwise the viewport centre (the card's top-left such that it is centred in the visible board); then `findFreeSpot(preferred, cards + notes + views, dock = archive ∪ note pad, size)` (09); rounded to whole units. A spot inside a section's frame joins that section.
 - **BAR-027** The session is created with: position, `initialPrompt` (BAR-025), `parents` = the context sessions' ids (omitted when none), `name` = `truncate(firstLineOfText, 64)` when there is any context item (otherwise omitted, so Claude names it), `expanded: true`, `autoMode: true`. On success: the card is added; joined to the section if any; a note `{ id: new uuid, text: <trimmed text>, color: yellow, x, y, createdAt: now, sessionId: <new id> }` is saved so it rides on the card as a sticker (10); the whole board selection is cleared **only if** there was context; the board pans to show the card (`ensureVisible`, 320ms, 09). The session's window does **not** open and the keyboard stays where it was.
 - **BAR-028** If creating the session fails, the same note is saved **without** `sessionId` at the same position (a free yellow note), the board pans to show a 216×216 note there, and the toast `Couldn't start a session, so your prompt is on a note: ${message}` shows. The bar still answers `true` (clears) — nothing typed is lost.
@@ -90,7 +90,7 @@ The theme follows `nativeTheme.themeSource` (System/Light/Dark, 01/08); the CSS 
 
 **Keyboard entry from the board**
 
-- **BAR-033** `/` on the board (no ⌘/Ctrl/Alt; Shift allowed, so layouts that type `/` with Shift work) focuses the field; if the field is empty and no target is set, it first puts `/` in it with the caret at the end — so the slash menu opens. Otherwise it only focuses. Ignored while a terminal modal, transcript preview, agent viewer, diff, context menu, confirm, merge, view dialog, action-rail overlay or search is open, or while a text field has focus (09's guard).
+- **BAR-033** `/` on the board (no ⌘/Ctrl/Alt; Shift allowed, so layouts that type `/` with Shift work) focuses the field; if the field is empty and no target is set, it first puts `/` in it with the caret at the end — so the slash menu opens. Otherwise it only focuses. With something picked that the selection bar is over (or a lone shape's style bar), `/` goes to the selection bar's field instead (ASK-024). Ignored while a terminal modal, transcript preview, agent viewer, diff, context menu, confirm, merge, view dialog, action-rail overlay or search is open, or while a text field has focus (09's guard).
 - **BAR-034** `V` on the board (no ⌘/Ctrl/Alt, not a key repeat, same guards as BAR-033) toggles voice: idle → start recording; recording → stop and transcribe; opening or transcribing → nothing.
 
 **Mic & recording UI** (voice internals: 05)
@@ -172,7 +172,7 @@ The theme follows `nativeTheme.themeSource` (System/Light/Dark, 01/08); the CSS 
 - **INKUI-018** While a tool other than Pointer is out, views' live pages ignore the pointer, so presses over a view go to the ink.
 - **INKUI-019** Double-clicking the board while a tool other than Pointer is out does nothing (no new session). With the Pointer tool, double-clicking a non-label stroke does nothing either (no new session, no card opened).
 - **INKUI-020** Holding Space (when focus isn't in a text field) makes ink ignore presses, so the board pans; releasing Space or the window losing focus ends it.
-- **INKUI-021** ⌘Z (Ctrl+Z) on the board undoes the last ink change; ⇧⌘Z (Ctrl+Shift+Z) redoes. Only ink has undo on the board: when there is nothing to undo/redo the key is left alone. Undo first finishes a label being typed. Undo and redo deselect the stroke. Up to 100 changes are kept (the oldest dropped); a new change clears the redo list. History is per board: switching project clears it, the selection and any label. The board's guards apply (not while typing in a field, no modal/overlay/terminal/preview/agent viewer/diff; no Alt; ⌘ and Ctrl not both).
+- **INKUI-021** ⌘Z (Ctrl+Z) on the board undoes the last change; ⇧⌘Z (Ctrl+Shift+Z) redoes. Ink's changes are steps in the board's one history, with everything else the user changes on the board (09 BOARD-159, BOARD-191…BOARD-195; until 1.0.46 only ink, shapes and links had undo): when there is nothing to undo/redo the key is left alone. Undo first finishes a label being typed. Undo and redo deselect the stroke. Up to 100 changes are kept (the oldest dropped); a new change clears the redo list. History is per board: switching project clears it, the selection and any label. The board's guards apply (not while typing in a field, no modal/overlay/terminal/preview/agent viewer/diff; no Alt; ⌘ and Ctrl not both).
 - **INKUI-022** Backspace or Delete on the board (no ⌘/Ctrl/Alt) deletes the selected stroke (one undoable change) instead of archiving/deleting selected cards; with no stroke selected the board's own handling runs.
 - **INKUI-023** Esc on the board: with a tool other than Pointer out, returns to Pointer and does nothing else; else with a stroke selected, deselects it and does nothing else; else the board's Esc runs (close the archive panel, clear the selection, 09).
 - **INKUI-024** Every change (add, move, recolour, erase, delete, clear, undo, redo, label edit) updates the board's ink at once and saves it (`board:saveInk`, 04).
@@ -222,12 +222,14 @@ Added after 1.0.37 (feedback #21), in the place of the dock's Loupe, Bubble and 
 
 ### Selection bar — SEL
 
-- **SEL-001** The selection bar shows in the prompt bar's column (above the voice notice and the row, below the toast, BAR-002) whenever at least one session-type card (Claude session or terminal, live or a selected archived result) is selected, and the merge dialog isn't open. Selecting only notes or views shows no bar.
-- **SEL-002** It reads `${count} selected` (count = selected session-type cards), then a divider, then the actions.
-- **SEL-003** **New session from context** (primary, `Sparkles` icon) opens the merge dialog for the selection (MERGE-001); disabled when no selected card is a Claude session (only terminals).
-- **SEL-004** **Group** (`Group` icon, tooltip `Group into a section (⌘G)`, `Ctrl+G` off macOS) groups the selected cards into a section (09); disabled when every selected card is archived.
+Changed after 1.0.46 (spec 26, ASK-020…ASK-039): the bar moved out of the prompt bar's column onto the canvas, over what's picked, shows for one thing too, and opens with a field to ask Claude about the selection. Before, it sat between the toast and the voice notice, showed only for a card or two or more things, and read `N selected` with a × to clear the selection.
+
+- **SEL-001** The selection bar shows over what's picked on the board (ASK-020): one thing or more of the cards (archived ones selected in the open stack included), notes, views, shapes, pictures, docs, rails, loose tickets and an ink stroke. It sits 12px above the box round them, under it when there's no room, kept inside the canvas and clear of the prompt bar's row, following pan and zoom (ASK-021). It isn't up while something is dragged, a marquee or a pan is under way, a tool other than the Pointer is out, words are being written, a link is selected (its own bar is up, 14 LINK-030), the merge dialog is open, or on a read-only board (18 SRV-028). A lone shape with words keeps its style bar (14 SHAPE-070) until that bar's ✦ asks (ASK-033). It rises in and sinks back as it goes (BAR-002's move, MOTION-011).
+- **SEL-002** Left to right: ✦, the field (ASK-022, ASK-023), the chip `Answer · Session` once an ask went to Claude's pick (26 ASK-043), its send button, then, after a divider, the selection's actions. A lone shape's field (ASK-033) has no actions and no divider.
+- **SEL-003** **New session from context** (`Sparkles` icon, no tooltip) shows only while what's picked is all session cards, a Claude session among them (terminals and archived ones may be too); it opens the merge dialog for them (MERGE-001).
+- **SEL-004** **Group** (`Group` icon, tooltip `Group, to move them together (⌘G)`) glues the selected things together (17 GROUP-001); disabled for fewer than two. With exactly one group picked it's **Ungroup** (`Ungroup` icon, tooltip `Ungroup (⇧⌘G)`, 17 GROUP-021). Then **Frame** (`Frame` icon, tooltip `Put in a frame Claude names (⌥⌘G)`, 17 FRAME-020), disabled when nothing picked can be framed (only rails, loose tickets, archived cards or an ink stroke). `Ctrl+…` off macOS.
 - **SEL-005** **Archive** (`Archive` icon, tooltip `Archive selected (⌫)`, `Del` off macOS) archives the selected live Claude sessions (09: asks first for running ones; terminals and archived ones are skipped); disabled when none is a live Claude session.
-- **SEL-006** × (tooltip `Clear selection (Esc)`) clears the whole board selection (cards, notes, views).
+- **SEL-006** No × any more: Esc clears the selection (BOARD-160), and from the field, the first Esc lets go of the keyboard and the next clears it (ASK-026). A press on the empty board clears it too.
 
 ## Data & formats
 
@@ -262,6 +264,7 @@ ContextItem =
   | { kind: 'area'; what; count; x; y; w; h }    // after 1.0.17 (BAR-042)
   | { kind: 'spot'; x; y; area: [x, y, w, h] }   // after 1.0.17 (BUBBLE-033)
 ```
+- After 1.0.46 (spec 26) every item but the spot carries its `id`, an area lists its things by id instead of a `count`, and `doc`, `ticket`, `rail`, `frame` and `link` items were added. The head and each heading changed with them: ASK-003…ASK-013 have the template as it is now, and the lines below are what it was before.
 - `withContext([], prompt)` = `prompt` unchanged.
 - Otherwise: `For context, I selected these on my board:` + `\n\n` + items described and joined with `\n\n` + `\n\n---\n\n` + `prompt`. With only a spot, the head is `For context:`.
 - describe(area): `## On the board\n${what}, in the area at (${x}, ${y}), ${w} by ${h} board units. To see them, call ${LOOK} with area {"x": ${x}, "y": ${y}, "w": ${w}, "h": ${h}}.`, numbers rounded.
@@ -548,18 +551,18 @@ Screenshot check (context.png / context-dark.png): review step with two blue-che
 
 ### Selection bar
 
-Horizontal, items centred, gap 4px, padding 6px 6px 6px 16px, radius 14px, frosted 86% (blur 24px, saturate 1.8), SH-LG; in the column it rises in (opacity 0 → 1, translateY 6px → 0, 220ms EASE-OUT). Count: UI 13px weight 600, tabular figures, no wrap. Divider: 1×18px, margin 0 8px 0 10px, separator colour. Buttons: **New session from context** primary `.btn` at height 30px with 2px right margin, `Sparkles` 14px stroke 2.2; **Group** ghost `.btn`, `Group` 14px; **Archive** ghost `.btn`, `Archive` 14px; × ghost icon `.btn` (28×28), `X` 15px. Overall height ≈ 42px.
+Horizontal, items centred, 40px tall, gap 4px, padding 0 6px 0 12px, radius 14px, frosted 86% (blur 24px, saturate 1.8), SH-LG; it rises in (opacity 0 → 1, translateY 6px → 0, 220ms EASE-OUT). ✦: the sparkle (`Sparkles` 15px stroke 2, Claude's colour `#bf5af2`, spec 15) in a 16px slot. Field: 280px wide, 14px text, no border or fill. Send: a 28px circle, `--accent` with an `ArrowUp` 14px in `--text-on-accent` while there's text, else `--bg-pressed` with `--text-tertiary`; tooltip `Start session (Return)`, or `Send to “<title>” (Return)` when it sends into a session. Chip (26 ASK-043): 2px padding and gap, radius 8px, `--bg-pressed`; segments 22px tall, radius 6px, 12px words weight 500 with 8px each side, `--text-secondary` (`--text-tertiary` while Claude picks, ✦ twinkling), `--bg-hover` hovered; the lit one `--accent` with `--text-on-accent`, lit over 250ms. Divider: 1×18px in a 9px slot, separator colour. Actions: ghost `.btn`s, 14px icons stroke 2, each as wide as its label. Until 1.0.46 (SEL-001): padding 6px 6px 6px 16px, the `N selected` count (UI 13px weight 600, tabular figures), a primary **New session from context** at 30px and a × ghost icon `.btn`.
 
 ## Keyboard & mouse
 
 | Where | Input | Effect | ID |
 | --- | --- | --- | --- |
-| Board (no field focused, no overlay) | `/` | Focus the bar (insert `/` if empty) | BAR-033 |
+| Board (no field focused, no overlay) | `/` | Focus the bar (insert `/` if empty); with something picked, the selection bar's field | BAR-033, ASK-024 |
 | Board | `V` | Record / stop | BAR-034 |
 | Board | `P` / `A` / `R` / `X` | Pen / Arrow / Rectangle / Eraser | INKUI-002, INKUI-027 |
 | Board | Esc | Ink tool → Pointer, else deselect stroke, else board Esc; voice cancel takes precedence | INKUI-023, BAR-038 |
 | Board | ⌫ / Delete | Delete selected stroke first | INKUI-022 |
-| Board | ⌘Z / ⇧⌘Z | Ink undo / redo | INKUI-021 |
+| Board | ⌘Z / ⇧⌘Z | Undo / redo, ink and everything else | INKUI-021, 09 BOARD-159 |
 | Board (incl. text fields) | ⌘K | Open search | SRCH-001 |
 | Board | Space held | Ink ignores presses (pan) | INKUI-020 |
 | Bar field | Return / ⇧Return | Submit / newline | BAR-009 |
@@ -567,6 +570,7 @@ Horizontal, items centred, gap 4px, padding 6px 6px 6px 16px, radius 14px, frost
 | Bar field | Backspace (empty) | Remove token | BAR-021 |
 | Bar field | Esc | Close picker, else blur | BAR-023 |
 | Bar pill | Mouse-down on background | Focus field | BAR-008 |
+| Selection bar field | Return / Esc | Ask (ASK-030) / let go of the keyboard, a lone shape's field back to its style bar | ASK-025, ASK-026 |
 | Search | ↓ ↑ | Move (clamped) | SRCH-012 |
 | Search | Return / click | Open | SRCH-013 |
 | Search | ⌘Return | Start from marks / current | SRCH-017 |
@@ -586,7 +590,7 @@ Horizontal, items centred, gap 4px, padding 6px 6px 6px 16px, radius 14px, frost
 ## Platform differences
 
 - ⌘ is Ctrl off macOS for ⌘K, ⌘Return (search, merge), ⌘Z/⇧⌘Z, ⌘-click (search marks). ⌘K and ⌘Z require that the *other* of ⌘/Ctrl is not held (macOS: Ctrl not held; Windows: the Windows key not held).
-- Shortcut text off macOS (`keys()`): `⌘` → `Ctrl`, `↩` → `Enter`, `⌫` → `Del`, combos joined with `+` (`⌘Z` → `Ctrl+Z`, `⌘G` → `Ctrl+G`). Affects: search footer key caps and start button caps, merge footer caps, `Group into a section (Ctrl+G)`, `Archive selected (Del)`, the ink clear toast. Unchanged everywhere: the send button's `(Return)`, the mic's `(V)`, ink tool titles `(Esc)`/`(P)`/`(A)`/`(X)`, `⇥`, `↑`, `↓`, `esc`.
+- Shortcut text off macOS (`keys()`): `⌘` → `Ctrl`, `↩` → `Enter`, `⌫` → `Del`, combos joined with `+` (`⌘Z` → `Ctrl+Z`, `⌘G` → `Ctrl+G`). Affects: search footer key caps and start button caps, merge footer caps, `Group into a section (Ctrl+G)`, `Archive selected (Del)`, the ink clear toast, an ask's pill (26 ASK-087: `Ctrl+Z takes it back`, `Ctrl+Shift+Z does it again`). Unchanged everywhere: the send button's `(Return)`, the mic's `(V)`, ink tool titles `(Esc)`/`(P)`/`(A)`/`(X)`, `⇥`, `↑`, `↓`, `esc`.
 - Voice notice's microphone button text: `Open System Settings` (macOS) / `Open Settings` (others) (05).
 - Fonts per platform (UI Details). Letter keys (`/`, `V`, `P`, `A`, `X`) are matched on the produced character, so on a non-Latin layout (Arabic, Russian, Greek) the letter shortcuts don't fire (unclear: BoardView.tsx:2429/2443 use `e.key`, unlike `shortcutKey()` used elsewhere; preserve).
 - Spell checking: Electron's default spellchecker is on in the bar's field and the merge instruction (red underlines, no suggestions menu); off in search, merge context and name, ink labels.
@@ -680,7 +684,7 @@ Risks:
 ## Parity checklist
 
 - [x] BAR-001 Column placement, width formula, z-order, pass-through
-- [x] BAR-002 Stack order (toast, selection bar, voice notice, row) and rise-in
+- [x] BAR-002 Stack order (toast, voice notice, row) and rise-in
 - [x] BAR-003 Row: pill + mic, widths 520/600, shrink, transitions
 - [x] BAR-004 Open-state conditions
 - [x] BAR-005 Field auto-grow 1–5 lines, then scroll; spellcheck on
@@ -801,9 +805,9 @@ Risks:
 - [x] RING-004, RING-005 Flick and let go, or stay open for a click; a press outside closes it
 - [x] RING-006, RING-007 Frame dimmed inside a frame; Esc, blur and right-click close it
 - [x] RING-010, RING-011 Rest in the middle 600ms to listen, let go to send
-- [x] SEL-001 Visibility (session-type selection, no merge dialog), position
-- [x] SEL-002 `N selected` count
-- [x] SEL-003 New session from context (disabled for terminals only)
-- [x] SEL-004 Group (disabled when all archived), tooltip
+- [x] SEL-001 Visibility (anything picked, one thing too; not while dragging, other tools, writing, a link, merge, read-only), over the selection
+- [x] SEL-002 ✦, field, chip, send, divider, actions
+- [x] SEL-003 New session from context (only sessions picked)
+- [x] SEL-004 Group / Ungroup, Frame, tooltips
 - [x] SEL-005 Archive (disabled with no live Claude session), tooltip
-- [x] SEL-006 Clear selection
+- [x] SEL-006 No ×: Esc clears

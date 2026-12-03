@@ -220,6 +220,8 @@ calls! {
     ViewsSave = "views:save" { project_id: String, patch: ViewPatch },
     /// `null`.
     ViewsRemove = "views:remove" { project_id: String, view_id: String },
+    /// `BoardView`: a removed view back (VIEW-181).
+    ViewsRestore = "views:restore" { project_id: String, view_id: String },
     /// Whatever the view's method answers.
     ViewsCall = "views:call" {
         project_id: String,

@@ -80,6 +80,16 @@ pub enum StateEvent {
     JumpToNode(String),
     /// A session forked from one of its messages, from its chat (CHAT-054).
     Fork(nodus_domain::ForkFrom),
+    /// What a session's board tool just changed on the board on show
+    /// (`ev:board-tool-change`), each thing before and after, as JSON: it
+    /// lights up and joins the session's turn's ⌘Z step (BOARD-196).
+    ToolChange {
+        session_id: String,
+        change: serde_json::Value,
+    },
+    /// A session's turn ended (`ev:status` done): its board tools' next
+    /// change is a new ⌘Z step (BOARD-197).
+    TurnEnded(String),
 }
 
 /// `useApp` and `useProjectsUi`.
@@ -234,6 +244,9 @@ impl AppState {
             } => {
                 self.set_status(&session_id, status, live, cx);
                 self.schedule_stats_refresh(cx);
+                if status == nodus_domain::SessionStatus::Done {
+                    cx.emit(StateEvent::TurnEnded(session_id.clone()));
+                }
                 // DOC-094, DOC-101: a doc whose Claude it is follows its turn
                 // (its editor reads the board, so once this update is done).
                 cx.defer(move |cx| crate::doc_editor::claude_status(&session_id, status, cx));
@@ -248,6 +261,16 @@ impl AppState {
             Event::BoardChanged { project_id } => {
                 if self.route.project_id() == Some(project_id.as_str()) {
                     self.load_board(&project_id, cx);
+                }
+            }
+            // BOARD-196: only the board on show's.
+            Event::BoardToolChange {
+                project_id,
+                session_id,
+                change,
+            } => {
+                if self.route.project_id() == Some(project_id.as_str()) {
+                    cx.emit(StateEvent::ToolChange { session_id, change });
                 }
             }
             Event::ProjectsChanged => self.refresh_projects(cx).detach(),

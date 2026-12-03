@@ -135,7 +135,7 @@ impl DocPane {
                     .line_height(relative(1.4))
                     .text_color(t.text_tertiary)
                     .truncate()
-                    .child(SharedString::from(path.to_owned())),
+                    .child(SharedString::from(nodus_domain::shown_path(path))),
             );
         let actions = div()
             .flex()

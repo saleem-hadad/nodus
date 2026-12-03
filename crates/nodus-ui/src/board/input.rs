@@ -439,15 +439,18 @@ impl BoardCanvas {
                     }
                 }
             }
-            Gesture::Drag(drag) => self.end_drag(&drag, cx),
+            // BOARD-192: what one drag or resize changed is one step.
+            Gesture::Drag(drag) => self.recorded(cx, |c, cx| c.end_drag(&drag, cx)),
             Gesture::FrameResize { id, edges, start, rect } => {
-                self.end_frame_resize(&id, edges, start, rect, e.position, cx);
+                let at = e.position;
+                self.recorded(cx, |c, cx| c.end_frame_resize(&id, edges, start, rect, at, cx));
             }
             Gesture::RailResize { id, start, rect } => {
-                self.end_rail_resize(&id, start, rect, e.position, cx);
+                let at = e.position;
+                self.recorded(cx, |c, cx| c.end_rail_resize(&id, start, rect, at, cx));
             }
             ticket @ (Gesture::TicketPress { .. } | Gesture::TicketDrag { .. }) if e.button == MouseButton::Left => {
-                self.ticket_pointer_up(ticket, cx);
+                self.recorded(cx, |c, cx| c.ticket_pointer_up(ticket, cx));
             }
             other => self.gesture = other,
         }
@@ -586,6 +589,12 @@ impl BoardCanvas {
             NodeKind::Tile { .. } => self.open_tile(id, cx),
             // GOAL-034: a double-click opens a goal's session.
             NodeKind::Goal { .. } => self.open_goal(id, cx),
+            // CONS-056: a double-click opens a consultant's brain.
+            NodeKind::Consultant { .. } => {
+                if !self.read_only() {
+                    self.edit_brain(id, cx);
+                }
+            }
             // SHAPE-012: a double-click writes in a shape that holds words.
             NodeKind::Shape { index } => {
                 if self.board.as_ref().is_some_and(|b| b.shapes[*index].kind.has_text()) {
@@ -889,6 +898,7 @@ impl BoardCanvas {
                         | NodeKind::Rail { .. }
                         | NodeKind::Doc { .. }
                         | NodeKind::Ticket { .. }
+                        | NodeKind::Consultant { .. }
                 )
             {
                 let pos = n.position;
@@ -1092,6 +1102,10 @@ impl BoardCanvas {
             .iter()
             .filter(|n| matches!(n.kind, NodeKind::Goal { .. }))
             .collect();
+        let moved_consultants: Vec<&FlowNode> = moved
+            .iter()
+            .filter(|n| matches!(n.kind, NodeKind::Consultant { .. }))
+            .collect();
         let moved_rails: Vec<&FlowNode> = moved
             .iter()
             .filter(|n| matches!(n.kind, NodeKind::Rail { .. }))
@@ -1258,6 +1272,24 @@ impl BoardCanvas {
                 bounced.push((n.id.clone(), Point { x: goal.x, y: goal.y }));
             }
         }
+        // CONS-054: so does a consultant's card.
+        for n in &moved_consultants {
+            let NodeKind::Consultant { index } = n.kind else {
+                continue;
+            };
+            let Some(consultant) = board.consultants.get(index) else {
+                continue;
+            };
+            if is_in_archive(n.position, zone, n.size) || is_on_pad(n.position, pad, n.size) {
+                bounced.push((
+                    n.id.clone(),
+                    Point {
+                        x: consultant.x,
+                        y: consultant.y,
+                    },
+                ));
+            }
+        }
         // RAIL-027: so does a rail.
         for n in &moved_rails {
             let NodeKind::Rail { index } = n.kind else { continue };
@@ -1355,10 +1387,24 @@ impl BoardCanvas {
             .filter(|n| !is_bounced(&n.id))
             .map(|n| (n.id.clone(), n.position))
             .collect();
+        let consultants_moved: Vec<(String, Point)> = moved_consultants
+            .iter()
+            .filter(|n| !is_bounced(&n.id))
+            .map(|n| (n.id.clone(), n.position))
+            .collect();
         let docs_moved: Vec<(String, Point)> = moved_docs
             .iter()
             .filter(|n| !is_bounced(&n.id))
             .map(|n| (n.id.clone(), n.position))
+            .collect();
+        // FRAME-016: what's let go of in a frame partly past its edges grows
+        // it, judged where it landed; not what goes onto a rail, back where
+        // it was, or into the archive.
+        let landed: Vec<(String, Rect, Rect)> = moved
+            .iter()
+            .filter(|n| !is_bounced(&n.id) && !on_rail(&n.id) && !taking(&n.id))
+            .filter(|n| !patches.iter().any(|p| p.session_id == n.id && p.archived == Some(true)))
+            .map(|n| (n.id.clone(), n.rect(), n.rect()))
             .collect();
         // TICKET-014, TICKET-015: notes going onto a rail stay where they
         // were let go until they're its tickets, and a card until it's put
@@ -1388,6 +1434,7 @@ impl BoardCanvas {
             c.move_tiles(&tiles_moved, cx);
             c.move_goals(&goals_moved, cx);
             c.move_rails(&rails_moved, cx);
+            c.move_consultants(&consultants_moved, cx);
             for (rail, notes) in onto_rails {
                 c.notes_to_rail(&rail, notes, cx);
             }
@@ -1397,6 +1444,7 @@ impl BoardCanvas {
                 c.land_ticket(&ticket, &land, cx).detach();
                 c.after_landing(&ticket.id, &land, from, cx);
             }
+            c.grow_frames_round(&landed, cx);
         };
         // BOARD-064: archiving a running session asks first.
         if !running.is_empty() {
@@ -1405,7 +1453,7 @@ impl BoardCanvas {
                 let ok = ask.await.unwrap_or(false);
                 let _ = this.update(cx, |c, cx| {
                     if ok {
-                        apply(c, cx);
+                        c.recorded(cx, apply);
                     } else {
                         let starts = c.drag_start.clone();
                         for n in &mut c.nodes {
@@ -1424,7 +1472,7 @@ impl BoardCanvas {
             .detach();
             return;
         }
-        apply(self, cx);
+        self.recorded(cx, apply);
         for id in &released {
             self.busy.remove(id);
         }
@@ -1557,7 +1605,17 @@ impl BoardCanvas {
 
     /// The board's key listener (BOARD-156…BOARD-170). `typing`: focus is in
     /// a text field (or a terminal). True when the key was the board's.
+    /// What a key changes on the board is one step ⌘Z takes back
+    /// (BOARD-191), but for ⌘Z's and ⇧⌘Z's own changes.
     pub fn on_key_down(&mut self, e: &KeyDownEvent, typing: bool, cx: &mut Context<'_, Self>) -> bool {
+        let undo = e.keystroke.key.eq_ignore_ascii_case("z") && Platform::CURRENT.mod_key(&e.keystroke.modifiers);
+        if typing || undo {
+            return self.board_key(e, typing, cx);
+        }
+        self.recorded(cx, |c, cx| c.board_key(e, typing, cx))
+    }
+
+    fn board_key(&mut self, e: &KeyDownEvent, typing: bool, cx: &mut Context<'_, Self>) -> bool {
         let platform = Platform::CURRENT;
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.to_lowercase();
@@ -1601,9 +1659,9 @@ impl BoardCanvas {
         if !cover.shortcuts() {
             return false;
         }
-        // BOARD-159: only ink has an undo (spec 11, INKUI-021).
+        // BOARD-159: the board's undo, for everything on it.
         if key == "z" && modk && !m.alt && !other {
-            return if m.shift { self.ink_redo(cx) } else { self.ink_undo(cx) };
+            return if m.shift { self.redo(cx) } else { self.undo(cx) };
         }
         let sel = self.selected_cards();
         let note_sel = self.selected_notes();
@@ -1629,6 +1687,10 @@ impl BoardCanvas {
                 }
                 // SRV-182: Esc stops following first.
                 if self.stop_following(cx) {
+                    return true;
+                }
+                // ASK-063: then the answer bubble closes.
+                if self.close_answer(cx) {
                     return true;
                 }
                 // INKUI-023: the ink puts its tool down or lets go of its stroke first.
@@ -1775,9 +1837,13 @@ impl BoardCanvas {
                     self.bar_toggle_voice(cx);
                     true
                 }
-                // BAR-033: the bar takes the keyboard, with `/` typed.
+                // ASK-024: with something picked, the selection bar's field
+                // takes the keyboard; BAR-033: else the prompt bar, with `/`
+                // typed.
                 "/" => {
-                    self.bar_focus_from_board(Some("/".to_owned()), cx);
+                    if !self.ask_focus_from_board(cx) {
+                        self.bar_focus_from_board(Some("/".to_owned()), cx);
+                    }
                     true
                 }
                 "p" | "a" | "r" | "x" => {

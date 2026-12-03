@@ -24,6 +24,62 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
+        version: "1.0.49",
+        title: "Claude changes the board",
+        text: "Select things and ask Claude to tidy, sort or recolour them. {⌘Z} takes it back.",
+        light: shot!("1.0.49-change-light"),
+        dark: shot!("1.0.49-change-dark"),
+    },
+    Slide {
+        version: "1.0.48",
+        title: "Ask about a selection",
+        text: "Select things and ask Claude in the bar above them. A quick answer pops up beside them.",
+        light: shot!("1.0.48-ask-light"),
+        dark: shot!("1.0.48-ask-dark"),
+    },
+    Slide {
+        version: "1.0.48",
+        title: "Undo anything",
+        text: "{⌘Z} and {⇧⌘Z} now work for moves, archives, groups, frames, shapes and links.",
+        light: shot!("1.0.48-undo-light"),
+        dark: shot!("1.0.48-undo-dark"),
+    },
+    Slide {
+        version: "1.0.47",
+        title: "Sessions ask consultants",
+        text: "Make one in New › Consultant… and write its brain. Sessions ask it instead of guessing.",
+        light: shot!("1.0.47-consult-light"),
+        dark: shot!("1.0.47-consult-dark"),
+    },
+    Slide {
+        version: "1.0.47",
+        title: "Consultants learn",
+        text: "Its card shows what to review. Accept or correct each lesson, and later answers use it.",
+        light: shot!("1.0.47-consultant-review-light"),
+        dark: shot!("1.0.47-consultant-review-dark"),
+    },
+    Slide {
+        version: "1.0.47",
+        title: "Coordinators on servers",
+        text: "A coordinator works on server boards too, and your whole team’s sessions report to it.",
+        light: shot!("1.0.47-server-coordinator-light"),
+        dark: shot!("1.0.47-server-coordinator-dark"),
+    },
+    Slide {
+        version: "1.0.46",
+        title: "Talk to add a ticket",
+        text: "Click the mic in a rail’s Add ticket field and say what needs doing, then send it.",
+        light: shot!("1.0.46-talk-ticket-light"),
+        dark: shot!("1.0.46-talk-ticket-dark"),
+    },
+    Slide {
+        version: "1.0.46",
+        title: "Rails on server boards",
+        text: "Rails work on server boards too. Your team adds tickets, and the server runs them.",
+        light: shot!("1.0.46-server-rails-light"),
+        dark: shot!("1.0.46-server-rails-dark"),
+    },
+    Slide {
         version: "1.0.45",
         title: "Docs on the board",
         text: "Edit any markdown file in place; it saves to the file. Add one from New › Doc… or drop one in.",

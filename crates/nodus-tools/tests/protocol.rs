@@ -133,7 +133,13 @@ impl BoardToolHandlers for Mock {
         }
         Ok(json!({ "noteId": "n1" }))
     }
-    fn update_note(&self, project_id: &str, note_id: &str, patch: &NotePatch) -> Result<Value, ToolError> {
+    fn update_note(
+        &self,
+        project_id: &str,
+        _self_id: &str,
+        note_id: &str,
+        patch: &NotePatch,
+    ) -> Result<Value, ToolError> {
         self.record(json!(["updateNote", project_id, note_id, patch_json(patch)]));
         Ok(json!({ "noteId": "n1" }))
     }
@@ -204,6 +210,10 @@ impl BoardToolHandlers for Mock {
             );
         }
         Ok(json!({ "frame_id": "f1", "x": 0, "y": 0, "w": 768, "h": 818 }))
+    }
+    fn change_board(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        self.record(json!(["changeBoard", project_id, self_id, args]));
+        Ok(json!({ "changed": ["n1"] }))
     }
     fn create_rail<'a>(
         &'a self,
@@ -348,6 +358,8 @@ async fn protocol_gives_every_session_the_note_and_view_tools_and_action_runs_th
         "draw_on_board",
         "update_drawing",
         "erase_from_board",
+        // TOOL-122: changing what's there, with the drawing tools.
+        "change_board",
         // TOOL-116: frames, after the drawing tools.
         "create_frame",
         // RAIL-151: making rails, after frames.
@@ -494,6 +506,7 @@ fn protocol_allows_every_tool_by_name_and_keeps_the_token_out_of_the_config() {
             "mcp__nodus__draw_on_board",
             "mcp__nodus__update_drawing",
             "mcp__nodus__erase_from_board",
+            "mcp__nodus__change_board",
             "mcp__nodus__create_frame",
             "mcp__nodus__create_rail",
             "mcp__nodus__create_session",
@@ -773,7 +786,7 @@ async fn tools_say_the_board_isnt_there_before_handlers_are_given() {
     let reply = call_none(&server).await;
     assert_eq!(reply["result"]["content"][0]["text"], "The board is not available");
     let tools = server.answer(RUN, &json!({ "id": 1, "method": "tools/list" })).await;
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 27);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 28);
 }
 
 async fn call_none(server: &McpServer<Mock>) -> Value {
@@ -846,6 +859,57 @@ async fn tools_draw_on_this_sessions_own_board_passing_the_arguments_through() {
 }
 
 #[tokio::test]
+async fn tools_change_what_is_on_the_board_and_the_instructions_name_it() {
+    // TOOL-122: no project argument; the handlers check what Claude sent.
+    let server = server(Mock::default());
+    let args = json!({ "changes": [
+        { "do": "line_up", "ids": ["n1", "n2", "n3"] },
+        { "do": "color", "ids": ["n1"], "color": "green" },
+    ] });
+    let changed = call(&server, "s1", "change_board", Some(args.clone())).await;
+    assert_eq!(parsed(&changed), json!({ "changed": ["n1"] }));
+    assert_eq!(mock(&server).calls(), [json!(["changeBoard", "p1", "s1", args])]);
+    let tools = server.answer("s1", &json!({ "id": 1, "method": "tools/list" })).await;
+    let tool = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "change_board")
+        .unwrap()
+        .clone();
+    let schema = &tool["inputSchema"];
+    assert_eq!(schema["required"], json!(["changes"]));
+    let item = &schema["properties"]["changes"]["items"];
+    assert_eq!(item["required"], json!(["do"]));
+    assert_eq!(
+        item["properties"]["do"]["enum"],
+        json!([
+            "move", "resize", "line_up", "color", "restyle", "link", "unlink", "group", "ungroup", "frame", "remove"
+        ])
+    );
+    assert_eq!(item["properties"]["as"]["enum"], json!(["row", "column", "grid"]));
+    assert_eq!(item["properties"]["color"]["enum"].as_array().unwrap().len(), 8);
+    let description = tool["description"].as_str().unwrap();
+    assert!(description.contains("change the user’s own things only when they ask"));
+    assert!(description.contains("one ⌘Z takes back all you changed in a turn"));
+    let init = server.answer("s1", &json!({ "id": 2, "method": "initialize" })).await;
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains(
+        "change_board moves, lines up, colours, links, groups, frames or removes anything, update_drawing and erase_from_board drawings; the user’s only when they ask."
+    ));
+    // The sentences tightened for it keep their meaning.
+    for kept in [
+        "look_at_board shows the board as a picture, with sketches words can’t describe: look when the user points at something there.",
+        "when a small sketch, picture or mark says it better: keep it small, near your card.",
+        "For a view, dashboard, chart or other custom UI, use create_view",
+        "call create_doc instead of replying with it. open_doc puts up a file.",
+    ] {
+        assert!(instructions.contains(kept), "{kept}");
+    }
+    assert_eq!(instructions.encode_utf16().count(), 2047);
+}
+
+#[tokio::test]
 async fn tools_put_docs_on_this_sessions_own_board_passing_the_arguments_through() {
     // DOC-130, DOC-132: no project argument; the handlers check what Claude sent.
     let server = server(Mock::default());
@@ -895,7 +959,7 @@ async fn tools_describe_the_doc_tools_and_the_instructions_name_them() {
     let init = server.answer("s1", &json!({ "id": 2, "method": "initialize" })).await;
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(instructions.ends_with(
-        " Rails are work queues (create_rail, list_rails): add_tickets adds tickets, create_ticket one, loose or on a rail. To write a spec, plan or doc, call create_doc instead of replying with it; it goes on the board. open_doc puts up a file."
+        " Rails are work queues (create_rail, list_rails): add_tickets adds tickets, create_ticket one, loose or on a rail. To write a spec, plan or doc, call create_doc instead of replying with it. open_doc puts up a file."
     ));
     assert!(instructions.contains("The board also holds shapes, frames (create_frame) and links"));
     assert_eq!(instructions.encode_utf16().count(), 2047);
@@ -1038,7 +1102,7 @@ async fn tools_describe_create_rail_and_the_instructions_name_it() {
     assert!(instructions.contains("Rails are work queues (create_rail, list_rails):"));
     // The sentences tightened for it keep their meaning.
     assert!(instructions.contains("use create_view, which hands the building to the view’s own session;"));
-    assert!(instructions.contains("look_at_board shows the board as a picture, with pictures and sketches"));
+    assert!(instructions.contains("look_at_board shows the board as a picture, with sketches"));
 }
 
 #[tokio::test]
@@ -1105,7 +1169,7 @@ async fn tools_describe_create_session_and_the_instructions_name_it() {
         "Besides session cards, the board holds sticky notes and views.",
         "When the user asks you to put something on the board or note it, use create_note;",
         "and write one unasked only to help them come back to something later.",
-        "For a view, dashboard, chart or other custom UI on the board, use create_view",
+        "For a view, dashboard, chart or other custom UI, use create_view",
         "Pass another project (list_projects) to note tools for its board.",
     ] {
         assert!(instructions.contains(kept), "{kept}");
@@ -1169,10 +1233,7 @@ async fn tools_describe_create_ticket_and_the_instructions_name_it() {
     ));
     // The sentences tightened for it keep their meaning.
     assert!(instructions.contains("The board also holds shapes, frames (create_frame) and links; list_board shows"));
-    assert!(
-        instructions
-            .contains("update_drawing and erase_from_board change and remove drawings, the user’s only when they ask.")
-    );
+    assert!(instructions.contains("update_drawing and erase_from_board drawings; the user’s only when they ask."));
 }
 
 #[tokio::test]

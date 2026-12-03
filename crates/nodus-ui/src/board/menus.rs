@@ -16,7 +16,8 @@ use crate::components::context_menu::MenuItem;
 use crate::components::icon::Icon;
 use crate::platform::keys;
 
-/// An item that runs a board command.
+/// An item that runs a board command; what it changes is one step ⌘Z
+/// takes back (BOARD-191).
 fn item(
     canvas: &WeakEntity<BoardCanvas>,
     label: impl Into<gpui::SharedString>,
@@ -26,7 +27,7 @@ fn item(
     let canvas = canvas.clone();
     MenuItem::item(label, icon, move |_, cx| {
         if let Some(canvas) = canvas.upgrade() {
-            canvas.update(cx, |c, cx| run(c, cx));
+            canvas.update(cx, |c, cx| c.recorded(cx, |c, cx| run(c, cx)));
         }
     })
 }
@@ -80,7 +81,7 @@ fn swatches(
             if let Some(canvas) = canvas.upgrade() {
                 canvas.update(cx, |c, cx| {
                     c.close_menu(cx);
-                    pick(c, color, cx);
+                    c.recorded(cx, |c, cx| pick(c, color, cx));
                 });
             }
         });
@@ -229,6 +230,14 @@ impl BoardCanvas {
             NodeKind::Shape { index } => self.shape_menu(&board.shapes[*index], &me),
             NodeKind::Tile { index } => self.tile_menu(&board.tiles[*index], &me),
             NodeKind::Goal { index } => self.goal_menu(&board.goals[*index], &me),
+            // CONS-056…CONS-058: a consultant's menu; a read-only board's has none.
+            NodeKind::Consultant { index } => {
+                let items = self.consultant_menu(&board.consultants[*index], &me);
+                if items.is_empty() {
+                    return;
+                }
+                items
+            }
             NodeKind::Doc { index } => self.doc_menu(&board.docs[*index], &board.project.repo_path, &me),
             // RAIL-030: a rail's menu; a read-only board's has none.
             NodeKind::Rail { index } => {

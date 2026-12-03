@@ -140,6 +140,16 @@ pub struct GoalNode<'a> {
     pub running: Option<nodus_domain::SessionStatus>,
 }
 
+/// A consultant's card (CONS-055): the card as the board has it, and the
+/// sessions consulting it now (CONS-060).
+pub struct ConsultantNode<'a> {
+    pub node: NodeState,
+    pub consultant: &'a nodus_domain::ConsultantCard,
+    pub consulting: Vec<(String, nodus_domain::SessionStatus)>,
+    /// A read-only board's consultant can't be asked (SRV-028).
+    pub read_only: bool,
+}
+
 /// A doc card (spec 24): the doc, its file and what its face says once
 /// it's been read, its status line with whether the file is gone (DOC-022),
 /// and, open in place (DOC-030), what its message line says (DOC-033).
@@ -276,6 +286,12 @@ impl BoardActions {
         }
     }
 
+    /// [`BoardActions::with`] for a change the user made: one step ⌘Z
+    /// takes back (BOARD-191).
+    fn record(&self, cx: &mut App, f: impl FnOnce(&mut BoardCanvas, &mut gpui::Context<'_, BoardCanvas>)) {
+        self.with(cx, |c, cx| c.recorded(cx, f));
+    }
+
     /// The press under way landed on a card's title text (`.card-title`).
     pub fn press_title(&self) {
         self.title_pressed.set(true);
@@ -289,7 +305,7 @@ impl BoardActions {
     /// Commits a new title for a card (empty clears the override, BOARD-149).
     pub fn rename(&self, session_id: &str, title: &str, cx: &mut App) {
         let (id, title) = (session_id.to_owned(), title.to_owned());
-        self.with(cx, move |c, cx| c.rename_card(&id, &title, cx));
+        self.record(cx, move |c, cx| c.rename_card(&id, &title, cx));
     }
 
     /// Starts or stops inline renaming of a card, section, note or view (BOARD-148).
@@ -301,7 +317,7 @@ impl BoardActions {
     /// Commits a new name for a section (empty leaves it untitled).
     pub fn rename_section(&self, section_id: &str, name: &str, cx: &mut App) {
         let (id, name) = (section_id.to_owned(), name.to_owned());
-        self.with(cx, move |c, cx| c.rename_section(&id, &name, cx));
+        self.record(cx, move |c, cx| c.rename_section(&id, &name, cx));
     }
 
     /// Expands active cards in place, or folds them back (BOARD-150).
@@ -325,6 +341,7 @@ impl BoardActions {
     /// Saves what's written on a note (BOARD-124).
     pub fn edit_note(&self, note: &BoardNote, text: &str, cx: &mut App) {
         let (note, text) = (note.clone(), text.to_owned());
+        // BOARD-192: it records itself, typing as one step.
         self.with(cx, move |c, cx| c.edit_note(note, text, cx));
     }
 
@@ -355,7 +372,7 @@ impl BoardActions {
     /// DOC-056: the card of a doc whose file is gone, off the board.
     pub fn remove_doc(&self, doc_id: &str, cx: &mut App) {
         let ids = vec![doc_id.to_owned()];
-        self.with(cx, move |c, cx| c.remove_docs_asking(ids, cx));
+        self.record(cx, move |c, cx| c.remove_docs_asking(ids, cx));
     }
 
     /// DOC-031: an open doc resized to `rect`, kept at once and saved as
@@ -379,6 +396,24 @@ impl BoardActions {
     /// COORD-053: moves the board to the coordinator's card.
     pub fn show_coordinator(&self, cx: &mut App) {
         self.with(cx, BoardCanvas::show_coordinator);
+    }
+
+    /// CONS-070: Ask on a consultant's card: a chat with a fresh copy.
+    pub fn ask_consultant(&self, id: &str, cx: &mut App) {
+        let id = id.to_owned();
+        self.with(cx, move |c, cx| c.ask_consultant(&id, cx));
+    }
+
+    /// CONS-059: a consultant's line of sessions, to show the first.
+    pub fn show_consulting(&self, id: &str, cx: &mut App) {
+        let id = id.to_owned();
+        self.with(cx, move |c, cx| c.show_consulting(&id, cx));
+    }
+
+    /// CONS-084: a consultant's `2 to review`, to open its review.
+    pub fn review_consultant(&self, id: &str, cx: &mut App) {
+        let id = id.to_owned();
+        self.with(cx, move |c, cx| c.open_consultant_review(&id, cx));
     }
 
     /// TOOL-117: moves the board to the card of the session that started
@@ -458,7 +493,7 @@ impl BoardActions {
     /// `open_view_session`, `start_note`, `archive`, `stop` and `edit_note`).
     pub fn rename_view(&self, view_id: &str, title: &str, cx: &mut App) {
         let (id, title) = (view_id.to_owned(), title.to_owned());
-        self.with(cx, move |c, cx| c.rename_view(&id, &title, cx));
+        self.record(cx, move |c, cx| c.rename_view(&id, &title, cx));
     }
 
     /// The archive search's query (BOARD-072).
@@ -487,24 +522,34 @@ impl BoardActions {
         }
     }
 
+    /// BOARD-192: what changes from here to [`BoardActions::end_step`]
+    /// (a resize let go, and the frame it grows) is one step ⌘Z takes back.
+    pub fn begin_step(&self, cx: &mut App) {
+        self.with(cx, BoardCanvas::begin_step);
+    }
+
+    pub fn end_step(&self, cx: &mut App) {
+        self.with(cx, BoardCanvas::end_step);
+    }
+
     /// Saves card changes (`patchCards`): a resized expanded card's `w`/`h`.
     pub fn patch_cards(&self, patches: Vec<NodePatch>, cx: &mut App) {
-        self.with(cx, move |c, cx| c.patch_cards(patches, cx));
+        self.record(cx, move |c, cx| c.patch_cards(patches, cx));
     }
 
     /// Saves a note (`saveNote`): a resized or recoloured note.
     pub fn save_note(&self, note: BoardNote, cx: &mut App) {
-        self.with(cx, move |c, cx| c.save_note(note, cx));
+        self.record(cx, move |c, cx| c.save_note(note, cx));
     }
 
     /// Deletes notes at once (`removeNotes`, BOARD-121).
     pub fn remove_notes(&self, ids: Vec<String>, cx: &mut App) {
-        self.with(cx, move |c, cx| c.remove_notes(ids, cx));
+        self.record(cx, move |c, cx| c.remove_notes(ids, cx));
     }
 
     /// Saves a view change (`patchView`).
     pub fn patch_view(&self, patch: ViewPatch, cx: &mut App) {
-        self.with(cx, move |c, cx| c.patch_view(patch, cx));
+        self.record(cx, move |c, cx| c.patch_view(patch, cx));
     }
 
     /// While a node is resized, its live box (React Flow's `resizing`): the
@@ -513,6 +558,13 @@ impl BoardActions {
     pub fn hold_rect(&self, id: &str, rect: Option<Rect>, cx: &mut App) {
         let id = id.to_owned();
         self.with(cx, move |c, cx| c.hold_rect(id, rect, cx));
+    }
+
+    /// FRAME-016: a thing resized to `rect` and let go of grows the frame it
+    /// was in round it. Before its live box goes (`hold_rect`).
+    pub fn grow_frame_round(&self, id: &str, rect: Rect, cx: &mut App) {
+        let id = id.to_owned();
+        self.with(cx, move |c, cx| c.grow_frame_round_resized(&id, rect, cx));
     }
 
     /// Raises a card above everything but the open archive while its agent
@@ -586,6 +638,12 @@ pub trait NodeRenderers: 'static {
     fn doc(&self, node: DocNode<'_>, board: &BoardCx, window: &mut Window, cx: &mut App) -> AnyElement {
         let _ = (board, window);
         placeholder(&node.node, node.doc.path.clone(), cx)
+    }
+
+    /// A consultant's card (CONS-055).
+    fn consultant(&self, node: ConsultantNode<'_>, board: &BoardCx, window: &mut Window, cx: &mut App) -> AnyElement {
+        let _ = (board, window);
+        placeholder(&node.node, node.consultant.title(), cx)
     }
 
     /// `ViewNode` (spec 04): the views' own renderer ([`ViewRenderer`])

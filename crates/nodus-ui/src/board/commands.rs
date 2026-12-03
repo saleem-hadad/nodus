@@ -520,14 +520,10 @@ impl BoardCanvas {
             .filter(|c| c.live && c.status != SessionStatus::Done)
             .cloned()
             .collect();
-        let ask = (!running.is_empty()).then(|| self.confirm_archive_running(&running, cx));
-        cx.spawn(async move |this, cx| {
-            if let Some(ask) = ask
-                && !ask.await.unwrap_or(false)
-            {
-                return;
-            }
-            let _ = this.update(cx, |c, cx| {
+        // BOARD-191: archiving is one step ⌘Z takes back, at once when
+        // nothing asks, so it joins the rest of a ⌫'s.
+        let archive = move |c: &mut Self, cx: &mut Context<'_, Self>| {
+            c.recorded(cx, |c, cx| {
                 let Some(board) = &c.board else { return };
                 let top = stack_top(board.archive);
                 let moving: Vec<String> = targets.iter().map(|t| t.node.session_id.clone()).collect();
@@ -551,6 +547,17 @@ impl BoardCanvas {
                 }
                 c.sync_selection(cx);
             });
+        };
+        if running.is_empty() {
+            archive(self, cx);
+            return;
+        }
+        let ask = self.confirm_archive_running(&running, cx);
+        cx.spawn(async move |this, cx| {
+            if !ask.await.unwrap_or(false) {
+                return;
+            }
+            let _ = this.update(cx, archive);
         })
         .detach();
     }
@@ -587,8 +594,9 @@ impl BoardCanvas {
         .detach();
     }
 
-    /// BOARD-113.
+    /// BOARD-113: one step ⌘Z takes back (BOARD-191).
     pub fn restore_card(&mut self, session_id: &str, cx: &mut Context<'_, Self>) {
+        self.begin_step(cx);
         let spot = spot_right_of_archive(
             self.dock(),
             self.cards(),
@@ -606,6 +614,7 @@ impl BoardCanvas {
             }],
             cx,
         );
+        self.end_step(cx);
         self.ensure_visible(spot, CARD_SIZE, cx);
     }
 
@@ -699,10 +708,13 @@ impl BoardCanvas {
             extra: serde_json::Map::new(),
         };
         let saved = section.clone();
-        self.state.update(cx, |s, cx| s.save_section(saved, cx));
+        // BOARD-192: the frame and the name first written on it, one step.
         if rename {
             self.set_renaming(Some(section.id.clone()), cx);
         }
+        self.recorded_as(&section.id, cx, |c, cx| {
+            c.state.update(cx, |s, cx| s.save_section(saved, cx));
+        });
         section
     }
 
@@ -787,8 +799,12 @@ impl BoardCanvas {
             .map(|(id, _)| id.clone())
             .filter(|id| super::frames::says_something(&board, id))
             .collect();
+        // BOARD-192: the frame and the tidying, one step, however it was
+        // asked for.
+        self.begin_step(cx);
         let section = self.add_section(frame, nameable.is_empty(), cx);
         self.move_things(&positions, cx);
+        self.end_step(cx);
         if !nameable.is_empty() {
             self.name_section(section.id, nameable, cx);
         }
@@ -924,7 +940,7 @@ impl BoardCanvas {
     /// `addNote` (BOARD-116).
     fn add_note(&mut self, p: Point, id: String, cx: &mut Context<'_, Self>) {
         let note = BoardNote {
-            id: id.clone(),
+            id,
             text: String::new(),
             color: FolderColor::Yellow,
             x: js::round(p.x),
@@ -938,8 +954,10 @@ impl BoardCanvas {
             created_at: crate::parity::now_ms(cx),
             extra: serde_json::Map::new(),
         };
-        self.state.update(cx, |s, cx| s.save_note(note, cx));
-        self.set_renaming(Some(id), cx);
+        // BOARD-192: the note and what's first written on it, one step.
+        let id = note.id.clone();
+        self.set_renaming(Some(id.clone()), cx);
+        self.recorded_as(&id, cx, |c, cx| c.state.update(cx, |s, cx| s.save_note(note, cx)));
     }
 
     /// `peelNote` (BOARD-117).
@@ -1023,8 +1041,10 @@ impl BoardCanvas {
                 return;
             }
             let _ = this.update(cx, |c, cx| {
-                c.remove_notes(targets.into_iter().map(|n| n.id).collect(), cx);
-                then(c, cx);
+                c.recorded(cx, |c, cx| {
+                    c.remove_notes(targets.into_iter().map(|n| n.id).collect(), cx);
+                    then(c, cx);
+                });
             });
         })
         .detach();
@@ -1040,7 +1060,9 @@ impl BoardCanvas {
             .as_ref()
             .is_some_and(|b| b.project.id == self.project_id);
         if open {
-            self.save_note(next, cx);
+            // BOARD-192: what's typed while it's written in, one step.
+            let id = next.id.clone();
+            self.recorded_as(&id, cx, |c, cx| c.save_note(next, cx));
         } else {
             let nodus = self.nodus(cx);
             let rt = crate::board::core_rt(cx);
@@ -1230,12 +1252,17 @@ impl BoardCanvas {
             if !ask.await.unwrap_or(false) {
                 return;
             }
+            // BOARD-192: one step for them all.
+            let _ = this.update(cx, |c, _| c.history.begin());
             for view in targets {
-                let Ok(task) = this.update(cx, |c, cx| c.state.update(cx, |s, cx| s.remove_view(&view.id, cx))) else {
+                let Ok(task) = this.update(cx, |c, cx| {
+                    c.recorded(cx, |c, cx| c.state.update(cx, |s, cx| s.remove_view(&view.id, cx)))
+                }) else {
                     return;
                 };
                 task.await;
             }
+            let _ = this.update(cx, |c, _| c.history.end());
         })
         .detach();
     }

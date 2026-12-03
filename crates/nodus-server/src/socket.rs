@@ -371,7 +371,9 @@ impl Forwarder {
             | Event::Usage { session_id, .. }
             | Event::Queue { session_id, .. } => self.watches_session(session_id),
             Event::SummarizeProgress(progress) => self.watches_session(&progress.session_id),
-            Event::BoardChanged { project_id } | Event::View { project_id, .. } => self.watched.contains(project_id),
+            Event::BoardChanged { project_id }
+            | Event::BoardToolChange { project_id, .. }
+            | Event::View { project_id, .. } => self.watched.contains(project_id),
             Event::RunFinished(run) => self.watched.contains(&run.project_id),
             // SRV-192: who's in the project's call.
             Event::Call(roster) => self.watched.contains(&roster.project),

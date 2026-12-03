@@ -9,11 +9,16 @@
 //! - [`layout`]: where things go (ports of `layout.ts`, `sections.ts`,
 //!   `notes.ts`).
 
+mod answer;
+mod ask_change;
 pub mod bar;
 pub mod canvas;
 pub mod cards;
 mod clipboard;
 mod commands;
+pub(crate) mod consultant_dialog;
+pub(crate) mod consultant_review;
+mod consultants;
 mod coordinator;
 pub(crate) mod coordinator_dialog;
 pub(crate) mod doc_dialog;
@@ -23,6 +28,7 @@ mod frames;
 pub mod fuzzy;
 pub(crate) mod goal_dialog;
 mod goals;
+mod history;
 mod hud;
 mod images;
 mod input;
@@ -188,6 +194,8 @@ enum Make {
     Coordinator,
     /// The board's coordinator, once it has one (COORD-010).
     OpenCoordinator,
+    /// The New consultant dialog (CONS-051).
+    Consultant,
     /// The New doc dialog (DOC-060).
     Doc,
     Rail,
@@ -210,11 +218,19 @@ fn coordinator_tile(has_coordinator: bool, offers: bool, read_only: bool) -> Opt
 
 /// BOARD-147: the New grid's groups, Sessions, Work and Watch, with the
 /// `coordinator`'s tile. A server's or read-only board has no doc
-/// (DOC-006). A rail (RAIL-010) is there while `rails`: on a board that can
-/// change, a local one or a server's that says it has rails (RAIL-161).
+/// (DOC-006) or consultant (CONS-017). A rail (RAIL-010) is there while
+/// `rails`: on a board that can change, a local one or a server's that says
+/// it has rails (RAIL-161).
 fn new_grid(on_server: bool, rails: bool, coordinator: Option<Make>) -> [Vec<Make>; 3] {
     [
-        [Some(Make::Terminal), coordinator].into_iter().flatten().collect(),
+        [
+            Some(Make::Terminal),
+            coordinator,
+            (!on_server).then_some(Make::Consultant),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         [
             (!on_server).then_some(Make::Doc),
             rails.then_some(Make::Rail),
@@ -233,6 +249,7 @@ impl Make {
             Make::Terminal => ("Terminal", Icon::SquareTerminal, "A shell in the project folder"),
             Make::Coordinator => ("Coordinator…", Icon::Network, "Runs other sessions for you"),
             Make::OpenCoordinator => ("Open coordinator", Icon::Network, "Runs other sessions for you"),
+            Make::Consultant => ("Consultant…", Icon::GraduationCap, "An expert sessions consult"),
             Make::Doc => ("Doc…", Icon::FileText, "An intent or a blank page"),
             Make::Rail => ("Rail", Icon::TrainTrack, "A work queue that runs tickets"),
             Make::Goal => ("Goal…", Icon::Target, "Works until a number is met"),
@@ -256,6 +273,7 @@ impl Make {
             Make::Terminal => b.create_session(None, SessionKind::Terminal, cx),
             Make::Coordinator => b.open_coordinator_dialog(cx),
             Make::OpenCoordinator => b.show_coordinator(cx),
+            Make::Consultant => b.open_consultant_dialog(cx),
             // DOC-062: the New doc dialog, its card to go mid-view.
             Make::Doc => b.open_doc_dialog(None, cx),
             Make::Rail => b.new_rail(None, cx),
@@ -283,20 +301,20 @@ mod tests {
     use super::Make::*;
     use super::*;
 
-    // BOARD-147, DOC-060, RAIL-010, RAIL-161, COORD-010
+    // BOARD-147, DOC-060, RAIL-010, RAIL-161, COORD-010, CONS-051
     #[test]
     fn the_new_grid_hides_what_a_server_board_cannot_make() {
         assert_eq!(
             new_grid(false, true, Some(Coordinator)),
             [
-                vec![Terminal, Coordinator],
+                vec![Terminal, Coordinator, Consultant],
                 vec![Doc, Rail, Goal],
                 vec![View, Automation]
             ]
         );
         assert_eq!(
             new_grid(false, true, Some(OpenCoordinator))[0],
-            [Terminal, OpenCoordinator]
+            [Terminal, OpenCoordinator, Consultant]
         );
         // A server that says it has rails and coordinators.
         assert_eq!(

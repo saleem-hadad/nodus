@@ -862,6 +862,13 @@ pub struct BoardSnapshot {
     /// Doc cards, oldest first (spec 24, DOC-003).
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "readable")]
     pub docs: Vec<crate::doc::BoardDoc>,
+    /// Consultants' cards, oldest first (CONS-050), with what their brains
+    /// say. A server's board has none (CONS-017).
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "readable")]
+    pub consultants: Vec<crate::consultant::ConsultantCard>,
+    /// The consultations going on now on the board (CONS-060).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consults: Vec<crate::consultant::BoardConsult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub viewport: Option<Viewport>,
     /// A server board's last snapshot, given while the server can't be

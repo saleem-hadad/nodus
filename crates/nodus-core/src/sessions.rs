@@ -41,6 +41,23 @@ pub enum Delivery {
     Sent,
 }
 
+impl crate::nodus::Inner {
+    /// ASK-051: an answer bubble's note, after `--append-system-prompt`
+    /// every time its session starts, while it's kept off the board, or
+    /// ASK-083 a change's; nothing for any other session.
+    pub(crate) fn answer_note(&self, project_id: &str, session_id: &str) -> Option<String> {
+        self.store.read(|state| {
+            let node = state.board(project_id)?.nodes.get(session_id)?;
+            let note = if node.ask_change() {
+                nodus_domain::CHANGE_NOTE
+            } else {
+                nodus_domain::ANSWER_NOTE
+            };
+            node.answer_bubble().then(|| note.to_owned())
+        })
+    }
+}
+
 /// `window.api.sessions`.
 pub struct SessionsApi<'a> {
     pub(crate) nodus: &'a Nodus,
@@ -84,6 +101,54 @@ impl SessionsApi<'_> {
                 Ok(card)
             })
             .await
+    }
+
+    /// `session:answer` (ASK-050): the session behind an answer bubble, kept
+    /// off the board, on `opts.initial_prompt` and `opts.model`, its spot
+    /// `opts.x`, `opts.y` for when it's shown; with `change`, the session
+    /// that changes the board for an ask (ASK-082). Not on a server board
+    /// yet (ASK-069): it fails with `Not available on a server` there.
+    pub async fn create_answer(
+        &self,
+        project_id: &str,
+        opts: &CreateSessionOptions,
+        change: bool,
+    ) -> CommandResult<SessionCard> {
+        const CHANNEL: &str = "session:answer";
+        if self.nodus.route_project(project_id).is_some() {
+            return Err(CommandError::new(CHANNEL, NOT_AVAILABLE));
+        }
+        self.nodus
+            .on_core(async {
+                self.nodus.env().await;
+                let launcher = CoreLauncher(std::sync::Arc::downgrade(&self.nodus.inner));
+                self.nodus
+                    .inner
+                    .board
+                    .start_answer(project_id, opts, change, &launcher)
+                    .await
+                    .on(CHANNEL)
+            })
+            .await
+    }
+
+    /// `session:show-answer` (ASK-061): `Open as session`: an answer
+    /// bubble's session onto the board, its top left at `at`.
+    pub fn show_answer(
+        &self,
+        project_id: &str,
+        session_id: &str,
+        at: nodus_board::geometry::Point,
+    ) -> CommandResult<()> {
+        const CHANNEL: &str = "session:show-answer";
+        if self.nodus.route_project(project_id).is_some() {
+            return Err(CommandError::new(CHANNEL, NOT_AVAILABLE));
+        }
+        self.nodus
+            .inner
+            .board
+            .show_answer(project_id, session_id, at)
+            .on(CHANNEL)
     }
 
     /// `session:open` (HOST-222, SESS-135, SESS-136): a live session is

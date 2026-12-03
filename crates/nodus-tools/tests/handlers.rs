@@ -118,6 +118,13 @@ impl DocTools for FakeDocs {
             .unwrap()
             .push(format!("written:{project_id}:{doc_id}:{by}"));
     }
+    fn removed(&self, project_id: &str, gone: &[nodus_domain::BoardDoc]) {
+        let ids: Vec<&str> = gone.iter().map(|d| d.id.as_str()).collect();
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("removed:{project_id}:{}", ids.join(",")));
+    }
     fn faces(&self, project_id: &str) -> HashMap<String, nodus_domain::DocFace> {
         let folder = self.board.doc_folder(project_id).unwrap();
         self.board
@@ -589,7 +596,7 @@ async fn writes_notes_here_and_on_another_projects_board_signed_with_where_they_
     );
     assert_eq!(stored.created_at, NOW);
     assert_eq!(
-        f.events.take(),
+        board_events(&f.events),
         [Event::BoardChanged {
             project_id: "p1".into()
         }]
@@ -604,7 +611,7 @@ async fn writes_notes_here_and_on_another_projects_board_signed_with_where_they_
     assert_eq!(stored.from_project.as_deref(), Some("p1"));
     assert_eq!(stored.from_title.as_deref(), Some("Release checklist"));
     assert_eq!(
-        f.events.take(),
+        board_events(&f.events),
         [Event::BoardChanged {
             project_id: "p2".into()
         }]
@@ -642,17 +649,17 @@ async fn changes_a_note_by_id() {
         color: Some(FolderColor::Red),
     };
     assert_eq!(
-        f.handlers.update_note("p1", &id, &patch).unwrap(),
+        f.handlers.update_note("p1", "s1", &id, &patch).unwrap(),
         json!({ "noteId": id })
     );
     assert_eq!(
-        f.events.take(),
+        board_events(&f.events),
         [Event::BoardChanged {
             project_id: "p1".into()
         }]
     );
     assert_eq!(
-        err(f.handlers.update_note("p1", "__proto__", &patch)),
+        err(f.handlers.update_note("p1", "s1", "__proto__", &patch)),
         "There’s no note with that id on this board"
     );
 }
@@ -742,6 +749,16 @@ fn changed(project_id: &str) -> Vec<Event> {
     }]
 }
 
+/// What the window heard, but for what a tool changed, which goes into the
+/// user's ⌘Z (BOARD-196) and has tests of its own.
+fn board_events(events: &RecordingSink) -> Vec<Event> {
+    events
+        .take()
+        .into_iter()
+        .filter(|e| !matches!(e, Event::BoardToolChange { .. }))
+        .collect()
+}
+
 #[tokio::test]
 async fn draws_shapes_in_a_row_beside_the_sessions_card_and_links_them() {
     let f = Fixture::new();
@@ -765,7 +782,7 @@ async fn draws_shapes_in_a_row_beside_the_sessions_card_and_links_them() {
             }),
         )
         .unwrap();
-    assert_eq!(f.events.take(), changed("p1"));
+    assert_eq!(board_events(&f.events), changed("p1"));
     let names: Vec<&String> = drawn["shapes"].as_object().unwrap().keys().collect();
     assert_eq!(names, ["api", "db", "2"]);
     let shape = |name: &str| f.shape(drawn["shapes"][name].as_str().unwrap()).unwrap();
@@ -1221,7 +1238,7 @@ async fn changes_shapes_and_links_and_moves_cards_notes_and_views_as_dragging_wo
         )
         .unwrap();
     assert_eq!(updated, json!({ "updated": [a, "s2", "n1", "v1", link] }));
-    assert_eq!(f.events.take(), changed("p1"));
+    assert_eq!(board_events(&f.events), changed("p1"));
     let shape = f.shape(&a).unwrap();
     assert_eq!(
         (shape.x, shape.y, shape.w, shape.h, shape.text.as_str(), shape.color),
@@ -1647,7 +1664,7 @@ async fn erases_shapes_with_their_links_but_never_cards_notes_or_views() {
             ]
         })
     );
-    assert_eq!(f.events.take(), changed("p1"));
+    assert_eq!(board_events(&f.events), changed("p1"));
     assert!(f.shape(&b).is_some());
     assert_eq!(f.counts(), (1, 0));
     assert!(f.node("p1", "s1").is_some());
@@ -1756,7 +1773,7 @@ async fn frames_things_where_they_are_and_list_board_lists_the_frame() {
             &json!({ "name": "  Release ideas ", "around": ["n1", "n2", "n1"] }),
         )
         .unwrap();
-    assert_eq!(f.events.take(), changed("p1"));
+    assert_eq!(board_events(&f.events), changed("p1"));
     // FRAME-020: 24 at the sides and bottom, the 44-unit header on top, and
     // nothing moved: the box takes in nothing else.
     let id = made["frame_id"].as_str().unwrap().to_owned();
@@ -4138,4 +4155,733 @@ async fn a_server_puts_up_no_docs() {
     );
     assert!(!f.in_repo("docs").exists());
     assert!(f.handlers.list_board("p1", "s1").unwrap().get("docs").is_none());
+}
+
+/// TOOL-122 to TOOL-126: change_board, and BOARD-196 and BOARD-197: what
+/// a session's board tools change goes to the window, as one ⌘Z step a
+/// turn.
+mod change_board {
+    use nodus_board::drawing::{BoardHistory, Change};
+    use nodus_domain::{BoardGroup, CreatedBy as _};
+    use nodus_store::BoardState;
+
+    use super::*;
+
+    /// change_board's arguments: `{"changes": changes}`.
+    fn asked(changes: Value) -> Value {
+        Value::Object([("changes".to_owned(), changes)].into_iter().collect())
+    }
+
+    fn change(f: &Fixture, changes: Value) -> Value {
+        f.handlers.change_board("p1", "s1", &asked(changes)).unwrap()
+    }
+
+    fn refused(f: &Fixture, changes: Value) -> String {
+        err(f.handlers.change_board("p1", "s1", &asked(changes)))
+    }
+
+    fn board(f: &Fixture) -> BoardState {
+        f.store.read(|s| s.board("p1").unwrap().clone())
+    }
+
+    fn put_shape(f: &Fixture, id: &str, kind: &str, x: f64, y: f64) {
+        let shape: BoardShape = serde_json::from_value(json!({
+            "id": id, "kind": kind, "x": x, "y": y, "w": 100, "h": 60, "color": "graphite",
+            "text": "Words", "createdAt": 1
+        }))
+        .unwrap();
+        f.store.update(|s| s.board_mut("p1").shapes.insert(id.into(), shape));
+    }
+
+    fn put_frame(f: &Fixture, id: &str, rect: Rect) {
+        let frame: BoardSection = serde_json::from_value(json!({
+            "id": id, "name": id, "color": "blue", "x": rect.x, "y": rect.y, "w": rect.w, "h": rect.h,
+            "createdAt": 1
+        }))
+        .unwrap();
+        f.store.update(|s| {
+            s.board_mut("p1").sections.insert(id.into(), frame);
+        });
+    }
+
+    fn glue(f: &Fixture, id: &str, members: &[&str]) {
+        let group = BoardGroup {
+            id: id.into(),
+            members: members.iter().map(|m| (*m).to_owned()).collect(),
+            created_at: 1.0,
+            extra: Default::default(),
+        };
+        f.store.update(|s| s.board_mut("p1").groups.insert(id.into(), group));
+    }
+
+    fn groups(f: &Fixture) -> Vec<Vec<String>> {
+        board(f).groups.values().map(|g| g.members.clone()).collect()
+    }
+
+    fn note(f: &Fixture, id: &str) -> BoardNote {
+        board(f).notes[id].clone()
+    }
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    /// What the board tools told the window they changed, by session.
+    fn tool_changes(f: &Fixture) -> Vec<(String, Change)> {
+        f.events
+            .take()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::BoardToolChange {
+                    project_id,
+                    session_id,
+                    change,
+                } => {
+                    assert_eq!(project_id, "p1");
+                    Some((session_id, serde_json::from_value(change).unwrap()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A settled change made on the stored board, as the window's
+    /// `put_change` makes it (BOARD-194).
+    fn put(f: &Fixture, change: &Change) {
+        f.store.update(|s| {
+            let b = s.board_mut("p1");
+            for (now, next) in &change.notes {
+                match (now, next) {
+                    (_, Some(n)) => {
+                        b.notes.insert(n.id.clone(), n.clone());
+                    }
+                    (Some(n), None) => {
+                        b.notes.shift_remove(&n.id);
+                    }
+                    _ => {}
+                }
+            }
+            for (now, next) in &change.shapes {
+                match (now, next) {
+                    (_, Some(n)) => b.shapes.insert(n.id.clone(), n.clone()),
+                    (Some(n), None) => {
+                        b.shapes.shift_remove(&n.id);
+                    }
+                    _ => {}
+                }
+            }
+            for (now, next) in &change.links {
+                match (now, next) {
+                    (_, Some(n)) => b.links.insert(n.id.clone(), n.clone()),
+                    (Some(n), None) => {
+                        b.links.shift_remove(&n.id);
+                    }
+                    _ => {}
+                }
+            }
+            for (now, next) in &change.groups {
+                match (now, next) {
+                    (_, Some(n)) => b.groups.insert(n.id.clone(), n.clone()),
+                    (Some(n), None) => {
+                        b.groups.shift_remove(&n.id);
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    /// Three notes about the board, and the change answers' ids.
+    fn three_notes(f: &Fixture) {
+        put_note(f, "a", 0.0, 0.0);
+        put_note(f, "b", 500.0, 300.0);
+        put_note(f, "c", 100.0, 900.0);
+    }
+
+    #[tokio::test]
+    async fn moves_things_to_a_point_or_by_an_offset_with_what_goes_along() {
+        let f = Fixture::new();
+        put_note(&f, "a", 0.0, 0.0);
+        put_note(&f, "b", 300.0, 100.0);
+        put_note(&f, "c", 600.0, 0.0);
+        glue(&f, "g", &["b", "c"]);
+        // To a point: the box round them goes there; what's glued to them comes too.
+        let moved = change(&f, json!([{ "do": "move", "ids": ["a", "b"], "x": 1000, "y": 500 }]));
+        assert_eq!(moved, json!({ "changed": ["a", "b", "c"] }));
+        assert_eq!(note_at(&f, "a"), (1000.0, 500.0));
+        assert_eq!(note_at(&f, "b"), (1300.0, 600.0));
+        assert_eq!(note_at(&f, "c"), (1600.0, 500.0));
+        // By an offset, rounded; x or y alone moves it one way.
+        change(
+            &f,
+            json!([
+                { "do": "move", "ids": ["a"], "dx": -10, "dy": 20.4 },
+                { "do": "move", "ids": ["a"], "y": 0 }
+            ]),
+        );
+        assert_eq!(note_at(&f, "a"), (990.0, 0.0));
+        // A frame takes what it holds along (FRAME-012).
+        put_frame(&f, "f", rect(3000.0, 0.0, 800.0, 600.0));
+        put_note(&f, "d", 3100.0, 100.0);
+        change(&f, json!([{ "do": "move", "ids": ["f"], "dx": 100, "dy": 0 }]));
+        assert_eq!(frame(&f, "f").map(|s| (s.x, s.y)), Some((3100.0, 0.0)));
+        assert_eq!(note_at(&f, "d"), (3200.0, 100.0));
+        // Cards ("self" too) and shapes move as dragging them would.
+        put_shape(&f, "sh", "rect", 0.0, 2000.0);
+        change(&f, json!([{ "do": "move", "ids": ["self", "sh"], "dx": 0, "dy": 50 }]));
+        let card = f.node("p1", "s1").unwrap();
+        assert_eq!((card.x, card.y), (2000.0, 50.0));
+        assert_eq!(f.shape("sh").map(|s| (s.x, s.y)), Some((0.0, 2050.0)));
+        assert_eq!(
+            refused(&f, json!([{ "do": "move", "ids": ["a"], "x": 1, "dx": 1 }])),
+            "changes[0]: give x and y to move to a point, or dx and dy to move by an offset, not both"
+        );
+        assert_eq!(
+            refused(&f, json!([{ "do": "move", "ids": ["a"] }])),
+            "changes[0]: give x and y (where their top left goes) or dx and dy (how far to move them)"
+        );
+    }
+
+    #[tokio::test]
+    async fn resizes_each_kind_within_its_bounds() {
+        let f = Fixture::new();
+        f.furnish();
+        put_note(&f, "a", 0.0, 0.0);
+        put_shape(&f, "sh", "rect", 0.0, 2000.0);
+        put_frame(&f, "f", rect(3000.0, 0.0, 800.0, 600.0));
+        f.store.update(|s| s.board_mut("p1").nodes["s2"].expanded = Some(true));
+        let resized = change(
+            &f,
+            json!([
+                { "do": "resize", "ids": ["sh"], "w": 300, "h": 5 },
+                { "do": "resize", "ids": ["a"], "w": 50, "h": 400.4 },
+                { "do": "resize", "ids": ["v1"], "w": 100 },
+                { "do": "resize", "ids": ["f"], "w": 100, "h": 100 },
+                { "do": "resize", "ids": ["s2"], "w": 1000, "h": 700 }
+            ]),
+        );
+        assert_eq!(resized["changed"].as_array().unwrap().len(), 5);
+        assert_eq!(f.shape("sh").map(|s| (s.w, s.h)), Some((300.0, 16.0)));
+        assert_eq!((note(&f, "a").w, note(&f, "a").h), (Some(120.0), Some(400.0)));
+        let view = board(&f).views["v1"].clone();
+        assert_eq!((view.w, view.h), (Some(240.0), None));
+        assert_eq!(frame(&f, "f").map(|s| (s.w, s.h)), Some((Some(200.0), Some(120.0))));
+        let card = f.node("p1", "s2").unwrap();
+        assert_eq!((card.w, card.h), (Some(1000.0), Some(700.0)));
+        assert_eq!(
+            refused(&f, json!([{ "do": "resize", "ids": ["s1"], "w": 900 }])),
+            "changes[0]: “s1” is a folded card, which is always the same size; a card is resized only while it’s opened out on the board"
+        );
+        assert_eq!(
+            refused(&f, json!([{ "do": "resize", "ids": ["a"] }])),
+            "changes[0]: give w, h or both"
+        );
+    }
+
+    #[tokio::test]
+    async fn lines_things_up_in_a_row_a_column_or_a_grid() {
+        let f = Fixture::new();
+        three_notes(&f);
+        // A row from the top left of the box round them, 32 apart, tops lined up.
+        change(&f, json!([{ "do": "line_up", "ids": ["a", "b", "c"] }]));
+        let at = |f: &Fixture| ["a", "b", "c"].map(|id| note_at(f, id));
+        assert_eq!(at(&f), [(0.0, 0.0), (248.0, 0.0), (496.0, 0.0)]);
+        // A column from a point, its gap given; the order given is kept.
+        change(
+            &f,
+            json!([{ "do": "line_up", "ids": ["c", "a", "b"], "as": "column", "gap": 10, "x": 100, "y": 100 }]),
+        );
+        assert_eq!(at(&f), [(100.0, 326.0), (100.0, 552.0), (100.0, 100.0)]);
+        // A grid: rows of the square root, rounded up, each column as wide
+        // as its widest and each row as tall as its tallest.
+        put_shape(&f, "sh", "rect", 50.0, 50.0);
+        put_shape(&f, "sh2", "rect", 900.0, 900.0);
+        change(
+            &f,
+            json!([{ "do": "line_up", "ids": ["sh", "a", "sh2", "b"], "as": "grid", "gap": 0, "x": 0, "y": 0 }]),
+        );
+        assert_eq!(f.shape("sh").map(|s| (s.x, s.y)), Some((0.0, 0.0)));
+        assert_eq!(note_at(&f, "a"), (100.0, 0.0));
+        assert_eq!(f.shape("sh2").map(|s| (s.x, s.y)), Some((0.0, 216.0)));
+        assert_eq!(note_at(&f, "b"), (100.0, 216.0));
+        change(
+            &f,
+            json!([{ "do": "line_up", "ids": ["a", "b", "c"], "as": "grid", "columns": 1, "gap": 0, "x": 0, "y": 0 }]),
+        );
+        assert_eq!(at(&f), [(0.0, 0.0), (0.0, 216.0), (0.0, 432.0)]);
+        assert_eq!(
+            refused(&f, json!([{ "do": "line_up", "ids": ["a", "a"] }])),
+            "changes[0]: this needs at least 2 different things in ids"
+        );
+        assert_eq!(
+            refused(&f, json!([{ "do": "line_up", "ids": ["a", "b"], "as": "circle" }])),
+            "changes[0]: as must be row, column or grid"
+        );
+        assert_eq!(
+            refused(&f, json!([{ "do": "line_up", "ids": ["a", "b"], "gap": -1 }])),
+            "changes[0]: gap must be between 0 and 2000"
+        );
+    }
+
+    #[tokio::test]
+    async fn recolours_notes_frames_shapes_and_links_and_restyles_shapes() {
+        let f = Fixture::new();
+        put_note(&f, "a", 0.0, 0.0);
+        put_shape(&f, "sh", "rect", 0.0, 2000.0);
+        put_shape(&f, "words", "text", 500.0, 2000.0);
+        put_frame(&f, "f", rect(3000.0, 0.0, 800.0, 600.0));
+        let linked = change(&f, json!([{ "do": "link", "from": "a", "to": "sh" }]));
+        let link = linked["changed"][0].as_str().unwrap().to_owned();
+        change(
+            &f,
+            json!([
+                { "do": "color", "ids": ["a", "sh", link], "color": "green" },
+                { "do": "color", "ids": ["f"], "color": "pink" }
+            ]),
+        );
+        assert_eq!(note(&f, "a").color, FolderColor::Green);
+        assert_eq!(f.shape("sh").unwrap().color, InkColor::Green);
+        assert_eq!(f.link(&link).unwrap().color, InkColor::Green);
+        assert_eq!(frame(&f, "f").unwrap().color, FolderColor::Pink);
+        assert_eq!(
+            refused(&f, json!([{ "do": "color", "ids": ["sh"], "color": "pink" }])),
+            "changes[0]: “sh” is a shape, whose colours are graphite, red, orange, green, blue or purple (pink and yellow are for notes and frames)"
+        );
+        assert_eq!(
+            refused(&f, json!([{ "do": "color", "ids": ["s1"], "color": "red" }])),
+            "changes[0]: “s1” is a card, which has no colour of its own; color takes notes, shapes, links and frames"
+        );
+        assert_eq!(
+            refused(&f, json!([{ "do": "color", "ids": ["a"], "color": "teal" }])),
+            "changes[0]: color must be blue, purple, pink, red, orange, yellow, green or graphite"
+        );
+        // Restyled as update_drawing restyles them (TOOL-115).
+        change(
+            &f,
+            json!([{ "do": "restyle", "ids": ["sh"], "kind": "ellipse", "fill": "none", "edge": "dashed",
+                     "text_size": "l", "bold": false }]),
+        );
+        let shape = f.shape("sh").unwrap();
+        assert_eq!(shape.kind, ShapeKind::Ellipse);
+        assert_eq!(
+            (
+                shape.style.fill,
+                shape.style.edge,
+                shape.style.text_size,
+                shape.style.bold
+            ),
+            (
+                Some(ShapeFill::None),
+                Some(ShapeEdge::Dashed),
+                Some(TextSize::Large),
+                Some(false)
+            )
+        );
+        assert_eq!(
+            refused(&f, json!([{ "do": "restyle", "ids": ["a"], "fill": "none" }])),
+            "changes[0]: “a” is a note; restyle takes shapes"
+        );
+        assert_eq!(
+            refused(&f, json!([{ "do": "restyle", "ids": ["sh"] }])),
+            "changes[0]: nothing to change; give kind, fill, edge, text_size or bold"
+        );
+        assert_eq!(
+            refused(&f, json!([{ "do": "restyle", "ids": ["words"], "kind": "rect" }])),
+            "changes[0]: a text shape’s kind can’t change; erase it and draw another"
+        );
+    }
+
+    #[tokio::test]
+    async fn links_and_unlinks_two_things() {
+        let f = Fixture::new();
+        three_notes(&f);
+        let linked = change(
+            &f,
+            json!([{ "do": "link", "from": "a", "to": "self", "label": " blocks " }]),
+        );
+        let id = linked["changed"][0].as_str().unwrap().to_owned();
+        let link = f.link(&id).unwrap();
+        assert_eq!(
+            (
+                link.from.node.as_deref(),
+                link.to.node.as_deref(),
+                link.labels()[0].text.as_str()
+            ),
+            (Some("a"), Some("s1"), "blocks")
+        );
+        assert_eq!(link.by.as_deref(), Some("s1"));
+        // Unlinked by its ends, either way round, or by its id.
+        let other = change(&f, json!([{ "do": "link", "from": "b", "to": "c", "color": "red" }]));
+        let other = other["changed"][0].as_str().unwrap().to_owned();
+        assert_eq!(f.link(&other).unwrap().color, InkColor::Red);
+        let gone = change(&f, json!([{ "do": "unlink", "from": "c", "to": "b" }]));
+        assert_eq!(gone, json!({ "changed": [], "deleted": [other] }));
+        change(&f, json!([{ "do": "unlink", "ids": [id] }]));
+        assert_eq!(f.counts().1, 0);
+        assert_eq!(
+            refused(&f, json!([{ "do": "unlink", "from": "a", "to": "c" }])),
+            "changes[0]: there’s no link between “a” and “c”"
+        );
+        assert_eq!(
+            refused(&f, json!([{ "do": "unlink", "ids": ["a"] }])),
+            "changes[0]: “a” is a note; unlink takes links’ ids, or from and to"
+        );
+        assert_eq!(
+            refused(&f, json!([{ "do": "link", "from": "a", "to": "a" }])),
+            "changes[0]: a link needs two different ends"
+        );
+        put_frame(&f, "f", rect(3000.0, 0.0, 800.0, 600.0));
+        assert_eq!(
+            refused(&f, json!([{ "do": "link", "from": "a", "to": "f" }])),
+            "changes[0]: “f” is a frame, which links can’t join"
+        );
+        assert_eq!(
+            refused(&f, json!([{ "do": "link", "from": "a" }])),
+            "changes[0]: to is required: the id from list_board of what the arrow joins, or “self”"
+        );
+    }
+
+    #[tokio::test]
+    async fn groups_and_ungroups_as_the_board_does() {
+        let f = Fixture::new();
+        three_notes(&f);
+        let grouped = change(&f, json!([{ "do": "group", "ids": ["a", "b"] }]));
+        assert_eq!(grouped["groups"], json!([["a", "b"]]));
+        // What's glued to them comes into the new group, which takes the old one in (GROUP-001).
+        change(&f, json!([{ "do": "group", "ids": ["b", "c"] }]));
+        assert_eq!(groups(&f), [["b", "c", "a"]]);
+        // Already one group: nothing changes.
+        assert_eq!(
+            change(&f, json!([{ "do": "group", "ids": ["a", "c", "b"] }])),
+            json!({ "changed": [] })
+        );
+        change(&f, json!([{ "do": "ungroup", "ids": ["a"] }]));
+        assert!(groups(&f).is_empty());
+        assert_eq!(
+            refused(&f, json!([{ "do": "ungroup", "ids": ["a"] }])),
+            "changes[0]: none of them is glued in a group"
+        );
+        put_frame(&f, "f", rect(3000.0, 0.0, 800.0, 600.0));
+        assert_eq!(
+            refused(&f, json!([{ "do": "group", "ids": ["a", "f"] }])),
+            "changes[0]: “f” is a frame, which can’t be glued in a group"
+        );
+    }
+
+    #[tokio::test]
+    async fn puts_things_in_a_frame_which_grows_to_hold_them() {
+        let f = Fixture::new();
+        put_frame(&f, "f", rect(3000.0, 0.0, 800.0, 600.0));
+        put_note(&f, "a", 0.0, 0.0);
+        put_note(&f, "in", 3100.0, 100.0);
+        change(&f, json!([{ "do": "frame", "ids": ["a", "in"], "frame": "f" }]));
+        // At its first free slot (FRAME-024); the one already in it stays.
+        assert_eq!(note_at(&f, "in"), (3100.0, 100.0));
+        let a = note_at(&f, "a");
+        assert!(centre_in(rect(3000.0, 0.0, 800.0, 600.0), a), "{a:?}");
+        // A frame too small for it grows, keeping its corner.
+        put_frame(&f, "small", rect(5000.0, 0.0, 250.0, 300.0));
+        change(&f, json!([{ "do": "frame", "ids": ["a"], "frame": "small" }]));
+        assert_eq!(note_at(&f, "a"), (5024.0, 44.0));
+        let small = frame(&f, "small").unwrap();
+        assert_eq!(
+            (small.x, small.y, small.w, small.h),
+            (5000.0, 0.0, Some(264.0), Some(300.0))
+        );
+        assert_eq!(
+            refused(&f, json!([{ "do": "frame", "ids": ["a"], "frame": "in" }])),
+            "changes[0]: “in” is a note; frame takes a frame’s id"
+        );
+        assert_eq!(
+            refused(&f, json!([{ "do": "frame", "ids": ["a"] }])),
+            "changes[0]: frame is required: the id from list_board of the frame to put them in"
+        );
+        assert_eq!(
+            refused(&f, json!([{ "do": "frame", "ids": ["f"], "frame": "f" }])),
+            "changes[0]: “f” can’t go in itself"
+        );
+    }
+
+    #[tokio::test]
+    async fn removes_things_archiving_cards_and_deleting_the_rest() {
+        let f = Fixture::new();
+        f.furnish();
+        put_shape(&f, "sh", "rect", 0.0, 2000.0);
+        put_frame(&f, "f", rect(3000.0, 0.0, 800.0, 600.0));
+        let doc = f
+            .board
+            .put_doc(
+                "p1",
+                "docs/spec.md",
+                nodus_board::geometry::Point { x: 0.0, y: 3000.0 },
+                None,
+            )
+            .unwrap()
+            .doc
+            .id;
+        let linked = change(&f, json!([{ "do": "link", "from": "n1", "to": "sh" }]));
+        let link = linked["changed"][0].as_str().unwrap().to_owned();
+        let removed = change(
+            &f,
+            json!([{ "do": "remove", "ids": ["s2", "n1", "sh", "f", "v1", doc] }]),
+        );
+        assert_eq!(
+            removed,
+            json!({
+                "changed": [],
+                "archived": ["s2"],
+                "deleted": ["n1", "sh", link, "f", doc],
+                "not_deleted": [{ "id": "v1", "reason": "Views can’t be deleted here" }]
+            })
+        );
+        // The card is archived as the board's Archive does it, and stops.
+        let card = f.node("p1", "s2").unwrap();
+        assert!(card.archived);
+        assert_eq!(card.archived_at, Some(NOW));
+        assert!(f.sessions.log.lock().unwrap().contains(&"stop:s2".to_owned()));
+        let b = board(&f);
+        assert!(!b.notes.contains_key("n1") && !b.sections.contains_key("f") && !b.docs.contains_key(&doc));
+        assert_eq!(f.counts(), (0, 0));
+        // The doc's file stays, and its Claude stops (DOC-027).
+        assert!(f.docs_log().contains(&format!("removed:p1:{doc}")));
+        // Views go through the views, which say why one couldn't.
+        assert!(b.views.contains_key("v1"));
+        // A running card, this session's own and a rail are the user's.
+        f.add("p1", node("s3", 5000.0));
+        f.sessions
+            .status
+            .lock()
+            .unwrap()
+            .insert("s3".into(), SessionStatus::Working);
+        assert_eq!(
+            refused(&f, json!([{ "do": "remove", "ids": ["s3"] }])),
+            "changes[0]: “s3” is working; only the user archives a running session"
+        );
+        assert_eq!(
+            refused(&f, json!([{ "do": "remove", "ids": ["self"] }])),
+            "changes[0]: to archive this session, call archive_self"
+        );
+        put_rail(&f, "r1", "Code", 0.0);
+        assert_eq!(
+            refused(&f, json!([{ "do": "remove", "ids": ["r1"] }])),
+            "changes[0]: “r1” is a rail, which only the user deletes, from its menu"
+        );
+    }
+
+    #[tokio::test]
+    async fn bad_ids_and_changes_change_nothing() {
+        let f = Fixture::new();
+        f.furnish();
+        three_notes(&f);
+        f.store.update(|s| {
+            s.board_mut("p1").ink = Some(vec![
+                serde_json::from_value(
+                    json!({ "id": "ink1", "kind": "pen", "color": "red", "points": [0, 0, 5, 5], "size": 1 }),
+                )
+                .unwrap(),
+            ]);
+        });
+        f.events.take();
+        let before = board(&f);
+        let args = |v: Value| err(f.handlers.change_board("p1", "s1", &v));
+        assert_eq!(args(json!({ "changes": "move" })), "changes must be a list");
+        assert_eq!(
+            args(json!({})),
+            "Nothing to change: give changes, a list of what to do to which ids from list_board"
+        );
+        let cases = [
+            (
+                json!([{ "ids": ["a"] }]),
+                "changes[0]: do is required: move, resize, line_up, color, restyle, link, unlink, group, ungroup, frame or remove",
+            ),
+            (
+                json!([{ "do": "spin", "ids": ["a"] }]),
+                "changes[0]: do must be move, resize, line_up, color, restyle, link, unlink, group, ungroup, frame or remove",
+            ),
+            (
+                json!([{ "do": "move", "dx": 1 }]),
+                "changes[0]: ids is required: the ids from list_board of what to change",
+            ),
+            (
+                json!([{ "do": "move", "ids": "a", "dx": 1 }]),
+                "changes[0]: ids must be a list of ids from list_board",
+            ),
+            (
+                json!([{ "do": "move", "ids": ["a", 3], "dx": 1 }]),
+                "changes[0]: ids[1] must be an id from list_board, or “self”",
+            ),
+            (
+                json!([{ "do": "move", "ids": ["nope"], "dx": 1 }]),
+                "changes[0]: there’s nothing with the id “nope” on this board; list_board lists what’s there",
+            ),
+            (
+                json!([{ "do": "move", "ids": ["old"], "dx": 1 }]),
+                "changes[0]: “old” isn’t drawn on the board right now (an archived card, an action run or a note stuck to a card can’t be changed)",
+            ),
+            (
+                json!([{ "do": "color", "ids": ["ink1"], "color": "red" }]),
+                "changes[0]: “ink1” is ink, which change_board doesn’t change; erase_from_board takes it off",
+            ),
+            // A later change that can't be made undoes the ones before it.
+            (
+                json!([
+                    { "do": "move", "ids": ["a"], "dx": 5 },
+                    { "do": "remove", "ids": ["n1"] },
+                    { "do": "color", "ids": ["zzz"], "color": "green" }
+                ]),
+                "changes[2]: there’s nothing with the id “zzz” on this board; list_board lists what’s there",
+            ),
+        ];
+        for (changes, why) in cases {
+            assert_eq!(refused(&f, changes), why);
+        }
+        assert_eq!(board(&f), before, "nothing changed");
+        assert!(f.events.take().is_empty(), "and the window heard nothing");
+        assert!(f.sessions.log.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn every_board_tool_tells_the_window_what_it_changed() {
+        let f = Fixture::new();
+        f.furnish();
+        f.events.take();
+        let hi = NotePatch {
+            text: Some("Hi".into()),
+            color: None,
+        };
+        let made = f.handlers.create_note("p1", "s1", &hi).unwrap();
+        let id = made["noteId"].as_str().unwrap().to_owned();
+        let told = tool_changes(&f);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].0, "s1");
+        assert_eq!(told[0].1.touched(), std::slice::from_ref(&id));
+        assert!(told[0].1.notes[0].0.is_none(), "it came onto the board");
+        let patch = NotePatch {
+            text: Some("Hello".into()),
+            color: None,
+        };
+        f.handlers.update_note("p1", "s1", &id, &patch).unwrap();
+        let drawn = f
+            .handlers
+            .draw_on_board("p1", "s1", &json!({ "shapes": [{ "kind": "rect", "text": "API" }] }))
+            .unwrap();
+        let shape = drawn["shapes"]["0"].as_str().unwrap().to_owned();
+        f.handlers
+            .update_drawing("p1", "s1", &json!({ "items": [{ "id": shape, "x": 5 }] }))
+            .unwrap();
+        f.handlers
+            .erase_from_board("p1", "s1", &json!({ "ids": [shape] }))
+            .unwrap();
+        let framed = f
+            .handlers
+            .create_frame("p1", "s1", &json!({ "name": "Ideas" }))
+            .unwrap();
+        change(&f, json!([{ "do": "move", "ids": ["n1"], "dx": 10 }]));
+        let told: Vec<Vec<String>> = tool_changes(&f).into_iter().map(|(_, c)| c.touched()).collect();
+        assert_eq!(
+            told,
+            [
+                vec![id.clone()],
+                vec![shape.clone()],
+                vec![shape.clone()],
+                vec![],
+                vec![framed["frame_id"].as_str().unwrap().to_owned()],
+                vec!["n1".to_owned()],
+            ]
+        );
+        // A call that fails, or changes nothing, tells nothing.
+        f.handlers.update_note("p1", "s1", "nope", &patch).unwrap_err();
+        change(&f, json!([{ "do": "move", "ids": ["n1"], "dx": 0 }]));
+        assert!(tool_changes(&f).is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_turns_changes_are_one_undo_step() {
+        let f = Fixture::new();
+        three_notes(&f);
+        put_note(&f, "mine", 2000.0, 2000.0);
+        f.events.take();
+        let start = board(&f);
+        // A selection ask's turn: three notes in a row, made green, one renamed.
+        change(&f, json!([{ "do": "line_up", "ids": ["a", "b", "c"], "as": "row" }]));
+        change(&f, json!([{ "do": "color", "ids": ["a", "b", "c"], "color": "green" }]));
+        let patch = NotePatch {
+            text: Some("B!".into()),
+            color: None,
+        };
+        f.handlers.update_note("p1", "s1", "b", &patch).unwrap();
+        let mut history = BoardHistory::default();
+        let mut told = tool_changes(&f).into_iter();
+        let (session, first) = told.next().unwrap();
+        history.commit_turn(&session, first);
+        // The user moves their own note meanwhile: a step of its own.
+        let before = board(&f);
+        f.store.update(|s| s.board_mut("p1").notes["mine"].x = 2500.0);
+        history.commit(None, Change::between_states(&before, &board(&f)));
+        for (session, change) in told {
+            history.commit_turn(&session, change);
+        }
+        history.end_turn("s1");
+        let done = board(&f);
+        assert_eq!(note(&f, "b").text, "B!");
+        assert_eq!(note(&f, "c").color, FolderColor::Green);
+        // ⌘Z: the turn's step sits where its first change came, so the
+        // user's move after it goes back first, alone.
+        let undo = |history: &mut BoardHistory| {
+            let step = history.undo(&[]).expect("a step");
+            put(&f, &step.change.onto(&f.board.load_board("p1").unwrap()));
+        };
+        undo(&mut history);
+        assert_eq!(note(&f, "mine").x, 2000.0);
+        for id in ["a", "b", "c"] {
+            assert_eq!(note(&f, id), done.notes[id], "{id}");
+        }
+        // The next ⌘Z takes all of the turn back at once; then there's nothing.
+        undo(&mut history);
+        for id in ["a", "b", "c", "mine"] {
+            assert_eq!(note(&f, id), start.notes[id], "{id}");
+        }
+        assert!(!history.can_undo());
+        // ⇧⌘Z makes them again.
+        let step = history.redo(&[]).unwrap();
+        put(&f, &step.change.onto(&f.board.load_board("p1").unwrap()));
+        let step = history.redo(&[]).unwrap();
+        put(&f, &step.change.onto(&f.board.load_board("p1").unwrap()));
+        for id in ["a", "b", "c", "mine"] {
+            assert_eq!(note(&f, id), done.notes[id], "{id}");
+        }
+        // The next turn is a step of its own.
+        change(&f, json!([{ "do": "move", "ids": ["a"], "dx": 1 }]));
+        for (session, change) in tool_changes(&f) {
+            history.commit_turn(&session, change);
+        }
+        let step = history.undo(&[]).unwrap();
+        assert_eq!(step.change.notes.len(), 1);
+    }
+
+    /// On a server board the tool works as the other board tools do there,
+    /// and what it adds is the session's starter's (SRV-183).
+    #[tokio::test]
+    async fn a_servers_sessions_change_its_board_the_same_way() {
+        let f = Fixture::on_a_server();
+        three_notes(&f);
+        f.store
+            .update(|s| s.board_mut("p1").nodes["s1"].set_created_by(Some("alice")));
+        f.events.take();
+        let linked = change(
+            &f,
+            json!([
+                { "do": "line_up", "ids": ["a", "b"] },
+                { "do": "link", "from": "a", "to": "b" }
+            ]),
+        );
+        // Links come first among what changed, then notes.
+        let link = linked["changed"][0].as_str().unwrap().to_owned();
+        assert_eq!(linked["changed"][1], "b");
+        assert_eq!(f.link(&link).unwrap().created_by(), Some("alice"));
+        assert_eq!(note_at(&f, "b"), (248.0, 0.0));
+        let told = tool_changes(&f);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].0, "s1");
+    }
 }

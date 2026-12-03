@@ -152,7 +152,13 @@ pub trait BoardToolHandlers: Send + Sync {
     fn archive_self(&self, project_id: &str, self_id: &str) -> Result<Value, ToolError>;
     fn list_notes(&self, project_id: &str, self_id: &str) -> Result<Value, ToolError>;
     fn create_note(&self, project_id: &str, self_id: &str, note: &NotePatch) -> Result<Value, ToolError>;
-    fn update_note(&self, project_id: &str, note_id: &str, patch: &NotePatch) -> Result<Value, ToolError>;
+    fn update_note(
+        &self,
+        project_id: &str,
+        self_id: &str,
+        note_id: &str,
+        patch: &NotePatch,
+    ) -> Result<Value, ToolError>;
     fn list_views(&self, project_id: &str, self_id: &str) -> Result<Value, ToolError>;
     /// `view_id` as Claude gave it, None when it left it out.
     fn get_view(&self, project_id: &str, self_id: &str, view_id: Option<&Value>) -> Result<Value, ToolError>;
@@ -185,6 +191,10 @@ pub trait BoardToolHandlers: Send + Sync {
     /// FRAME-041: `create_frame`, a frame round things or an empty one.
     fn create_frame(&self, _project_id: &str, _self_id: &str, _args: &Value) -> Result<Value, ToolError> {
         Err("Frames can’t be made on this board".into())
+    }
+    /// TOOL-122: `change_board`, changes to what's on the board.
+    fn change_board(&self, _project_id: &str, _self_id: &str, _args: &Value) -> Result<Value, ToolError> {
+        Err("This board can’t be changed here".into())
     }
     /// RAIL-151: `create_rail`, a rail with its arrows, and its brain when
     /// it's asked for one.
@@ -302,8 +312,14 @@ impl<H: BoardToolHandlers + ?Sized> BoardToolHandlers for Arc<H> {
     fn create_note(&self, project_id: &str, self_id: &str, note: &NotePatch) -> Result<Value, ToolError> {
         (**self).create_note(project_id, self_id, note)
     }
-    fn update_note(&self, project_id: &str, note_id: &str, patch: &NotePatch) -> Result<Value, ToolError> {
-        (**self).update_note(project_id, note_id, patch)
+    fn update_note(
+        &self,
+        project_id: &str,
+        self_id: &str,
+        note_id: &str,
+        patch: &NotePatch,
+    ) -> Result<Value, ToolError> {
+        (**self).update_note(project_id, self_id, note_id, patch)
     }
     fn list_views(&self, project_id: &str, self_id: &str) -> Result<Value, ToolError> {
         (**self).list_views(project_id, self_id)
@@ -344,6 +360,9 @@ impl<H: BoardToolHandlers + ?Sized> BoardToolHandlers for Arc<H> {
     }
     fn create_frame(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
         (**self).create_frame(project_id, self_id, args)
+    }
+    fn change_board(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        (**self).change_board(project_id, self_id, args)
     }
     fn create_rail<'a>(
         &'a self,
@@ -542,7 +561,7 @@ impl<H: BoardToolHandlers> McpServer<H> {
                 let Some(note_id) = args.get("note_id").and_then(Value::as_str) else {
                     return Err("note_id is required".into());
                 };
-                handlers.update_note(&notes_on()?, note_id, &patch())
+                handlers.update_note(&notes_on()?, session_id, note_id, &patch())
             }
             "list_notes" => handlers.list_notes(&notes_on()?, session_id),
             "list_projects" => handlers.list_projects(&project_id),
@@ -573,6 +592,8 @@ impl<H: BoardToolHandlers> McpServer<H> {
             "draw_on_board" => handlers.draw_on_board(&project_id, session_id, args),
             "update_drawing" => handlers.update_drawing(&project_id, session_id, args),
             "erase_from_board" => handlers.erase_from_board(&project_id, session_id, args),
+            // TOOL-122: and what's on it changed.
+            "change_board" => handlers.change_board(&project_id, session_id, args),
             // RAIL-131, RAIL-132, RAIL-150: rails on this session's own board.
             "list_rails" => handlers.list_rails(&project_id),
             "add_tickets" => handlers.add_tickets(&project_id, session_id, args),

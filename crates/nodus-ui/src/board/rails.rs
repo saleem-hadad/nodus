@@ -423,7 +423,7 @@ pub fn links_of(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// What a menu row does to the canvas.
+/// What a menu row does to the canvas, one step ⌘Z takes back (BOARD-191).
 fn item(
     me: &WeakEntity<BoardCanvas>,
     label: impl Into<SharedString>,
@@ -433,7 +433,7 @@ fn item(
     let me = me.clone();
     MenuItem::item(label, icon, move |_, cx| {
         if let Some(canvas) = me.upgrade() {
-            canvas.update(cx, |c, cx| run(c, cx));
+            canvas.update(cx, |c, cx| c.recorded(cx, |c, cx| run(c, cx)));
         }
     })
 }
@@ -746,14 +746,12 @@ impl BoardCanvas {
                 c.rails.rename = None;
                 c.set_renaming(None, cx);
                 if name != before {
-                    c.change_rail(
-                        &id,
-                        RailPatch {
-                            name: Some(name),
-                            ..RailPatch::default()
-                        },
-                        cx,
-                    );
+                    let patch = RailPatch {
+                        name: Some(name),
+                        ..RailPatch::default()
+                    };
+                    // BOARD-191: a step ⌘Z takes back.
+                    c.recorded(cx, |c, cx| c.change_rail(&id, patch, cx));
                 }
             }
         });
@@ -839,7 +837,7 @@ impl BoardCanvas {
         }
     }
 
-    /// Let go: saved rounded.
+    /// Let go: saved rounded, its frame growing round it (FRAME-016).
     pub(crate) fn end_rail_resize(
         &mut self,
         id: &str,
@@ -863,6 +861,9 @@ impl BoardCanvas {
         }
         self.held.remove(id);
         self.rebuild(cx);
+        if let Some(r) = self.node(id).map(FlowNode::rect) {
+            self.grow_frames_round(&[(id.to_owned(), rect, r)], cx);
+        }
     }
 
     // ---- menus (RAIL-023, RAIL-030) --------------------------------------------------

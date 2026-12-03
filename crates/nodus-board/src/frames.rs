@@ -1,7 +1,8 @@
 //! Frames and groups (spec 17), added after 1.0.14.
 //!
 //! A frame is a named box on the board, stored as a section: what lies in it
-//! (the centre inside) moves with it, and it keeps its size as they move. A
+//! (the centre inside) moves with it, and it keeps its size as they move,
+//! growing only round one let go of partly past its edges (FRAME-016). A
 //! group glues things together so they're selected and moved as one; it
 //! isn't drawn. What the window sends is checked here before it's kept.
 
@@ -276,6 +277,90 @@ pub fn grown_to_hold(frame: Rect, r: Rect) -> Rect {
         h: frame.h.max(r.y - frame.y + r.h + FRAME_PAD),
         ..frame
     }
+}
+
+/// FRAME-016: a frame grown round `r`, something let go of in it. Each side
+/// `r` crosses goes out to leave [`FRAME_PAD`] round it, and the top to
+/// leave the header above it, `r` over the header counting as past the top.
+/// The sides it doesn't cross stay put, so a frame holding all of `r` stays
+/// as it was. Never past [`FRAME_MAX`].
+pub fn grown_round(frame: Rect, r: Rect) -> Rect {
+    let (right, bottom) = (frame.x + frame.w, frame.y + frame.h);
+    let x = if r.x < frame.x { r.x - FRAME_PAD } else { frame.x };
+    let y = if r.y < frame.y + FRAME_HEADER_H {
+        r.y - FRAME_HEADER_H
+    } else {
+        frame.y
+    };
+    let right = if r.x + r.w > right {
+        r.x + r.w + FRAME_PAD
+    } else {
+        right
+    };
+    let bottom = if r.y + r.h > bottom {
+        r.y + r.h + FRAME_PAD
+    } else {
+        bottom
+    };
+    Rect {
+        x,
+        y,
+        w: (right - x).min(FRAME_MAX),
+        h: (bottom - y).min(FRAME_MAX),
+    }
+}
+
+/// FRAME-016: the frames `frames` (id, box) that grow round things let go
+/// of, each `(judged, rect)`: a thing is in the smallest frame `judged`'s
+/// centre is in as the frames were (FRAME-010), which grows round `rect`
+/// ([`grown_round`]). A frame that grows out of the smallest one it was
+/// wholly inside grows that one round its new box in turn. Each frame that
+/// changed, with its new box rounded, in `frames`' order.
+pub fn grow_frames(frames: &[(String, Rect)], things: &[(Rect, Rect)]) -> Vec<(String, Rect)> {
+    let area = |r: Rect| r.w * r.h;
+    let smallest = |skip: Option<usize>, fits: &dyn Fn(Rect) -> bool| {
+        frames
+            .iter()
+            .enumerate()
+            .filter(|&(i, (_, f))| Some(i) != skip && fits(*f))
+            .min_by(|a, b| area(a.1.1).total_cmp(&area(b.1.1)))
+            .map(|(i, _)| i)
+    };
+    let mut boxes: Vec<Rect> = frames.iter().map(|(_, f)| *f).collect();
+    for &(judged, r) in things {
+        if let Some(i) = smallest(None, &|f| holds_centre(f, judged)) {
+            boxes[i] = grown_round(boxes[i], r);
+        }
+    }
+    // Smallest first, so a frame has grown round the ones inside it before
+    // its own turn.
+    let mut order: Vec<usize> = (0..frames.len()).collect();
+    order.sort_by(|&a, &b| area(frames[a].1).total_cmp(&area(frames[b].1)));
+    for i in order {
+        let was = frames[i].1;
+        if boxes[i] == was {
+            continue;
+        }
+        if let Some(p) = smallest(Some(i), &|f| wholly_in(f, was))
+            && !wholly_in(boxes[p], boxes[i])
+        {
+            boxes[p] = grown_round(boxes[p], boxes[i]);
+        }
+    }
+    frames
+        .iter()
+        .zip(boxes)
+        .filter(|((_, was), b)| b != was)
+        .map(|((id, _), b)| {
+            let b = Rect {
+                x: js::round(b.x),
+                y: js::round(b.y),
+                w: js::round(b.w),
+                h: js::round(b.h),
+            };
+            (id.clone(), b)
+        })
+        .collect()
 }
 
 const AT: &str =
@@ -608,5 +693,120 @@ mod tests {
         assert!(holds_centre(frame_rect(&s, &[]), card));
         assert_eq!(clamp_frame(10.0, 1e9), Some((FRAME_MIN_W, FRAME_MAX)));
         assert_eq!(clamp_frame(f64::NAN, 1.0), None);
+    }
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    const FRAME: Rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 800.0,
+        h: 600.0,
+    };
+
+    #[test]
+    fn frame_016_a_frame_grows_round_what_crosses_its_edges() {
+        // All inside, clear of the header: as it was.
+        assert_eq!(grown_round(FRAME, rect(100.0, 100.0, 200.0, 200.0)), FRAME);
+        // Half past the right edge: that side goes out, the rest stay.
+        assert_eq!(
+            grown_round(FRAME, rect(700.0, 100.0, 200.0, 200.0)),
+            rect(0.0, 0.0, 924.0, 600.0)
+        );
+        // Past the bottom.
+        assert_eq!(
+            grown_round(FRAME, rect(100.0, 500.0, 200.0, 200.0)),
+            rect(0.0, 0.0, 800.0, 724.0)
+        );
+        // Past the left: the corner moves, the right edge stays.
+        assert_eq!(
+            grown_round(FRAME, rect(-100.0, 100.0, 200.0, 200.0)),
+            rect(-124.0, 0.0, 924.0, 600.0)
+        );
+        // Over the header, or above the top: the header clears it.
+        assert_eq!(
+            grown_round(FRAME, rect(100.0, 20.0, 200.0, 200.0)),
+            rect(0.0, -24.0, 800.0, 624.0)
+        );
+        assert_eq!(
+            grown_round(FRAME, rect(100.0, -100.0, 200.0, 200.0)),
+            rect(0.0, -144.0, 800.0, 744.0)
+        );
+        // Past a corner: both sides.
+        assert_eq!(
+            grown_round(FRAME, rect(700.0, 500.0, 200.0, 200.0)),
+            rect(0.0, 0.0, 924.0, 724.0)
+        );
+        // Never past the largest frame.
+        assert_eq!(grown_round(FRAME, rect(100.0, 100.0, 50_000.0, 200.0)).w, FRAME_MAX);
+    }
+
+    #[test]
+    fn frame_016_only_the_frame_a_thing_lands_in_grows() {
+        let frames = vec![
+            ("big".to_owned(), rect(0.0, 0.0, 2000.0, 1500.0)),
+            ("small".to_owned(), rect(100.0, 100.0, 800.0, 600.0)),
+            ("apart".to_owned(), rect(3000.0, 0.0, 800.0, 600.0)),
+        ];
+        let at = |r: Rect| (r, r);
+        // Wholly inside: nothing grows.
+        assert!(grow_frames(&frames, &[at(rect(200.0, 200.0, 100.0, 100.0))]).is_empty());
+        // Its centre outside every frame: it left, so nothing grows.
+        assert!(grow_frames(&frames, &[at(rect(2400.0, 100.0, 200.0, 200.0))]).is_empty());
+        // Centre in both: the smallest grows, still inside the big one.
+        assert_eq!(
+            grow_frames(&frames, &[at(rect(800.0, 200.0, 200.0, 100.0))]),
+            [("small".to_owned(), rect(100.0, 100.0, 924.0, 600.0))]
+        );
+        // Two in one frame: it grows round both.
+        assert_eq!(
+            grow_frames(
+                &frames,
+                &[
+                    at(rect(3700.0, 100.0, 200.0, 100.0)),
+                    at(rect(3100.0, 500.0, 100.0, 200.0))
+                ]
+            ),
+            [("apart".to_owned(), rect(3000.0, 0.0, 924.0, 724.0))]
+        );
+        // Judged where it was (a resize): it grows the frame it was in,
+        // though its centre is now past the edge.
+        assert_eq!(
+            grow_frames(
+                &frames,
+                &[(rect(3600.0, 100.0, 100.0, 100.0), rect(3600.0, 100.0, 900.0, 100.0))]
+            ),
+            [("apart".to_owned(), rect(3000.0, 0.0, 1524.0, 600.0))]
+        );
+        // Unrounded edges are saved rounded.
+        assert_eq!(
+            grow_frames(&frames, &[at(rect(3699.6, 100.0, 200.0, 100.0))]),
+            [("apart".to_owned(), rect(3000.0, 0.0, 924.0, 600.0))]
+        );
+    }
+
+    #[test]
+    fn frame_016_a_frame_grown_out_of_another_grows_that_one() {
+        let frames = vec![
+            ("outer".to_owned(), rect(0.0, 0.0, 1000.0, 800.0)),
+            ("inner".to_owned(), rect(100.0, 100.0, 800.0, 600.0)),
+        ];
+        // The inner grows to 1024 across, past the outer's right edge.
+        let thing = rect(800.0, 200.0, 200.0, 100.0);
+        assert_eq!(
+            grow_frames(&frames, &[(thing, thing)]),
+            [
+                ("outer".to_owned(), rect(0.0, 0.0, 1048.0, 800.0)),
+                ("inner".to_owned(), rect(100.0, 100.0, 924.0, 600.0)),
+            ]
+        );
+        // Still inside it: the outer stays.
+        let thing = rect(750.0, 200.0, 200.0, 100.0);
+        assert_eq!(
+            grow_frames(&frames, &[(thing, thing)]),
+            [("inner".to_owned(), rect(100.0, 100.0, 874.0, 600.0))]
+        );
     }
 }

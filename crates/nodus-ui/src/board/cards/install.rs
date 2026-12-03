@@ -13,8 +13,8 @@ use super::{
     BoardEnv, CardActions, Resized, StackView, TerminalHost, Z, archive_zone, note, note_pad, session_card, shape, tile,
 };
 use crate::board::nodes::{
-    self, ArchiveNode, BoardActions, BoardCx, CardNode, DocNode, GoalNode, NodeRenderers, NoteNode, PadNode, ShapeNode,
-    StackPlace, TileNode,
+    self, ArchiveNode, BoardActions, BoardCx, CardNode, ConsultantNode, DocNode, GoalNode, NodeRenderers, NoteNode,
+    PadNode, ShapeNode, StackPlace, TileNode,
 };
 use crate::parity;
 use crate::platform::Platform;
@@ -162,6 +162,8 @@ impl CardActions for CanvasActions {
             return;
         }
         let (x, y, w, h) = (f64::from(x), f64::from(y), f64::from(w), f64::from(h));
+        self.0.begin_step(cx);
+        self.0.grow_frame_round(&id, Rect { x, y, w, h }, cx);
         match node {
             Resized::Card(id) => self.0.patch_cards(
                 vec![NodePatch {
@@ -186,9 +188,12 @@ impl CardActions for CanvasActions {
             ),
             Resized::Shape(id) => self.0.resize_shape(id, Rect { x, y, w, h }, cx),
             // It lets go of its live box itself, once the board has its new one.
-            Resized::Doc(id) => return self.0.resize_doc(id, Rect { x, y, w, h }, cx),
+            Resized::Doc(id) => self.0.resize_doc(id, Rect { x, y, w, h }, cx),
         }
-        self.0.hold_rect(&id, None, cx);
+        self.0.end_step(cx);
+        if !matches!(node, Resized::Doc(_)) {
+            self.0.hold_rect(&id, None, cx);
+        }
     }
     fn press_title(&self) {
         self.0.press_title();
@@ -222,6 +227,15 @@ impl CardActions for CanvasActions {
     }
     fn show_starter(&self, session_id: &str, cx: &mut App) {
         self.0.show_starter(session_id, cx);
+    }
+    fn ask_consultant(&self, id: &str, cx: &mut App) {
+        self.0.ask_consultant(id, cx);
+    }
+    fn show_consulting(&self, id: &str, cx: &mut App) {
+        self.0.show_consulting(id, cx);
+    }
+    fn review_consultant(&self, id: &str, cx: &mut App) {
+        self.0.review_consultant(id, cx);
     }
 }
 
@@ -468,6 +482,11 @@ impl NodeRenderers for CardRenderers {
     fn goal(&self, node: GoalNode<'_>, board: &BoardCx, window: &mut Window, cx: &mut App) -> AnyElement {
         let env = env(board, node.node.zoom, window, cx);
         super::goal::render(&env, &node, window, cx)
+    }
+
+    fn consultant(&self, node: ConsultantNode<'_>, board: &BoardCx, window: &mut Window, cx: &mut App) -> AnyElement {
+        let env = env(board, node.node.zoom, window, cx);
+        super::consultant::render(&env, &node, window, cx)
     }
 
     fn doc(&self, node: DocNode<'_>, board: &BoardCx, window: &mut Window, cx: &mut App) -> AnyElement {

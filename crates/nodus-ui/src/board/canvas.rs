@@ -29,6 +29,8 @@ use crate::state::{AppState, StateEvent};
 pub const SAVE_VIEWPORT_MS: u64 = 400;
 /// How long a toast stays (BOARD-139).
 pub const TOAST_MS: u64 = 4200;
+/// ASK-087: how long an ask's pill stays, its shortcut hint to act on.
+pub const PILL_MS: u64 = 8000;
 /// How long a name from Claude takes to land in a section's header.
 pub const NAME_LANDING_MS: u64 = 1200;
 /// A title click waits this long for a double-click (BOARD-043).
@@ -39,6 +41,18 @@ const HOME_ARCHIVE_ROWS_H: f64 = 64.0 + 3.0 * 240.0;
 /// The prompt bar's band at the canvas's foot (its row, 48 tall, 20 above
 /// the edge, and some air), which an empty board's fit keeps clear of.
 const HOME_BAR_BAND: f64 = 80.0;
+
+/// BOARD-139: the board's toast, one at a time (BAR-032). An ask's pill is
+/// one too (ASK-087).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Toast {
+    pub message: String,
+    pub seq: u64,
+    /// ASK-087: an ask's pill: the shortcut hint after its line, never cut,
+    /// and the board's history as it was when it showed (it goes once
+    /// anything else goes into the history, when the hint would be wrong).
+    pub pill: Option<(String, u64)>,
+}
 
 /// A question the board is waiting on (`ConfirmRequest`).
 pub struct Confirm {
@@ -242,6 +256,9 @@ pub struct BoardCanvas {
     pub(crate) last_archive_pos: Option<Point>,
     pub(crate) section_drag: Option<SectionDrag>,
     pub(crate) held: HashMap<String, Rect>,
+    /// Where each thing a resize holds was before it, which says the frame
+    /// it's in when it's let go of (FRAME-016).
+    pub(crate) resize_from: HashMap<String, Rect>,
     /// Shapes held at the height their words need while they're written in
     /// (SHAPE-050), apart from ones held by a resize.
     pub(crate) fitting: HashSet<String>,
@@ -280,6 +297,10 @@ pub struct BoardCanvas {
     pub doc_dialog: Option<super::docs::NewDocAsk>,
     /// The New coordinator dialog is up (spec 22).
     pub coordinator_dialog: bool,
+    /// The New consultant dialog is up (CONS-051).
+    pub consultant_dialog: bool,
+    /// The consultant whose review is up, by its card's id (CONS-085).
+    pub consultant_review: Option<String>,
     /// Rails' fields, cards and dialogs (spec 23).
     pub(crate) rails: super::rails::RailsUi,
 
@@ -287,7 +308,7 @@ pub struct BoardCanvas {
     pub(crate) flash: Option<(String, Instant)>,
     pub(crate) flash_timer: Option<Task<()>>,
 
-    pub(crate) toast: Option<(String, u64)>,
+    pub(crate) toast: Option<Toast>,
     toast_seq: u64,
     toast_timer: Option<Task<()>>,
     pub(crate) confirm: Option<Confirm>,
@@ -335,6 +356,14 @@ pub struct BoardCanvas {
     pub(crate) clock: Instant,
     /// The prompt bar, search, the merge dialog and the ink (spec 11).
     pub(crate) overlays: super::overlays::Overlays,
+    /// ⌘Z's history (BOARD-159, BOARD-191), and the board as it was when
+    /// each step being recorded began (BOARD-192).
+    pub(crate) history: nodus_board::drawing::BoardHistory,
+    pub(crate) recording: Vec<Option<BoardSnapshot>>,
+    /// BOARD-196: what sessions' board tools just changed, by id, glowing
+    /// since then; and the timer that lets the glow go.
+    pub(crate) glows: HashMap<String, Instant>,
+    pub(crate) glow_timer: Option<Task<()>>,
     /// A link whose label the menu asked to write, opened when next drawn.
     pub(crate) pending_link_label: Option<String>,
     /// The board was read-only when last drawn (SRV-028).
@@ -361,6 +390,8 @@ impl BoardCanvas {
                 StateEvent::ShowNode(id) => this.show_node(id, cx),
                 StateEvent::JumpToNode(id) => this.jump_to_node(id, cx),
                 StateEvent::Fork(from) => this.fork_session(from, cx),
+                StateEvent::ToolChange { session_id, change } => this.tool_changed(session_id, change, cx),
+                StateEvent::TurnEnded(session_id) => this.history.end_turn(session_id),
             }),
         ];
         let mut canvas = Self {
@@ -393,6 +424,7 @@ impl BoardCanvas {
             last_archive_pos: None,
             section_drag: None,
             held: HashMap::new(),
+            resize_from: HashMap::new(),
             fitting: HashSet::new(),
             guides: Vec::new(),
             raised: HashSet::new(),
@@ -414,6 +446,8 @@ impl BoardCanvas {
             goal_dialog: None,
             doc_dialog: None,
             coordinator_dialog: false,
+            consultant_dialog: false,
+            consultant_review: None,
             rails: super::rails::RailsUi::default(),
             flash: None,
             flash_timer: None,
@@ -450,6 +484,10 @@ impl BoardCanvas {
             section_field_sub: None,
             clock: Instant::now(),
             overlays: super::overlays::Overlays::default(),
+            history: nodus_board::drawing::BoardHistory::default(),
+            recording: Vec::new(),
+            glows: HashMap::new(),
+            glow_timer: None,
             pending_link_label: None,
             read_only_seen: false,
             presence: super::presence::PresenceOut::default(),
@@ -559,6 +597,10 @@ impl BoardCanvas {
             });
             if first && let Some(board) = &self.board {
                 self.viewport = viewport::initial(board.viewport);
+            }
+            // ASK-064: an answer bubble's session left off the board goes.
+            if first {
+                self.archive_left_answers(cx);
             }
             self.rebuild(cx);
             self.settle_frames(cx);
@@ -784,6 +826,16 @@ impl BoardCanvas {
 
     pub(crate) fn node_mut(&mut self, id: &str) -> Option<&mut FlowNode> {
         self.nodes.iter_mut().find(|n| n.id == id)
+    }
+
+    /// Something is being dragged, a marquee drawn, the board panned,
+    /// something resized, or the ring is up: not a press that may still
+    /// be a click (ASK-020).
+    pub(crate) fn gesture_under_way(&self) -> bool {
+        !matches!(
+            self.gesture,
+            Gesture::Idle | Gesture::Press { .. } | Gesture::PanePress { .. } | Gesture::TicketPress { .. }
+        )
     }
 
     pub(crate) fn selected_ids(&self, kind: fn(&NodeKind) -> bool) -> Vec<String> {
@@ -1157,13 +1209,25 @@ impl BoardCanvas {
     /// BOARD-139: one at a time; each clears itself after 4200ms unless
     /// replaced.
     pub fn show_toast(&mut self, message: String, cx: &mut Context<'_, Self>) {
+        self.show_toast_as(message, None, TOAST_MS, cx);
+    }
+
+    /// ASK-087: an ask's pill, `message` then ` · ` and `hint`, in the
+    /// toast's place, for [`PILL_MS`] or until anything else goes into the
+    /// board's history.
+    pub(crate) fn show_pill(&mut self, message: String, hint: String, cx: &mut Context<'_, Self>) {
+        let at = self.history.version();
+        self.show_toast_as(message, Some((hint, at)), PILL_MS, cx);
+    }
+
+    fn show_toast_as(&mut self, message: String, pill: Option<(String, u64)>, ms: u64, cx: &mut Context<'_, Self>) {
         self.toast_seq += 1;
         let seq = self.toast_seq;
-        self.toast = Some((message, seq));
+        self.toast = Some(Toast { message, seq, pill });
         self.toast_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(TOAST_MS)).await;
+            cx.background_executor().timer(Duration::from_millis(ms)).await;
             let _ = this.update(cx, |c, cx| {
-                if c.toast.as_ref().is_some_and(|(_, s)| *s == seq) {
+                if c.toast.as_ref().is_some_and(|t| t.seq == seq) {
                     c.toast = None;
                     cx.notify();
                 }
@@ -1233,6 +1297,8 @@ impl BoardCanvas {
             || self.goal_dialog.is_some()
             || self.doc_dialog.is_some()
             || self.coordinator_dialog
+            || self.consultant_dialog
+            || self.consultant_review.is_some()
             || self.rails.dialog_open()
             || self.search_open
             // ACT-053: the actions rail's dialog, menu or delete confirmation.
@@ -1348,22 +1414,24 @@ impl BoardCanvas {
 
     // ---- what nodes ask for (nodes.rs) ------------------------------------------
 
-    /// BOARD-148.
+    /// BOARD-148. BOARD-192: what's written in a thing, from opening it
+    /// to leaving it, is one step ⌘Z takes back.
     pub fn set_renaming(&mut self, id: Option<String>, cx: &mut Context<'_, Self>) {
+        if self.renaming != id {
+            self.history.seal();
+        }
         self.renaming = id;
         cx.notify();
     }
 
-    /// BOARD-149.
+    /// BOARD-149. Renames are steps ⌘Z takes back (BOARD-191).
     pub fn rename_card(&mut self, session_id: &str, title: &str, cx: &mut Context<'_, Self>) {
-        self.patch_cards(
-            vec![NodePatch {
-                session_id: session_id.to_owned(),
-                title: Some(title.to_owned()),
-                ..NodePatch::default()
-            }],
-            cx,
-        );
+        let patch = NodePatch {
+            session_id: session_id.to_owned(),
+            title: Some(title.to_owned()),
+            ..NodePatch::default()
+        };
+        self.recorded(cx, |c, cx| c.patch_cards(vec![patch], cx));
     }
 
     pub fn rename_section(&mut self, section_id: &str, name: &str, cx: &mut Context<'_, Self>) {
@@ -1375,24 +1443,24 @@ impl BoardCanvas {
             return;
         };
         let name = name.to_owned();
-        self.state.update(cx, |s, cx| {
-            s.save_section(nodus_domain::BoardSection { name, ..section }, cx);
+        self.recorded_as(section_id, cx, |c, cx| {
+            c.state.update(cx, |s, cx| {
+                s.save_section(nodus_domain::BoardSection { name, ..section }, cx);
+            });
         });
     }
 
     pub fn rename_view(&mut self, view_id: &str, title: &str, cx: &mut Context<'_, Self>) {
-        self.patch_view(
-            ViewPatch {
-                id: view_id.to_owned(),
-                x: None,
-                y: None,
-                w: None,
-                h: None,
-                title: Some(title.to_owned()),
-                starts_sessions: None,
-            },
-            cx,
-        );
+        let patch = ViewPatch {
+            id: view_id.to_owned(),
+            x: None,
+            y: None,
+            w: None,
+            h: None,
+            title: Some(title.to_owned()),
+            starts_sessions: None,
+        };
+        self.recorded(cx, |c, cx| c.patch_view(patch, cx));
     }
 
     pub fn patch_cards(&mut self, patches: Vec<NodePatch>, cx: &mut Context<'_, Self>) {
@@ -1438,10 +1506,16 @@ impl BoardCanvas {
     pub fn hold_rect(&mut self, id: String, rect: Option<Rect>, cx: &mut Context<'_, Self>) {
         match rect {
             Some(rect) => {
+                if !self.held.contains_key(&id)
+                    && let Some(was) = self.node(&id).map(FlowNode::rect)
+                {
+                    self.resize_from.insert(id.clone(), was);
+                }
                 self.held.insert(id, rect);
             }
             None => {
                 self.held.remove(&id);
+                self.resize_from.remove(&id);
             }
         }
         self.rebuild(cx);

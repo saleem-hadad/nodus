@@ -21,7 +21,6 @@ use gpui::{
     Styled, Subscription, TextRun, Window, WindowTextSystem, canvas, div, point, px,
 };
 use lyon::tessellation::{LineCap, LineJoin, StrokeOptions};
-use nodus_board::drawing::BoardHistory;
 use nodus_board::ink_draw::{
     self, HIT_PX, LABEL_FONT, LABEL_LINE, MIN_ARROW_PX, MIN_STEP_PX, MOVE_PX, PEN_WIDTH, Pt, Seg, distance, flatten,
     points_of, simplify, size_at, stroke_at, stroke_box, strokes_along, translate,
@@ -251,7 +250,6 @@ pub(crate) struct Ink {
     pub picker: Option<InkTool>,
     /// What the Shape tool draws (a rectangle at first).
     pub shape_kind: Option<ShapeKind>,
-    pub(crate) history: BoardHistory,
     /// The layer's hitbox: a press is on the board when it's hovered.
     hitbox: Option<Hitbox>,
     /// INKUI-016: the pointer tool is over a stroke (`.ink-hover`).
@@ -286,6 +284,11 @@ pub(crate) struct LinkLabelDraft {
 }
 
 impl Ink {
+    /// Ink is being drawn, moved or written (a stroke, a shape, a label).
+    pub fn busy(&self) -> bool {
+        self.gesture.is_some() || self.label.is_some() || self.link_label.is_some()
+    }
+
     pub fn color(&self, _: &App) -> InkColor {
         self.color.unwrap_or(InkColor::Red)
     }

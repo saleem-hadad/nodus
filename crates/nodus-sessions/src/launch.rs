@@ -136,8 +136,21 @@ pub struct BoardTools<'a> {
     /// `BOARD_TOOL_RULES`, one argument each.
     pub allowed_tools: &'a [String],
     /// Nodus's own Claude Code plugin, with the `nodus:views` skill, when the
-    /// app could write it (VIEW-159).
+    /// app could write it (VIEW-159), or its project's copy with an agent for
+    /// each of its consultants (CONS-010).
     pub plugin_dir: Option<&'a str>,
+    /// The project's consultants, when it has any.
+    pub consultants: Option<Consultants<'a>>,
+}
+
+/// What a session started in a project with consultants gets besides its
+/// plugin (spec 25).
+#[derive(Debug, Clone, Copy)]
+pub struct Consultants<'a> {
+    /// Their folder, which their copies read (CONS-020).
+    pub dir: &'a str,
+    /// What the session is told about them (CONS-021).
+    pub note: &'a str,
 }
 
 /// The command line for a card's process: a login shell for a terminal, like
@@ -199,14 +212,23 @@ pub fn command_for(
             "--allowedTools".to_owned(),
         ]);
         args.extend(tools.allowed_tools.iter().cloned());
+        // CONS-020: a list as well, so an option always follows it (the
+        // plugin's folder, or --settings).
+        if let Some(consultants) = tools.consultants {
+            args.extend(["--add-dir".to_owned(), consultants.dir.to_owned()]);
+        }
         // VIEW-159: for this process alone, never the user's own plugins.
         if let Some(dir) = tools.plugin_dir {
             args.extend(["--plugin-dir".to_owned(), dir.to_owned()]);
         }
     }
-    // SESS-132, SESS-133
-    if let Some(extra) = &opts.extra_args {
-        args.extend(extra.iter().cloned());
+    // SESS-132, SESS-133, and CONS-021's note joined to their system prompt.
+    let mut extra_args = opts.extra_args.clone();
+    if let Some(consultants) = board_tools.and_then(|tools| tools.consultants) {
+        append_system_prompt(&mut extra_args, consultants.note);
+    }
+    if let Some(extra) = extra_args {
+        args.extend(extra);
     }
     args.extend(["--settings".to_owned(), hooks.settings.to_owned()]);
     // SESS-124: after `--`, so a prompt that starts with a dash isn't read as an option.
@@ -227,6 +249,21 @@ pub fn command_for(
         args,
         env: process_env,
     })
+}
+
+/// Adds `note` to a session's `--append-system-prompt`, after whatever its
+/// extra arguments (a run's, a brain's) already put there, since Claude Code
+/// takes only the last one given (CONS-021).
+pub fn append_system_prompt(extra_args: &mut Option<Vec<String>>, note: &str) {
+    let args = extra_args.get_or_insert_with(Vec::new);
+    match args.iter().rposition(|arg| arg == "--append-system-prompt") {
+        Some(at) if at + 1 < args.len() => {
+            let prompt = &mut args[at + 1];
+            prompt.push_str("\n\n");
+            prompt.push_str(note);
+        }
+        _ => args.extend(["--append-system-prompt".to_owned(), note.to_owned()]),
+    }
 }
 
 /// With a first prompt the turn starts at once, so the card shows working
@@ -470,6 +507,7 @@ mod tests {
             mcp_config: MCP,
             allowed_tools: &rules,
             plugin_dir: None,
+            consultants: None,
         });
         let hook_env = hook_env();
         let hooks = Hooks {
@@ -524,6 +562,7 @@ mod tests {
             mcp_config: MCP,
             allowed_tools: &rules,
             plugin_dir: Some("/data/Nodus Dev/claude-plugin"),
+            consultants: None,
         };
         let hook_env = hook_env();
         let hooks = Hooks {
@@ -543,6 +582,86 @@ mod tests {
         ]));
         let at = args.iter().position(|a| a == "--mcp-config").unwrap();
         assert_eq!(args[at..], expected);
+    }
+
+    #[test]
+    fn gives_a_project_with_consultants_its_plugin_and_their_folder() {
+        // CONS-020: --add-dir between the tool rules and the plugin, so no
+        // list swallows the prompt; CONS-021: the note joins a brain's prompt.
+        let opts = for_open(
+            "p1",
+            "/work/repo",
+            ID,
+            Some(&node(json!({ "viewOf": "v1" }))),
+            false,
+            Some(s(&["--append-system-prompt", "You are the brain of a view"])),
+            (80.0, 24.0),
+        );
+        let rules = rules();
+        let consultants = Consultants {
+            dir: "/data/Nodus/consultants/p1",
+            note: "This project has consultants",
+        };
+        let tools = BoardTools {
+            mcp_config: MCP,
+            allowed_tools: &rules,
+            plugin_dir: Some("/data/Nodus/claude-plugin/p1"),
+            consultants: Some(consultants),
+        };
+        let hook_env = hook_env();
+        let hooks = Hooks {
+            settings: SETTINGS,
+            env: &hook_env,
+        };
+        let args = command_for(&opts, &env(), hooks, Some(tools)).unwrap().args;
+        let at = args.iter().position(|a| a == "--add-dir").unwrap();
+        assert_eq!(args[at - 1], *rules.last().unwrap());
+        assert_eq!(
+            args[at..],
+            s(&[
+                "--add-dir",
+                "/data/Nodus/consultants/p1",
+                "--plugin-dir",
+                "/data/Nodus/claude-plugin/p1",
+                "--append-system-prompt",
+                "You are the brain of a view\n\nThis project has consultants",
+                "--settings",
+                SETTINGS,
+            ])
+        );
+        // Without the board tools there's no agent to consult, so no note either.
+        let args = argv(&opts, false);
+        assert!(!args.iter().any(|a| a.contains("consultants")));
+    }
+
+    #[test]
+    fn a_note_joins_the_system_prompt_already_there() {
+        // CONS-021: Claude Code reads only the last --append-system-prompt.
+        let mut none = None;
+        append_system_prompt(&mut none, "first");
+        append_system_prompt(&mut none, "second");
+        assert_eq!(none, Some(s(&["--append-system-prompt", "first\n\nsecond"])));
+
+        let mut brain = Some(s(&[
+            "--append-system-prompt",
+            "You are the brain of a view",
+            "--model",
+            "opus",
+        ]));
+        append_system_prompt(&mut brain, "Consultants");
+        assert_eq!(
+            brain,
+            Some(s(&[
+                "--append-system-prompt",
+                "You are the brain of a view\n\nConsultants",
+                "--model",
+                "opus"
+            ]))
+        );
+
+        let mut run = Some(s(&["--max-turns", "3"]));
+        append_system_prompt(&mut run, "note");
+        assert_eq!(run, Some(s(&["--max-turns", "3", "--append-system-prompt", "note"])));
     }
 
     #[test]

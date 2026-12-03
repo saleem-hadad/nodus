@@ -124,6 +124,7 @@ pub fn is_member(node: &BoardNode, coordinator: &str) -> bool {
         && !set(node.view_of.as_deref())
         && !node.no_coordinator()
         && node.rail().is_none()
+        && !node.answer_bubble()
 }
 
 /// The board's members, in board order.
@@ -534,7 +535,7 @@ impl Board {
             .collect()
     }
 
-    fn changed(&self, project_id: &str) {
+    pub(crate) fn changed(&self, project_id: &str) {
         self.events.emit(Event::BoardChanged {
             project_id: project_id.to_owned(),
         });

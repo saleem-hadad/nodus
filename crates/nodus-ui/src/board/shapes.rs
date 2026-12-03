@@ -60,7 +60,8 @@ pub(crate) fn attachable(node: &FlowNode) -> bool {
             | NodeKind::Section { .. }
             | NodeKind::Tile { .. }
             | NodeKind::Goal { .. }
-            | NodeKind::Ticket { .. } => false,
+            | NodeKind::Ticket { .. }
+            | NodeKind::Consultant { .. } => false,
         }
 }
 
@@ -189,7 +190,7 @@ impl BoardCanvas {
             return;
         }
         let out = change.outcome();
-        self.overlays.ink.history.commit(None, change);
+        self.history.commit(None, change);
         self.apply_outcome(out, cx);
     }
 

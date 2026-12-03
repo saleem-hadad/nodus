@@ -1,13 +1,14 @@
 //! Frames and groups on the board (spec 17), the canvas's side: what a frame
-//! holds as drawn, moving and resizing one, gluing things into groups, and
-//! the outline round a selected group. Frames are stored as sections; their
-//! header and rename field are `section.rs`.
+//! holds as drawn, moving and resizing one, growing one round what's let go
+//! of in it, gluing things into groups, and the outline round a selected
+//! group. Frames are stored as sections; their header and rename field are
+//! `section.rs`.
 
 use gpui::{
     AnyElement, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, Pixels,
     Point as GPoint, Styled, Window, div, px,
 };
-use nodus_board::frames::{FRAME_MIN_H, FRAME_MIN_W};
+use nodus_board::frames::{FRAME_MIN_H, FRAME_MIN_W, grow_frames};
 use nodus_board::geometry::{Point, Size};
 use nodus_domain::{BoardGroup, BoardNote, BoardSection, BoardSnapshot, NodePatch, Rect, ViewPatch, js};
 
@@ -46,7 +47,8 @@ pub(crate) fn groupable(n: &FlowNode) -> bool {
             | NodeKind::Tile { .. }
             | NodeKind::Goal { .. }
             | NodeKind::Rail { .. }
-            | NodeKind::Ticket { .. } => false,
+            | NodeKind::Ticket { .. }
+            | NodeKind::Consultant { .. } => false,
         }
 }
 
@@ -73,6 +75,25 @@ fn inside_frame(nodes: &[FlowNode], frame_id: &str) -> Vec<String> {
             _ => frameable(n) && holds_centre(frame, n.rect()),
         })
         .map(|n| n.id.clone())
+        .collect()
+}
+
+/// ASK-010: the frames picked whole as `nodes` are drawn: those that hold
+/// something and all of whose things are selected (`Select what’s in it`,
+/// FRAME-026, or a marquee round it), each with what it holds (FRAME-012).
+fn picked_frames(nodes: &[FlowNode]) -> Vec<(String, Vec<String>)> {
+    nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::Section { .. }))
+        .filter_map(|f| {
+            let holds = inside_frame(nodes, &f.id);
+            let mut things = holds
+                .iter()
+                .filter_map(|id| nodes.iter().find(|n| &n.id == id))
+                .filter(|n| frameable(n));
+            let first = things.next()?;
+            (first.selected && things.all(|n| n.selected)).then(|| (f.id.clone(), holds))
+        })
         .collect()
 }
 
@@ -192,7 +213,8 @@ impl BoardCanvas {
             created_at: crate::parity::now_ms(cx),
             extra: serde_json::Map::new(),
         };
-        self.state.update(cx, |s, cx| s.save_groups(vec![group], cx));
+        // BOARD-191: a step ⌘Z takes back, however it was asked for.
+        self.recorded(cx, |c, cx| c.state.update(cx, |s, cx| s.save_groups(vec![group], cx)));
         for n in &mut self.nodes {
             n.selected = members.contains(&n.id);
         }
@@ -215,7 +237,7 @@ impl BoardCanvas {
         if gone.is_empty() {
             return;
         }
-        self.state.update(cx, |s, cx| s.remove_groups(gone, cx));
+        self.recorded(cx, |c, cx| c.state.update(cx, |s, cx| s.remove_groups(gone, cx)));
         cx.notify();
     }
 
@@ -259,6 +281,11 @@ impl BoardCanvas {
     /// in it, the frames wholly inside it, and whatever is glued to them.
     pub(crate) fn frame_contents(&self, frame_id: &str) -> Vec<String> {
         self.with_groups(&inside_frame(&self.nodes, frame_id))
+    }
+
+    /// ASK-010: the frames picked whole, each with what it holds.
+    pub(crate) fn picked_frames(&self) -> Vec<(String, Vec<String>)> {
+        picked_frames(&self.nodes)
     }
 
     /// FRAME-003: a frame saved before frames had a size gets the size it's
@@ -309,6 +336,7 @@ impl BoardCanvas {
         let mut goals = Vec::new();
         let mut docs = Vec::new();
         let mut rails = Vec::new();
+        let mut consultants = Vec::new();
         for (id, to) in moved {
             let Some(n) = self.node(id) else { continue };
             let (x, y) = (js::round(to.x), js::round(to.y));
@@ -345,6 +373,7 @@ impl BoardCanvas {
                 NodeKind::Goal { .. } => goals.push((id.clone(), Point { x, y })),
                 NodeKind::Doc { .. } => docs.push((id.clone(), Point { x, y })),
                 NodeKind::Rail { .. } => rails.push((id.clone(), Point { x, y })),
+                NodeKind::Consultant { .. } => consultants.push((id.clone(), Point { x, y })),
                 NodeKind::Ticket { .. } | NodeKind::Archive { .. } | NodeKind::Pad | NodeKind::Note { index: None } => {
                 }
             }
@@ -370,6 +399,63 @@ impl BoardCanvas {
             self.move_shapes(&shapes, cx);
         }
         self.move_rails(&rails, cx);
+        self.move_consultants(&consultants, cx);
+    }
+
+    // ---- growing round what's let go of (FRAME-016) -----------------------------------
+
+    /// FRAME-016: things let go of, each `(id, judged, rect)`: the frame
+    /// `judged`'s centre is in grows round `rect` (`grow_frames`), and one it
+    /// grew out of round it. Only what a frame holds counts (FRAME-010).
+    /// Saved at once, so each frame glides to its new box (it isn't held).
+    pub(crate) fn grow_frames_round(&mut self, things: &[(String, Rect, Rect)], cx: &mut Context<'_, Self>) {
+        if self.read_only() {
+            return;
+        }
+        let things: Vec<(Rect, Rect)> = things
+            .iter()
+            .filter(|(id, _, _)| self.node(id).is_some_and(frameable))
+            .map(|&(_, judged, r)| (judged, r))
+            .collect();
+        let Some(board) = &self.board else { return };
+        if things.is_empty() {
+            return;
+        }
+        let frames: Vec<(String, Rect)> = self
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, NodeKind::Section { .. }))
+            .map(|n| (n.id.clone(), n.rect()))
+            .collect();
+        let grown: Vec<BoardSection> = grow_frames(&frames, &things)
+            .into_iter()
+            .filter_map(|(id, r)| {
+                let section = board.sections.iter().find(|s| s.id == id)?;
+                Some(BoardSection {
+                    x: r.x,
+                    y: r.y,
+                    w: Some(r.w),
+                    h: Some(r.h),
+                    ..section.clone()
+                })
+            })
+            .collect();
+        if grown.is_empty() {
+            return;
+        }
+        self.state.update(cx, |s, cx| {
+            for section in grown {
+                s.save_section(section, cx);
+            }
+        });
+    }
+
+    /// FRAME-016: a thing resized to `rect` and let go of: the frame it was
+    /// in before the resize grows round it, so a resize never takes a thing
+    /// out of its frame.
+    pub(crate) fn grow_frame_round_resized(&mut self, id: &str, rect: Rect, cx: &mut Context<'_, Self>) {
+        let judged = self.resize_from.remove(id).unwrap_or(rect);
+        self.grow_frames_round(&[(id.to_owned(), judged, rect)], cx);
     }
 
     // ---- resizing a frame (FRAME-013) --------------------------------------------------
@@ -602,6 +688,47 @@ mod tests {
             node("c", card, 400.0, 500.0, 214.0, 160.0),
         ];
         assert_eq!(inside_frame(&nodes, "f"), ["in", "across", "c"]);
+    }
+
+    #[test]
+    fn ask_010_a_frame_is_picked_when_all_it_holds_is() {
+        let frame = |id: &str, x: f64| {
+            node(
+                id,
+                NodeKind::Section {
+                    index: 0,
+                    count: 0,
+                    status: None,
+                },
+                x,
+                0.0,
+                800.0,
+                900.0,
+            )
+        };
+        let note = |id: &str, x: f64, selected: bool| FlowNode {
+            selected,
+            ..node(id, NodeKind::Note { index: Some(0) }, x, 100.0, 216.0, 216.0)
+        };
+        let ticket = |id: &str, x: f64| node(id, NodeKind::Ticket { index: 0 }, x, 400.0, 124.0, 44.0);
+        let nodes = vec![
+            frame("whole", 0.0),
+            note("a", 100.0, true),
+            rail("r", 0, 400.0, 100.0),
+            // A loose ticket isn't held, so it needn't be picked.
+            ticket("t", 100.0),
+            frame("part", 1000.0),
+            note("b", 1100.0, true),
+            note("c", 1400.0, false),
+            frame("empty", 2000.0),
+        ];
+        assert!(picked_frames(&nodes).is_empty());
+        let mut nodes = nodes;
+        nodes[2].selected = true;
+        assert_eq!(
+            picked_frames(&nodes),
+            [("whole".to_owned(), vec!["a".to_owned(), "r".to_owned()])]
+        );
     }
 
     #[test]

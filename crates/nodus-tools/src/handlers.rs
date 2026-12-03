@@ -9,6 +9,7 @@ use std::sync::Arc;
 use nodus_board::archive::{archive_node, drop_node, is_empty};
 use nodus_board::cards::session_list_items;
 use nodus_board::docs::{DocCard, DocError, NOT_ON_SERVERS, PutDoc};
+use nodus_board::drawing::Change;
 use nodus_board::notes::{self, AwayAuthor, NotePatch};
 use nodus_board::{Board, BoardSessions, Clock, Effects, to_card};
 use nodus_domain::{
@@ -18,9 +19,9 @@ use nodus_store::{BoardState, Store};
 use serde_json::{Value, json};
 
 use crate::drawing::{self, Picture};
-use crate::frames;
 use crate::look::{self, Look};
 use crate::server::{BoardToolHandlers, BoxFuture, ToolError};
+use crate::{change, frames};
 
 /// The biggest picture a session can put up, and that look_at_board reads.
 const MAX_PICTURE_BYTES: u64 = 25 << 20;
@@ -56,6 +57,11 @@ pub trait ViewTools: Send + Sync {
         self_id: &'a str,
         args: &'a Value,
     ) -> BoxFuture<'a, Result<Value, String>>;
+    /// TOOL-126: deletes a view as its menu's Delete does
+    /// (`views:remove`, VIEW-117), putting it aside for ⌘Z (VIEW-181).
+    fn remove_view(&self, _project_id: &str, _view_id: &str) -> Result<(), String> {
+        Err("Views can’t be deleted here".into())
+    }
 }
 
 /// The board tools' handlers on the app's store and boards.
@@ -115,6 +121,10 @@ pub trait DocTools: Send + Sync {
     fn written(&self, project_id: &str, doc_id: &str, by: &str);
     /// Each doc's face as its file was last read, by doc id.
     fn faces(&self, project_id: &str) -> HashMap<String, DocFace>;
+    /// TOOL-126: doc cards a session took off the board, as `docs:remove`
+    /// takes them (DOC-027): their Claudes stop, and the files left are
+    /// followed.
+    fn removed(&self, _project_id: &str, _gone: &[BoardDoc]) {}
 }
 
 /// DOC-131: the longest markdown `create_doc` writes, in UTF-16 units.
@@ -291,6 +301,33 @@ impl StoreHandlers {
         self.events.emit(Event::BoardChanged {
             project_id: project_id.to_owned(),
         });
+    }
+
+    /// BOARD-196: `f`, a board tool changing the board `project_id` for the
+    /// session `self_id`, and what it changed there told to the window
+    /// (`ev:board-tool-change`), which lights it up and takes it back with
+    /// the rest of the session's turn (BOARD-197).
+    fn recorded<T>(
+        &self,
+        project_id: &str,
+        self_id: &str,
+        f: impl FnOnce() -> Result<T, ToolError>,
+    ) -> Result<T, ToolError> {
+        let board = || {
+            self.store
+                .read(|state| state.board(project_id).cloned().unwrap_or_default())
+        };
+        let before = board();
+        let out = f()?;
+        let change = Change::between_states(&before, &board());
+        if !change.is_empty() {
+            self.events.emit(Event::BoardToolChange {
+                project_id: project_id.to_owned(),
+                session_id: self_id.to_owned(),
+                change: serde_json::to_value(&change).unwrap_or_default(),
+            });
+        }
+        Ok(out)
     }
 
     /// DOC-005 as a session's doc tools take it: the path as the board keeps
@@ -694,7 +731,7 @@ impl BoardToolHandlers for StoreHandlers {
             .filter(|i| {
                 nodes
                     .get(&i.id)
-                    .is_none_or(|n| n.rail().is_none() && n.doc_of().is_none())
+                    .is_none_or(|n| n.rail().is_none() && n.doc_of().is_none() && !n.answer_bubble())
             })
             .collect();
         let mut value = serde_json::to_value(items).map_err(ToolError::of)?;
@@ -827,40 +864,50 @@ impl BoardToolHandlers for StoreHandlers {
 
     /// TOOL-029
     fn create_note(&self, project_id: &str, self_id: &str, note: &NotePatch) -> Result<Value, ToolError> {
-        // Written from another project's board, where its card isn't, it says where it came from.
-        let own = self.project_for_session(self_id);
-        let away = match own {
-            Some(own) if own != project_id => Some(AwayAuthor {
-                title: self.board.session_title(&own, self_id).map_err(ToolError::of)?,
-                project: own,
-            }),
-            _ => None,
-        };
-        let now = (self.clock)();
-        let created = self
-            .store
-            .update(|state| {
-                // SRV-183: on a server, the note is the session's starter's.
-                let starter = state.session_starter(self_id).map(str::to_owned);
-                let board = state.board_mut(project_id);
-                let created = notes::create_note(board, self_id, note, away.as_ref(), now)?;
-                if let Some(note) = board.notes.get_mut(&created.id).filter(|_| starter.is_some()) {
-                    note.set_created_by(starter.as_deref());
-                }
-                Ok::<_, notes::NoteError>(created)
-            })
-            .map_err(ToolError::of)?;
-        self.board_changed(project_id);
-        Ok(json!({ "noteId": created.id }))
+        self.recorded(project_id, self_id, || {
+            // Written from another project's board, where its card isn't, it says where it came from.
+            let own = self.project_for_session(self_id);
+            let away = match own {
+                Some(own) if own != project_id => Some(AwayAuthor {
+                    title: self.board.session_title(&own, self_id).map_err(ToolError::of)?,
+                    project: own,
+                }),
+                _ => None,
+            };
+            let now = (self.clock)();
+            let created = self
+                .store
+                .update(|state| {
+                    // SRV-183: on a server, the note is the session's starter's.
+                    let starter = state.session_starter(self_id).map(str::to_owned);
+                    let board = state.board_mut(project_id);
+                    let created = notes::create_note(board, self_id, note, away.as_ref(), now)?;
+                    if let Some(note) = board.notes.get_mut(&created.id).filter(|_| starter.is_some()) {
+                        note.set_created_by(starter.as_deref());
+                    }
+                    Ok::<_, notes::NoteError>(created)
+                })
+                .map_err(ToolError::of)?;
+            self.board_changed(project_id);
+            Ok(json!({ "noteId": created.id }))
+        })
     }
 
     /// TOOL-031
-    fn update_note(&self, project_id: &str, note_id: &str, patch: &NotePatch) -> Result<Value, ToolError> {
-        self.store
-            .update(|state| notes::update_note(state.board_mut(project_id), note_id, patch))
-            .map_err(ToolError::of)?;
-        self.board_changed(project_id);
-        Ok(json!({ "noteId": note_id }))
+    fn update_note(
+        &self,
+        project_id: &str,
+        self_id: &str,
+        note_id: &str,
+        patch: &NotePatch,
+    ) -> Result<Value, ToolError> {
+        self.recorded(project_id, self_id, || {
+            self.store
+                .update(|state| notes::update_note(state.board_mut(project_id), note_id, patch))
+                .map_err(ToolError::of)?;
+            self.board_changed(project_id);
+            Ok(json!({ "noteId": note_id }))
+        })
     }
 
     fn list_views(&self, project_id: &str, self_id: &str) -> Result<Value, ToolError> {
@@ -947,66 +994,118 @@ impl BoardToolHandlers for StoreHandlers {
     fn draw_on_board(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
         self.project(project_id)?;
         let pictures = self.copy_pictures(args)?;
-        let now = (self.clock)();
-        let drawn = self.store.update(|state| {
-            // SRV-183: on a server, what it draws is the session's starter's.
-            let starter = state.session_starter(self_id).map(str::to_owned);
-            drawing::draw(
-                state.board_mut(project_id),
-                self_id,
-                starter.as_deref(),
-                args,
-                now,
-                &pictures,
-            )
-        });
-        let drawn = match drawn {
-            Ok(drawn) => drawn,
-            Err(err) => {
-                let files: Vec<PathBuf> = match self.pictures.first() {
-                    Some(dir) => pictures.values().map(|p| dir.join(&p.name)).collect(),
-                    None => Vec::new(),
-                };
-                self.drop_pictures(&files);
-                return Err(err.into());
-            }
-        };
-        self.board_changed(project_id);
-        Ok(drawn)
+        self.recorded(project_id, self_id, || {
+            let now = (self.clock)();
+            let drawn = self.store.update(|state| {
+                // SRV-183: on a server, what it draws is the session's starter's.
+                let starter = state.session_starter(self_id).map(str::to_owned);
+                drawing::draw(
+                    state.board_mut(project_id),
+                    self_id,
+                    starter.as_deref(),
+                    args,
+                    now,
+                    &pictures,
+                )
+            });
+            let drawn = match drawn {
+                Ok(drawn) => drawn,
+                Err(err) => {
+                    let files: Vec<PathBuf> = match self.pictures.first() {
+                        Some(dir) => pictures.values().map(|p| dir.join(&p.name)).collect(),
+                        None => Vec::new(),
+                    };
+                    self.drop_pictures(&files);
+                    return Err(err.into());
+                }
+            };
+            self.board_changed(project_id);
+            Ok(drawn)
+        })
     }
 
     /// TOOL-107, TOOL-108
     fn update_drawing(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
         self.project(project_id)?;
         let now = (self.clock)();
-        let updated = self
-            .store
-            .update(|state| drawing::update(state.board_mut(project_id), self_id, args, now))?;
-        self.board_changed(project_id);
-        Ok(updated)
+        self.recorded(project_id, self_id, || {
+            let updated = self
+                .store
+                .update(|state| drawing::update(state.board_mut(project_id), self_id, args, now))?;
+            self.board_changed(project_id);
+            Ok(updated)
+        })
     }
 
     /// TOOL-109
-    fn erase_from_board(&self, project_id: &str, _self_id: &str, args: &Value) -> Result<Value, ToolError> {
+    fn erase_from_board(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
         self.project(project_id)?;
-        let erased = self
-            .store
-            .update(|state| drawing::erase(state.board_mut(project_id), args))?;
-        if erased["erased"].as_array().is_some_and(|e| !e.is_empty()) {
-            self.board_changed(project_id);
-        }
-        Ok(erased)
+        self.recorded(project_id, self_id, || {
+            let erased = self
+                .store
+                .update(|state| drawing::erase(state.board_mut(project_id), args))?;
+            if erased["erased"].as_array().is_some_and(|e| !e.is_empty()) {
+                self.board_changed(project_id);
+            }
+            Ok(erased)
+        })
     }
 
     /// FRAME-041
     fn create_frame(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
         self.project(project_id)?;
         let now = (self.clock)();
-        let made = self
-            .store
-            .update(|state| frames::create(state.board_mut(project_id), self_id, args, now))?;
-        self.board_changed(project_id);
-        Ok(made)
+        self.recorded(project_id, self_id, || {
+            let made = self
+                .store
+                .update(|state| frames::create(state.board_mut(project_id), self_id, args, now))?;
+            self.board_changed(project_id);
+            Ok(made)
+        })
+    }
+
+    /// TOOL-122 to TOOL-126: what's on the board changed as the call says,
+    /// all of it or none. Archived cards' sessions stop, removed docs'
+    /// Claudes stop, and deleted views go as their menu's Delete takes them.
+    fn change_board(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
+        self.project(project_id)?;
+        let now = (self.clock)();
+        self.recorded(project_id, self_id, || {
+            let status = |id: &str| self.sessions.status(id);
+            let changed = self.store.update(|state| {
+                // SRV-183: on a server, what it adds is the session's starter's.
+                let starter = state.session_starter(self_id).map(str::to_owned);
+                change::change(
+                    state.board_mut(project_id),
+                    self_id,
+                    starter.as_deref(),
+                    args,
+                    &status,
+                    now,
+                )
+            })?;
+            for id in &changed.stop {
+                self.sessions.stop(id);
+            }
+            if let Some(docs) = self.docs.as_ref().filter(|_| !changed.docs.is_empty()) {
+                docs.removed(project_id, &changed.docs);
+            }
+            let mut answer = changed.answer;
+            let mut kept = Vec::new();
+            for id in &changed.views {
+                if let Err(why) = self.views.remove_view(project_id, id) {
+                    kept.push(json!({ "id": id, "reason": why }));
+                }
+            }
+            if !kept.is_empty() {
+                if let Some(deleted) = answer.get_mut("deleted").and_then(Value::as_array_mut) {
+                    deleted.retain(|id| !kept.iter().any(|k| k["id"] == *id));
+                }
+                answer["not_deleted"] = json!(kept);
+            }
+            self.board_changed(project_id);
+            Ok(answer)
+        })
     }
 
     /// RAIL-151: a rail made as New › Rail makes one, with its arrows.

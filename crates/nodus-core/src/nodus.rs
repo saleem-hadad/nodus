@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use nodus_actions::Actions;
 use nodus_board::Board;
-use nodus_domain::{AppSettings, BoardNode, Event, EventSink, OpenCardRequest, SessionStatus};
+use nodus_domain::{AppSettings, BoardNode, Event, EventSink, OpenCardRequest, SessionKind, SessionStatus};
 use nodus_git::Git;
 use nodus_platform::Env;
 use nodus_platform::runner::{LocalRunner, Runner};
@@ -350,13 +350,20 @@ impl Nodus {
             let sink: Arc<dyn EventSink> = Arc::new(broadcast.clone());
             let sessions = Arc::new(CoreSessions(core.clone()));
             let transcripts = Arc::new(Transcripts::new(config.home.clone()));
-            let board = Arc::new(Board::new(
+            let board = Board::new(
                 Arc::clone(&store),
                 Arc::clone(&transcripts),
                 Arc::clone(&sessions) as _,
                 Arc::clone(&sink),
                 config.runtime.clone(),
-            ));
+            );
+            // CONS-050: the app's boards show its data folder's consultants;
+            // a server's have none (CONS-017).
+            let board = Arc::new(if config.hosting.is_none() {
+                board.with_consultants(config.user_data.clone())
+            } else {
+                board
+            });
             let views = Views::new(ViewsConfig {
                 user_data: config.user_data.clone(),
                 store: Arc::clone(&store),
@@ -725,6 +732,11 @@ impl Nodus {
         crate::GoalsApi { nodus: self }
     }
 
+    /// `window.api.consultants` (spec 25, part 3).
+    pub fn consultants(&self) -> crate::ConsultantsApi<'_> {
+        crate::ConsultantsApi { nodus: self }
+    }
+
     /// Report a Problem (13).
     pub fn feedback(&self) -> crate::FeedbackApi<'_> {
         crate::FeedbackApi { nodus: self }
@@ -893,15 +905,15 @@ impl Inner {
         // with its playbook and ask rules, and its members with a note.
         let coordination = self.coordination(&opts.project_id, &opts.session_id);
         // RAIL-122: and a rail's brain with its playbook, DOC-082: and a
-        // doc's Claude with its.
+        // doc's Claude with its, ASK-051: and an answer bubble's session
+        // with its note.
         let note = coordination
             .note
             .or_else(|| self.rail_note(&opts.project_id, &opts.session_id))
-            .or_else(|| self.doc_note(&opts.project_id, &opts.session_id));
+            .or_else(|| self.doc_note(&opts.project_id, &opts.session_id))
+            .or_else(|| self.answer_note(&opts.project_id, &opts.session_id));
         if let Some(note) = note {
-            opts.extra_args
-                .get_or_insert_with(Vec::new)
-                .extend(["--append-system-prompt".to_owned(), note]);
+            launch::append_system_prompt(&mut opts.extra_args, &note);
         }
         let ask_rules = coordination.ask_rules;
         let env = self.env().await;
@@ -909,7 +921,26 @@ impl Inner {
         let powershell = hooks::uses_powershell(&env);
         let endpoint = Arc::clone(&self.endpoint);
         let rules = self.board_tool_rules.clone();
-        let plugin = self.claude_plugin.clone();
+        // CONS-010: a project with consultants has a plugin of its own, with
+        // an agent for each, and their folder and a note (CONS-020, CONS-021).
+        let (plugin, consultants) = match self.project_plugin(&opts) {
+            Some(project) => (
+                Some(project.plugin_dir.to_string_lossy().into_owned()),
+                Some((project.consultants_dir.to_string_lossy().into_owned(), project.note)),
+            ),
+            None => (self.claude_plugin.clone(), None),
+        };
+        // CONS-070: a chat with a consultant runs as a fresh copy of its agent.
+        if let Some(agent) = self.consultant_chat(
+            &opts.project_id,
+            &opts.session_id,
+            plugin.as_deref().map(std::path::Path::new),
+        ) {
+            opts.extra_args
+                .get_or_insert_with(Vec::new)
+                .extend(["--agent".to_owned(), agent]);
+            launch::append_system_prompt(&mut opts.extra_args, crate::consultants::CHAT_NOTE);
+        }
         let spawned = self
             .host
             .spawn_session(&opts, move |opts, host| {
@@ -924,6 +955,9 @@ impl Inner {
                     mcp_config: nodus_tools::BOARD_MCP_CONFIG,
                     allowed_tools: &rules,
                     plugin_dir: plugin.as_deref(),
+                    consultants: consultants
+                        .as_ref()
+                        .map(|(dir, note)| launch::Consultants { dir, note }),
                 });
                 let mut command = launch::command_for(
                     opts,
@@ -947,6 +981,24 @@ impl Inner {
                 Err(QuitAtOnce.to_string())
             }
         }
+    }
+
+    /// CONS-010, CONS-016, CONS-017: the plugin of a session's project when
+    /// the project has consultants, written for it as it starts, since Claude
+    /// Code reads agents only then. A terminal has no Claude to give it to,
+    /// and a server's sessions can't read the app's data folder (SRV-005).
+    /// When it can't be written, the session starts with the shared plugin.
+    fn project_plugin(&self, opts: &SpawnOptions) -> Option<nodus_views::ProjectPlugin> {
+        if opts.kind == Some(SessionKind::Terminal) || self.hosted().is_some() {
+            return None;
+        }
+        nodus_views::write_project_plugin(&self.user_data, &opts.project_id, crate::VERSION).unwrap_or_else(|err| {
+            tracing::warn!(
+                "[consultants] couldn’t write the plugin of project {}: {err}",
+                opts.project_id
+            );
+            None
+        })
     }
 
     /// A view's brain's extra arguments, every time it starts (SESS-133).

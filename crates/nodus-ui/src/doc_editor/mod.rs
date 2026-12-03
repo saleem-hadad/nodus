@@ -207,7 +207,7 @@ pub fn focus(doc_id: &str, at_end: bool, window: &mut Window, cx: &mut App) {
         let handle = editor.read(cx).focus.clone();
         window.focus(&handle, cx);
         if at_end {
-            editor.update(cx, DocEditor::caret_to_end);
+            editor.update(cx, DocEditor::opened);
         }
     }
 }

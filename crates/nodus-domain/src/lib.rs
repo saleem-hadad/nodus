@@ -28,9 +28,12 @@ mod macros;
 
 pub mod action;
 pub mod app;
+pub mod ask;
 pub mod board;
 pub mod capture;
 pub mod chat;
+pub mod consult;
+pub mod consultant;
 pub mod coordinator;
 pub mod doc;
 pub mod drawer;
@@ -56,9 +59,12 @@ pub mod voice;
 
 pub use action::*;
 pub use app::*;
+pub use ask::*;
 pub use board::*;
 pub use capture::*;
 pub use chat::*;
+pub use consult::*;
+pub use consultant::*;
 pub use coordinator::*;
 pub use doc::*;
 pub use drawer::*;

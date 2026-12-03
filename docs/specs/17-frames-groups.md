@@ -2,7 +2,7 @@
 
 Added after 1.0.14. Before, the board had **sections**: a tinted box drawn round the session cards that named it, growing and shrinking with them, made with ⌘G and named by Claude (09, BOARD-080…BOARD-098). Sections become **frames**, as on a Miro board, and a separate, lighter **group** glues any things together.
 
-- A **frame** is a named, tinted box with a size of its own. Whatever lies in it, of any kind, moves with it. It keeps its size as things move in and out. Claude names a frame made round a selection.
+- A **frame** is a named, tinted box with a size of its own. Whatever lies in it, of any kind, moves with it. It keeps its size as things move in and out, but grows to hold one let go of in it partly past its edges (FRAME-016). Claude names a frame made round a selection.
 - A **group** glues things together so they're selected and moved as one. It isn't drawn, and no Claude is involved.
 
 Sources:
@@ -10,7 +10,7 @@ Sources:
 - `crates/nodus-board/src/frames.rs` (frame geometry, framing and in-frame slots shared with the board tools, checking and saving groups), `handlers.rs` (`save_section`, `name_section`, `save_groups`, `remove_groups`), `cards.rs` (a card's frame for the board tools)
 - `crates/nodus-transcripts/src/naming.rs` (the naming prompt)
 - `crates/nodus-tools/src/drawing.rs` (`list_board`), `frames.rs` (`create_frame`)
-- `crates/nodus-ui/src/board/frames.rs` (the canvas's side), `layout.rs` (`section_views`, `section_at`, `layout_frame`, `spot_in_section`, `new_section_corner`), `section.rs` (drawing a frame), `input.rs`, `commands.rs`, `menus.rs`, `overlays/selection.rs`
+- `crates/nodus-ui/src/board/frames.rs` (the canvas's side, growing a frame round what's let go of in it), `layout.rs` (`section_views`, `section_at`, `layout_frame`, `spot_in_section`, `new_section_corner`), `section.rs` (drawing a frame), `input.rs`, `commands.rs`, `menus.rs`, `overlays/selection.rs`
 
 ## Data
 
@@ -28,9 +28,10 @@ Sources:
 - **FRAME-010** What's in a frame is what has its centre in its box, edges counting: active cards, free notes, views, shapes, docs (DOC-023) and, after 1.0.44, rails (23 RAIL-020). Where frames overlap, a thing is in the smallest. Nothing records it: dropping a thing in a frame puts it in, and dragging it out takes it out.
 - **FRAME-011** The header's count is everything in the frame. Its status is the most urgent of the sessions in it (BOARD-083).
 - **FRAME-012** Dragged by its header, a frame takes along what's in it, the frames wholly inside it, and whatever is glued to any of those (GROUP-010).
-- **FRAME-013** A frame resizes from its edges and corners: 10 px grab zones straddling its sides (the top one only above its edge, leaving the header to its drag) and 16 px ones at its corners, with the resize cursors. The far sides stay put, it never goes under 200×120, and it follows the pointer as it moves (no glide). Released, it's saved rounded. Nothing in it moves, and what its new box holds is in it from then on. A read-only board has no grab zones.
-- **FRAME-014** On release, the frame and everything it took along are saved where they landed: cards in one patch, then notes, views and frames. Shapes are saved as one change ⌘Z takes back (SHAPE-040), then rails, each as dragging it saves it (RAIL-027). The frame keeps its size. While it's dragged, nothing it carries glides.
+- **FRAME-013** A frame resizes from its edges and corners: 10 px grab zones straddling its sides (the top one only above its edge, leaving the header to its drag) and 16 px ones at its corners, with the resize cursors. The far sides stay put, it never goes under 200×120, and it follows the pointer as it moves (no glide). Released, it's saved rounded. Nothing in it moves, and what its new box holds is in it from then on. Made smaller than what's in it, it stays that size: it grows again only when something in it is let go of (FRAME-016). A read-only board has no grab zones.
+- **FRAME-014** On release, the frame and everything it took along are saved where they landed: cards in one patch, then notes, views and frames. Shapes are saved as SHAPE-040 saves them, then rails, each as dragging it saves it (RAIL-027). The whole drop is one step ⌘Z takes back (09 BOARD-192). The frame keeps its size, and dropping it grows no frame it lands in (FRAME-016 is for things). While it's dragged, nothing it carries glides.
 - **FRAME-015** While a card, note, view, shape, doc or rail is dragged, the frame its centre would land in shows its hot style (BOARD-098), for any kind of thing.
+- **FRAME-016** Added after 1.0.46, a frame grows to hold what's let go of in it partly past its edges: a thing it holds (FRAME-010) dropped there, or resized there. A dropped thing is in the frame its centre landed in, judged against the frames' boxes before any grows, so one dragged out with its centre outside leaves the frame as before; a resized thing is in the frame it was in before the resize, so a resize never takes a thing out of its frame. Each side the thing crosses goes out to leave 24 units round it, and the top to leave the 44-unit header above it, a thing over the header counting as past the top (FRAME-020's room); the sides it doesn't cross stay put, so the frame's corner moves only when it grows left or up. Things let go of together grow their frame round them all. A frame that grows out of the smallest frame it was wholly inside (FRAME-012) grows that one round it in turn. Nothing else moves, and what the new box holds is in it from then on (FRAME-013). It's saved rounded, never past 40000 units (FRAME-002), and glides to its new box as a frame does (09 § Node motion, 420 ms). Something going onto a rail (TICKET-014, TICKET-015), bounced back (BOARD-060) or into the archive grows nothing, nor does a frame dragged or resized itself, or a card opened or folded. Frames never shrink on their own, and a read-only board's frames don't grow. Things a session's tools put in a frame grow it as FRAME-024 says.
 - **FRAME-020** **Put in a frame** (⌥⌘G, Ctrl+Alt+G off macOS; the selection bar's Frame; every thing's menu) puts the selected things, and whatever is glued to them, in a new frame. The frame wraps them: 24 units at the sides and bottom, the 44-unit header on top. When that box would cross something else, or come within 32 units of the dock or another frame, they're tidied first: packed in rows of up to four, in reading order, each row as tall as its tallest, at the nearest free spot (BOARD-088's tidy, for things of any size). A selected rail isn't put in it, as it isn't glued (GROUP-002); a rail dropped in a frame is in it (FRAME-010).
 - **FRAME-021** The frame takes the next unused folder colour (BOARD-085). Tidied things are saved where they went (FRAME-014). The selection clears and the view shows the frame's corner (BOARD-091).
 - **FRAME-022** Claude names the new frame when something in it says what it's about (FRAME-030): its header shows `Naming…` with Claude's glow and the name lands as BOARD-089 and BOARD-090 describe. Otherwise it starts renaming.
@@ -53,7 +54,7 @@ Sources:
 - **GROUP-010** Selecting a thing selects what's glued to it: a click, a marquee that touches it, a drag that starts on it. ⇧ or ⌘ on a selected thing takes it and its group out of the selection. So a click on a grouped card still opens it (BOARD-043) and also selects its group, and dragging any member moves them all.
 - **GROUP-011** Each group something selected is in shows a dashed accent outline, 1.5 px, radius 10, 8 units round its things as they're drawn, over the nodes.
 - **GROUP-020** Every thing's menu (card, terminal, note, view, shape) acts on the selection it's in, or the thing with whatever is glued to it: `Group` (⌘G) when that's two or more things that aren't already one group, `Ungroup` (⇧⌘G) when any of them is in a group, and `Put in a frame` (⌥⌘G).
-- **GROUP-021** The selection bar (SEL-001) shows while a card, or two or more things, are selected. `N selected` counts the things (archived cards selected in the open stack included). After `New session from context`: `Group` (disabled for fewer than two) or, when the selection is exactly one group, `Ungroup`; then `Frame` (tooltip `Put in a frame Claude names (⌥⌘G)`); then `Archive`.
+- **GROUP-021** The selection bar (SEL-001) shows over what's picked, one thing too (26 ASK-020). After its field and, when only sessions are picked, `New session from context`: `Group` (disabled for fewer than two) or, when the selection is exactly one group, `Ungroup`; then `Frame` (tooltip `Put in a frame Claude names (⌥⌘G)`, disabled when nothing picked can be framed); then `Archive`. Until 1.0.46 it showed while a card, or two or more things, were selected, and read `N selected`, counting the things (archived cards selected in the open stack included).
 
 ## Claude's board tools
 
@@ -66,5 +67,5 @@ Sources:
 
 ## Not covered
 
-- ⌘Z doesn't take back making, moving, resizing or deleting a frame, or grouping (only shapes' moves among what a frame drag saves).
+- ⌘Z doesn't take back making, moving, resizing or deleting a frame, or grouping (only shapes' moves among what a frame drag saves), nor a frame growing round what's let go of in it (FRAME-016), even when it takes back the shape's move or resize that grew it.
 - ⌘C doesn't copy groups or frames.

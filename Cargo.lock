@@ -4128,7 +4128,7 @@ dependencies = [
 
 [[package]]
 name = "nodus"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "embed-resource",
  "nodus-domain",
@@ -4143,7 +4143,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-actions"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "chrono",
  "nodus-domain",
@@ -4160,7 +4160,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-board"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "chrono",
  "indexmap",
@@ -4173,12 +4173,13 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
 [[package]]
 name = "nodus-capture"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "image",
  "indexmap",
@@ -4203,7 +4204,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-core"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "indexmap",
  "libc",
@@ -4237,7 +4238,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-domain"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "indexmap",
  "ryu",
@@ -4247,7 +4248,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-feedback"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "image",
  "reqwest",
@@ -4258,7 +4259,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-git"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "icu_collator",
  "nodus-domain",
@@ -4271,7 +4272,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-host"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "getrandom 0.3.4",
  "http-body-util",
@@ -4290,7 +4291,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-host-proto"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "nodus-domain",
  "serde",
@@ -4302,7 +4303,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-platform"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -4335,7 +4336,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-remote"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "futures-util",
  "nodus-domain",
@@ -4350,7 +4351,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-server"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -4384,7 +4385,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-sessions"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "indexmap",
  "libc",
@@ -4404,7 +4405,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-store"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "indexmap",
  "nodus-domain",
@@ -4419,7 +4420,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-terminal"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "alacritty_terminal",
  "nodus-domain",
@@ -4433,7 +4434,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-tools"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "base64 0.22.1",
  "nodus-board",
@@ -4451,7 +4452,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-transcripts"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "indexmap",
  "nodus-domain",
@@ -4468,7 +4469,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-ui"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -4512,7 +4513,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-updater"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "nodus-domain",
  "nodus-platform",
@@ -4529,7 +4530,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-views"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "nodus-board",
  "nodus-domain",
@@ -4547,15 +4548,16 @@ dependencies = [
 
 [[package]]
 name = "nodus-visual"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "nodus-voice"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
+ "block2 0.6.2",
  "getrandom 0.3.4",
  "nodus-domain",
  "nodus-git",
@@ -4575,7 +4577,7 @@ dependencies = [
 
 [[package]]
 name = "nodus-wire"
-version = "1.0.45"
+version = "1.0.49"
 dependencies = [
  "futures-util",
  "getrandom 0.3.4",
@@ -4911,6 +4913,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6948501a91121d6399b79abaa33a8aa4ea7857fe019f341b8c23ad6e81b79b08"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-audio-types",
  "objc2-foundation 0.3.2",

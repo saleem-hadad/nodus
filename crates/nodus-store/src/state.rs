@@ -2,9 +2,9 @@
 
 use indexmap::IndexMap;
 use nodus_domain::{
-    AppSettings, BoardCoordinator, BoardDoc, BoardGoal, BoardGroup, BoardLink, BoardNode, BoardNote, BoardRail,
-    BoardSection, BoardShape, BoardTicket, BoardTile, BoardView, CaptureKind, InkStroke, Project, ProjectAction,
-    ProjectGroup, Rect, ThemePreference, Viewport,
+    AppSettings, BoardConsultant, BoardCoordinator, BoardDoc, BoardGoal, BoardGroup, BoardLink, BoardNode, BoardNote,
+    BoardRail, BoardSection, BoardShape, BoardTicket, BoardTile, BoardView, CaptureKind, InkStroke, Project,
+    ProjectAction, ProjectGroup, Rect, ThemePreference, Viewport,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -153,6 +153,10 @@ pub struct BoardState {
     /// Doc cards, keyed by id (spec 24, DOC-001). Added after 1.0.39.
     #[serde(default, skip_serializing_if = "Records::is_empty")]
     pub docs: Records<BoardDoc>,
+    /// Consultants' cards, keyed by id (CONS-050). Added after 1.0.44. The
+    /// consultants themselves are in the data folder, never here (CONS-001).
+    #[serde(default, skip_serializing_if = "Records::is_empty")]
+    pub consultants: Records<BoardConsultant>,
     /// Fields this version doesn't know, written back as they were read.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -238,6 +242,7 @@ impl Default for BoardState {
             tickets: Records::default(),
             last_ticket: 0,
             docs: Records::default(),
+            consultants: Records::default(),
             extra: Map::new(),
         }
     }
@@ -576,6 +581,54 @@ mod tests {
         let keys: Vec<&String> = written.as_object().unwrap().keys().collect();
         let at = |k: &str| keys.iter().position(|key| *key == k).unwrap();
         assert_eq!(at("docs"), at("lastTicket") + 1);
+    }
+
+    #[test]
+    fn cons_050_keeps_consultants_after_docs_and_leaves_them_out_while_there_are_none() {
+        let empty = serde_json::to_value(BoardState::default()).unwrap();
+        assert!(empty.get("consultants").is_none());
+        let mut board = empty.clone();
+        board["docs"] = json!({ "d1": { "id": "d1", "path": "docs/intent.md", "x": 1, "y": 2, "createdAt": 1 } });
+        board["consultants"] = json!({
+            "c1": { "id": "c1", "name": "ux", "x": 400, "y": 120, "createdAt": 3 },
+            // A newer version's, with a field this one can't read.
+            "c2": { "id": "c2", "name": { "en": "copy" }, "x": 0, "y": 0, "createdAt": 4 },
+            "c3": { "id": "c3", "name": "api-design", "x": -80.5, "y": 9, "createdAt": 5, "pinned": true }
+        });
+        let read: BoardState = serde_json::from_value(board.clone()).unwrap();
+        let names: Vec<&str> = read.consultants.values().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["ux", "api-design"], "one it can't read is kept unread");
+        assert!(read.consultants.contains_key("c2"));
+        assert_eq!(read.consultants.get("c3").unwrap().extra["pinned"], true);
+        let written = serde_json::to_value(&read).unwrap();
+        let text = |value: &Value| nodus_domain::json::to_string(value).unwrap();
+        assert_eq!(text(&written), text(&board), "written back as it was read");
+        let keys: Vec<&String> = written.as_object().unwrap().keys().collect();
+        let at = |k: &str| keys.iter().position(|key| *key == k).unwrap();
+        assert_eq!(at("consultants"), at("docs") + 1);
+    }
+
+    #[test]
+    fn cons_050_an_older_version_keeps_a_boards_consultants() {
+        // Before consultants, `consultants` was a field a board didn't know,
+        // kept in `extra` and written back where it was.
+        #[derive(Deserialize, Serialize)]
+        struct Older {
+            nodes: IndexMap<String, BoardNode>,
+            archive: Rect,
+            #[serde(default)]
+            docs: Records<BoardDoc>,
+            #[serde(flatten)]
+            extra: Map<String, Value>,
+        }
+        let mut board = serde_json::to_value(BoardState::default()).unwrap();
+        board["consultants"] = json!({ "c1": { "id": "c1", "name": "ux", "x": 400, "y": 120, "createdAt": 3 } });
+        let current: BoardState = serde_json::from_value(board.clone()).unwrap();
+        let older: Older = serde_json::from_value(serde_json::to_value(&current).unwrap()).unwrap();
+        assert_eq!(older.extra["consultants"]["c1"]["name"], "ux");
+        let back: BoardState = serde_json::from_value(serde_json::to_value(&older).unwrap()).unwrap();
+        assert_eq!(back.consultants.get("c1").map(|c| c.name.as_str()), Some("ux"));
+        assert_eq!(back, current);
     }
 
     #[test]

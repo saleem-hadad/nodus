@@ -13,6 +13,8 @@
 pub mod chat;
 mod chunk;
 mod claude;
+mod consult;
+pub mod consulting;
 pub mod date;
 pub mod edits;
 pub mod fork;
@@ -39,6 +41,7 @@ use nodus_domain::{SessionSearchHit, TranscriptMessage};
 
 pub use chat::ChatLog;
 pub use claude::ClaudeCall;
+pub use consulting::{Answered, Consulting, Consults};
 pub use edits::EditCache;
 pub use fork::{ForkError, fork_transcript};
 pub use lines::{Json, read_lines};
@@ -63,6 +66,7 @@ pub struct Transcripts {
     meta: Arc<MetaCache>,
     edits: EditCache,
     search: SearchIndex,
+    consulting: Consulting,
 }
 
 impl Transcripts {
@@ -73,6 +77,7 @@ impl Transcripts {
             meta: Arc::new(MetaCache::new()),
             edits: EditCache::new(),
             search: SearchIndex::new(),
+            consulting: Consulting::default(),
         }
     }
 
@@ -149,6 +154,19 @@ impl Transcripts {
             paths.extend(self.edits.edited(&agent.file));
         }
         edits::in_repo(&paths, Path::new(repo_path))
+    }
+
+    /// The consultants a running session in `repo_path` is consulting now,
+    /// as its chat's blocks show (CONS-060), and its consultations that got
+    /// an answer since the last read (CONS-080).
+    pub fn consulting_now(&self, repo_path: &str, session_id: &str) -> Consults {
+        self.consulting.now(&self.transcript_path(repo_path, session_id))
+    }
+
+    /// Lets go of a session's chat read for [`Self::consulting_now`], once
+    /// it isn't running.
+    pub fn forget_consulting(&self, repo_path: &str, session_id: &str) {
+        self.consulting.forget(&self.transcript_path(repo_path, session_id));
     }
 
     /// Every session on disk for a repo, by id, in the folder's order.

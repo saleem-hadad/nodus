@@ -1,10 +1,11 @@
 //! Selection asks, part 3 (spec 26 ASK-040…ASK-069): Claude's pick for an
-//! ask from the selection bar, Answer or Session; the chip in the bar that
-//! shows it and runs the ask again the other way; and the answer bubble, a
-//! Claude session kept off the board whose replies show beside what was
-//! picked, with a reply line, `Keep as note` and `Open as session`. This
-//! file holds the state and what it does; `overlays/answer.rs` draws the
-//! bubble and `overlays/selection.rs` the chip.
+//! ask from the selection bar, Answer, Change (part 6, `ask_change.rs`) or
+//! Session; the chip in the bar that shows it and runs the ask again
+//! another way; and the answer bubble, a Claude session kept off the board
+//! whose replies show beside what was picked, with a reply line, `Keep as
+//! note` and `Open as session`. This file holds the state and what it does;
+//! `overlays/answer.rs` draws the bubble and `overlays/selection.rs` the
+//! chip.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -63,7 +64,7 @@ pub(crate) struct AskRun {
     /// Claude's line on why, for the lit segment's tooltip.
     pub reason: String,
     /// ASK-045: the session card the ask started as a Session, archived if
-    /// it's switched to Answer.
+    /// it's switched away.
     pub card: Option<String>,
 }
 
@@ -80,32 +81,34 @@ pub(crate) fn resolve_pick(
     }
 }
 
-/// ASK-045: what a click on the chip's `to` does with the ask.
+/// ASK-045, ASK-088: what a click on the chip's `to` does with the ask.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Switch {
     /// It's lit already: nothing.
     Stay,
-    /// Again as an answer: the card the ask started is archived, then the
-    /// bubble opens.
-    ToAnswer { archive: Option<String> },
-    /// Again as a session: the ask's bubble closes (its session archived),
-    /// then the card starts.
-    ToSession { close_bubble: bool },
+    /// Again as `to`, once what it did as it ran is undone: the change it
+    /// made taken back (`take_back`: its step out of the history, its
+    /// session stopped), the card it started archived, its bubble closed
+    /// (its session archived).
+    Again {
+        to: AskKind,
+        take_back: bool,
+        archive: Option<String>,
+        close_bubble: bool,
+    },
 }
 
-/// ASK-045: the chip's `to` clicked, for `run`, whose bubble is up when
-/// `bubble_up`. While Claude still picks, either runs it.
+/// ASK-045, ASK-088: the chip's `to` clicked, for `run`, whose bubble is up
+/// when `bubble_up`. While Claude still picks, any segment runs it.
 pub(crate) fn switch(run: &AskRun, to: AskKind, bubble_up: bool) -> Switch {
     if run.kind == Some(to) {
         return Switch::Stay;
     }
-    match to {
-        AskKind::Answer => Switch::ToAnswer {
-            archive: run.card.clone(),
-        },
-        AskKind::Session => Switch::ToSession {
-            close_bubble: bubble_up,
-        },
+    Switch::Again {
+        to,
+        take_back: run.kind == Some(AskKind::Change),
+        archive: run.card.clone(),
+        close_bubble: bubble_up,
     }
 }
 
@@ -243,11 +246,21 @@ pub(crate) struct AnswerBubble {
 
 impl AnswerBubble {
     fn new(run: &AskRun) -> Self {
+        Self::asked(
+            run.id,
+            run.bounds,
+            run.text.clone(),
+            thinking_words(true, run.count, run.one),
+        )
+    }
+
+    /// The bubble for the ask `id` about what's in `anchor`, asked `text`.
+    pub(super) fn asked(id: u64, anchor: Rect, text: String, first_words: String) -> Self {
         Self {
-            id: run.id,
-            anchor: run.bounds,
-            questions: vec![run.text.clone()],
-            first_words: thinking_words(true, run.count, run.one),
+            id,
+            anchor,
+            questions: vec![text],
+            first_words,
             session_id: None,
             error: None,
             answers: Vec::new(),
@@ -373,31 +386,39 @@ impl BoardCanvas {
         self.run_ask_as(to, cx);
     }
 
-    /// Runs the live ask as `to` (ASK-045, ASK-046).
+    /// Runs the live ask as `to` (ASK-045, ASK-046, ASK-088).
     fn run_ask_as(&mut self, to: AskKind, cx: &mut Context<'_, Self>) {
         let Some(run) = self.overlays.ask_run.clone() else {
             return;
         };
         let bubble_up = self.overlays.answer.as_ref().is_some_and(|b| b.id == run.id);
-        match switch(&run, to, bubble_up) {
-            Switch::Stay => return,
-            Switch::ToAnswer { archive } => {
-                if let Some(card) = archive {
-                    self.archive_quietly(&[card], cx);
-                }
-                if let Some(r) = self.overlays.ask_run.as_mut() {
-                    r.kind = Some(AskKind::Answer);
-                    r.card = None;
-                }
-                self.open_answer(&run, cx);
-            }
-            Switch::ToSession { close_bubble } => {
-                if close_bubble {
-                    self.close_answer(cx);
-                }
-                if let Some(r) = self.overlays.ask_run.as_mut() {
-                    r.kind = Some(AskKind::Session);
-                }
+        let Switch::Again {
+            to,
+            take_back,
+            archive,
+            close_bubble,
+        } = switch(&run, to, bubble_up)
+        else {
+            return;
+        };
+        // ASK-088: what the ask did as it ran is undone first.
+        if take_back {
+            self.take_back_change(run.id, cx);
+        }
+        if let Some(card) = archive {
+            self.archive_quietly(&[card], cx);
+        }
+        if close_bubble {
+            self.close_answer(cx);
+        }
+        if let Some(r) = self.overlays.ask_run.as_mut() {
+            r.kind = Some(to);
+            r.card = None;
+        }
+        match to {
+            AskKind::Answer => self.open_answer(&run, cx),
+            AskKind::Change => self.run_change(&run, cx),
+            AskKind::Session => {
                 // ASK-046: as part 2 starts it, the selection kept for the chip.
                 let given = (run.sources.clone(), run.context.clone());
                 let started = self.start_bar_card(
@@ -413,7 +434,7 @@ impl BoardCanvas {
                     let _ = this.update(cx, |c, cx| {
                         match c.overlays.ask_run.as_mut().filter(|r| r.id == run.id) {
                             Some(r) if r.kind == Some(AskKind::Session) => r.card = card,
-                            // Switched to Answer while it started: it goes.
+                            // Switched away while it started: it goes.
                             Some(_) => {
                                 if let Some(card) = card {
                                     c.archive_quietly(&[card], cx);
@@ -430,13 +451,11 @@ impl BoardCanvas {
         cx.notify();
     }
 
-    /// ASK-050, ASK-052: the bubble for `run`, and its session started off
-    /// the board on the selection's context and the text, on the model the
-    /// pick gave (ASK-042).
-    fn open_answer(&mut self, run: &AskRun, cx: &mut Context<'_, Self>) {
-        self.close_answer(cx);
-        self.overlays.answer = Some(AnswerBubble::new(run));
-        let opts = CreateSessionOptions {
+    /// ASK-052, ASK-082: how the session behind an ask's bubble or change
+    /// starts: on the context as it was when asked and the text, named for
+    /// the text's first line, beside what was picked, on the pick's model.
+    pub(super) fn ask_session(run: &AskRun) -> CreateSessionOptions {
+        CreateSessionOptions {
             x: js::round(run.at.x),
             y: js::round(run.at.y),
             name: Some(truncate(run.text.split('\n').next().unwrap_or_default(), 64)),
@@ -445,18 +464,25 @@ impl BoardCanvas {
             model: run.model.map(|m| m.as_str().to_owned()),
             effort: run.effort.map(|e| e.as_str().to_owned()),
             ..CreateSessionOptions::default()
-        };
+        }
+    }
+
+    /// ASK-050, ASK-052: the bubble for `run`, and its session started off
+    /// the board on the selection's context and the text, on the model the
+    /// pick gave (ASK-042).
+    fn open_answer(&mut self, run: &AskRun, cx: &mut Context<'_, Self>) {
+        self.close_answer(cx);
+        self.overlays.answer = Some(AnswerBubble::new(run));
+        let opts = Self::ask_session(run);
         let nodus = self.state.read(cx).nodus.clone();
         let rt = crate::board::core_rt(cx);
         let project_id = self.project_id.clone();
         let bubble = run.id;
         cx.spawn(async move |this, cx| {
-            let created =
-                crate::board::on_core(
-                    &rt,
-                    async move { nodus.sessions().create_answer(&project_id, &opts).await },
-                )
-                .await;
+            let created = crate::board::on_core(&rt, async move {
+                nodus.sessions().create_answer(&project_id, &opts, false).await
+            })
+            .await;
             let _ = this.update(cx, |c, cx| {
                 let open = c.overlays.answer.as_ref().is_some_and(|b| b.id == bubble);
                 match created {
@@ -489,7 +515,7 @@ impl BoardCanvas {
 
     /// ASK-055: reads what the bubble's session's transcript gained, off
     /// the main thread, every [`POLL`] while the bubble is up.
-    fn poll_answer(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn poll_answer(&mut self, cx: &mut Context<'_, Self>) {
         let Some(b) = self.overlays.answer.as_ref() else {
             return;
         };
@@ -690,8 +716,9 @@ impl BoardCanvas {
     }
 
     /// Cards archived without asking first, running or not: those an ask
-    /// started and the user switched away from, or a bubble's session.
-    fn archive_quietly(&mut self, ids: &[String], cx: &mut Context<'_, Self>) {
+    /// started and the user switched away from, or a bubble's or change's
+    /// session.
+    pub(super) fn archive_quietly(&mut self, ids: &[String], cx: &mut Context<'_, Self>) {
         let Some(top) = self.board.as_ref().map(|b| stack_top(b.archive)) else {
             return;
         };
@@ -757,17 +784,26 @@ mod tests {
         assert_eq!(resolve_pick(None, (None, None)), (AskKind::Session, None, None));
     }
 
+    fn again(to: AskKind, take_back: bool, archive: Option<&str>, close_bubble: bool) -> Switch {
+        Switch::Again {
+            to,
+            take_back,
+            archive: archive.map(str::to_owned),
+            close_bubble,
+        }
+    }
+
     #[test]
     fn ask_045_switching_answer_to_session_closes_the_bubble() {
         let r = run(Some(AskKind::Answer), None);
         assert_eq!(
             switch(&r, AskKind::Session, true),
-            Switch::ToSession { close_bubble: true }
+            again(AskKind::Session, false, None, true)
         );
         // The bubble was closed already (✕, Keep as note): just the card.
         assert_eq!(
             switch(&r, AskKind::Session, false),
-            Switch::ToSession { close_bubble: false }
+            again(AskKind::Session, false, None, false)
         );
         assert_eq!(switch(&r, AskKind::Answer, true), Switch::Stay, "lit already");
     }
@@ -777,23 +813,55 @@ mod tests {
         let r = run(Some(AskKind::Session), Some("card-1"));
         assert_eq!(
             switch(&r, AskKind::Answer, false),
-            Switch::ToAnswer {
-                archive: Some("card-1".into())
-            }
+            again(AskKind::Answer, false, Some("card-1"), false)
         );
         assert_eq!(switch(&r, AskKind::Session, false), Switch::Stay);
         // Its card couldn't start: nothing to archive.
         let r = run(Some(AskKind::Session), None);
-        assert_eq!(switch(&r, AskKind::Answer, false), Switch::ToAnswer { archive: None });
+        assert_eq!(
+            switch(&r, AskKind::Answer, false),
+            again(AskKind::Answer, false, None, false)
+        );
     }
 
     #[test]
-    fn ask_045_while_claude_picks_either_segment_runs_it() {
+    fn ask_045_while_claude_picks_any_segment_runs_it() {
         let r = run(None, None);
-        assert_eq!(switch(&r, AskKind::Answer, false), Switch::ToAnswer { archive: None });
+        for to in AskKind::ALL {
+            assert_eq!(switch(&r, to, false), again(to, false, None, false));
+        }
+    }
+
+    #[test]
+    fn ask_088_switching_away_from_change_takes_it_back_first() {
+        let r = run(Some(AskKind::Change), None);
+        assert_eq!(
+            switch(&r, AskKind::Answer, false),
+            again(AskKind::Answer, true, None, false)
+        );
         assert_eq!(
             switch(&r, AskKind::Session, false),
-            Switch::ToSession { close_bubble: false }
+            again(AskKind::Session, true, None, false)
+        );
+        // It answered in words instead: its bubble closes too.
+        assert_eq!(
+            switch(&r, AskKind::Session, true),
+            again(AskKind::Session, true, None, true)
+        );
+        assert_eq!(switch(&r, AskKind::Change, false), Switch::Stay, "lit already");
+    }
+
+    #[test]
+    fn ask_088_switching_to_change_closes_the_bubble_or_archives_the_card() {
+        let answer = run(Some(AskKind::Answer), None);
+        assert_eq!(
+            switch(&answer, AskKind::Change, true),
+            again(AskKind::Change, false, None, true)
+        );
+        let session = run(Some(AskKind::Session), Some("card-1"));
+        assert_eq!(
+            switch(&session, AskKind::Change, false),
+            again(AskKind::Change, false, Some("card-1"), false)
         );
     }
 

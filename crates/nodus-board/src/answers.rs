@@ -3,7 +3,8 @@
 //! picked runs in a Claude session of its own, kept off the board as the
 //! coordinator's sessions are (COORD-004). `Open as session` brings it onto
 //! the board beside what was picked; closing the bubble archives it, an
-//! ordinary card in the archive (`save_nodes`).
+//! ordinary card in the archive (`save_nodes`). An ask that changes the
+//! board runs in one too (ASK-082), with its own note.
 
 use nodus_domain::{CreateSessionOptions, SessionCard, SessionKind};
 
@@ -16,10 +17,13 @@ impl Board {
     /// ASK-050: an answer bubble's session on `opts.initial_prompt`, kept off
     /// the board, expanded and in auto mode, its spot `opts.x`, `opts.y` for
     /// when it's shown. A Claude session, never an action's run or a fork.
+    /// ASK-082: with `change`, the session changes the board for the ask
+    /// instead of answering it.
     pub async fn start_answer(
         &self,
         project_id: &str,
         opts: &CreateSessionOptions,
+        change: bool,
         launcher: &dyn Launcher,
     ) -> Result<SessionCard, BoardError> {
         let opts = CreateSessionOptions {
@@ -33,6 +37,7 @@ impl Board {
         let card = self
             .create_session_with(project_id, &opts, None, launcher, &|_, node| {
                 node.set_answer_bubble(true);
+                node.set_ask_change(change);
             })
             .await?;
         self.changed(project_id);
@@ -50,6 +55,7 @@ impl Board {
                 .filter(|n| n.answer_bubble() && !n.archived)
                 .ok_or(BoardError::NotOnBoard)?;
             node.set_answer_bubble(false);
+            node.set_ask_change(false);
             (node.x, node.y) = (at.x.round(), at.y.round());
             Ok::<_, BoardError>(())
         })?;

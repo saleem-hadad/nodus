@@ -29,6 +29,8 @@ use crate::state::{AppState, StateEvent};
 pub const SAVE_VIEWPORT_MS: u64 = 400;
 /// How long a toast stays (BOARD-139).
 pub const TOAST_MS: u64 = 4200;
+/// ASK-087: how long an ask's pill stays, its shortcut hint to act on.
+pub const PILL_MS: u64 = 8000;
 /// How long a name from Claude takes to land in a section's header.
 pub const NAME_LANDING_MS: u64 = 1200;
 /// A title click waits this long for a double-click (BOARD-043).
@@ -39,6 +41,18 @@ const HOME_ARCHIVE_ROWS_H: f64 = 64.0 + 3.0 * 240.0;
 /// The prompt bar's band at the canvas's foot (its row, 48 tall, 20 above
 /// the edge, and some air), which an empty board's fit keeps clear of.
 const HOME_BAR_BAND: f64 = 80.0;
+
+/// BOARD-139: the board's toast, one at a time (BAR-032). An ask's pill is
+/// one too (ASK-087).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Toast {
+    pub message: String,
+    pub seq: u64,
+    /// ASK-087: an ask's pill: the shortcut hint after its line, never cut,
+    /// and the board's history as it was when it showed (it goes once
+    /// anything else goes into the history, when the hint would be wrong).
+    pub pill: Option<(String, u64)>,
+}
 
 /// A question the board is waiting on (`ConfirmRequest`).
 pub struct Confirm {
@@ -294,7 +308,7 @@ pub struct BoardCanvas {
     pub(crate) flash: Option<(String, Instant)>,
     pub(crate) flash_timer: Option<Task<()>>,
 
-    pub(crate) toast: Option<(String, u64)>,
+    pub(crate) toast: Option<Toast>,
     toast_seq: u64,
     toast_timer: Option<Task<()>>,
     pub(crate) confirm: Option<Confirm>,
@@ -1195,13 +1209,25 @@ impl BoardCanvas {
     /// BOARD-139: one at a time; each clears itself after 4200ms unless
     /// replaced.
     pub fn show_toast(&mut self, message: String, cx: &mut Context<'_, Self>) {
+        self.show_toast_as(message, None, TOAST_MS, cx);
+    }
+
+    /// ASK-087: an ask's pill, `message` then ` · ` and `hint`, in the
+    /// toast's place, for [`PILL_MS`] or until anything else goes into the
+    /// board's history.
+    pub(crate) fn show_pill(&mut self, message: String, hint: String, cx: &mut Context<'_, Self>) {
+        let at = self.history.version();
+        self.show_toast_as(message, Some((hint, at)), PILL_MS, cx);
+    }
+
+    fn show_toast_as(&mut self, message: String, pill: Option<(String, u64)>, ms: u64, cx: &mut Context<'_, Self>) {
         self.toast_seq += 1;
         let seq = self.toast_seq;
-        self.toast = Some((message, seq));
+        self.toast = Some(Toast { message, seq, pill });
         self.toast_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(TOAST_MS)).await;
+            cx.background_executor().timer(Duration::from_millis(ms)).await;
             let _ = this.update(cx, |c, cx| {
-                if c.toast.as_ref().is_some_and(|(_, s)| *s == seq) {
+                if c.toast.as_ref().is_some_and(|t| t.seq == seq) {
                     c.toast = None;
                     cx.notify();
                 }

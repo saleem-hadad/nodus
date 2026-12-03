@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -22,7 +23,7 @@ use tokio_tungstenite::tungstenite::http::Uri;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, ClientRequestBuilder, Message};
 
-use crate::call_socket::MAX_CALL_FRAME;
+use crate::call_socket::{MAX_CALL_FRAME, UdpOffer};
 use crate::{
     CALL_PATH, CallControl, CallError, CallFrame, CallReply, Frame, GITHUB_NONCE_PATH, HELLO_PATH, Hello, HttpError,
     MAX_FRAME, Nonce, NonceRequest, Notice, PORT, PROVE_PATH, Proof, Request, SETUP_CLAIM_PATH, SIGN_IN_PATH,
@@ -580,6 +581,8 @@ impl CallEvents {
 pub struct CallClient {
     outbox: mpsc::UnboundedSender<Message>,
     closed: watch::Receiver<Option<Closed>>,
+    /// The server's address, as the socket reached it.
+    server: SocketAddr,
 }
 
 impl CallClient {
@@ -588,6 +591,7 @@ impl CallClient {
     /// [`CallClient::join`].
     pub async fn connect(address: &str, token: &str) -> Result<(Self, CallEvents), ConnectError> {
         let socket = open(address, token, CALL_PATH, MAX_CALL_FRAME, true).await?;
+        let server = socket.get_ref().peer_addr()?;
         let (mut sink, mut stream) = socket.split();
         let (outbox, mut sending) = mpsc::unbounded_channel::<Message>();
         tokio::spawn(async move {
@@ -629,7 +633,13 @@ impl CallClient {
             }
             ended.send_replace(Some(closed));
         });
-        Ok((Self { outbox, closed }, CallEvents { received: receiving }))
+        Ok((Self { outbox, closed, server }, CallEvents { received: receiving }))
+    }
+
+    /// Where `joined`'s UDP offer is (SRV-194): the address this socket
+    /// reached the server at, on the offer's port.
+    pub fn udp_address(&self, offer: &UdpOffer) -> SocketAddr {
+        SocketAddr::new(self.server.ip(), offer.port)
     }
 
     /// Into `project`'s call, out of any other; the server answers

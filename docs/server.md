@@ -48,8 +48,9 @@ The server runs Claude in auto mode, so it should reach none of your team's devi
   "tag:nodus": ["autogroup:admin"]
 },
 "grants": [
-  // Members' devices reach the server: SSH, Nodus, and the previews.
-  { "src": ["autogroup:member"], "dst": ["tag:nodus"], "ip": ["tcp:22", "tcp:7420", "tcp:8100-8999"] },
+  // Members' devices reach the server: SSH, Nodus, calls' audio, and the
+  // previews.
+  { "src": ["autogroup:member"], "dst": ["tag:nodus"], "ip": ["tcp:22", "tcp:7420", "udp:7420", "tcp:8100-8999"] },
   // Each member reaches their own devices, not each other's. tag:nodus is
   // in no "src", so the server reaches nothing.
   { "src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"] }
@@ -58,6 +59,7 @@ The server runs Claude in auto mode, so it should reach none of your team's devi
 
 - The second grant replaces Tailscale's default rule that lets everything reach everything. Remove that rule (`"src": ["*"]`), or the server can reach every device on your tailnet.
 - `autogroup:self` keeps members' laptops apart: each reaches only their own devices, and everyone reaches the server. To let members reach each other's devices too, make that `dst` `["autogroup:member"]`. Give each person their own Tailscale login; one shared login is one user, so `autogroup:self` can't tell them apart.
+- `udp:7420` carries [calls](#calls)' audio, where a lost packet is let go instead of holding up the rest. Without it, calls still work: their audio stays on the server's TCP port, and on a patchy network it lags more and cuts out now and then. A policy copied from this page before calls used UDP lacks it: add it to the grant.
 - Tailscale refuses a tag nobody owns yet. If you didn't add the policy first, the script joins untagged and says so. Add it, then run `sudo tailscale up --advertise-tags=tag:nodus` on the server.
 - Settings → Servers warns while the server isn't tagged.
 

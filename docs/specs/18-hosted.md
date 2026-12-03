@@ -415,9 +415,45 @@ Built after 1.0.45 (T-94), for saleem-hadad/nodus-feedback#26: the server's side
   - the roster on each change, with boards, and on watch;
   - a voice prompt in one app's call showing in another's roster, and going (UI-348);
   - setup tokens refused;
-  - the hello's `calls`.
+  - the hello's `calls`;
+  - the audio over UDP (SRV-194…SRV-199), with a UDP test client: probes answered, a `try` leaving the app on its call socket and an `on` moving it, at its latest address; two on UDP hearing each other with their slots; a call mixing UDP and call sockets, both ways; datagrams with an unknown ticket, too big or too short dropped; leaving, disconnecting, another device and a revoked device each ending the ticket; an app from before joining and hearing on its call socket; and a new app's `CallClient` reading a server from before as no UDP.
 
-  `src/call.rs` tests the queue and the calls on their own.
+  `src/call.rs` tests the queue and the calls on their own, and on the test's own clock, an app hearing over UDP until it goes quiet.
+
+#### Audio over UDP
+
+Built after 1.0.50 (T-126): the server and the wire. The app's side, SRV-199, is the ticket after it. Over TCP one lost packet holds up everything behind it for 300–570 ms, and the app's jitter buffer never gets to use Opus's in-band FEC, since nothing is ever missing, only late (T-93). Over UDP a lost packet is let go. The server stays in the middle; joining, leaving and the roster stay on the call socket.
+
+- **SRV-194** **Offered.** The server listens for UDP at each address it listens on, on the same port number as its HTTP: 7420, or the port a test server got. When it can't, it logs `no call audio over UDP` and calls stay on their call sockets.
+  - `joined` gains `udp: { port, ticket }` (SRV-189) while the server listens for UDP. `ticket` is 16 bytes as 32 lowercase hex digits. The app sends to the address its call socket reached, on `port` (`CallClient::udp_address`).
+  - The field is optional either way. An app from before ignores it, as serde ignores fields it doesn't know, and hears everyone on its call socket. A server from before leaves it out, which a new app reads as no UDP, and so does an offer it can't read: `joined` is never lost over it.
+  - `PROTOCOL` stays 2 and the hello's `calls` is unchanged: no new flag says the server offers UDP, `joined` does.
+  - The tailnet policy has to allow `udp:7420` to the server (`docs/server.md`). Without it, the datagrams never arrive and the app stays on its call socket (SRV-199).
+- **SRV-195** **The ticket** says whose a datagram is: random, from the server, one per stay in a call.
+  - Joining the call a socket is in answers the same ticket again. Joining another, leaving, disconnecting, its member's other device taking over, and its device revoked or member removed each end it. A ticket that has ended is unknown.
+  - Every datagram, both ways, starts with the app's ticket. The app can then drop one meant for an earlier ticket.
+  - The server learns where the app is from the latest datagram with its ticket, audio or probe, and answers and sends there, from the server's socket it came in on. An app whose address changes is followed as soon as it sends again.
+- **SRV-196** **Datagrams.** An audio datagram is the ticket, then an audio frame exactly as SRV-190 has it. The server forwards it as it forwards the call socket's: the sender's slot written into the frame's byte 1, never decoded, to everyone else in the call.
+
+| Bytes | Audio | Probe or answer |
+|---|---|---|
+| 0–15 | the ticket | the ticket |
+| 16 | the version, 1 or more | 0 |
+| 17 | the slot | the kind: 1 `try`, 2 `on` (from the app), 3 `answer` (from the server) |
+| 18… | the flags, sequence number, send time and Opus packet | 18–21 the probe's sequence number, the app's count; 22–29 its send time, µs since the Unix epoch by the app's clock |
+
+  - The server answers each `try` and `on` with an `answer` echoing its sequence number and time, so the app can measure the round trip. A longer probe is read by its first 14 bytes.
+  - A datagram is at most 1,306 bytes: the ticket and the biggest audio frame. Voice at 20 ms is far smaller; a path's MTU (1,280 on Tailscale) splits anything bigger.
+- **SRV-197** **Which way each one hears.** Each listener gets the call's audio one way, chosen per listener, so a call can mix the two:
+  - over UDP from the latest audio datagram or `on` it sent, until 3 s pass with neither (`UDP_SILENCE`);
+  - on its call socket otherwise: before it sends either, after a `try`, after 3 s of quiet, and at once when it sends audio on its call socket.
+  - Its audio waits in the same queue of 50 that drops the oldest (SRV-191) whichever way it goes, and the way is chosen as each frame leaves. Replies always go on the call socket.
+- **SRV-198** **Dropped.** A datagram over 1,306 bytes, one too short to have a version and slot after the ticket, one whose ticket is unknown, a probe cut short, a kind the server doesn't know, and an `answer` sent to the server all go nowhere, unanswered and unlogged. An unknown ticket teaches the server nothing.
+- **SRV-199** **The app's side** (the ticket after T-126 builds it in `CallLink`; the timings are `nodus_wire::call_socket::UDP_*`):
+  - After each `joined` with an offer, it sends `try` every 0.25 s. On the first answer it's on UDP: it sends its audio and an `on` every second, talking or not, as datagrams. With no answer in 2 s it stays on its call socket and tries again every 30 s.
+  - On UDP, 3 s with no datagram from the server (`answer` or audio) takes it back to its call socket, where it sends its audio again; it tries UDP again after 30 s.
+  - It takes audio from both its call socket and UDP whatever it's on, so frames on their way while either side switches still play. The jitter buffer orders them by sequence number.
+  - With no offer, from a server from before or one that can't listen for UDP, it stays on its call socket.
 
 ## 12 · Updates and the audit log
 
@@ -657,7 +693,7 @@ What the design has that isn't built:
 - The exact steps for revoking a `setup-token` on Claude's side.
 - Capture to a server project (CAP-149), and local sessions' board tools reaching server boards (TOOL-033).
 - Joining calls on Windows (UI-343 shows the count there, disabled).
-- Audio over UDP and a nearer path. Through lon1 from the UAE, TCP gave the spike about 420 ms mouth to ear and 4–5 audible gaps a minute (T-93).
+- The app's side of audio over UDP (SRV-199), and a nearer path. Through lon1 from the UAE, TCP gave the spike about 420 ms mouth to ear and 4–5 audible gaps a minute (T-93). UDP takes out the stalls, not the trip to London and back, about 160 ms of it.
 - Until the release signing key is made (`docs/server.md`, for maintainers), no release carries the server: the install script refuses to download, and servers refuse to update.
 
 ## Not in this spec

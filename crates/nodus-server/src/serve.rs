@@ -10,7 +10,7 @@ use nodus_core::{EnvSource, HostMode, Nodus, NodusConfig, RunnerSource, SafeStor
 use nodus_domain::Event;
 use nodus_host::Logger;
 use nodus_updater::{BoxFuture, HttpResponse, Platform, RunOutput, System};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, UdpSocket};
 
 use crate::auth::Auth;
 use crate::call::Calls;
@@ -157,6 +157,7 @@ async fn run(options: ServeOptions, log: &Logger) -> Result<(), String> {
         let nodus = nodus.clone();
         move |event| nodus.emit(event)
     });
+    listen_for_calls(&calls, address, log).await;
     let server = Arc::new(Server {
         nodus: nodus.clone(),
         uploads,
@@ -303,11 +304,21 @@ async fn listen_on_tailscale_once_up(server: Arc<Server>, log: Logger) {
             Ok(listener) => {
                 server.hosts.add(&tailscale, address.ip());
                 log.log(&["listening", &format!("http://{address}")]);
+                listen_for_calls(&server.calls, address, &log).await;
                 http::accept(server, listener).await;
                 return;
             }
             Err(err) => log.log(&["can't listen on Tailscale yet", &format!("{address}: {err}")]),
         }
+    }
+}
+
+/// SRV-194: the calls' audio over UDP too, at the address and port the
+/// server takes HTTP on. Without it, calls stay on their call sockets.
+async fn listen_for_calls(calls: &Arc<Calls>, address: std::net::SocketAddr, log: &Logger) {
+    match UdpSocket::bind(address).await {
+        Ok(socket) => calls.listen_udp(socket),
+        Err(err) => log.log(&["no call audio over UDP", &format!("{address}: {err}")]),
     }
 }
 

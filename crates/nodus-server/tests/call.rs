@@ -2,7 +2,10 @@
 //! only to the others in the same call, a slow listener losing its oldest
 //! frames without slowing anyone, leaving, disconnecting and a second
 //! device, the `ev:call` roster on the main socket, setup tokens refused,
-//! and the hello's `calls`. Then the app's side (UI-343…UI-348): app cores
+//! and the hello's `calls`. The audio over UDP (SRV-194…SRV-199), with a
+//! test client of its own: probes, two on UDP, a call mixing UDP and the
+//! call socket, datagrams dropped, tickets ending, and apps and servers
+//! from before. Then the app's side (UI-343…UI-348): app cores
 //! on stand-in voice units joining, hearing, muting, moving and leaving,
 //! and a voice prompt showing in the roster.
 //!
@@ -25,7 +28,10 @@ use nodus_core::{
 };
 use nodus_domain::{CallRoster, Event, Project, ServerState};
 use nodus_voice::call::{Call as VoiceCall, CallDevice, CallError as VoiceCallError, CallTap};
-use nodus_wire::call_socket::{AudioHeader, CALL_FULL, MAX_OPUS, SPURT_START};
+use nodus_wire::call_socket::{
+    AUDIO_HEADER, AudioHeader, CALL_FULL, Datagram, MAX_DATAGRAM, MAX_OPUS, Probe, ProbeKind, SPURT_START, TICKET_LEN,
+    Ticket, UdpOffer, datagram, read_datagram,
+};
 use nodus_wire::client::{CallClient, CallEvents, CallReceived, Client, ConnectError, Events};
 use nodus_wire::{CALL_LIMIT, CALL_PATH, CallReply, Member, PROTOCOL, PresenceFrame, Request};
 use serde_json::json;
@@ -228,7 +234,16 @@ impl Server {
 
     async fn call(&self, token: &str) -> Line {
         let (client, events) = CallClient::connect(&self.url, token).await.unwrap();
-        Line { client, events }
+        Line {
+            client,
+            events,
+            offer: None,
+        }
+    }
+
+    /// The port it listens on.
+    fn port(&self) -> u16 {
+        self.url.rsplit(':').next().unwrap().parse().unwrap()
     }
 }
 
@@ -248,6 +263,8 @@ impl Drop for Server {
 struct Line {
     client: CallClient,
     events: CallEvents,
+    /// The last `joined`'s UDP offer.
+    offer: Option<UdpOffer>,
 }
 
 impl Line {
@@ -270,11 +287,24 @@ impl Line {
         assert!(self.client.join(project));
         loop {
             match self.reply().await {
-                CallReply::Joined { project: joined, slot } if joined == project => return slot,
+                CallReply::Joined {
+                    project: joined,
+                    slot,
+                    udp,
+                } if joined == project => {
+                    self.offer = udp;
+                    return slot;
+                }
                 CallReply::Left { .. } => {}
                 other => panic!("not joined: {other:?}"),
             }
         }
+    }
+
+    /// UDP for the call it joined, as `joined` offered it (SRV-194).
+    async fn udp(&self) -> Udp {
+        let offer = self.offer.expect("joined offered UDP");
+        Udp::open(self.client.udp_address(&offer), offer.ticket).await
     }
 
     /// The next audio frame: its header and packet.
@@ -311,6 +341,118 @@ fn now_us() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_micros() as u64
+}
+
+/// An app's UDP for its call (SRV-194): a socket of its own, sending to the
+/// server's offer, every datagram starting with its ticket.
+struct Udp {
+    socket: tokio::net::UdpSocket,
+    ticket: Ticket,
+    probes: u32,
+}
+
+/// What came in over UDP.
+#[derive(Debug, PartialEq)]
+enum Heard {
+    Audio(AudioHeader, Vec<u8>),
+    Answer(Probe),
+}
+
+impl Udp {
+    async fn open(server: std::net::SocketAddr, ticket: Ticket) -> Self {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        socket.connect(server).await.unwrap();
+        Self {
+            socket,
+            ticket,
+            probes: 0,
+        }
+    }
+
+    /// The same app on another address, as after its network changed.
+    async fn moved(&self) -> Self {
+        Self::open(self.socket.peer_addr().unwrap(), self.ticket).await
+    }
+
+    /// `body` after the ticket.
+    async fn send(&self, body: &[u8]) {
+        self.send_raw(&datagram(&self.ticket, body)).await;
+    }
+
+    async fn send_raw(&self, datagram: &[u8]) {
+        assert_eq!(self.socket.send(datagram).await.unwrap(), datagram.len());
+    }
+
+    /// An audio frame, claiming slot 7.
+    async fn talk(&self, seq: u32, opus: &[u8]) {
+        self.send(&frame(seq, opus)).await;
+    }
+
+    fn next_probe(&mut self, kind: ProbeKind) -> Probe {
+        self.probes += 1;
+        Probe {
+            kind,
+            seq: self.probes,
+            sent_us: now_us(),
+        }
+    }
+
+    /// Sends a probe of `kind`, and waits for its answer, which echoes it.
+    async fn answered(&mut self, kind: ProbeKind) {
+        let probe = self.next_probe(kind);
+        self.send(&probe.body()).await;
+        assert_eq!(self.heard().await, Heard::Answer(probe.answer()));
+    }
+
+    /// Sends a probe of `kind`, which nothing answers.
+    async fn unanswered(&mut self, kind: ProbeKind) {
+        let probe = self.next_probe(kind);
+        self.send(&probe.body()).await;
+        self.hears_nothing().await;
+    }
+
+    /// Says it hears over UDP: answered, and the call comes this way.
+    async fn on(&mut self) {
+        self.answered(ProbeKind::On).await;
+    }
+
+    /// The next datagram, which must carry this app's ticket.
+    async fn heard(&self) -> Heard {
+        let mut buffer = vec![0; MAX_DATAGRAM + 1];
+        let length = tokio::time::timeout(WAIT, self.socket.recv(&mut buffer))
+            .await
+            .expect("a datagram in time")
+            .unwrap();
+        let (ticket, carried) = read_datagram(&buffer[..length]).expect("a datagram this build reads");
+        assert_eq!(ticket, self.ticket, "the datagram carries the app's own ticket");
+        match carried {
+            Datagram::Audio(frame) => {
+                let (header, opus) = AudioHeader::read(frame).expect("a version 1 frame");
+                Heard::Audio(header, opus.to_vec())
+            }
+            Datagram::Probe(probe) => Heard::Answer(probe),
+        }
+    }
+
+    /// The next audio datagram: its header and packet.
+    async fn audio(&self) -> (AudioHeader, Vec<u8>) {
+        match self.heard().await {
+            Heard::Audio(header, opus) => (header, opus),
+            other => panic!("not audio: {other:?}"),
+        }
+    }
+
+    /// Nothing arrives for a while.
+    async fn hears_nothing(&self) {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut buffer = [0; MAX_DATAGRAM + 1];
+        let got = self.socket.try_recv(&mut buffer);
+        assert!(
+            matches!(&got, Err(err) if err.kind() == std::io::ErrorKind::WouldBlock),
+            "heard {:?}",
+            got.map(|length| read_datagram(&buffer[..length]))
+        );
+    }
 }
 
 /// The first event from now that `wanted` picks.
@@ -419,12 +561,10 @@ async fn two_and_three_in_a_call_hear_only_each_other() {
             other_device: false
         }
     );
-    assert_eq!(
-        bob.reply().await,
-        CallReply::Joined {
-            project: shop.clone(),
-            slot: 2
-        }
+    let joined = bob.reply().await;
+    assert!(
+        matches!(&joined, CallReply::Joined { project, slot: 2, .. } if *project == shop),
+        "{joined:?}"
     );
     assert!(octo.client.send_audio(frame(2, b"to both")));
     assert_eq!(alice.audio().await.1, b"to both");
@@ -464,12 +604,10 @@ async fn a_slow_listener_drops_frames_without_slowing_the_others() {
         .await
         .unwrap();
     let joined = tokio::time::timeout(WAIT, bob.next()).await.unwrap().unwrap().unwrap();
-    assert_eq!(
-        CallReply::read(joined.to_text().unwrap()),
-        Some(CallReply::Joined {
-            project: shop.clone(),
-            slot: 2
-        })
+    let joined = CallReply::read(joined.to_text().unwrap());
+    assert!(
+        matches!(&joined, Some(CallReply::Joined { project, slot: 2, .. }) if *project == shop),
+        "{joined:?}"
     );
 
     // Octo talks, a frame every 4 ms with the biggest packets; Alice hears
@@ -726,6 +864,408 @@ async fn the_hello_says_calls() {
     assert!(hello.calls);
     assert_eq!(hello.protocol, 2);
     assert_eq!(PROTOCOL, 2);
+}
+
+// ---------------------------------------------------------------------------
+// The audio over UDP (SRV-194…SRV-199).
+
+/// SRV-194…SRV-196: `joined` offers UDP on the server's port with a ticket
+/// of each socket's own. Probes are answered, echoing them; a `try` leaves
+/// the app hearing on its call socket, and an `on` moves it to UDP, at the
+/// address its latest datagram came from.
+#[tokio::test(flavor = "multi_thread")]
+async fn probes_are_answered_and_say_where_the_app_hears() {
+    let world = World::new(true);
+    let server = world.serve();
+    let shop = world.project(&server, "shop").await.id;
+    let mut octo = server.call(OCTO_TOKEN).await;
+    let mut alice = server.call(ALICE_TOKEN).await;
+    octo.join(&shop).await;
+    alice.join(&shop).await;
+    let (octos, alices) = (octo.offer.unwrap(), alice.offer.unwrap());
+    assert_eq!((octos.port, alices.port), (server.port(), server.port()));
+    assert_ne!(octos.ticket, alices.ticket);
+    // Joining the call it's in again keeps its ticket.
+    assert!(octo.client.join(&shop));
+    assert!(matches!(octo.reply().await, CallReply::Joined { udp: Some(offer), .. } if offer == octos));
+
+    // A try is answered, and Octo still hears on his call socket.
+    let mut octo_udp = octo.udp().await;
+    octo_udp.answered(ProbeKind::Try).await;
+    octo_udp.answered(ProbeKind::Try).await;
+    assert!(alice.client.send_audio(frame(1, b"to the socket")));
+    assert_eq!(octo.audio().await.1, b"to the socket");
+    octo_udp.hears_nothing().await;
+
+    // On: the call comes over UDP, and nothing on the socket.
+    octo_udp.on().await;
+    assert!(alice.client.send_audio(frame(2, b"over udp")));
+    let (header, opus) = octo_udp.audio().await;
+    assert_eq!((header.slot, header.seq, opus.as_slice()), (1, 2, &b"over udp"[..]));
+    octo.hears_nothing().await;
+
+    // His network changes: the latest datagram's address is where it goes.
+    let mut moved = octo_udp.moved().await;
+    moved.on().await;
+    assert!(alice.client.send_audio(frame(3, b"to the new address")));
+    assert_eq!(moved.audio().await.1, b"to the new address");
+    octo_udp.hears_nothing().await;
+
+    // A try says he's back on the socket.
+    moved.answered(ProbeKind::Try).await;
+    assert!(alice.client.send_audio(frame(4, b"back on the socket")));
+    assert_eq!(octo.audio().await.1, b"back on the socket");
+    moved.hears_nothing().await;
+}
+
+/// SRV-196: two on UDP hear each other over it, each frame with its
+/// sender's slot written in whatever it claimed, and nobody else does.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_on_udp_hear_each_other_with_their_slots() {
+    let world = World::new(true);
+    let server = world.serve();
+    let shop = world.project(&server, "shop").await.id;
+    let kiosk = world.project(&server, "kiosk").await.id;
+    let mut octo = server.call(OCTO_TOKEN).await;
+    let mut alice = server.call(ALICE_TOKEN).await;
+    let mut bob = server.call(BOB_TOKEN).await;
+    assert_eq!(octo.join(&shop).await, 0);
+    assert_eq!(alice.join(&shop).await, 1);
+    bob.join(&kiosk).await;
+    let mut octo_udp = octo.udp().await;
+    let mut alice_udp = alice.udp().await;
+    let mut bob_udp = bob.udp().await;
+    octo_udp.on().await;
+    alice_udp.on().await;
+    bob_udp.on().await;
+
+    octo_udp.talk(1, b"octo says hi").await;
+    let (header, opus) = alice_udp.audio().await;
+    assert_eq!((header.slot, header.seq, header.flags), (0, 1, SPURT_START));
+    assert_eq!(opus, b"octo says hi");
+    alice_udp.talk(5, b"alice").await;
+    let (header, opus) = octo_udp.audio().await;
+    assert_eq!((header.slot, header.seq, opus.as_slice()), (1, 5, &b"alice"[..]));
+    // The biggest frame goes through whole.
+    let packet = [0x5a; MAX_OPUS];
+    octo_udp.talk(2, &packet).await;
+    assert_eq!(alice_udp.audio().await.1, packet);
+
+    // Bob, in another call, hears neither; nobody hears Bob, or themselves;
+    // and nothing comes on the call sockets.
+    bob_udp.talk(9, b"bob").await;
+    for udp in [&octo_udp, &alice_udp, &bob_udp] {
+        udp.hears_nothing().await;
+    }
+    for line in [&mut octo, &mut alice, &mut bob] {
+        line.hears_nothing().await;
+    }
+}
+
+/// SRV-197: a call mixes the two. Octo and Bob are on UDP and Alice on her
+/// call socket; each hears the others the way they hear. Audio on Octo's
+/// call socket takes him back to it at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mixed_call_hears_both_ways() {
+    let world = World::new(true);
+    let server = world.serve();
+    let shop = world.project(&server, "shop").await.id;
+    let mut octo = server.call(OCTO_TOKEN).await;
+    let mut alice = server.call(ALICE_TOKEN).await;
+    let mut bob = server.call(BOB_TOKEN).await;
+    octo.join(&shop).await;
+    alice.join(&shop).await;
+    bob.join(&shop).await;
+    let mut octo_udp = octo.udp().await;
+    let mut bob_udp = bob.udp().await;
+    octo_udp.on().await;
+    bob_udp.on().await;
+
+    // UDP in: to Alice's socket and Bob's UDP.
+    octo_udp.talk(1, b"from udp").await;
+    let (header, opus) = alice.audio().await;
+    assert_eq!((header.slot, opus.as_slice()), (0, &b"from udp"[..]));
+    let (header, opus) = bob_udp.audio().await;
+    assert_eq!((header.slot, opus.as_slice()), (0, &b"from udp"[..]));
+
+    // The call socket in: to both on UDP.
+    assert!(alice.client.send_audio(frame(7, b"from the socket")));
+    let (header, opus) = octo_udp.audio().await;
+    assert_eq!(
+        (header.slot, header.seq, opus.as_slice()),
+        (1, 7, &b"from the socket"[..])
+    );
+    let (header, opus) = bob_udp.audio().await;
+    assert_eq!((header.slot, opus.as_slice()), (1, &b"from the socket"[..]));
+    for udp in [&octo_udp, &bob_udp] {
+        udp.hears_nothing().await;
+    }
+    alice.hears_nothing().await;
+    octo.hears_nothing().await;
+
+    // Octo talks on his call socket: he hears there from now on.
+    assert!(octo.client.send_audio(frame(2, b"octo on the socket")));
+    assert_eq!(alice.audio().await.1, b"octo on the socket");
+    assert_eq!(bob_udp.audio().await.1, b"octo on the socket");
+    bob_udp.talk(3, b"bob to octo").await;
+    assert_eq!(octo.audio().await.1, b"bob to octo");
+    assert_eq!(alice.audio().await.1, b"bob to octo");
+    octo_udp.hears_nothing().await;
+}
+
+/// SRV-198: a datagram whose ticket no socket in a call has, one too big or
+/// too short, and an answer sent to the server go nowhere, unanswered; the
+/// call goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn datagrams_with_an_unknown_ticket_or_too_big_are_dropped() {
+    let world = World::new(true);
+    let server = world.serve();
+    let shop = world.project(&server, "shop").await.id;
+    let mut octo = server.call(OCTO_TOKEN).await;
+    let mut alice = server.call(ALICE_TOKEN).await;
+    octo.join(&shop).await;
+    alice.join(&shop).await;
+    let mut octo_udp = octo.udp().await;
+    let mut alice_udp = alice.udp().await;
+    octo_udp.on().await;
+    alice_udp.on().await;
+
+    // Not a ticket the server gave: no answer, and nobody hears it.
+    let address = octo.client.udp_address(&octo.offer.unwrap());
+    let mut stranger = Udp::open(address, Ticket([0x42; TICKET_LEN])).await;
+    stranger.unanswered(ProbeKind::Try).await;
+    stranger.unanswered(ProbeKind::On).await;
+    stranger.talk(1, b"who's this").await;
+    alice_udp.hears_nothing().await;
+    alice.hears_nothing().await;
+
+    // One byte too big, much too big, and too short to have a slot.
+    let mut big = datagram(&octo_udp.ticket, &frame(2, &[0x5a; MAX_OPUS]));
+    assert_eq!(big.len(), MAX_DATAGRAM);
+    big.push(0);
+    octo_udp.send_raw(&big).await;
+    octo_udp.send(&frame(3, &[0x5a; 4000])).await;
+    octo_udp.send(&[1]).await;
+    octo_udp.send_raw(&octo_udp.ticket.0).await;
+    // Too short a probe, a kind the server doesn't know, and an answer.
+    let short = octo_udp.next_probe(ProbeKind::Try).body();
+    octo_udp.send(&short[..10]).await;
+    let mut unknown = octo_udp.next_probe(ProbeKind::Try).body();
+    unknown[1] = 9;
+    octo_udp.send(&unknown).await;
+    octo_udp.unanswered(ProbeKind::Answer).await;
+    alice_udp.hears_nothing().await;
+    alice.hears_nothing().await;
+
+    // The biggest that fits still goes, and the probes still work.
+    alice_udp.on().await;
+    octo_udp.talk(4, &[0x5a; MAX_OPUS]).await;
+    let (header, opus) = alice_udp.audio().await;
+    assert_eq!((header.seq, opus.len()), (4, MAX_OPUS));
+    assert_eq!(AUDIO_HEADER + MAX_OPUS + TICKET_LEN, MAX_DATAGRAM);
+    octo_udp.on().await;
+}
+
+/// SRV-195: a ticket lasts for one stay in a call. Leaving, disconnecting,
+/// another device taking over and a revoked device each end it: its
+/// datagrams go nowhere, unanswered. Joining again gives a new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_disconnecting_another_device_and_revoking_end_the_ticket() {
+    let world = World::new(true);
+    let server = world.serve();
+    let shop = world.project(&server, "shop").await.id;
+    let (watcher, mut watching) = server.connect(DEV_TOKEN).await;
+    watcher
+        .call(&Request::Watch {
+            projects: vec![shop.clone()],
+        })
+        .await
+        .unwrap();
+    let mut octo = server.call(OCTO_TOKEN).await;
+    let mut alice = server.call(ALICE_TOKEN).await;
+    let mut bob = server.call(BOB_TOKEN).await;
+    octo.join(&shop).await;
+    alice.join(&shop).await;
+    bob.join(&shop).await;
+    let mut octo_udp = octo.udp().await;
+    let mut alice_udp = alice.udp().await;
+    let mut bob_udp = bob.udp().await;
+    for udp in [&mut octo_udp, &mut alice_udp, &mut bob_udp] {
+        udp.on().await;
+    }
+    // Each roster in turn, so a wait never ends on an earlier one.
+    roster(&mut watching, &shop, |r| r.people.len() == 3).await;
+
+    // Alice leaves: her ticket is dead.
+    assert!(alice.client.leave());
+    assert!(matches!(alice.reply().await, CallReply::Left { .. }));
+    roster(&mut watching, &shop, |r| r.people.len() == 2).await;
+    alice_udp.unanswered(ProbeKind::On).await;
+    alice_udp.talk(1, b"after leaving").await;
+    octo_udp.hears_nothing().await;
+    bob_udp.hears_nothing().await;
+    octo.hears_nothing().await;
+    bob.hears_nothing().await;
+    // In again: a new ticket, and the old one stays dead.
+    alice.join(&shop).await;
+    roster(&mut watching, &shop, |r| r.people.len() == 3).await;
+    let mut alice_again = alice.udp().await;
+    assert_ne!(alice_again.ticket, alice_udp.ticket);
+    alice_udp.unanswered(ProbeKind::Try).await;
+    alice_again.on().await;
+    bob_udp.on().await;
+    octo_udp.talk(2, b"welcome back").await;
+    assert_eq!(alice_again.audio().await.1, b"welcome back");
+    assert_eq!(bob_udp.audio().await.1, b"welcome back");
+
+    // Bob's socket goes: so does his ticket.
+    drop(bob);
+    roster(&mut watching, &shop, |r| r.people.len() == 2).await;
+    bob_udp.unanswered(ProbeKind::On).await;
+    bob_udp.talk(3, b"from the grave").await;
+    octo_udp.hears_nothing().await;
+    alice_again.hears_nothing().await;
+    octo.hears_nothing().await;
+    alice.hears_nothing().await;
+
+    // Octo's phone takes over: the laptop's ticket is dead.
+    let mut phone = server.call(OCTO_PHONE_TOKEN).await;
+    phone.join(&shop).await;
+    assert!(matches!(octo.reply().await, CallReply::Left { other_device: true, .. }));
+    octo_udp.unanswered(ProbeKind::On).await;
+    roster(&mut watching, &shop, |r| {
+        r.people.iter().any(|p| p.device == "d-octo-phone")
+    })
+    .await;
+    let mut phone_udp = phone.udp().await;
+    phone_udp.on().await;
+    octo_udp.talk(4, b"from the laptop").await;
+    alice_again.hears_nothing().await;
+    alice.hears_nothing().await;
+    alice_again.on().await;
+    phone_udp.talk(5, b"from the phone").await;
+    assert_eq!(alice_again.audio().await.1, b"from the phone");
+
+    // Revoking Alice's device closes her call socket, and ends her ticket.
+    let (octos, _) = server.connect(OCTO_TOKEN).await;
+    octos
+        .call(&Request::DevicesRevoke { id: "d-alice".into() })
+        .await
+        .unwrap();
+    let closed = tokio::time::timeout(WAIT, alice.client.closed()).await.unwrap();
+    assert_eq!(closed.code, Some(1008), "{closed:?}");
+    roster(&mut watching, &shop, |r| r.people.iter().all(|p| p.login != "alice")).await;
+    alice_again.unanswered(ProbeKind::On).await;
+    alice_again.talk(6, b"revoked").await;
+    phone_udp.hears_nothing().await;
+    phone.hears_nothing().await;
+}
+
+/// SRV-194: an app from before UDP reads `joined` as it always did, and
+/// hears everyone on its call socket, those on UDP too; they hear it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_from_before_joins_and_hears_on_its_call_socket() {
+    let world = World::new(true);
+    let server = world.serve();
+    let shop = world.project(&server, "shop").await.id;
+    let mut octo = server.call(OCTO_TOKEN).await;
+    octo.join(&shop).await;
+    let mut octo_udp = octo.udp().await;
+    octo_udp.on().await;
+
+    // Bob's app from before: the call socket and its `joined`, as it read it.
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    enum OldReply {
+        Joined { project: String, slot: u8 },
+    }
+    let authority = server.url.trim_start_matches("http://");
+    let stream = tokio::net::TcpStream::connect(authority).await.unwrap();
+    let request = ClientRequestBuilder::new(format!("ws://{authority}{CALL_PATH}").parse().unwrap())
+        .with_header("Authorization", format!("Bearer {BOB_TOKEN}"));
+    let (mut bob, _) = tokio_tungstenite::client_async(request, stream).await.unwrap();
+    bob.send(Message::text(json!({ "join": { "project": shop } }).to_string()))
+        .await
+        .unwrap();
+    let joined = tokio::time::timeout(WAIT, bob.next()).await.unwrap().unwrap().unwrap();
+    let text = joined.to_text().unwrap();
+    assert!(text.contains(r#""udp":"#), "the new server offers it: {text}");
+    assert_eq!(
+        serde_json::from_str::<OldReply>(text).unwrap(),
+        OldReply::Joined {
+            project: shop.clone(),
+            slot: 1
+        }
+    );
+
+    // Octo on UDP to Bob's socket, and back.
+    octo_udp.talk(1, b"hello old app").await;
+    let heard = loop {
+        match tokio::time::timeout(WAIT, bob.next()).await.unwrap().unwrap().unwrap() {
+            Message::Binary(frame) => break frame,
+            _ => continue,
+        }
+    };
+    let (header, opus) = AudioHeader::read(&heard).unwrap();
+    assert_eq!((header.slot, opus), (0, &b"hello old app"[..]));
+    bob.send(Message::binary(frame(9, b"hello udp"))).await.unwrap();
+    let (header, opus) = octo_udp.audio().await;
+    assert_eq!((header.slot, opus.as_slice()), (1, &b"hello udp"[..]));
+}
+
+/// SRV-194, SRV-199: a server from before has no UDP: the new app's
+/// `CallClient` reads its `joined`, which has no offer, as joined, with
+/// none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_app_reads_a_server_from_before_as_no_udp() {
+    let url = a_call_socket_from_before(ALICE_TOKEN).await;
+    let (client, mut events) = CallClient::connect(&url, ALICE_TOKEN).await.unwrap();
+    assert!(client.join("p1"));
+    let reply = tokio::time::timeout(WAIT, events.next()).await.unwrap().unwrap();
+    assert_eq!(
+        reply,
+        CallReceived::Reply(CallReply::Joined {
+            project: "p1".into(),
+            slot: 0,
+            udp: None
+        })
+    );
+}
+
+/// A call socket as a server before UDP had it, for `token`: it proves it
+/// keeps the token (SRV-030), then answers each join with slot 0, in the
+/// words it used.
+async fn a_call_socket_from_before(token: &'static str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).await.unwrap_or(0) == 1 {
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8_lossy(&head).into_owned();
+        let nonce = head
+            .strip_prefix("GET /api/prove?")
+            .and_then(|query| query.split(['&', ' ']).find_map(|part| part.strip_prefix("nonce=")))
+            .expect("a proof asked for first");
+        let body = json!({ "proof": nodus_wire::proof(&nodus_wire::secret_hash(token), nonce) }).to_string();
+        let answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        stream.write_all(answer.as_bytes()).await.unwrap();
+        // The upgrade comes next on the same connection.
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        while let Some(Ok(message)) = socket.next().await {
+            if let Message::Text(text) = message
+                && text.contains("join")
+            {
+                let joined = Message::text(r#"{"joined":{"project":"p1","slot":0}}"#);
+                socket.send(joined).await.unwrap();
+            }
+        }
+    });
+    url
 }
 
 // ---------------------------------------------------------------------------

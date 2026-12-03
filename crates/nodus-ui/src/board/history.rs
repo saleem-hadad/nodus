@@ -160,7 +160,9 @@ impl BoardCanvas {
         };
         self.light_up(change.touched(), cx);
         if self.started_here(session_id, cx) {
+            let off = super::ask_change::taken_off(&change);
             self.history.commit_turn(session_id, change);
+            self.change_marked(session_id, &off);
         }
     }
 
@@ -229,7 +231,10 @@ impl BoardCanvas {
             return false;
         };
         self.overlays.ink.selected = None;
+        let turn = step.turn;
         self.apply_step(step, cx);
+        // ASK-087: an ask's change taken back says so.
+        self.ask_step_moved(turn, true, cx);
         true
     }
 
@@ -240,13 +245,15 @@ impl BoardCanvas {
             return false;
         };
         self.overlays.ink.selected = None;
+        let turn = step.turn;
         self.apply_step(step, cx);
+        self.ask_step_moved(turn, false, cx);
         true
     }
 
     /// A step back or forward: its ink, then the things it changed, put
     /// onto the board as it is now (BOARD-193).
-    fn apply_step(&mut self, step: Step, cx: &mut Context<'_, Self>) {
+    pub(super) fn apply_step(&mut self, step: Step, cx: &mut Context<'_, Self>) {
         // SRV-184, INKUI-029: only what the step itself changed.
         match (&step.ink_change, step.ink) {
             (Some((from, to)), _) => {

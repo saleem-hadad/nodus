@@ -807,3 +807,60 @@ fn board_197_a_turn_ends_and_what_is_taken_back_isnt_joined() {
     tool(&mut history, "s1", &mut b, |b| note_mut(b, "n1").x = 300.0);
     assert_eq!(history.past.len(), 1);
 }
+
+#[test]
+fn ask_088_an_asks_turn_is_taken_back_wherever_it_is_in_the_history() {
+    let mut history = BoardHistory::default();
+    let mut b = board();
+    let start = b.clone();
+    tool(&mut history, "ask", &mut b, |b| {
+        note_mut(b, "n1").x = 500.0;
+        note_mut(b, "n1").color = nodus_domain::FolderColor::Green;
+    });
+    let mark = history.turn_of("ask").expect("its turn changed something");
+    history.end_turn("ask");
+    assert_eq!(history.turn_of("ask"), None);
+    assert_eq!(history.turn_change(mark).map(|c| c.notes.len()), Some(1));
+    // The user moves a card meanwhile: their step stays.
+    gesture(&mut history, &mut b, |b| node_mut(b, "s2").x = 50.0);
+    let version = history.version();
+    let step = history.take_back(mark).expect("a step to take back");
+    assert!(history.version() > version, "an ask's pill goes then (ASK-087)");
+    let back = step.change.onto(&b);
+    apply(&mut b, &back);
+    assert_eq!(
+        note_mut(&mut b, "n1").clone(),
+        note_mut(&mut start.clone(), "n1").clone()
+    );
+    assert_eq!(node_mut(&mut b, "s2").x, 50.0);
+    assert_eq!(history.turn_change(mark), None);
+    assert_eq!(history.past.len(), 1, "the user's step is left");
+    assert!(history.take_back(mark).is_none(), "once");
+    // ⌘Z took it back already: nothing to take back, and ⇧⌘Z can't make
+    // it again.
+    tool(&mut history, "ask2", &mut b, |b| note_mut(b, "n2").x = 900.0);
+    let mark = history.turn_of("ask2").expect("its turn changed something");
+    undo(&mut history, &mut b);
+    assert!(history.take_back(mark).is_none());
+    assert!(!history.can_redo());
+    // Taken back while its turn goes on, its later changes make a new step.
+    tool(&mut history, "ask3", &mut b, |b| note_mut(b, "n2").x = 10.0);
+    let mark = history.turn_of("ask3").expect("its turn changed something");
+    let step = history.take_back(mark).expect("a step to take back");
+    let back = step.change.onto(&b);
+    apply(&mut b, &back);
+    tool(&mut history, "ask3", &mut b, |b| note_mut(b, "n2").x = 20.0);
+    assert_ne!(history.turn_of("ask3"), Some(mark));
+    assert_eq!(history.past.len(), 2);
+}
+
+#[test]
+fn ask_085_rails_a_tool_moved_are_in_its_change() {
+    let mut before = BoardState::default();
+    before.rails.insert("r1".into(), rail("r1", 0.0));
+    let mut after = before.clone();
+    after.rails.get_mut("r1").unwrap().x = 400.0;
+    let change = Change::between_states(&before, &after);
+    assert_eq!(change.rails.len(), 1);
+    assert_eq!(change.touched(), ["r1"]);
+}

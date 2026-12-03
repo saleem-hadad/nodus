@@ -31,6 +31,13 @@ pub const SLIDES: &[Slide] = &[
         dark: shot!("1.0.50-call-dark"),
     },
     Slide {
+        version: "1.0.49",
+        title: "Claude changes the board",
+        text: "Select things and ask Claude to tidy, sort or recolour them. {⌘Z} takes it back.",
+        light: shot!("1.0.49-change-light"),
+        dark: shot!("1.0.49-change-dark"),
+    },
+    Slide {
         version: "1.0.48",
         title: "Ask about a selection",
         text: "Select things and ask Claude in the bar above them. A quick answer pops up beside them.",

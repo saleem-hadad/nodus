@@ -46,7 +46,7 @@ pub struct Overlays {
     pub(crate) voice_at: Option<nodus_board::geometry::Point>,
     pub(crate) search: search::Search,
     /// The toast and the selection bar, sinking away once gone (MOTION-011).
-    pub(crate) toast: crate::components::presence::Presence<(String, u64)>,
+    pub(crate) toast: crate::components::presence::Presence<crate::board::canvas::Toast>,
     pub(crate) selection_bar: crate::components::presence::Presence<crate::board::bar::SelectionCounts>,
     /// The selection bar's field (ASK-022).
     pub(crate) ask: selection::Ask,
@@ -55,6 +55,10 @@ pub struct Overlays {
     pub(crate) ask_run: Option<crate::board::answer::AskRun>,
     pub(crate) ask_seq: u64,
     pub(crate) answer: Option<crate::board::answer::AnswerBubble>,
+    /// The asks that went as changes, newest last, while they run and
+    /// after, for their steps (ASK-082…ASK-088).
+    pub(crate) changes: Vec<crate::board::ask_change::ChangeRun>,
+    pub(crate) change_seq: u64,
     /// The bubble's reply line, kept from one bubble to the next (ASK-058).
     pub(crate) answer_field: Option<gpui::Entity<gpui::component::input::InputState>>,
     /// The search as it closed, sinking away (MOTION-011).

@@ -30,6 +30,7 @@ pub use mixer::Mixer;
 pub use sender::{BITRATE, Sender, encoder};
 pub use vad::{Gate, HANGOVER, Heard, OPEN_AFTER, Step, VoiceDetector};
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
@@ -143,6 +144,8 @@ pub struct CallTap {
     prompting: AtomicBool,
     dropped: AtomicU64,
     status: watch::Sender<CallStatus>,
+    /// What the microphone hears next instead, from [`Call::feed`].
+    fed: Mutex<VecDeque<f32>>,
 }
 
 impl std::fmt::Debug for CallTap {
@@ -155,9 +158,14 @@ impl CallTap {
     /// Captured audio: 48 kHz mono, after voice processing, the last
     /// sample in just now.
     pub fn input(&self, samples: &[f32]) {
-        let _ = self
-            .input
-            .send(Input::Samples(samples.to_vec(), (self.clock)(), self.sending()));
+        let mut fed = lock(&self.fed);
+        let samples = if fed.is_empty() {
+            samples.to_vec()
+        } else {
+            samples.iter().map(|s| fed.pop_front().unwrap_or(*s)).collect()
+        };
+        drop(fed);
+        let _ = self.input.send(Input::Samples(samples, (self.clock)(), self.sending()));
     }
 
     /// Fills `out` with the call's mix for the speaker.
@@ -261,6 +269,7 @@ impl Call {
             prompting: AtomicBool::new(false),
             dropped: AtomicU64::new(0),
             status: status_tx,
+            fed: Mutex::new(VecDeque::new()),
         });
         let (frames_tx, frames) = tokio::sync::mpsc::channel(FRAMES_QUEUE);
         let worker = Arc::clone(&tap);
@@ -344,6 +353,14 @@ impl Call {
     /// Frames the caller didn't take in time, so dropped.
     pub fn dropped(&self) -> u64 {
         self.tap.dropped.load(Ordering::Relaxed)
+    }
+
+    /// What the microphone hears next, sample for sample, is `samples`
+    /// (48 kHz mono) instead, after anything fed before: for the app's test
+    /// driver, since echo cancellation takes out anything the speakers play
+    /// (a person can't be stood in for by playing them).
+    pub fn feed(&self, samples: &[f32]) {
+        lock(&self.tap.fed).extend(samples.iter().copied());
     }
 }
 

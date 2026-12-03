@@ -387,6 +387,7 @@ impl Forwarder {
             | Event::CaptureContext(_)
             | Event::ServerStatus { .. }
             | Event::ServerNotice { .. }
+            | Event::CallEnded { .. }
             // Docs aren't on server boards yet (DOC-006).
             | Event::DocFile { .. }
             | Event::DocShown { .. }

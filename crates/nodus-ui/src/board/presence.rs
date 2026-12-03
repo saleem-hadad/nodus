@@ -12,6 +12,10 @@
 //!   from, so the nodes keep their drawings (`node_view::partial_frame`).
 //! - Following someone flies this viewport to theirs at each update, until
 //!   this person pans, zooms or presses Esc.
+//! - A server board's call (UI-343…UI-347): who's in each board's call, as
+//!   its server last said (`ev:call`), and this app's own call from the
+//!   core, levels and all, live here too, so a voice moving a ring redraws
+//!   the title bar and not the board's nodes.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -20,18 +24,20 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    PathBuilder, StatefulInteractiveElement, Styled, Task, Window, canvas, div, point, px,
+    PathBuilder, Rgba, StatefulInteractiveElement, Styled, Task, Window, canvas, deferred, div, point, px,
 };
-use nodus_core::Nodus;
 use nodus_core::PRESENCE_EVERY;
-use nodus_domain::{BoardPoint, Presence, Viewport};
+use nodus_core::{CallPhase, MICROPHONE_REFUSED, MyCall, Nodus};
+use nodus_domain::{BoardPoint, CallPerson, CallRoster, Presence, ServerState, Viewport};
 
 use super::canvas::BoardCanvas;
 use super::hud::rgba_mix;
 use super::viewport;
 use crate::components::frosted::frosted;
+use crate::components::icon::{Icon, icon};
 use crate::components::tooltip::native_tooltip;
-use crate::state::AppState;
+use crate::platform::Platform;
+use crate::state::{AppState, Route};
 use crate::theme::tokens::*;
 use crate::theme::{self, fonts};
 
@@ -48,6 +54,18 @@ const ASK_AGAIN: Duration = Duration::from_secs(60);
 const FOLLOW_MS: f64 = 120.0;
 /// Avatars the title bar shows before `+N`.
 const AVATARS_SHOWN: usize = 5;
+/// How long the call socket reconnects before your avatar dims (UI-346).
+const DIM_RECONNECTING_AFTER: Duration = Duration::from_secs(1);
+/// How long a join's failure with no action to take stays (VOICE-034).
+const NOTICE_FOR: Duration = Duration::from_millis(4200);
+/// How far a ring swells at full voice, and how strong its swell's colour
+/// is (UI-345).
+const SWELL: f32 = 4.0;
+const SWELL_ALPHA: f32 = 0.45;
+/// What someone away from the board shows at (UI-345).
+const AWAY_OPACITY: f32 = 0.45;
+/// Below this, nobody is talking, so the chip shows no speaker (UI-346).
+const TALKING: f32 = 0.05;
 
 /// A pointer on its way from where it was drawn to where it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -104,6 +122,23 @@ pub struct Following {
     pub device: String,
 }
 
+/// The driver's answer to the microphone check (D11): `false` stands in for
+/// macOS refusing it, so Join's notice (UI-344) can be seen without
+/// changing the Mac's privacy settings.
+pub struct MicrophoneStub(pub bool);
+
+impl gpui::Global for MicrophoneStub {}
+
+/// What Join last said (UI-344), under the headphones button.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallNotice {
+    pub project: String,
+    pub message: String,
+    /// The microphone isn't allowed: VOICE-010's settings link goes with it,
+    /// and it stays until it's dismissed.
+    pub microphone: bool,
+}
+
 /// Who's on the board on show, as the server last said.
 pub struct Peers {
     nodus: Nodus,
@@ -113,6 +148,22 @@ pub struct Peers {
     /// When each server's members were last asked for, for their avatars.
     asked: HashMap<String, Instant>,
     following: Option<Following>,
+    /// Each server board's call, as its server last said (SRV-192), by
+    /// project.
+    calls: HashMap<String, Vec<CallPerson>>,
+    /// This app's call, from the core (UI-344).
+    mine: Option<MyCall>,
+    /// The board whose Join was just pressed, until the core answers: the
+    /// spinner starts on the press.
+    pressed: Option<String>,
+    /// Since when the call socket has been getting back in.
+    reconnecting_since: Option<Instant>,
+    dim_later: Option<Task<()>>,
+    /// Your login in the call, kept while its roster leaves you out to
+    /// reconnect.
+    my_login: Option<String>,
+    notice: Option<CallNotice>,
+    notice_timer: Option<Task<()>>,
 }
 
 impl Peers {
@@ -123,7 +174,172 @@ impl Peers {
             avatars: HashMap::new(),
             asked: HashMap::new(),
             following: None,
+            calls: HashMap::new(),
+            mine: None,
+            pressed: None,
+            reconnecting_since: None,
+            dim_later: None,
+            my_login: None,
+            notice: None,
+            notice_timer: None,
         }
+    }
+
+    /// Who's in a board's call, in the order they joined (SRV-192).
+    pub fn call_people(&self, project: &str) -> &[CallPerson] {
+        self.calls.get(project).map_or(&[], Vec::as_slice)
+    }
+
+    /// This app's call, or the one it's joining (UI-344).
+    pub fn my_call(&self) -> Option<&MyCall> {
+        self.mine.as_ref()
+    }
+
+    /// Whether this app is joining `project`'s call: Join pressed, and not
+    /// in yet.
+    pub fn joining(&self, project: &str) -> bool {
+        self.pressed.as_deref() == Some(project)
+            || self
+                .mine
+                .as_ref()
+                .is_some_and(|c| c.project_id == project && c.phase == CallPhase::Joining)
+    }
+
+    /// What Join last said on `project`'s board.
+    pub fn notice(&self, project: &str) -> Option<&CallNotice> {
+        self.notice.as_ref().filter(|n| n.project == project)
+    }
+
+    /// SRV-192: who's in a board's call now.
+    pub fn heard_call(&mut self, roster: CallRoster, server: Option<&str>, cx: &mut Context<'_, Self>) {
+        if let Some(server) = server {
+            self.want_avatars(server, roster.people.iter().map(|p| p.login.as_str()), cx);
+        }
+        self.calls.insert(roster.project, roster.people);
+        self.learn_my_login();
+        cx.notify();
+    }
+
+    /// Boards whose server went away: their calls aren't known until it's back.
+    pub fn forget_calls(&mut self, projects: &[String], cx: &mut Context<'_, Self>) {
+        let before = self.calls.len();
+        self.calls.retain(|project, _| !projects.contains(project));
+        if self.calls.len() != before {
+            cx.notify();
+        }
+    }
+
+    /// The core's word on this app's call (UI-344…UI-346).
+    pub fn set_my_call(&mut self, call: Option<MyCall>, cx: &mut Context<'_, Self>) {
+        if self.mine == call {
+            return;
+        }
+        let reconnecting = call.as_ref().is_some_and(|c| c.phase == CallPhase::Reconnecting);
+        if !reconnecting {
+            self.reconnecting_since = None;
+            self.dim_later = None;
+        } else if self.reconnecting_since.is_none() {
+            self.reconnecting_since = Some(Instant::now());
+            self.dim_later = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(DIM_RECONNECTING_AFTER).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }));
+        }
+        if call.as_ref().map(|c| &c.project_id) != self.mine.as_ref().map(|c| &c.project_id) {
+            self.my_login = None;
+        }
+        self.mine = call;
+        self.learn_my_login();
+        cx.notify();
+    }
+
+    /// Your login, from the call's roster by your slot.
+    fn learn_my_login(&mut self) {
+        let Some(call) = &self.mine else {
+            return;
+        };
+        let Some(slot) = call.slot else {
+            return;
+        };
+        if let Some(person) = self.call_people(&call.project_id).iter().find(|p| p.slot == slot) {
+            self.my_login = Some(person.login.clone());
+        }
+    }
+
+    /// Whether your avatar shows as reconnecting: the call socket has been
+    /// getting back in for a second (UI-346).
+    fn reconnecting_long(&self) -> bool {
+        self.reconnecting_since
+            .is_some_and(|since| since.elapsed() >= DIM_RECONNECTING_AFTER)
+    }
+
+    /// UI-344: Join pressed on `project`'s board.
+    pub fn join_call(&mut self, project: &str, cx: &mut Context<'_, Self>) {
+        self.notice = None;
+        self.notice_timer = None;
+        // The driver's stand-in for macOS saying no (D11).
+        if cx.try_global::<MicrophoneStub>().is_some_and(|stub| !stub.0) {
+            self.show_notice(project.to_owned(), MICROPHONE_REFUSED.to_owned(), cx);
+            cx.notify();
+            return;
+        }
+        self.pressed = Some(project.to_owned());
+        cx.notify();
+        let (nodus, project) = (self.nodus.clone(), project.to_owned());
+        cx.spawn(async move |this, cx| {
+            let joined = nodus.calls().join(&project).await;
+            let _ = this.update(cx, |peers, cx| {
+                if peers.pressed.as_deref() == Some(project.as_str()) {
+                    peers.pressed = None;
+                }
+                if let Err(err) = joined {
+                    peers.show_notice(project, err.message, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Why Join didn't get in, under the button; gone after 4.2 s unless
+    /// it's the microphone (VOICE-034).
+    fn show_notice(&mut self, project: String, message: String, cx: &mut Context<'_, Self>) {
+        let microphone = message == MICROPHONE_REFUSED;
+        self.notice = Some(CallNotice {
+            project,
+            message,
+            microphone,
+        });
+        self.notice_timer = (!microphone).then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(NOTICE_FOR).await;
+                let _ = this.update(cx, |peers, cx| {
+                    peers.notice = None;
+                    cx.notify();
+                });
+            })
+        });
+    }
+
+    pub fn dismiss_notice(&mut self, cx: &mut Context<'_, Self>) {
+        if self.notice.take().is_some() {
+            self.notice_timer = None;
+            cx.notify();
+        }
+    }
+
+    /// UI-345: Mute and Unmute.
+    pub fn toggle_mute(&self) {
+        if let Some(call) = &self.mine {
+            self.nodus.calls().set_muted(!call.muted);
+        }
+    }
+
+    /// UI-347: Leave.
+    pub fn leave_call(&mut self, cx: &mut Context<'_, Self>) {
+        self.nodus.calls().leave();
+        self.pressed = None;
+        cx.notify();
     }
 
     /// Everyone else on a board, each device once, in the order they came.
@@ -227,6 +443,12 @@ impl Peers {
         }
         if self.following.as_ref().is_some_and(|f| projects.contains(&f.project)) {
             self.following = None;
+            changed = true;
+        }
+        // UI-344: Join's notice goes with its board.
+        if self.notice.as_ref().is_some_and(|n| projects.contains(&n.project)) {
+            self.notice = None;
+            self.notice_timer = None;
             changed = true;
         }
         if changed {
@@ -598,68 +820,568 @@ fn paint_pointer(window: &mut Window, tip: gpui::Point<gpui::Pixels>, color: Hsl
     }
 }
 
-/// SRV-181: the people on the server board on show, for the title bar:
-/// each one's avatar (their initial without one) ringed in their colour.
-/// Clicking one follows them (SRV-182), or stops.
-pub fn title_bar_people(state: &Entity<AppState>, cx: &mut App) -> Option<AnyElement> {
-    let s = state.read(cx);
-    let project = s.route.project_id()?.to_owned();
-    let peers = s.peers.clone();
-    let read = peers.read(cx);
-    let people: Vec<Peer> = read.people(&project).into_iter().cloned().collect();
-    if people.is_empty() {
-        return None;
+/// UI-343: the headphones button as it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JoinButton {
+    /// How many are in the board's call; none shows no number.
+    count: usize,
+    tip: String,
+    enabled: bool,
+    /// Joining: a spinner in place of the headphones.
+    spinning: bool,
+}
+
+/// UI-343: the headphones button on a server board whose server says
+/// `calls` and is connected; none elsewhere.
+fn join_button_state(
+    server: Option<&nodus_domain::ServerInfo>,
+    people: &[CallPerson],
+    joining: bool,
+    mac: bool,
+) -> Option<JoinButton> {
+    server.filter(|s| s.calls && s.state == ServerState::Connected)?;
+    let count = people.len();
+    let (tip, enabled, spinning) = if !mac {
+        ("Calls are on the Mac for now".to_owned(), false, false)
+    } else if joining {
+        ("Joining the call…".to_owned(), false, true)
+    } else if count >= nodus_core::CALL_LIMIT {
+        (nodus_core::CALL_FULL.to_owned(), false, false)
+    } else if count == 0 {
+        ("Join the call · nobody’s in it yet".to_owned(), true, false)
+    } else {
+        let logins: Vec<&str> = people.iter().map(|p| p.login.as_str()).collect();
+        (format!("Join the call · {}", logins.join(", ")), true, false)
+    };
+    Some(JoinButton {
+        count,
+        tip,
+        enabled,
+        spinning,
+    })
+}
+
+/// UI-345: what an in-call avatar's tooltip says of someone who isn't on
+/// the board: the board they're on, by its name here.
+fn away_tip(person: &CallPerson, names: &HashMap<String, String>) -> String {
+    match person.board.as_deref() {
+        Some(board) => match names.get(board) {
+            Some(name) => format!("@{} · in the call from {name}", person.login),
+            None => format!("@{} · in the call from another board", person.login),
+        },
+        None => format!("@{} · in the call, not on a board", person.login),
     }
-    let t = theme::tokens(cx);
-    let followed = read.following(&project).map(|f| f.login.clone());
-    let more = people.len().saturating_sub(AVATARS_SHOWN);
-    let avatars: Vec<AnyElement> = people
-        .iter()
-        .take(AVATARS_SHOWN)
-        .enumerate()
-        .map(|(i, peer)| {
-            let file = read.avatar(&peer.login);
-            let following = followed.as_deref() == Some(peer.login.as_str());
-            let tip = if following {
-                format!("@{} · Stop following", peer.login)
-            } else {
-                format!("@{} · Follow", peer.login)
-            };
-            let face = crate::servers::avatar(&peer.login, file, 20., t);
-            let (peers, project, peer) = (peers.clone(), project.clone(), peer.clone());
+}
+
+/// What clicking an avatar does.
+type FaceClick = Box<dyn Fn(&mut App)>;
+
+/// One avatar in the title bar (UI-334, UI-345).
+struct Face {
+    login: String,
+    color: Hsla,
+    tip: String,
+    /// Away from the board, or your own while reconnecting.
+    dim: bool,
+    /// The one followed: its ring filled.
+    filled: bool,
+    /// Their voice, 0–1: the ring swells with it.
+    level: f32,
+    /// Following them, for someone on the board.
+    on_click: Option<FaceClick>,
+}
+
+/// A ring `width` wide just outside a circle `size` across, in `color`: a
+/// voice's swell. GPUI's shadows keep their box's corner radius as they
+/// spread, which would square a round one off.
+fn swell(size: f32, width: f32, color: Hsla) -> impl IntoElement {
+    div()
+        .absolute()
+        .top(px(-width))
+        .left(px(-width))
+        .size(px(size + 2. * width))
+        .rounded_full()
+        .border(px(width))
+        .border_color(color)
+}
+
+fn face(id: (&'static str, usize), first: bool, f: Face, file: Option<PathBuf>, t: Tokens) -> AnyElement {
+    // The avatar, 1.5px in, and its 2px ring.
+    const SIZE: f32 = 20. + 2. * (1.5 + 2.);
+    let halo = (f.level > 0.0).then(|| swell(SIZE, f.level * SWELL, f.color.opacity(SWELL_ALPHA)));
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .when(!first, |d| d.ml(px(-4.)))
+        .when(f.dim, |d| d.opacity(AWAY_OPACITY))
+        .tooltip(native_tooltip(f.tip.into()))
+        .when_some(f.on_click, |d, click| {
+            d.cursor_pointer().on_click(move |_, _, cx| click(cx))
+        })
+        .children(halo)
+        .child(
             div()
-                .id(("titlebar-peer", i))
-                .flex_none()
                 .p(px(1.5))
                 .rounded_full()
                 .border_2()
-                .border_color(peer.color)
-                .when(following, |d| d.bg(peer.color))
-                .when(i > 0, |d| d.ml(px(-4.)))
-                .cursor_pointer()
-                .tooltip(native_tooltip(tip.into()))
-                .on_click(move |_, _, cx| peers.update(cx, |p, cx| p.toggle_follow(&project, &peer, cx)))
-                .child(face)
-                .into_any_element()
+                .border_color(f.color)
+                .when(f.filled, |d| d.bg(f.color))
+                .child(crate::servers::avatar(&f.login, file, 20., t)),
+        )
+        .into_any_element()
+}
+
+/// A presence avatar: tooltip and click follow them (UI-334).
+fn follow_face(peers: &Entity<Peers>, project: &str, peer: &Peer, followed: Option<&str>, level: f32) -> Face {
+    let following = followed == Some(peer.login.as_str());
+    let tip = if following {
+        format!("@{} · Stop following", peer.login)
+    } else {
+        format!("@{} · Follow", peer.login)
+    };
+    let (peers, project, them) = (peers.clone(), project.to_owned(), peer.clone());
+    Face {
+        login: peer.login.clone(),
+        color: peer.color,
+        tip,
+        dim: false,
+        filled: following,
+        level,
+        on_click: Some(Box::new(move |cx: &mut App| {
+            peers.update(cx, |p, cx| p.toggle_follow(&project, &them, cx));
+        })),
+    }
+}
+
+/// A round icon button of the call's (UI-343, UI-345): `size` tall, with
+/// room for a count after the icon.
+fn call_button(
+    id: &'static str,
+    glyph: Icon,
+    size: f32,
+    color: Rgba,
+    tip: String,
+    t: Tokens,
+) -> gpui::Stateful<gpui::Div> {
+    let (hover, pressed) = (t.bg_hover, t.bg_pressed);
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(3.))
+        .h(px(size))
+        .min_w(px(size))
+        .px(px(3.))
+        .rounded(px(5.))
+        .font_family(fonts::UI)
+        .text_size(TEXT_XS)
+        .font_features(fonts::tabular())
+        .text_color(color)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .active(move |s| s.bg(pressed))
+        .tooltip(native_tooltip(tip.into()))
+        .child(icon(glyph, 14., 2., color))
+}
+
+/// UI-345: Mute, a mic; red mic-off while muted.
+fn mute_button(id: &'static str, size: f32, muted: bool, peers: &Entity<Peers>, t: Tokens) -> AnyElement {
+    let (glyph, color, tip) = if muted {
+        (Icon::MicOff, t.status_waiting, "Unmute")
+    } else {
+        (Icon::Mic, t.text_secondary, "Mute")
+    };
+    let peers = peers.clone();
+    call_button(id, glyph, size, color, tip.to_owned(), t)
+        .on_click(move |_, _, cx| peers.read(cx).toggle_mute())
+        .into_any_element()
+}
+
+/// UI-345: Leave, a red phone.
+fn leave_button(id: &'static str, size: f32, peers: &Entity<Peers>, t: Tokens) -> AnyElement {
+    let peers = peers.clone();
+    call_button(
+        id,
+        Icon::PhoneOff,
+        size,
+        t.status_waiting,
+        "Leave the call".to_owned(),
+        t,
+    )
+    .on_click(move |_, _, cx| peers.update(cx, Peers::leave_call))
+    .into_any_element()
+}
+
+/// UI-343, UI-344: the headphones button, and Join's notice under it.
+fn join_button(
+    project: &str,
+    button: JoinButton,
+    notice: Option<CallNotice>,
+    peers: &Entity<Peers>,
+    cx: &App,
+) -> AnyElement {
+    let t = theme::tokens(cx);
+    let glyph = if button.spinning {
+        crate::board::overlays::spinner("titlebar-call-joining", 14., 2., t.text_secondary, cx)
+    } else {
+        icon(Icon::Headphones, 14., 2., t.text_secondary).into_any_element()
+    };
+    let (hover, pressed) = (t.bg_hover, t.bg_pressed);
+    let join = {
+        let (peers, project) = (peers.clone(), project.to_owned());
+        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            peers.update(cx, |p, cx| p.join_call(&project, cx));
+        }
+    };
+    div()
+        .relative()
+        .flex_none()
+        .child(
+            div()
+                .id("titlebar-call-join")
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(3.))
+                .h(px(22.))
+                .min_w(px(22.))
+                .px(px(3.))
+                .rounded(px(5.))
+                .font_family(fonts::UI)
+                .text_size(TEXT_XS)
+                .font_features(fonts::tabular())
+                .text_color(t.text_secondary)
+                .when(!button.enabled && !button.spinning, |d| d.opacity(0.45))
+                .when(button.enabled, |d| {
+                    d.cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .active(move |s| s.bg(pressed))
+                        .on_click(join)
+                })
+                .tooltip(native_tooltip(button.tip.into()))
+                .child(glyph)
+                .when(button.count > 0, |d| d.child(button.count.to_string())),
+        )
+        .when_some(notice, |d, notice| {
+            d.child(deferred(notice_row(notice, peers, t)).with_priority(50))
         })
-        .collect();
-    Some(
+        .into_any_element()
+}
+
+/// UI-344: why Join didn't get in, hanging 8px under the headphones, right
+/// edges lined up, in VOICE-040's look: the microphone refused comes with
+/// VOICE-010's settings link.
+fn notice_row(notice: CallNotice, peers: &Entity<Peers>, t: Tokens) -> impl IntoElement {
+    let (hover, pressed) = (t.bg_hover, t.bg_pressed);
+    let settings = notice.microphone.then(|| {
+        let peers = peers.clone();
         div()
-            .id("titlebar-people")
+            .id("titlebar-call-settings")
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(24.))
+            .px(px(8.))
+            .rounded(px(6.))
+            .border(px(0.5))
+            .border_color(t.border_strong)
+            .bg(t.bg_elevated)
+            .shadow(t.sm())
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .active(move |s| s.bg(pressed))
+            .on_click(move |_, _, cx| {
+                let nodus = peers.read(cx).nodus.clone();
+                cx.spawn(async move |_| nodus.voice().open_microphone_settings().await)
+                    .detach();
+            })
+            .child(nodus_voice::controller::MICROPHONE_SETTINGS_LABEL)
+    });
+    let dismiss = {
+        let peers = peers.clone();
+        div()
+            .id("titlebar-call-dismiss")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(24.))
+            .rounded_full()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .active(move |s| s.bg(pressed))
+            .tooltip(native_tooltip("Dismiss".into()))
+            .on_click(move |_, _, cx| peers.update(cx, Peers::dismiss_notice))
+            .child(icon(Icon::X, 13., 2., t.text_secondary))
+    };
+    div()
+        .id("titlebar-call-notice")
+        .occlude()
+        .absolute()
+        .top(px(30.))
+        .right_0()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .min_h(px(36.))
+        .py(px(6.))
+        .pr(px(6.))
+        .pl(px(12.))
+        .rounded(px(18.))
+        .map(|d| frosted(d, rgba_mix(t.bg_elevated, 0.86), 20., 1.6))
+        .shadow(t.md())
+        .font_family(fonts::UI)
+        .text_size(TEXT_SM)
+        .text_color(t.text_primary)
+        .whitespace_nowrap()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(icon(Icon::CircleAlert, 14., 2., t.status_waiting))
+        .child(notice.message)
+        .children(settings)
+        .child(dismiss)
+}
+
+/// UI-346: in a call away from its board (another board, or the grid):
+/// `On call · <board>` with the loudest speaker's dot, Mute and Leave.
+fn away_chip(
+    call: &MyCall,
+    board: &str,
+    speaker: Option<(Hsla, f32)>,
+    peers: &Entity<Peers>,
+    state: &Entity<AppState>,
+    t: Tokens,
+) -> AnyElement {
+    let who = match speaker {
+        Some((color, level)) => div()
+            .relative()
+            .size(px(8.))
+            .flex_none()
+            .rounded_full()
+            .bg(color)
+            .child(swell(8., level * 3., color.opacity(0.35)))
+            .into_any_element(),
+        None => icon(Icon::Headphones, 13., 2., t.text_secondary).into_any_element(),
+    };
+    let open = {
+        let (state, project) = (state.clone(), call.project_id.clone());
+        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            state.update(cx, |s, cx| s.navigate(Route::Board(project.clone()), cx));
+        }
+    };
+    div()
+        .id("titlebar-call-chip")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .h(px(22.))
+        .pl(px(7.))
+        .pr(px(2.))
+        .rounded(px(11.))
+        .border_1()
+        .border_color(t.border_strong)
+        .font_family(fonts::UI)
+        .text_size(TEXT_XS)
+        .text_color(t.text_primary)
+        .whitespace_nowrap()
+        .child(who)
+        .child(
+            div()
+                .id("titlebar-call-board")
+                .cursor_pointer()
+                .tooltip(native_tooltip(format!("You’re in {board}’s call · Open it").into()))
+                .on_click(open)
+                .child(format!("On call · {board}")),
+        )
+        .child(mute_button("titlebar-call-chip-mute", 18., call.muted, peers, t))
+        .child(leave_button("titlebar-call-chip-leave", 18., peers, t))
+        .into_any_element()
+}
+
+/// A login's colour as presence draws it (SRV-181), for someone in the
+/// call who isn't on the board.
+fn login_color(login: &str) -> Hsla {
+    color_of(nodus_domain::presence_color(login))
+}
+
+/// SRV-181, UI-343…UI-346: the people on the server board on show and its
+/// call, for the title bar. Each person's avatar (their initial without
+/// one) is ringed in their colour, and clicking one on the board follows
+/// them (SRV-182), or stops. A board whose server has calls gets the
+/// headphones button; in its call, Mute and Leave, the call's people
+/// first with rings that swell with their voices, a hairline, then the
+/// others. In a call elsewhere, a chip for it shows on every board and the
+/// grid.
+pub fn title_bar_people(state: &Entity<AppState>, cx: &mut App) -> Option<AnyElement> {
+    let t = theme::tokens(cx);
+    let s = state.read(cx);
+    let project = s.route.project_id().map(str::to_owned);
+    let server = s.route_project().and_then(|p| s.server_of(p)).cloned();
+    let names: HashMap<String, String> = s.projects.iter().map(|p| (p.id.clone(), p.name.clone())).collect();
+    let call_server_login = |server_id: &str| {
+        s.servers
+            .iter()
+            .find(|server| server.id == server_id)
+            .and_then(|server| server.login.clone())
+    };
+    let peers = s.peers.clone();
+    let read = peers.read(cx);
+    let mine = read.my_call().cloned();
+    let my_login = mine
+        .as_ref()
+        .and_then(|call| read.my_login.clone().or_else(|| call_server_login(&call.server_id)));
+    let on_its_board = mine
+        .as_ref()
+        .is_some_and(|call| Some(&call.project_id) == project.as_ref());
+    let mut parts: Vec<AnyElement> = Vec::new();
+
+    // UI-346: the call, from anywhere but its board.
+    if let Some(call) = mine.as_ref().filter(|_| !on_its_board) {
+        let board = names
+            .get(&call.project_id)
+            .cloned()
+            .unwrap_or_else(|| "another board".to_owned());
+        let speaker = call
+            .levels
+            .iter()
+            .filter(|(_, level)| *level > TALKING)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .and_then(|(slot, level)| {
+                let person = read.call_people(&call.project_id).iter().find(|p| p.slot == *slot)?;
+                Some((login_color(&person.login), *level))
+            });
+        parts.push(away_chip(call, &board, speaker, &peers, state, t));
+    }
+
+    if let Some(project) = project {
+        let people: Vec<Peer> = read.people(&project).into_iter().cloned().collect();
+        let followed = read.following(&project).map(|f| f.login.clone());
+        let in_call = mine
+            .as_ref()
+            .filter(|call| on_its_board && call.phase != CallPhase::Joining);
+        let mut call_faces: Vec<Face> = Vec::new();
+        let mut in_the_call: Vec<String> = Vec::new();
+        if let Some(call) = in_call {
+            parts.push(mute_button("titlebar-call-mute", 22., call.muted, &peers, t));
+            parts.push(leave_button("titlebar-call-leave", 22., &peers, t));
+            // UI-345: you first, your ring on what you send.
+            if let Some(login) = &my_login {
+                let reconnecting = read.reconnecting_long();
+                call_faces.push(Face {
+                    login: login.clone(),
+                    color: login_color(login),
+                    tip: if reconnecting {
+                        format!("@{login} · You · Reconnecting…")
+                    } else {
+                        format!("@{login} · You")
+                    },
+                    dim: reconnecting,
+                    filled: false,
+                    level: call.me,
+                    on_click: None,
+                });
+                in_the_call.push(login.clone());
+            }
+            for person in read.call_people(&project) {
+                if Some(person.slot) == call.slot || my_login.as_deref() == Some(person.login.as_str()) {
+                    continue;
+                }
+                let level = call.level(person.slot);
+                let here = people.iter().find(|p| p.login == person.login);
+                call_faces.push(match here {
+                    Some(peer) => follow_face(&peers, &project, peer, followed.as_deref(), level),
+                    None => Face {
+                        login: person.login.clone(),
+                        color: login_color(&person.login),
+                        tip: away_tip(person, &names),
+                        dim: true,
+                        filled: false,
+                        level,
+                        on_click: None,
+                    },
+                });
+                in_the_call.push(person.login.clone());
+            }
+        } else if mine.is_none() || on_its_board {
+            let button = join_button_state(
+                server.as_ref(),
+                read.call_people(&project),
+                read.joining(&project),
+                Platform::CURRENT.is_mac(),
+            );
+            if let Some(button) = button {
+                parts.push(join_button(
+                    &project,
+                    button,
+                    read.notice(&project).cloned(),
+                    &peers,
+                    cx,
+                ));
+            }
+        }
+        let others: Vec<&Peer> = people.iter().filter(|p| !in_the_call.contains(&p.login)).collect();
+        let more = others.len().saturating_sub(AVATARS_SHOWN);
+        let hairline = !call_faces.is_empty() && !others.is_empty();
+        let other_faces: Vec<Face> = others
+            .into_iter()
+            .take(AVATARS_SHOWN)
+            .map(|peer| follow_face(&peers, &project, peer, followed.as_deref(), 0.0))
+            .collect();
+        let call_avatars: Vec<AnyElement> = call_faces
+            .into_iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let file = read.avatar(&f.login);
+                face(("titlebar-call-peer", i), i == 0, f, file, t)
+            })
+            .collect();
+        let other_avatars: Vec<AnyElement> = other_faces
+            .into_iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let file = read.avatar(&f.login);
+                face(("titlebar-peer", i), i == 0, f, file, t)
+            })
+            .collect();
+        if !call_avatars.is_empty() || !other_avatars.is_empty() {
+            parts.push(
+                div()
+                    .id("titlebar-people")
+                    .flex()
+                    .items_center()
+                    .ml(px(4.))
+                    .children(call_avatars)
+                    // UI-345: the call's people, then the board's others.
+                    .when(hairline, |d| {
+                        d.child(div().w(px(1.)).h(px(14.)).mx(px(4.)).bg(t.border_strong))
+                    })
+                    .children(other_avatars)
+                    .when(more > 0, |d| {
+                        d.child(
+                            div()
+                                .ml(px(4.))
+                                .text_size(TEXT_SM)
+                                .text_color(t.text_secondary)
+                                .child(format!("+{more}")),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+    }
+    (!parts.is_empty()).then(|| {
+        div()
+            .id("titlebar-call")
             .flex()
             .items_center()
-            .children(avatars)
-            .when(more > 0, |d| {
-                d.child(
-                    div()
-                        .ml(px(4.))
-                        .text_size(TEXT_SM)
-                        .text_color(t.text_secondary)
-                        .child(format!("+{more}")),
-                )
-            })
-            .into_any_element(),
-    )
+            .gap(px(4.))
+            .children(parts)
+            .into_any_element()
+    })
 }
 
 #[cfg(test)]
@@ -685,5 +1407,84 @@ mod tests {
     fn reads_a_peers_colour() {
         assert_eq!(color_of("#0090ff"), gpui::rgb(0x0090ff).into());
         assert_eq!(color_of("nope"), gpui::rgb(0x8b8d98).into());
+    }
+
+    fn person(login: &str, slot: u8, board: Option<&str>) -> CallPerson {
+        CallPerson {
+            login: login.into(),
+            device: format!("d-{login}"),
+            slot,
+            board: board.map(Into::into),
+        }
+    }
+
+    fn server(calls: bool, state: ServerState) -> nodus_domain::ServerInfo {
+        nodus_domain::ServerInfo {
+            id: "s".into(),
+            url: "http://box:7420".into(),
+            name: "box".into(),
+            state,
+            version: Some("1.0.46".into()),
+            error: None,
+            login: Some("ana".into()),
+            github_id: None,
+            features: Vec::new(),
+            calls,
+        }
+    }
+
+    /// UI-343
+    #[test]
+    fn the_headphones_show_only_where_the_server_has_calls() {
+        let people = [person("ben", 0, Some("p1")), person("cy", 1, None)];
+        let calls = server(true, ServerState::Connected);
+        assert_eq!(join_button_state(None, &people, false, true), None);
+        let before = server(false, ServerState::Connected);
+        assert_eq!(join_button_state(Some(&before), &people, false, true), None);
+        let away = server(true, ServerState::Offline);
+        assert_eq!(join_button_state(Some(&away), &people, false, true), None);
+
+        let button = join_button_state(Some(&calls), &people, false, true).unwrap();
+        assert_eq!(
+            button,
+            JoinButton {
+                count: 2,
+                tip: "Join the call · ben, cy".into(),
+                enabled: true,
+                spinning: false,
+            }
+        );
+        let empty = join_button_state(Some(&calls), &[], false, true).unwrap();
+        assert_eq!(
+            (empty.count, empty.tip.as_str()),
+            (0, "Join the call · nobody’s in it yet")
+        );
+        let joining = join_button_state(Some(&calls), &people, true, true).unwrap();
+        assert!(joining.spinning && !joining.enabled && joining.tip == "Joining the call…");
+        let full: Vec<CallPerson> = (0..8).map(|i| person(&format!("p{i}"), i, None)).collect();
+        let full = join_button_state(Some(&calls), &full, false, true).unwrap();
+        assert!(!full.enabled && full.tip == "This call is full: 8 people are in it");
+        // Windows counts, but doesn't join.
+        let windows = join_button_state(Some(&calls), &people, false, false).unwrap();
+        assert_eq!((windows.count, windows.enabled), (2, false));
+        assert_eq!(windows.tip, "Calls are on the Mac for now");
+    }
+
+    /// UI-345
+    #[test]
+    fn says_where_someone_away_is_in_the_call_from() {
+        let names: HashMap<String, String> = [("p2".to_owned(), "tbike-api".to_owned())].into();
+        assert_eq!(
+            away_tip(&person("cy", 2, Some("p2")), &names),
+            "@cy · in the call from tbike-api"
+        );
+        assert_eq!(
+            away_tip(&person("cy", 2, Some("p9")), &names),
+            "@cy · in the call from another board"
+        );
+        assert_eq!(
+            away_tip(&person("cy", 2, None), &names),
+            "@cy · in the call, not on a board"
+        );
     }
 }

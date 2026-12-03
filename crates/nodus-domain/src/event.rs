@@ -138,6 +138,11 @@ pub enum Event {
     /// sends it to every connection watching the project, and to one as it
     /// starts watching; an app from before ignores it.
     Call(CallRoster),
+    /// `ev:call-ended`: this app's board call ended without Leave (UI-347):
+    /// the server went, the member joined from another device, or the
+    /// server refused it on rejoining, with what to say. The app's own: a
+    /// server never sends it.
+    CallEnded { project_id: String, message: String },
 }
 
 /// `Partial<CaptureContext>`: the parts of the context that arrived late.
@@ -320,6 +325,14 @@ mod tests {
                     people: Vec::new(),
                 }),
                 r#"{"ev":"call","p":{"project":"p1","people":[]}}"#,
+            ),
+            // UI-347
+            (
+                Event::CallEnded {
+                    project_id: "p1".into(),
+                    message: "You’re in the call on another device now.".into(),
+                },
+                r#"{"ev":"call-ended","p":{"projectId":"p1","message":"You’re in the call on another device now."}}"#,
             ),
             // SRV-144
             (

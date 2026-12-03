@@ -75,10 +75,16 @@ pub enum Icon {
     MessageSquare,
     /// Lucide `graduation-cap`: a consultant (spec 25).
     GraduationCap,
+    /// Lucide `headphones`: a board's call (UI-343).
+    Headphones,
+    /// Lucide `mic-off`: a call muted (UI-345).
+    MicOff,
+    /// Lucide `phone-off`: leaving a call (UI-345).
+    PhoneOff,
 }
 
 impl Icon {
-    const ALL: [Self; 60] = [
+    const ALL: [Self; 63] = [
         Self::ChevronLeft,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -139,6 +145,9 @@ impl Icon {
         Self::FileText,
         Self::MessageSquare,
         Self::GraduationCap,
+        Self::Headphones,
+        Self::MicOff,
+        Self::PhoneOff,
     ];
 
     pub fn name(self) -> &'static str {
@@ -203,6 +212,9 @@ impl Icon {
             Self::FileText => "file-text",
             Self::MessageSquare => "message-square",
             Self::GraduationCap => "graduation-cap",
+            Self::Headphones => "headphones",
+            Self::MicOff => "mic-off",
+            Self::PhoneOff => "phone-off",
         }
     }
 
@@ -354,6 +366,15 @@ impl Icon {
             }
             Self::GraduationCap => {
                 r#"<path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z"/><path d="M22 10v6"/><path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/>"#
+            }
+            Self::Headphones => {
+                r#"<path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/>"#
+            }
+            Self::MicOff => {
+                r#"<line x1="2" x2="22" y1="2" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" x2="12" y1="19" y2="22"/>"#
+            }
+            Self::PhoneOff => {
+                r#"<path d="M10.1 13.9a14 14 0 0 0 3.732 2.668 1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2 18 18 0 0 1-12.728-5.272"/><path d="M22 2 2 22"/><path d="M4.76 13.582A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 .244.473"/>"#
             }
         }
     }

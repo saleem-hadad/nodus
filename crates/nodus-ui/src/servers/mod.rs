@@ -1107,6 +1107,7 @@ mod tests {
             login: None,
             github_id: None,
             features: Vec::new(),
+            calls: false,
         }
     }
 

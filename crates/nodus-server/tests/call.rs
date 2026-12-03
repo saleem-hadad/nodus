@@ -2,25 +2,33 @@
 //! only to the others in the same call, a slow listener losing its oldest
 //! frames without slowing anyone, leaving, disconnecting and a second
 //! device, the `ev:call` roster on the main socket, setup tokens refused,
-//! and the hello's `calls`.
+//! and the hello's `calls`. Then the app's side (UI-343…UI-347): app cores
+//! on stand-in voice units joining, hearing, muting, moving and leaving.
 //!
 //! The real binary on loopback, as `together.rs` runs it, with three members
 //! signed in already: Octo (on two devices), Alice and Bob. The projects are
 //! folders on the server; no session runs.
 #![cfg(unix)]
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use nodus_domain::{CallRoster, Event, Project};
+use nodus_core::{
+    CallAudio, CallFuture, CallPhase, EnvSource, HostLauncher, MICROPHONE_REFUSED, MyCall, NO_CALL_HERE, Nodus,
+    NodusConfig, SafeStorage,
+};
+use nodus_domain::{CallRoster, Event, Project, ServerState};
+use nodus_voice::call::{Call as VoiceCall, CallDevice, CallError as VoiceCallError, CallTap};
 use nodus_wire::call_socket::{AudioHeader, CALL_FULL, MAX_OPUS, SPURT_START};
 use nodus_wire::client::{CallClient, CallEvents, CallReceived, Client, ConnectError, Events};
 use nodus_wire::{CALL_LIMIT, CALL_PATH, CallReply, Member, PROTOCOL, PresenceFrame, Request};
 use serde_json::json;
+use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::{ClientRequestBuilder, Message};
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -120,6 +128,11 @@ impl World {
     /// The session host on its own, then `serve` on loopback connected to
     /// it, with a dev token for adding the projects.
     fn serve(&self) -> Server {
+        self.serve_on("127.0.0.1:0")
+    }
+
+    /// [`World::serve`] on an address of its own.
+    fn serve_on(&self, bind: &str) -> Server {
         let socket = self.root().join("sock/host.sock");
         let host = self
             .command()
@@ -130,7 +143,7 @@ impl World {
             .unwrap();
         let mut child = self
             .command()
-            .args(["serve", "--bind", "127.0.0.1:0", "--dev-token", DEV_TOKEN, "--run-home"])
+            .args(["serve", "--bind", bind, "--dev-token", DEV_TOKEN, "--run-home"])
             .arg(self.root().join("home"))
             .arg("--host-socket")
             .arg(&socket)
@@ -712,4 +725,424 @@ async fn the_hello_says_calls() {
     assert!(hello.calls);
     assert_eq!(hello.protocol, 2);
     assert_eq!(PROTOCOL, 2);
+}
+
+// ---------------------------------------------------------------------------
+// The app's side (UI-343…UI-347): app cores, each with a stand-in for the
+// voice unit, joining the server's calls through `nodus.calls()`.
+
+/// A stand-in for the voice unit: a quiet room captured 10 ms at a time,
+/// and the call's mix taken as a speaker takes it, on the real clock. What
+/// a test feeds the call stands in for the room while it lasts.
+struct StandIn {
+    allowed: bool,
+}
+
+impl CallAudio for StandIn {
+    fn allowed(&self) -> CallFuture<'_, bool> {
+        Box::pin(std::future::ready(self.allowed))
+    }
+
+    fn start(&self) -> Result<VoiceCall, VoiceCallError> {
+        VoiceCall::with_device(
+            |tap| Ok(Box::new(Room::start(tap))),
+            Box::new(nodus_voice::call::now_us),
+        )
+    }
+}
+
+struct Room {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Room {
+    fn start(tap: Arc<CallTap>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            let mut out = [0f32; 480];
+            let mut next = std::time::Instant::now();
+            let mut at = 0;
+            while !stopping.load(Ordering::SeqCst) {
+                tap.input(&room(at, 480));
+                tap.output(&mut out);
+                at += 480;
+                next += Duration::from_millis(10);
+                std::thread::sleep(next.saturating_duration_since(std::time::Instant::now()));
+            }
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl CallDevice for Room {
+    fn set_muted(&self, _muted: bool) {}
+
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// `n` samples from sample `from` on of quiet room noise, with a voice
+/// saying syllables (180 ms on, 70 ms off, its loudest at −22 dBFS) over
+/// it when `loud`.
+fn voice(from: usize, n: usize, loud: bool) -> Vec<f32> {
+    use std::f32::consts::{PI, TAU};
+    let gain = if loud { 10f32.powf(-22.0 / 20.0) / 0.883 } else { 0.0 };
+    let mut seed = 99u32 ^ from as u32;
+    (from..from + n)
+        .map(|i| {
+            let t = i as f32 / 48_000.0;
+            let syllable = t % 0.25;
+            let env = if syllable < 0.18 {
+                (PI * syllable / 0.18).sin()
+            } else {
+                0.0
+            };
+            let phase = TAU * (130.0 * t - 12.0 / (TAU * 3.0) * (TAU * 3.0 * t).cos());
+            let v: f32 = (1..12).map(|h| (phase * h as f32).sin() / h as f32).sum();
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let noise = (seed as f32 / u32::MAX as f32 * 2.0 - 1.0) * 0.005;
+            gain * env * v + noise
+        })
+        .collect()
+}
+
+fn room(from: usize, n: usize) -> Vec<f32> {
+    voice(from, n, false)
+}
+
+/// A second of talking.
+fn talking() -> Vec<f32> {
+    voice(0, 48_000, true)
+}
+
+/// The app runs no sessions of its own here: its host is never started.
+struct NoHost;
+
+impl HostLauncher for NoHost {
+    fn start(&self, _paths: &nodus_host_proto::HostPaths) -> std::io::Result<()> {
+        Err(std::io::Error::other("no local sessions in this test"))
+    }
+}
+
+/// An app's core, headless, with a data folder of its own and the voice
+/// unit stood in for: the microphone `allowed` or not.
+async fn app(world: &World, name: &str, allowed: bool) -> Nodus {
+    let home = world.root().join(format!("{name}-home"));
+    let vars: std::collections::BTreeMap<String, String> = [
+        ("PATH", "/usr/bin:/bin".to_owned()),
+        ("HOME", home.display().to_string()),
+        ("SHELL", "/bin/sh".to_owned()),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect();
+    let env = nodus_platform::Env::with_vars(vars, Some(&home)).await;
+    let nodus = Nodus::start(NodusConfig {
+        env: EnvSource::Given(env),
+        home,
+        host_launcher: Some(Arc::new(NoHost)),
+        secrets: Some(Arc::new(SafeStorage::with_mac_password(b"a test password"))),
+        call_audio: Some(Arc::new(StandIn { allowed })),
+        ..NodusConfig::new(world.root().join(name), tokio::runtime::Handle::current())
+    })
+    .unwrap();
+    nodus.launch().await.unwrap();
+    nodus
+}
+
+/// An app signed in to the server at `url` as `token`'s member, with
+/// `projects` linked, once it's connected; and its events from then on.
+async fn signed_in(
+    world: &World,
+    url: &str,
+    name: &str,
+    token: &str,
+    projects: &[&Project],
+) -> (Nodus, broadcast::Receiver<Event>) {
+    let app = app(world, name, true).await;
+    let events = app.subscribe();
+    link(&app, url, token, projects).await;
+    (app, events)
+}
+
+/// Adds the server at `url` with `token`, and links `projects` once it's
+/// connected.
+async fn link(app: &Nodus, url: &str, token: &str, projects: &[&Project]) {
+    let added = app.servers().add(url, token).await.unwrap();
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while app.servers().status(&added.id).map(|s| s.state) != Some(ServerState::Connected) {
+        assert!(tokio::time::Instant::now() < deadline, "never connected");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for project in projects {
+        app.servers().link(&added.id, &project.id).await.unwrap();
+    }
+}
+
+/// The app's call once `wanted` says so.
+async fn my_call(app: &Nodus, wanted: impl Fn(Option<&MyCall>) -> bool) -> Option<MyCall> {
+    let mut watch = app.calls().watch();
+    tokio::time::timeout(WAIT, watch.wait_for(|call| wanted(call.as_ref())))
+        .await
+        .expect("the call as wanted in time")
+        .unwrap()
+        .clone()
+}
+
+/// The next `ev:call` the app passes on for `project` that `wanted` picks.
+async fn app_roster(
+    events: &mut broadcast::Receiver<Event>,
+    project: &str,
+    wanted: impl Fn(&CallRoster) -> bool,
+) -> CallRoster {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let event = tokio::time::timeout_at(deadline, events.recv())
+            .await
+            .expect("the roster in time")
+            .unwrap();
+        if let Event::Call(roster) = event
+            && roster.project == project
+            && wanted(&roster)
+        {
+            return roster;
+        }
+    }
+}
+
+/// The message of the next `ev:call-ended` the app passes on, and its project.
+async fn call_ended(events: &mut broadcast::Receiver<Event>) -> (String, String) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let event = tokio::time::timeout_at(deadline, events.recv())
+            .await
+            .expect("the call to end in time")
+            .unwrap();
+        if let Event::CallEnded { project_id, message } = event {
+            return (project_id, message);
+        }
+    }
+}
+
+/// How many of `slot`'s frames the app has had, and played.
+fn heard(app: &Nodus, slot: u8) -> (u64, u64) {
+    app.calls()
+        .stats(&[slot])
+        .first()
+        .map_or((0, 0), |(_, stats)| (stats.received, stats.played))
+}
+
+/// Waits until `slot`'s counts in `app` pass `received` and `played`.
+async fn hears(app: &Nodus, slot: u8, received: u64, played: u64) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let now = heard(app, slot);
+        if now.0 >= received && now.1 >= played {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "heard {now:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// UI-344…UI-347: two apps join a board's call muted, hear each other once
+/// unmuted, see each other's levels, stay in while one opens another board,
+/// and leave; one call at a time; the server going ends the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_apps_talk_mute_move_and_leave() {
+    let world = World::new(true);
+    let server = world.serve();
+    let shop = world.project(&server, "shop").await;
+    let kiosk = world.project(&server, "kiosk").await;
+    let (alice, _) = signed_in(&world, &server.url, "alice", ALICE_TOKEN, &[&shop, &kiosk]).await;
+    let (bob, mut bobs) = signed_in(&world, &server.url, "bob", BOB_TOKEN, &[&shop, &kiosk]).await;
+    assert!(alice.servers().list().await.iter().all(|s| s.calls));
+
+    // UI-344: in, muted.
+    alice.calls().join(&shop.id).await.unwrap();
+    let mine = alice.calls().current().unwrap();
+    assert_eq!(mine.phase, CallPhase::In);
+    assert!(mine.muted);
+    assert_eq!((mine.project_id.as_str(), mine.slot), (shop.id.as_str(), Some(0)));
+    bob.calls().join(&shop.id).await.unwrap();
+    let roster = app_roster(&mut bobs, &shop.id, |r| r.people.len() == 2).await;
+    assert_eq!(people(&roster), ["alice/d-alice@0 on -", "bob/d-bob@1 on -"]);
+
+    // Muted, Alice's talking goes nowhere.
+    assert!(alice.calls().feed(&talking()));
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(heard(&bob, 0), (0, 0));
+
+    // Unmuted, Bob hears her, and her level shows on his side.
+    alice.calls().set_muted(false);
+    my_call(&alice, |c| c.is_some_and(|c| !c.muted)).await;
+    assert!(alice.calls().feed(&talking()));
+    my_call(&bob, |c| c.is_some_and(|c| c.level(0) > 0.2)).await;
+    hears(&bob, 0, 40, 40).await;
+    let (received, _) = heard(&bob, 0);
+
+    // Bob opens the kiosk's board: still in the shop's call, and hearing it.
+    bob.board().presence(&kiosk.id, None, None);
+    let roster = app_roster(&mut bobs, &shop.id, |r| r.people.iter().any(|p| p.board.is_some())).await;
+    assert_eq!(people(&roster)[1], format!("bob/d-bob@1 on {}", kiosk.id));
+    assert_eq!(bob.calls().current().unwrap().project_id, shop.id);
+    assert!(alice.calls().feed(&talking()));
+    hears(&bob, 0, received + 40, 0).await;
+
+    // Alice leaves: out at once, and gone from Bob's call.
+    alice.calls().leave();
+    assert_eq!(alice.calls().current(), None);
+    app_roster(&mut bobs, &shop.id, |r| r.people.len() == 1).await;
+    my_call(&bob, |c| c.is_some_and(|c| c.levels.iter().all(|(slot, _)| *slot != 0))).await;
+
+    // One call at a time: joining the kiosk's takes Bob out of the shop's.
+    bob.calls().join(&kiosk.id).await.unwrap();
+    assert_eq!(bob.calls().current().unwrap().project_id, kiosk.id);
+    app_roster(&mut bobs, &shop.id, |r| r.people.is_empty()).await;
+
+    // The server goes: Bob is out, and told why.
+    drop(server);
+    let (project, message) = call_ended(&mut bobs).await;
+    assert_eq!(project, kiosk.id);
+    assert_eq!(message, "You’re out of the call. The server can’t be reached.");
+    assert_eq!(bob.calls().current(), None);
+}
+
+/// UI-344, UI-347: the microphone refused keeps the app out of the call;
+/// the member joining from their other device takes it out, saying so; a
+/// local board has no call.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_microphone_another_device_and_no_call_here() {
+    let world = World::new(true);
+    let server = world.serve();
+    let shop = world.project(&server, "shop").await;
+
+    let refused = app(&world, "refused", false).await;
+    link(&refused, &server.url, ALICE_TOKEN, &[&shop]).await;
+    let err = refused.calls().join(&shop.id).await.unwrap_err();
+    assert_eq!(err.message, MICROPHONE_REFUSED);
+    assert_eq!(refused.calls().current(), None);
+
+    let (laptop, mut laptops) = signed_in(&world, &server.url, "laptop", OCTO_TOKEN, &[&shop]).await;
+    let (phone, _) = signed_in(&world, &server.url, "phone", OCTO_PHONE_TOKEN, &[&shop]).await;
+    laptop.calls().join(&shop.id).await.unwrap();
+    phone.calls().join(&shop.id).await.unwrap();
+    let (project, message) = call_ended(&mut laptops).await;
+    assert_eq!(project, shop.id);
+    assert_eq!(message, "You’re in the call on another device now.");
+    assert_eq!(laptop.calls().current(), None);
+    assert_eq!(phone.calls().current().unwrap().phase, CallPhase::In);
+
+    let err = laptop.calls().join("no-such-project").await.unwrap_err();
+    assert_eq!(err.message, NO_CALL_HERE);
+}
+
+/// UI-343: a server whose hello doesn't say `calls` (one from before) has
+/// none: the app knows, and won't join.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_from_before_has_no_calls() {
+    let world = World::new(true);
+    let server = world.serve();
+    let shop = world.project(&server, "shop").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let before = hello_without_calls(listener, &server.url).await;
+    let (app, _) = signed_in(&world, &before, "alice", ALICE_TOKEN, &[&shop]).await;
+    assert!(app.servers().list().await.iter().all(|s| !s.calls));
+    let err = app.calls().join(&shop.id).await.unwrap_err();
+    assert_eq!(err.message, nodus_remote::NO_CALLS);
+    assert_eq!(app.calls().current(), None);
+}
+
+/// A front for `upstream` on `listener` that answers `GET /api/hello` as a
+/// server from before calls would, without `calls`, and passes everything
+/// else on.
+async fn hello_without_calls(listener: tokio::net::TcpListener, upstream: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = upstream.trim_start_matches("http://").to_owned();
+    let hello = nodus_wire::client::hello(&format!("http://{upstream}")).await.unwrap();
+    let body = json!({
+        "name": format!("{} (before calls)", hello.name), "version": hello.version,
+        "protocol": hello.protocol, "needsSetup": false, "features": hello.features
+    })
+    .to_string();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                continue;
+            };
+            let (upstream, body) = (upstream.clone(), body.clone());
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                if head.starts_with(b"GET /api/hello") {
+                    let answer = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(answer.as_bytes()).await;
+                    return;
+                }
+                let Ok(mut there) = tokio::net::TcpStream::connect(&upstream).await else {
+                    return;
+                };
+                if there.write_all(&head).await.is_ok() {
+                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut there).await;
+                }
+            });
+        }
+    });
+    url
+}
+
+/// The live recipe (T-96), run by hand: `cargo test -p nodus-server --test
+/// call live_server_for_apps -- --ignored --nocapture`. The server on
+/// `127.0.0.1:$NODUS_LIVE_PORT` (7463 by default) with two boards, `shop`
+/// and `kiosk`, and on the next port a front whose hello leaves `calls` out.
+/// It prints both addresses and Alice's and Bob's device tokens, for the
+/// apps' driver `connect`, and stops when `<world>/stop` appears, or after
+/// 30 minutes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "the live recipe: run by hand, for the app to connect to"]
+async fn live_server_for_apps() {
+    let world = World::new(true);
+    let port: u16 = std::env::var("NODUS_LIVE_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(7463);
+    let server = world.serve_on(&format!("127.0.0.1:{port}"));
+    let shop = world.project(&server, "shop").await;
+    let kiosk = world.project(&server, "kiosk").await;
+    let front = tokio::net::TcpListener::bind(("127.0.0.1", port + 1)).await.unwrap();
+    let before = hello_without_calls(front, &server.url).await;
+    let _ = writeln!(
+        std::io::stdout().lock(),
+        "LIVE url={} before={before} alice={ALICE_TOKEN} bob={BOB_TOKEN} shop={} kiosk={} world={}",
+        server.url,
+        shop.id,
+        kiosk.id,
+        world.root().display()
+    );
+    let stop = world.root().join("stop");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
+    while !stop.exists() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }

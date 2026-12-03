@@ -355,7 +355,7 @@ Sessions on a server run on Claude accounts its members add, from `claude setup-
 
 ### Calls
 
-Built after 1.0.45 (T-94), for saleem-hadad/nodus-feedback#26: the server's side. The app's side comes later (Not yet). The design follows the throwaway spike T-93 (draft PR #130), which measured TCP through the server.
+Built after 1.0.45 (T-94), for saleem-hadad/nodus-feedback#26: the server's side. The call's audio is 05 VOICE-046…VOICE-060 (T-95), and the app's side (joining from the title bar, the call socket kept open, Mute and Leave) is 08 UI-343…UI-347 (T-96). The design follows the throwaway spike T-93 (draft PR #130), which measured TCP through the server.
 
 - **SRV-187** **A call per board.** Each server board has one live audio call that the members can join. The server only forwards audio: each app records, encodes, mixes and plays it.
   - The hello says `calls: true`. A server from before leaves it out, which reads as false, and an app offers Join only where it's true.
@@ -635,7 +635,7 @@ Built after 1.0.45 (T-65). Code and tests: 22's `On a Nodus server's board`.
   - `files.rs`: uploads and files, ids the server didn't issue refused;
   - `pool.rs`: usage, a `rate_limit` moving the session, a failed account's sessions moved, waiting across a restart, a faked `StopFailure` without the session's own token changing nothing;
   - `together.rs`: presence named by token and relayed at most 20 times a second, dropped after 10 s or on disconnect; the terminal following the last typist; each prompt's sender; who allowed a view's command; two people drawing at once;
-  - `call.rs`: board calls (SRV-193);
+  - `call.rs`: board calls (SRV-193), and app cores on stand-in voice units joining them (UI-344…UI-347);
   - `update.rs`, against a fake releases API and a throwaway key (`NODUS_DEV_UPDATE_KEY`, debug builds only): no key, a bad signature and an older version refused; the newest signed release installed, then the server exiting.
 - The app's automation driver has a `connect` command, so e2e flows can run on a server project.
 - The two users, the firewall and the install script were checked by hand on an Ubuntu 24.04 VM, not in CI.
@@ -652,7 +652,7 @@ What the design has that isn't built:
 - The new tile showing a clone's progress: Add from GitHub shows `Cloning…` in its dialog.
 - The exact steps for revoking a `setup-token` on Claude's side.
 - Capture to a server project (CAP-149), and local sessions' board tools reaching server boards (TOOL-033).
-- The app's side of calls (SRV-187): joining from the avatars, the mic sending only speech, the Mac audio engine that mixes and plays through the voice-processing unit, and Mute and Leave while on another board. Mac first; Windows later.
+- Joining calls on Windows (UI-343 shows the count there, disabled).
 - Audio over UDP and a nearer path. Through lon1 from the UAE, TCP gave the spike about 420 ms mouth to ear and 4–5 audible gaps a minute (T-93).
 - Until the release signing key is made (`docs/server.md`, for maintainers), no release carries the server: the install script refuses to download, and servers refuse to update.
 

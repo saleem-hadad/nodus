@@ -53,6 +53,7 @@
 mod actions;
 mod app;
 mod board;
+mod calls;
 mod capture;
 mod consultants;
 mod coordinator;
@@ -92,6 +93,7 @@ pub use actions::ActionsApi;
 pub use app::AppApi;
 pub use board::BoardApi;
 pub use board::images_dir as board_images_dir;
+pub use calls::{CallAudio, CallFuture, CallPhase, CallsApi, MICROPHONE_REFUSED, MyCall, NO_CALL_HERE, ended_message};
 pub use capture::{CaptureApi, CaptureSystem, WindowSize};
 pub use consultants::{ConsultantsApi, NewConsultant};
 pub use coordinator::CoordinatorApi;
@@ -117,6 +119,7 @@ pub use nodus_platform::secrets::SafeStorage;
 pub use nodus_remote::GithubRepo;
 /// How often an app may say where it is on a server board (SRV-180).
 pub use nodus_remote::PRESENCE_EVERY;
+pub use nodus_remote::wire::call_socket::{CALL_FULL, CALL_LIMIT};
 /// What a mic implements and runs, for the window's mics (`VoiceApi::backend`).
 pub use nodus_voice::controller::{VoiceBackend, VoiceController};
 pub use notifications::Notifications;

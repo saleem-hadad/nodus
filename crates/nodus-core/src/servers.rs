@@ -447,7 +447,8 @@ impl Remotes {
                 None => (ServerState::Connecting, None, None),
             },
         };
-        let (version, features) = hello.map_or((None, Vec::new()), |h| (Some(h.version), h.features));
+        let (version, features, calls) =
+            hello.map_or((None, Vec::new(), false), |h| (Some(h.version), h.features, h.calls));
         ServerInfo {
             id: record.id.clone(),
             url: record.url.clone(),
@@ -458,6 +459,7 @@ impl Remotes {
             login: record.login.clone(),
             github_id: record.github_id,
             features,
+            calls,
         }
     }
 
@@ -802,6 +804,10 @@ async fn pass_on(core: Weak<Inner>, server_id: String, mut events: RemoteEvents)
                 });
             }
             RemoteEvent::Event(event) => {
+                // SRV-192: this app's call forgets who left it.
+                if let Event::Call(roster) = &event {
+                    core.calls.heard(roster);
+                }
                 let status = match &event {
                     Event::Status {
                         session_id,

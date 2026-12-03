@@ -26,6 +26,11 @@
 //!                                                  adds a server (SRV-060) and links its projects by
 //!                                                  name or id ("link":"all" for every one); gives
 //!                                                  {server, linked}
+//! {"cmd":"call"}                                   this app's board call (UI-343…UI-347):
+//!                                                  {mine: {phase, slot, muted, me, levels…} | null,
+//!                                                  people, joining, notice, stats: {slot: counts}}
+//! {"cmd":"call-feed","path":"/…/speech.wav"}     what the call's microphone hears next
+//!                                                  (48 kHz mono WAV), as if someone spoke
 //! {"cmd":"open","project":"storefront"}          a project's board, by name
 //! {"cmd":"board","project":"storefront"}         that board as the core has it (cards, notes, ink, views)
 //! {"cmd":"doc","path":"docs/intent.md","x":400,"y":300}   a doc card put on the open board
@@ -51,6 +56,7 @@
 //! {"cmd":"stub","name":"summarize","phases":["done",null],"results":[{…}]}   what summarize answers (spec 11)
 //! {"cmd":"stub","name":"pickFolder","path":"/…"}   the folder picker answers this at once
 //! {"cmd":"stub","name":"pickFile","path":"/…"}     so does Replace App Key…'s file picker
+//! {"cmd":"stub","name":"microphone","allowed":false}   Join's microphone check says no (UI-344)
 //! {"cmd":"opened"}                                  pages the app opened in the browser (it only notes
 //!                                                  them while driven): {urls}
 //! {"cmd":"whats-new","seen":"1.0.15"}              What's new with the slides since that version
@@ -232,6 +238,12 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .map(std::path::PathBuf::from);
             cx.update(|cx| cx.set_global(crate::app::PickFolderStub(path)));
+            Ok(Value::Null)
+        }
+        // UI-344: Join's microphone check answers this, without asking macOS.
+        "stub" if command.get("name").and_then(Value::as_str) == Some("microphone") => {
+            let allowed = command.get("allowed").and_then(Value::as_bool).unwrap_or(true);
+            cx.update(|cx| cx.set_global(crate::board::presence::MicrophoneStub(allowed)));
             Ok(Value::Null)
         }
         "stub" if command.get("name").and_then(Value::as_str) == Some("pickFile") => {
@@ -570,6 +582,25 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
             screenshot(cx, &path).await
         }
         "connect" => connect(&nodus, command, cx).await,
+        // UI-343…UI-347: this app's call, the board on show's call as its
+        // server last said, and each sender's jitter buffer counts.
+        "call" => Ok(call_state(&nodus, cx)),
+        // What the call's microphone hears next, as if someone spoke: a WAV
+        // file, 48 kHz mono, 16-bit or float (`say -o x.wav
+        // --data-format=LEF32@48000`). Echo cancellation takes out anything
+        // the speakers play, so a person can't be stood in for that way.
+        "call-feed" => {
+            let path = command
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or("call-feed needs a path")?;
+            let samples = read_wav(std::path::Path::new(path))?;
+            let seconds = samples.len() as f64 / 48_000.0;
+            if !nodus.calls().feed(&samples) {
+                return Err("not in a call".into());
+            }
+            Ok(json!({ "seconds": seconds }))
+        }
         "open" => {
             // A project's board by name, as a double-click on its folder opens it.
             let name = command.get("project").and_then(Value::as_str).unwrap_or_default();
@@ -1029,6 +1060,102 @@ async fn connect(nodus: &nodus_core::Nodus, command: &Value, cx: &mut AsyncApp) 
         }
     }
     Ok(serde_json::json!({ "server": server, "linked": linked }))
+}
+
+/// The driver's `call`: `{mine, people, joining, notice, stats}`. `mine` is
+/// this app's call or null; `people` the board on show's call (or, on the
+/// grid, this app's call's); `stats` each sender's jitter buffer counts in
+/// this app's call, by slot, wherever the app is.
+fn call_state(nodus: &nodus_core::Nodus, cx: &mut AsyncApp) -> Value {
+    let mine = nodus.calls().current();
+    let (people, joining, notice, in_mine) = cx.update(|cx| {
+        let Some(shell) = window::main_shell(cx) else {
+            return (Vec::new(), false, None, Vec::new());
+        };
+        let state = shell.read(cx).state.read(cx);
+        let project = state
+            .route
+            .project_id()
+            .map(str::to_owned)
+            .or_else(|| mine.as_ref().map(|c| c.project_id.clone()));
+        let peers = state.peers.read(cx);
+        let in_mine = mine
+            .as_ref()
+            .map_or_else(Vec::new, |c| peers.call_people(&c.project_id).to_vec());
+        match project {
+            Some(project) => (
+                peers.call_people(&project).to_vec(),
+                peers.joining(&project),
+                peers
+                    .notice(&project)
+                    .map(|n| json!({ "message": n.message, "microphone": n.microphone })),
+                in_mine,
+            ),
+            None => (Vec::new(), false, None, in_mine),
+        }
+    });
+    let slots: Vec<u8> = in_mine.iter().map(|p| p.slot).collect();
+    let stats: serde_json::Map<String, Value> = nodus
+        .calls()
+        .stats(&slots)
+        .into_iter()
+        .map(|(slot, s)| {
+            let counts = json!({
+                "received": s.received, "played": s.played, "fec": s.fec, "concealed": s.concealed,
+                "skipped": s.skipped, "late": s.late, "gaps": s.gaps, "spurts": s.spurts,
+            });
+            (slot.to_string(), counts)
+        })
+        .collect();
+    let mine = mine.map(|c| {
+        json!({
+            "server": c.server_id, "project": c.project_id, "phase": format!("{:?}", c.phase),
+            "slot": c.slot, "muted": c.muted, "prompting": c.prompting, "me": c.me,
+            "levels": c.levels, "deviceError": c.device_error,
+        })
+    });
+    json!({ "mine": mine, "people": people, "joining": joining, "notice": notice, "stats": stats })
+}
+
+/// A WAV file's samples as 48 kHz mono floats: 16-bit PCM or 32-bit float.
+fn read_wav(path: &std::path::Path) -> Result<Vec<f32>, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err("not a WAV file".into());
+    }
+    let (mut format, mut at) = (None, 12);
+    while at + 8 <= bytes.len() {
+        let id = &bytes[at..at + 4];
+        let len = u32::from_le_bytes([bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]]) as usize;
+        let body = bytes.get(at + 8..at + 8 + len).ok_or("a WAV chunk runs past the end")?;
+        match id {
+            b"fmt " if body.len() >= 16 => {
+                let kind = u16::from_le_bytes([body[0], body[1]]);
+                let channels = u16::from_le_bytes([body[2], body[3]]);
+                let rate = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
+                let bits = u16::from_le_bytes([body[14], body[15]]);
+                format = Some((kind, channels, rate, bits));
+            }
+            b"data" => {
+                return match format {
+                    Some((1, 1, 48_000, 16)) => Ok(body
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|b| f32::from(i16::from_le_bytes(*b)) / 32_768.0)
+                        .collect()),
+                    // 0xFFFE: WAVE_FORMAT_EXTENSIBLE, as `say` writes float.
+                    Some((3 | 0xfffe, 1, 48_000, 32)) => {
+                        Ok(body.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect())
+                    }
+                    other => Err(format!("not 48 kHz mono 16-bit or float: {other:?}")),
+                };
+            }
+            _ => {}
+        }
+        at += 8 + len + (len & 1);
+    }
+    Err("no data in the WAV file".into())
 }
 
 async fn core(nodus: &nodus_core::Nodus, command: &Value) -> Result<Value, String> {

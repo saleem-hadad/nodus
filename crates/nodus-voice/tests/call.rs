@@ -156,6 +156,26 @@ fn joins_muted_and_sends_only_speech_once_unmuted() {
     assert!(out.iter().enumerate().all(|(i, f)| f.seq == i as u32));
 }
 
+/// What's fed stands in for what the microphone hears, for as long as it
+/// lasts; then the microphone is heard again.
+#[test]
+fn speech_fed_in_is_sent_as_if_heard() {
+    let mut rig = Rig::new();
+    let mut frames = rig.call.take_frames().unwrap();
+    rig.call.set_muted(false);
+    rig.capture(&room(RATE * 2));
+    rig.call.feed(&speech(RATE, -22.0));
+    // The device captures room noise; the call hears the speech.
+    rig.capture(&room(RATE));
+    rig.capture(&room(RATE / 2));
+    let out = sent(&mut frames);
+    assert!(out.len() >= 40, "{} frames", out.len());
+    assert!(out[0].start && out.last().unwrap().end);
+    // Fed out: room noise sends nothing again.
+    rig.capture(&room(RATE));
+    assert!(sent(&mut frames).is_empty());
+}
+
 #[test]
 fn a_voice_prompt_mutes_the_send_and_says_so() {
     let mut rig = Rig::new();

@@ -391,7 +391,10 @@ mod tests {
         let line = lines.iter().find(|line| line.contains("PANIC")).expect("a panic line");
         let rest = after_time(line);
         assert!(rest.starts_with("PANIC thread 'worker' at "), "{rest}");
-        assert!(rest.contains("app_log.rs:") && rest.ends_with(": boom at once"), "{rest}");
+        assert!(
+            rest.contains("app_log.rs:") && rest.ends_with(": boom at once"),
+            "{rest}"
+        );
     }
 
     #[test]

@@ -5,9 +5,10 @@
 //! state from the canvas and call these commands.
 
 use gpui::{Context, Task};
-use nodus_board::compose::{ContextItem, Kind, Thing, opening, status_word, unless_bare, with_context};
+use nodus_board::compose::{ContextItem, Kind, Thing, opening, status_word, unless_bare};
 use nodus_board::geometry::Point;
 use nodus_board::ink_draw::{fallback_width, stroke_box};
+use nodus_board::mention::{Mention, bar_message};
 use nodus_domain::{
     BoardNote, BubbleRoute, CreateSessionOptions, FolderColor, Rect, SessionEffort, SessionModel, SessionStatus,
     ShapeKind, file_stem, js,
@@ -25,13 +26,18 @@ use super::scene::{FlowNode, NodeKind};
 /// (BUBBLE-033), in board units.
 const SPOT_AREA: (f64, f64) = (1400.0, 1000.0);
 
-/// What the prompt bar sends (`Submission`).
+/// What the prompt bar sends (`Submission`). A session's text goes with
+/// what its `@` mentions stand for (spec 11 BAR-045).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Submission {
     /// A new Claude session on the text, with the selection as context.
-    Session { text: String },
+    Session { text: String, mentions: Vec<Mention> },
     /// The text, sent into a session on the board.
-    Into { session_id: String, text: String },
+    Into {
+        session_id: String,
+        text: String,
+        mentions: Vec<Mention>,
+    },
     /// A view made from the text.
     View { text: String },
     /// A sticky note of the text.
@@ -453,14 +459,19 @@ impl BoardCanvas {
     pub fn submit_from_bar(&mut self, submission: Submission, cx: &mut Context<'_, Self>) -> Task<bool> {
         match submission {
             // MODEL-022: on the model and effort the bar's chip names.
-            Submission::Session { text } => {
+            Submission::Session { text, mentions } => {
                 let choice = self.bar_model_choice(cx);
-                self.start_bar_session(&text, Place::Default, choice.model, choice.effort, cx)
+                self.start_bar_session(&text, &mentions, Place::Default, choice.model, choice.effort, cx)
             }
-            // BAR-042, ASK-016: what else is picked with it goes along.
-            Submission::Into { session_id, text } => {
+            // BAR-042, ASK-016: what else is picked with it goes along;
+            // BAR-045: and what it mentions, each thing once.
+            Submission::Into {
+                session_id,
+                text,
+                mentions,
+            } => {
                 let context = self.context_sent_into(&session_id, &self.state.read(cx).docs);
-                let text = with_context(&context, &text);
+                let text = bar_message(self.board.as_ref(), &context, &text, &mentions);
                 self.send_to_session(session_id, text, cx)
             }
             // BOARD-136.
@@ -489,8 +500,10 @@ impl BoardCanvas {
         cx: &mut Context<'_, Self>,
     ) -> Task<bool> {
         match route {
-            Some(BubbleRoute::Session(model)) => self.start_bar_session(&text, Place::Spot(at), Some(model), None, cx),
-            None => self.start_bar_session(&text, Place::Spot(at), None, None, cx),
+            Some(BubbleRoute::Session(model)) => {
+                self.start_bar_session(&text, &[], Place::Spot(at), Some(model), None, cx)
+            }
+            None => self.start_bar_session(&text, &[], Place::Spot(at), None, None, cx),
             Some(BubbleRoute::Note) => {
                 self.put_note(text, FolderColor::Yellow, at, false, cx);
                 Task::ready(true)
@@ -548,16 +561,18 @@ impl BoardCanvas {
     /// view; the prompt rides on it as a note, or stays as one if it can't
     /// start. Beside the selection (ASK-031), its top left is where it was
     /// told; on the bubble's spot too, and the board stays where it is.
-    /// `model` and `effort` are those it runs on.
+    /// `model` and `effort` are those it runs on; `mentions` the things the
+    /// text mentions with `@` (BAR-045).
     fn start_bar_session(
         &mut self,
         text: &str,
+        mentions: &[Mention],
         place: Place,
         model: Option<SessionModel>,
         effort: Option<SessionEffort>,
         cx: &mut Context<'_, Self>,
     ) -> Task<bool> {
-        let started = self.start_bar_card(text, place, model, effort, None, cx);
+        let started = self.start_bar_card(text, mentions, place, model, effort, None, cx);
         cx.spawn(async move |_, _| {
             started.await;
             true
@@ -567,10 +582,13 @@ impl BoardCanvas {
     /// [`Self::start_bar_session`], giving the new card's session id; none
     /// when it couldn't start (its prompt is a note then). `given` is the
     /// sessions picked and the context as an ask took them (ASK-046); with
-    /// none, the selection's now.
+    /// none, the selection's now. What `mentions` stand for goes with the
+    /// context, each thing once (BAR-045).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn start_bar_card(
         &mut self,
         text: &str,
+        mentions: &[Mention],
         place: Place,
         model: Option<SessionModel>,
         effort: Option<SessionEffort>,
@@ -619,13 +637,15 @@ impl BoardCanvas {
             created_at: crate::parity::now_ms(cx),
             extra: serde_json::Map::new(),
         };
+        let prompt = bar_message(self.board.as_ref(), &context, text, mentions);
+        // Its prompt opens with the context, so it's named for what was asked.
+        let name = (prompt != text).then(|| truncate(text.split('\n').next().unwrap_or_default(), 64));
         let opts = CreateSessionOptions {
             x: pos.x,
             y: pos.y,
-            initial_prompt: Some(with_context(&context, text)),
+            initial_prompt: Some(prompt),
             parents: (!sources.is_empty()).then(|| sources.iter().map(|c| c.node.session_id.clone()).collect()),
-            // Its prompt opens with the context, so it's named for what was asked.
-            name: (!context.is_empty()).then(|| truncate(text.split('\n').next().unwrap_or_default(), 64)),
+            name,
             expanded: Some(true),
             auto_mode: Some(true),
             model: model.map(|m| m.as_str().to_owned()),
@@ -856,14 +876,21 @@ impl BoardCanvas {
     /// when its text should clear.
     pub fn submit_ask(&mut self, text: &str, bounds: Rect, cx: &mut Context<'_, Self>) -> Task<bool> {
         match ask_outcome(text, &self.picked(bounds, cx)) {
-            AskOutcome::Into { session_id, text } => self.submit_from_bar(Submission::Into { session_id, text }, cx),
+            AskOutcome::Into { session_id, text } => self.submit_from_bar(
+                Submission::Into {
+                    session_id,
+                    text,
+                    mentions: Vec::new(),
+                },
+                cx,
+            ),
             AskOutcome::Pick { text, at } => {
                 self.pick_ask(text, bounds, at, cx);
                 Task::ready(true)
             }
             AskOutcome::Session { text, at } => {
                 let (model, effort) = self.settings_model(cx);
-                self.start_bar_session(&text, Place::Beside { at, keep: false }, model, effort, cx)
+                self.start_bar_session(&text, &[], Place::Beside { at, keep: false }, model, effort, cx)
             }
         }
     }

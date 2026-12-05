@@ -1,7 +1,8 @@
-//! The field's keys (BAR-009, BAR-015, BAR-016, BAR-021, BAR-023), seen
-//! before the field's own editing; nothing while an input method composes.
-//! ↑, ↓ and Tab are the field's own bindings, so the menu takes them as
-//! actions ([`BoardCanvas::bar_menu_move`], [`BoardCanvas::bar_menu_tab`]).
+//! The field's keys (BAR-009, BAR-015, BAR-016, BAR-021, BAR-023, BAR-044),
+//! seen before the field's own editing; nothing while an input method
+//! composes. ↑, ↓ and Tab are the field's own bindings, so the `@` picker and
+//! the menu take them as actions ([`BoardCanvas::bar_mention_move`],
+//! [`BoardCanvas::bar_menu_move`], [`BoardCanvas::bar_menu_tab`]).
 
 use gpui::{Context, EntityInputHandler as _, KeyDownEvent, Window};
 use nodus_board::compose::SlashCommand;
@@ -25,6 +26,15 @@ impl BoardCanvas {
         if key == "k" && (m.platform || m.control) {
             return self.on_key_down(e, false, cx);
         }
+        // BAR-044: Return picks the `@` picker's row; Esc closes it, the
+        // field keeping the keyboard.
+        let plain = !m.shift && !m.platform && !m.control && !m.alt;
+        if key == "enter" && plain && self.bar_mention_pick(None, window, cx) {
+            return true;
+        }
+        if key == "escape" && self.bar_mention_dismiss(window, cx) {
+            return true;
+        }
         let commands = self.bar_commands();
         let menu_open = !commands.is_empty();
         let highlighted = self.overlays.bar.active.min(commands.len().saturating_sub(1));
@@ -38,7 +48,7 @@ impl BoardCanvas {
             cx.notify();
             return true;
         }
-        if key == "enter" && !m.shift && !m.platform && !m.control && !m.alt {
+        if key == "enter" && plain {
             self.bar_submit(cx);
             return true;
         }

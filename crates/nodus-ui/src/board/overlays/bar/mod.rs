@@ -7,6 +7,7 @@
 //! `bar_context_count`) is in `board/bar.rs`.
 
 mod keys;
+mod mention;
 mod popovers;
 mod text;
 mod view;
@@ -15,6 +16,7 @@ mod voice;
 use gpui::component::input::{InputEvent, TextareaState};
 use gpui::{AppContext as _, Context, Entity, Focusable as _, Subscription, Window};
 use nodus_board::compose::{SlashCommand, Target, match_commands, take_command};
+use nodus_board::mention::Composed;
 use nodus_domain::{FolderColor, js};
 
 use crate::board::bar::Submission;
@@ -22,10 +24,12 @@ use crate::board::canvas::BoardCanvas;
 use crate::board::layout::card_title;
 
 /// What's open above the pill: the slash menu with its commands and the
-/// one highlighted, or the colour picker.
+/// one highlighted, the `@` picker with its rows, or the colour picker.
 #[derive(Clone, PartialEq)]
 pub(crate) enum Popover {
     Menu(Vec<SlashCommand>, usize),
+    /// BAR-043: the `@` picker's rows.
+    Mention(Vec<nodus_board::mention::Mentionable>),
     Picker,
     /// MODEL-020: the model menu.
     Model,
@@ -44,6 +48,8 @@ pub(crate) struct Bar {
     pub focused: bool,
     /// The highlighted command while the slash menu is open.
     pub active: usize,
+    /// The `@` picker (BAR-043).
+    pub mention: crate::mention::MentionMenu,
     /// Esc closed the slash menu; typing opens it again.
     pub menu_dismissed: bool,
     /// The selected session the user chose not to send into.
@@ -86,6 +92,7 @@ impl Default for Bar {
             color: FolderColor::Yellow,
             focused: false,
             active: 0,
+            mention: Default::default(),
             menu_dismissed: false,
             dropped: None,
             last_into: None,
@@ -154,7 +161,9 @@ impl BoardCanvas {
     }
 
     /// BAR-018: an edit; `/view ` or `/note ` typed out becomes a token.
+    /// BAR-043: the `@` picker follows the words.
     fn bar_changed(&mut self, value: String, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.bar_mention_changed(window, cx);
         let bar = &mut self.overlays.bar;
         if bar.setting {
             bar.text = value;
@@ -180,13 +189,19 @@ impl BoardCanvas {
 
     /// Sets the field's text from the bar, the caret at the end.
     pub(crate) fn bar_set_text(&mut self, text: String, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.overlays.bar.text = text.clone();
+        self.bar_set_composed(&Composed::plain(text), window, cx);
+    }
+
+    /// Sets the field's words from the bar, their mentions chips
+    /// (BAR-046), the caret at the end.
+    pub(crate) fn bar_set_composed(&mut self, composed: &Composed, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.overlays.bar.text = composed.text.clone();
         let Some(field) = self.overlays.bar.field.clone() else {
             return;
         };
         self.overlays.bar.setting = true;
         field.update(cx, |s, cx| {
-            s.set_value(text, window, cx);
+            s.set_value(crate::mention::content(composed), window, cx);
             let end = s.value().len();
             s.set_selected_range(end..end, cx);
         });
@@ -368,7 +383,8 @@ impl BoardCanvas {
         }
     }
 
-    /// BAR-009…BAR-012: Return.
+    /// BAR-009…BAR-012: Return. BAR-045: a session's words go with what
+    /// they mention.
     pub(crate) fn bar_submit(&mut self, cx: &mut Context<'_, Self>) {
         let words = js::trim(&self.overlays.bar.text).to_owned();
         let menu_open = !self.bar_commands().is_empty();
@@ -389,8 +405,12 @@ impl BoardCanvas {
                 Some(into) => Submission::Into {
                     session_id: into.session_id,
                     text: words,
+                    mentions: self.bar_mentions(cx),
                 },
-                None => Submission::Session { text: words },
+                None => Submission::Session {
+                    text: words,
+                    mentions: self.bar_mentions(cx),
+                },
             },
         };
         self.overlays.bar.sending = true;

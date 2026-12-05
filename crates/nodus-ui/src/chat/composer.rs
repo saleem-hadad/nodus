@@ -125,7 +125,7 @@ impl ChatView {
         let stop = busy.then(|| self.stop_button(&t, cx));
         let field = Textarea::new(&self.composer)
             // CHAT-058: a mention is a chip.
-            .token(super::mention::chip(&t, self.scale))
+            .token(crate::mention::chip(&t, self.scale))
             .appearance(false)
             .xsmall()
             .text_size(self.px(14.))

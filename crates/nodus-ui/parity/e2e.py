@@ -266,10 +266,17 @@ def run(a):
     card_menu(a, claude, "Collapse")
     a.until("its menu's Collapse collapses it (saved)", lambda: not (a.card(claude) or {}).get("expanded"))
     select(a, [claude])
-    a.steps([K("e"), W(900)])
+    a.steps([K("e"), {"cmd": "type", "text": "on expand"}, W(900)])
     a.until("E on the selected card expands it (saved)", lambda: (a.card(claude) or {}).get("expanded") is True)
-    card_menu(a, claude, "Collapse")
+    keys = next((e for e in a.route().get("expanded") or [] if e["id"] == claude), {})
+    a.expect("…and what's typed at once goes into its chat's composer, not the board or its terminal "
+             "(XCARD-026, CHAT-030)", keys.get("keyboard") == "composer" and keys.get("composer") == "on expand"
+             and "on expand" not in read(a.path("claude-input.log")), keys)
+    a.steps([K("cmd-a"), K("backspace"), W(200)])
+    # Its menu, straight from the composer: no press on the board between.
+    a.steps([M("right", *card_head(a, claude)), W(300), {"cmd": "pick", "label": "Collapse"}, W(900)])
     a.until("…and Collapse again", lambda: not (a.card(claude) or {}).get("expanded"))
+    a.expect("…which gives the board its keys back (XCARD-026)", a.route().get("boardKeys") is True, a.route())
 
     print("6. Archive (⌫ on the selected card) and restore (the archived card's menu), on storefront")
     # A session nothing was said in is dropped, not archived (SESS-091): the

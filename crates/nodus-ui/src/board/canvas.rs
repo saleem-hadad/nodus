@@ -368,6 +368,9 @@ pub struct BoardCanvas {
     pub(crate) pending_link_label: Option<String>,
     /// The board was read-only when last drawn (SRV-028).
     pub(crate) read_only_seen: bool,
+    /// Cards just collapsed: the board takes the keyboard from any that had
+    /// it when next drawn (XCARD-026).
+    pub(crate) collapsed: Vec<String>,
     /// What this window last told the server of where it is (SRV-180).
     pub(crate) presence: super::presence::PresenceOut,
     _subscriptions: Vec<Subscription>,
@@ -490,6 +493,7 @@ impl BoardCanvas {
             glow_timer: None,
             pending_link_label: None,
             read_only_seen: false,
+            collapsed: Vec::new(),
             presence: super::presence::PresenceOut::default(),
             _subscriptions: subscriptions,
         };

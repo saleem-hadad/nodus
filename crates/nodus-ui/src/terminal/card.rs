@@ -57,6 +57,24 @@ pub fn card_chat(session_id: &str, cx: &App) -> Option<Entity<ChatView>> {
     cx.try_global::<CardHosts>()?.chats.get(session_id)?.upgrade()
 }
 
+/// Where an expanded card's keyboard is (its chat's composer, its terminal,
+/// or neither) and what's in its composer, for the board as the card
+/// collapses and for the test driver; `None` for a card that isn't expanded.
+pub fn card_keyboard(session_id: &str, window: &Window, cx: &App) -> Option<(Option<&'static str>, Option<String>)> {
+    let hosts = cx.try_global::<CardHosts>()?;
+    let host = hosts.hosts.get(session_id)?.upgrade()?;
+    let chat = hosts.chats.get(session_id).and_then(WeakEntity::upgrade);
+    let chat = chat.as_ref().map(|c| c.read(cx));
+    let keyboard = if chat.is_some_and(|c| c.composer_handle(cx).is_focused(window)) {
+        Some("composer")
+    } else if host.read(cx).is_focused(window) {
+        Some("terminal")
+    } else {
+        None
+    };
+    Some((keyboard, chat.map(|c| c.composer.read(cx).value().to_string())))
+}
+
 /// Says whether a wheel event over a session's card terminal scrolls it;
 /// called with the session id and whether Ctrl is held (TERM-104…TERM-106).
 pub type CardWheelGate = Rc<dyn Fn(&str, bool, &mut App) -> bool>;
@@ -143,8 +161,10 @@ impl CardTerminals {
     /// Focuses the card's terminal, at once or as soon as it's attached
     /// (TERM-095, TERM-100).
     pub fn focus(&self, session_id: &str, window: &mut Window, cx: &mut App) {
-        // CHAT-030: a chat's composer takes the keyboard instead.
-        if let Some(chat) = ChatViews::get(session_id, cx) {
+        // CHAT-030: a chat's composer takes the keyboard instead: the card's
+        // own (a session window opened on it since was the last chat made,
+        // and once it's closed it names none), else the one on screen.
+        if let Some(chat) = card_chat(session_id, cx).or_else(|| ChatViews::get(session_id, cx)) {
             let handle = chat.read(cx).composer_handle(cx);
             window.focus(&handle, cx);
             return;

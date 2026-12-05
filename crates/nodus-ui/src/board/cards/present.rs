@@ -500,6 +500,8 @@ pub struct ExpandedStart {
     /// Whether the session was live when last woken, for the loading label.
     pub started_live: bool,
     pub wakes: u64,
+    /// The wake the card last took the keyboard for (XCARD-026).
+    pub focused: u64,
 }
 
 /// XCARD-026
@@ -517,13 +519,16 @@ pub enum WakeEffect {
 
 impl ExpandedStart {
     /// XCARD-019: started on first render iff live, already open, or a wake
-    /// was asked for before the card rendered.
+    /// was asked for before the card rendered. That wake (Expand, E, the
+    /// corner's Expand) is the card's first, which it takes the keyboard for
+    /// as for any other (XCARD-026).
     pub fn new(live: bool, needs_open: bool, pending_wake: bool, now: Instant) -> Self {
         Self {
             started: live || !needs_open || pending_wake,
             woke_at: pending_wake.then_some(now),
             started_live: live,
-            wakes: 0,
+            wakes: u64::from(pending_wake),
+            focused: 0,
         }
     }
 
@@ -557,6 +562,16 @@ impl ExpandedStart {
     /// XCARD-026: focus only right after a wake.
     pub fn should_focus(&self, now: Instant) -> bool {
         self.woke_at.is_some_and(|at| now.duration_since(at) < FOCUS_WINDOW)
+    }
+
+    /// XCARD-026: whether the card takes the keyboard on this render: once
+    /// for each wake, while its terminal is enabled and the wake is recent.
+    pub fn take_focus(&mut self, enabled: bool, now: Instant) -> bool {
+        let take = enabled && self.should_focus(now) && self.focused != self.wakes;
+        if take {
+            self.focused = self.wakes;
+        }
+        take
     }
 
     /// XCARD-011: Resume / Restart shows.
@@ -1362,6 +1377,31 @@ mod tests {
         assert!(!s.enabled(true, true));
         assert!(!s.enabled(false, false));
         assert_eq!(s.loading_label(true), "Starting shell…");
+    }
+
+    #[test]
+    fn xcard_026_expanding_a_card_gives_it_the_keyboard_once_per_wake() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        // Expand, E or the corner's Expand wakes the card before it renders
+        // expanded: its first render takes the keyboard, and only that one.
+        let mut s = ExpandedStart::new(true, false, true, t0);
+        assert!(s.take_focus(true, t0));
+        assert!(!s.take_focus(true, t0 + ms(16)));
+        // A wake while expanded (a click on it, Resume) takes it again.
+        s.wake(true, false, &Phase::Ready, t0 + ms(5000));
+        assert!(s.take_focus(true, t0 + ms(5000)));
+        assert!(!s.take_focus(true, t0 + ms(5016)));
+        // Not while its terminal is off (the window has the session,
+        // XCARD-021); once it's on again, if the wake is still recent.
+        let mut s = ExpandedStart::new(true, false, true, t0);
+        assert!(!s.take_focus(false, t0));
+        assert!(s.take_focus(true, t0 + ms(100)));
+        let mut s = ExpandedStart::new(true, false, true, t0);
+        assert!(!s.take_focus(true, t0 + FOCUS_WINDOW));
+        // Restored expanded after a restart, or live: never.
+        assert!(!ExpandedStart::new(true, false, false, t0).take_focus(true, t0));
+        assert!(!ExpandedStart::new(false, true, false, t0).take_focus(true, t0));
     }
 
     #[test]

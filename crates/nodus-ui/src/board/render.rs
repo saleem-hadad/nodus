@@ -1508,6 +1508,13 @@ impl Render for BoardCanvas {
             window.focus(&self.focus, cx);
         }
         self.read_only_seen = read_only;
+        // XCARD-026: a card collapsed with the keyboard in it (its chat's
+        // composer or its terminal) gives the board its keys back.
+        for id in std::mem::take(&mut self.collapsed) {
+            if crate::terminal::card::card_keyboard(&id, window, cx).is_some_and(|(keys, _)| keys.is_some()) {
+                window.focus(&self.focus, cx);
+            }
+        }
         let bar = (!read_only).then(|| self.render_bar(window, cx));
         let search = self.render_search(window, cx);
         let merge = self.render_merge(window, cx);

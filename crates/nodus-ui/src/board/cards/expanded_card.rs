@@ -62,7 +62,6 @@ impl Global for Wheel {}
 struct XState {
     start: ExpandedStart,
     seen: u64,
-    focused_wake: u64,
 }
 
 /// The expanded card's body (XCARD-002…XCARD-028, XCARD-031).
@@ -95,7 +94,6 @@ pub fn body(
             XState {
                 start: ExpandedStart::new(live, needs_open, pending, now),
                 seen,
-                focused_wake: 0,
             }
         }
     });
@@ -120,12 +118,10 @@ pub fn body(
         if effect == Some(WakeEffect::Reattach) {
             host.reattach(&id, cx);
         }
-        let (should, wakes, focused) = {
-            let s = state.read(cx);
-            (s.start.should_focus(now), s.start.wakes, s.focused_wake)
-        };
-        if enabled && should && focused != wakes {
-            state.update(cx, |s, _| s.focused_wake = wakes);
+        // XCARD-026, CHAT-030: a chat card's composer, or a terminal card's
+        // terminal, takes the keyboard once for each wake, the one that
+        // expanded it included.
+        if state.update(cx, |s, _| s.start.take_focus(enabled, now)) {
             host.focus(&id, window, cx);
         }
     }

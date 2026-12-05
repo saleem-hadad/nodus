@@ -498,7 +498,7 @@ Added after 1.0.44: part (a) of 18 §14, designed in T-63 and built in T-64, wit
 - **RAIL-162** **Steps.** The server steps its boards' rails (RAIL-053, SRV-220), and the app's 5 s loop leaves server boards out. The server's changes reach each app as `board-changed` (SRV-186), and each app draws a ticket riding an arrow (RAIL-110) from the board it loads.
 - **RAIL-163** **Worktrees.** The server makes a ticket's worktree where a server card's goes, on the ticket's own branch, then sets it up and trusts it (SRV-223). While its `.nodus/setup` runs, the ticket's card says `Working · setting up: <the script's last line>` (TICKET-020).
 - **RAIL-164** **Whose work.** The server sessions behind a rail are started by nobody (SRV-225, SRV-228): a ticket's session, ▶'s, a rail's one session and its brain.
-  - Their commits and pull requests are the App's bot's.
+  - A ticket's own session and ▶'s commit as the ticket's maker, with the App's bot as committer; a rail's one session and its brain commit as the bot alone (SRV-249). Their pull requests are the bot's.
   - Nobody is notified when one waits or needs someone. The board shows it to everyone.
   - Rails and tickets record who made them (`createdBy`, SRV-228), and a ticket another member made says `From @<login>` in its card (TICKET-020).
 - **RAIL-165** **The brain on a server** reads the code in a worktree of its own (SRV-225), cut from the default branch when it started. Its playbook (RAIL-122) gains a last line on a server: `Your folder is a checkout of <default> from when you started. Before you read the code a ticket touches, run git fetch origin, then git merge --ff-only origin/<default>.`, `<default>` being the project's default branch.

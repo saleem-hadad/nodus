@@ -166,7 +166,7 @@ fn after(board: &BoardState, args: &Value) -> Result<Vec<(String, Option<Transfe
 
 /// A link's end held by `id`, at the middle of its box, as the drawing
 /// tools put one.
-fn end_on(id: &str, r: Rect) -> LinkEnd {
+pub(super) fn end_on(id: &str, r: Rect) -> LinkEnd {
     LinkEnd {
         node: Some(id.to_owned()),
         x: r.x + r.w / 2.0,

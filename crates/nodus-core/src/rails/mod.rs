@@ -6,7 +6,9 @@
 //! (`outputs.rs`). A rail with a brain has a session planning its tickets,
 //! told what happens to them (`brain.rs`). Rails pause at the account's
 //! usage limit, and go on when it resets (`limits.rs`). The board tools'
-//! rail tools poke it (`tools.rs`).
+//! rail tools poke it (`tools.rs`). Claude sets a rail up from one line
+//! (`rails:draft-rail`, RAIL-182…RAIL-186): a rail has one draft at a
+//! time, and its tickets wait while it runs (RAIL-177).
 //!
 //! On a Nodus server (18 SRV-220…SRV-234) its own core steps its boards'
 //! rails, whether or not anyone's app is open; a member's app sends a
@@ -27,7 +29,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use nodus_board::geometry::Point;
-use nodus_board::rails::{NOT_ON_SERVERS, NewTicket, RAIL_GONE, RailPatch, TicketPatch, UPDATE_THE_SERVER};
+use nodus_board::rails::setup::{BEING_SET_UP, UPDATE_FOR_SETUP};
+use nodus_board::rails::{NOT_ON_SERVERS, NewTicket, RAIL_GONE, RailPatch, RailSetUp, TicketPatch, UPDATE_THE_SERVER};
 use nodus_domain::{BoardRail, BoardTicket, Event, SessionCard, SessionStatus, Transfer, ViewEvent};
 use nodus_remote::Request;
 use nodus_remote::wire::Spot;
@@ -99,6 +102,21 @@ pub(crate) struct Rails {
     /// Sessions whose process is on its way: waiting for their worktree's
     /// setup (SRV-123), or being started. None of them has stopped.
     starting: Mutex<HashSet<String>>,
+    /// RAIL-177: the rails whose draft runs, by id: one at a time each, and
+    /// their tickets don't start meanwhile (TICKET-065).
+    drafting: Mutex<HashSet<String>>,
+}
+
+/// RAIL-177: a rail's draft under way, until dropped.
+pub(crate) struct Drafting<'a> {
+    rails: &'a Rails,
+    rail_id: String,
+}
+
+impl Drop for Drafting<'_> {
+    fn drop(&mut self) {
+        lock(&self.rails.drafting).remove(&self.rail_id);
+    }
 }
 
 /// A session whose process is on its way, until dropped.
@@ -166,6 +184,20 @@ impl Inner {
             rails: &self.rails,
             session_id: session_id.to_owned(),
         }
+    }
+
+    /// RAIL-177: a draft of the rail starts, until the guard is dropped;
+    /// none while one runs already.
+    pub(crate) fn drafting_rail(&self, rail_id: &str) -> Option<Drafting<'_>> {
+        lock(&self.rails.drafting).insert(rail_id.to_owned()).then(|| Drafting {
+            rails: &self.rails,
+            rail_id: rail_id.to_owned(),
+        })
+    }
+
+    /// TICKET-065: the rails whose draft runs, whose tickets don't start.
+    pub(crate) fn rails_drafting(&self) -> HashSet<String> {
+        lock(&self.rails.drafting).clone()
     }
 
     /// Whether a session's process is on its way: being started, or
@@ -384,6 +416,21 @@ impl RailsApi<'_> {
         match self.nodus.server_says(route.server_id(), nodus_remote::wire::RAILS) {
             Some(false) => Err(CommandError::new(channel, UPDATE_THE_SERVER)),
             // Not heard from yet: the call says it isn't connected.
+            Some(true) | None => Ok(Some(route)),
+        }
+    }
+
+    /// RAIL-193: setting a rail up goes to a server whose hello says
+    /// `rail-setup` as well as `rails`; one that doesn't is refused here.
+    fn setup_server(&self, channel: &'static str, project_id: &str) -> CommandResult<Option<Route>> {
+        let Some(route) = self.server(channel, project_id)? else {
+            return Ok(None);
+        };
+        match self
+            .nodus
+            .server_says(route.server_id(), nodus_remote::wire::RAIL_SETUP)
+        {
+            Some(false) => Err(CommandError::new(channel, UPDATE_FOR_SETUP)),
             Some(true) | None => Ok(Some(route)),
         }
     }
@@ -624,6 +671,127 @@ impl RailsApi<'_> {
                     .map_err(|err| CommandError::new(CHANNEL, format!("Claude couldn’t draft it: {err}")))
             })
             .await
+    }
+
+    /// `rails:draft-rail` (RAIL-182…RAIL-185): Claude sets the rail up from
+    /// one line, with any other rails the line asks for, in a quick headless
+    /// `claude -p` as ticket drafting's (TICKET-011), and the answer is
+    /// applied at once (RAIL-184): this rail's settings, the rails beside it
+    /// and their arrows, saved once, then their brains started. Its answer
+    /// carries the step for ⌘Z (RAIL-186). A rail has one draft at a time,
+    /// and its tickets wait while it runs (RAIL-177); the board is stepped
+    /// once it's done, whether it was applied or failed. Each failure leaves
+    /// the board as it was (RAIL-185).
+    pub async fn draft_rail(&self, project_id: &str, rail_id: &str, sentence: &str) -> CommandResult<RailSetUp> {
+        const CHANNEL: &str = "rails:draft-rail";
+        if let Some(route) = self.setup_server(CHANNEL, project_id)? {
+            let (project_id, rail_id, sentence) = (project_id.to_owned(), rail_id.to_owned(), sentence.to_owned());
+            return route
+                .call(Request::RailsDraftRail {
+                    project_id,
+                    rail_id,
+                    sentence,
+                })
+                .await;
+        }
+        if nodus_domain::js::trim(sentence).is_empty() {
+            return Err(CommandError::new(
+                CHANNEL,
+                nodus_actions::RailDraftError::NoSentence.message(),
+            ));
+        }
+        let drafted = self
+            .nodus
+            .on_core(async {
+                let inner = &self.nodus.inner;
+                let board = &inner.board;
+                let _drafting = inner
+                    .drafting_rail(rail_id)
+                    .ok_or_else(|| CommandError::new(CHANNEL, BEING_SET_UP))?;
+                let asked = board
+                    .setup_context(project_id, rail_id)
+                    .ok_or_else(|| CommandError::new(CHANNEL, RAIL_GONE))?;
+                let repo = inner
+                    .store
+                    .read(|state| state.project(project_id).map(|p| PathBuf::from(&p.repo_path)))
+                    .on(CHANNEL)?;
+                let env = self.nodus.env().await;
+                let ask = nodus_actions::RailAsk {
+                    name: &asked.rail.name,
+                    rails: &asked.rails,
+                    from: &asked.from,
+                    to: &asked.to,
+                };
+                let draft = nodus_actions::draft_rail(&*inner.runner, &env, &repo, &ask, sentence)
+                    .await
+                    .map_err(|err| CommandError::new(CHANNEL, err.message()))?;
+                // RAIL-184: applied with no step under way, and no ticket
+                // starts while its brains do.
+                let _step = inner.rails.step.lock().await;
+                let mut setup = board
+                    .apply_rail_draft(project_id, rail_id, &asked.rail, &draft)
+                    .on(CHANNEL)?;
+                let made: Vec<String> = setup.made.iter().map(|r| r.id.clone()).collect();
+                self.made(project_id, &made.iter().map(String::as_str).collect::<Vec<_>>(), &[]);
+                for id in std::iter::once(rail_id).chain(made.iter().map(String::as_str)) {
+                    if board.wants_brain(project_id, id)
+                        && let Err(err) = self.nodus.start_brain(project_id, id).await
+                    {
+                        let name = board.rail(project_id, id).map(|r| r.name).unwrap_or_default();
+                        setup
+                            .failed
+                            .push(format!("Couldn’t start the brain of “{name}”: {err}"));
+                    }
+                }
+                // The step and the answer hold the rails as they are now,
+                // with their brains and who made them.
+                for (_, after) in &mut setup.change.rails {
+                    if let Some(rail) = after.as_mut()
+                        && let Some(now) = board.rail(project_id, &rail.id)
+                    {
+                        *rail = now;
+                    }
+                }
+                setup.rail = board.rail(project_id, rail_id).unwrap_or(setup.rail);
+                setup.made = setup
+                    .made
+                    .into_iter()
+                    .map(|r| board.rail(project_id, &r.id).unwrap_or(r))
+                    .collect();
+                Ok(setup)
+            })
+            .await;
+        // RAIL-184, TICKET-065: tickets that waited for the draft go on.
+        self.changed(project_id);
+        drafted
+    }
+
+    /// `rails:restore` (RAIL-186): a rail a step took away (⇧⌘Z of a draft,
+    /// or of making a rail), back as the step kept it, its brain started
+    /// again when it had one (RAIL-120). An id on the board is refused, as
+    /// is a 51st rail.
+    pub async fn restore(&self, project_id: &str, rail: &BoardRail) -> CommandResult<BoardRail> {
+        const CHANNEL: &str = "rails:restore";
+        if let Some(route) = self.setup_server(CHANNEL, project_id)? {
+            let (project_id, rail) = (project_id.to_owned(), as_value(rail));
+            return route.call(Request::RailsRestore { project_id, rail }).await;
+        }
+        let board = &self.nodus.inner.board;
+        let back = self
+            .nodus
+            .on_core(async {
+                let _step = self.nodus.inner.rails.step.lock().await;
+                let back = board.restore_rail(project_id, rail).on(CHANNEL)?;
+                if board.wants_brain(project_id, &back.id)
+                    && let Err(err) = self.nodus.start_brain(project_id, &back.id).await
+                {
+                    return Err(CommandError::new(CHANNEL, format!("Couldn’t start its brain: {err}")));
+                }
+                Ok(board.rail(project_id, &back.id).unwrap_or(back))
+            })
+            .await?;
+        self.changed(project_id);
+        Ok(back)
     }
 
     /// `rails:change-ticket` (TICKET-023, TICKET-024): its title, brief,

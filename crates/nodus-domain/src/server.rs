@@ -60,6 +60,10 @@ pub const FEATURE_RAILS: &str = "rails";
 /// SRV-222, SRV-241: a server's hello says its boards have coordinators.
 pub const FEATURE_COORDINATORS: &str = "coordinators";
 
+/// SRV-222, 23 RAIL-193: a server's hello says it sets rails up from one
+/// line (`rails:suggest`, `rails:draft-rail`, `rails:restore`).
+pub const FEATURE_RAIL_SETUP: &str = "rail-setup";
+
 impl ServerInfo {
     /// Whether its hello says it does `feature` (SRV-222).
     pub fn has(&self, feature: &str) -> bool {

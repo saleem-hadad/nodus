@@ -23,6 +23,7 @@ pub mod held;
 pub mod loose;
 pub mod order;
 pub mod outputs;
+pub mod setup;
 pub mod text;
 mod tools;
 mod turns;
@@ -43,6 +44,7 @@ pub use arrows::RailMessage;
 pub use create_rail::MadeRail;
 pub use held::IN_A_VIEW;
 pub use order::Tickets;
+pub use setup::{RailSetUp, SetupContext};
 pub use tools::{MarkedDone, NOT_ON_A_TICKET, SAY_WHICH_TICKET, YOURS_AT_WORK};
 
 use crate::archive::archive_node;
@@ -247,6 +249,9 @@ pub struct RailPatch {
     pub pace: Option<f64>,
     pub processor: Option<RailProcessor>,
     pub job: Option<String>,
+    /// RAIL-172: written by ⌘Z and ⇧⌘Z of a draft (RAIL-186); a job
+    /// changed without it takes it away.
+    pub does: Option<String>,
     pub mode: Option<RailMode>,
     /// The user's pause, or going on, also from the usage limit (RAIL-093).
     pub paused: Option<bool>,
@@ -663,8 +668,10 @@ impl Board {
     }
 
     /// RAIL-006 `rails:change`: renamed, moved, resized, its pace, processor,
-    /// job or mode changed, paused or going on. Made simple, its brain goes
-    /// to the archive (RAIL-129); given one, the core starts it (RAIL-120).
+    /// job, `does` or mode changed, paused or going on. A new job takes
+    /// `does` away unless the patch says it (RAIL-172). Made simple, its
+    /// brain goes to the archive (RAIL-129); given one, the core starts it
+    /// (RAIL-120).
     pub fn change_rail(&self, project_id: &str, rail_id: &str, patch: &RailPatch) -> Result<BoardRail, BoardError> {
         let pace = match patch.pace {
             Some(p) if p.fract() != 0.0 || !(1.0..=f64::from(BoardRail::MAX_PACE)).contains(&p) => {
@@ -705,7 +712,14 @@ impl Board {
                 rail.processor = processor;
             }
             if let Some(job) = &patch.job {
-                rail.job = Some(clip(job, BoardRail::JOB_MAX)).filter(|j| !j.is_empty());
+                let job = Some(clip(job, BoardRail::JOB_MAX)).filter(|j| !j.is_empty());
+                if job != rail.job && patch.does.is_none() {
+                    rail.does = None;
+                }
+                rail.job = job;
+            }
+            if let Some(does) = &patch.does {
+                rail.does = setup::does_line(does);
             }
             if let Some(mode) = patch.mode {
                 // RAIL-129: `Make it simple` archives its brain; the needs

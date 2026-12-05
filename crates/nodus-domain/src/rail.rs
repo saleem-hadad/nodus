@@ -116,6 +116,10 @@ pub struct BoardRail {
     /// What it does with each ticket, in the user's words (RAIL-031).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<String>,
+    /// The job in a few words that read after `A fresh session` in its
+    /// sentence (RAIL-172): one line, written only by a draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub does: Option<String>,
     /// The one session of a `session` rail (RAIL-068).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -154,6 +158,7 @@ impl BoardRail {
     /// RAIL-001: what a rail keeps, at most.
     pub const NAME_MAX: usize = 60;
     pub const JOB_MAX: usize = 2000;
+    pub const DOES_MAX: usize = 120;
     pub const MAX_PENDING: usize = 50;
     pub const MAX_CLEARED: usize = 2000;
     /// At most this many reports go to a brain on a day (RAIL-124).
@@ -176,6 +181,7 @@ impl BoardRail {
             pace: Self::PACE,
             processor: RailProcessor::Fresh,
             job: None,
+            does: None,
             session_id: None,
             brain_id: None,
             paused: None,
@@ -196,6 +202,38 @@ impl BoardRail {
             h: self.h,
         }
     }
+}
+
+/// RAIL-183: Claude's draft of a rail's setup, from one line, read leniently
+/// and clipped to what a rail keeps: the rail being set up, the other rails
+/// the line asks for in the order the work goes through them, and the
+/// arrows between them, by name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RailDraft {
+    pub rail: DraftedRail,
+    pub more: Vec<DraftedRail>,
+    pub arrows: Vec<DraftedArrow>,
+}
+
+/// One rail of a [`RailDraft`]: its name, job, `does` (RAIL-172), who
+/// works its tickets, pace and whether it has a brain.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftedRail {
+    pub name: String,
+    pub job: String,
+    pub does: String,
+    pub processor: RailProcessor,
+    pub pace: u32,
+    pub brain: bool,
+}
+
+/// An arrow of a [`RailDraft`]: from one rail to another, by the names
+/// Claude wrote, moving or copying what's finished (RAIL-101).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftedArrow {
+    pub from: String,
+    pub to: String,
+    pub transfer: Transfer,
 }
 
 /// Where a ticket came from (TICKET-001): a session's id and title, a

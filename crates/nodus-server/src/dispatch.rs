@@ -375,6 +375,25 @@ pub(crate) async fn answer(nodus: Nodus, member: Option<String>, request: Reques
             rail_id,
             sentence,
         } => done(channel, by.rails().draft_ticket(&project_id, &rail_id, &sentence).await),
+        // RAIL-193: drafted and applied here; the member's app puts the
+        // step in their history.
+        Request::RailsDraftRail {
+            project_id,
+            rail_id,
+            sentence,
+        } => {
+            let drafted = by.rails().draft_rail(&project_id, &rail_id, &sentence).await;
+            changed(&nodus, &project_id, channel, drafted)
+        }
+        Request::RailsRestore { project_id, rail } => {
+            match nodus_core::rail_args::<nodus_domain::BoardRail>(channel, rail) {
+                Ok(rail) => {
+                    let back = by.rails().restore(&project_id, &rail).await;
+                    changed(&nodus, &project_id, channel, back)
+                }
+                Err(err) => done(channel, Err::<(), _>(err)),
+            }
+        }
         Request::RailsChangeTicket {
             project_id,
             ticket_id,

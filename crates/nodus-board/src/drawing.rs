@@ -357,6 +357,20 @@ impl Change {
         }
     }
 
+    /// A rail's step (23 RAIL-186): what setting rails up changed on a
+    /// stored board, from `before` to `after`: rails and links, whatever
+    /// happened to them, and the frames that grew to hold rails. Cards
+    /// aren't kept: a brain is the core's to start or archive, as
+    /// `rails:change` does.
+    pub fn rails_between(before: &BoardState, after: &BoardState) -> Self {
+        Self {
+            rails: differ(before.rails.values(), after.rails.values(), always),
+            links: differ(before.links.values(), after.links.values(), always),
+            frames: differ(before.sections.values(), after.sections.values(), always),
+            ..Self::default()
+        }
+    }
+
     /// The ids of what the change leaves on the board: what a board tool's
     /// change lights up (BOARD-196).
     pub fn touched(&self) -> Vec<String> {

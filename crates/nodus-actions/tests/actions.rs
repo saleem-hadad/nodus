@@ -381,4 +381,104 @@ mod stand_in {
         .unwrap_err();
         assert_eq!(err.to_string(), "Drafting the ticket took too long");
     }
+
+    fn rail_ask<'a>(rails: &'a [String], from: &'a [String]) -> nodus_actions::RailAsk<'a> {
+        nodus_actions::RailAsk {
+            name: "Rail 2",
+            rails,
+            from,
+            to: &[],
+        }
+    }
+
+    #[tokio::test]
+    async fn rail_182_sets_a_rail_up_as_a_ticket_is_drafted() {
+        let dir = TempDir::new().unwrap();
+        let repo = TempDir::new().unwrap();
+        let answer = r#"echo '{"type":"result","is_error":false,"result":"","structured_output":{"rail":{"name":"Review","job":"Review the PR and approve it.","does":"reviews each PR","processor":"fresh","pace":1,"brain":false},"more":[{"name":"Merge","job":"Merge it.","does":"merges each PR","processor":"session","pace":1,"brain":false}],"arrows":[{"from":"Review","to":"Merge","transfer":"move"}]}}'"#;
+        let claude = claude(dir.path(), answer);
+        let rails = ["- Building: a fresh session for each ticket, 2 at a time, simple.".to_owned()];
+        let from = ["Building".to_owned()];
+        let draft = nodus_actions::draft_rail_with(
+            &LocalRunner,
+            Some(claude.into()),
+            env(dir.path()),
+            repo.path(),
+            &rail_ask(&rails, &from),
+            "  review each PR, then merge it  ",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (
+                draft.rail.name.as_str(),
+                draft.rail.pace,
+                draft.more.len(),
+                draft.arrows.len()
+            ),
+            ("Review", 1, 1, 1)
+        );
+        let args = std::fs::read_to_string(dir.path().join("log.args")).unwrap();
+        let args: Vec<&str> = args.trim_end_matches('\0').split('\0').collect();
+        assert_eq!(
+            args,
+            nodus_actions::rail_draft_args(&rail_ask(&rails, &from), "review each PR, then merge it")
+        );
+        let cwd = std::fs::read_to_string(dir.path().join("log.cwd")).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(cwd.trim()).unwrap(),
+            std::fs::canonicalize(repo.path()).unwrap()
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("log.stdin")).unwrap(),
+            "closed\n"
+        );
+        // An empty line never reaches Claude.
+        let err = nodus_actions::draft_rail_with(
+            &LocalRunner,
+            None,
+            env(dir.path()),
+            repo.path(),
+            &rail_ask(&[], &[]),
+            " ",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.message(), "Say what it does");
+    }
+
+    #[tokio::test]
+    async fn rail_185_an_answer_that_isnt_a_rail_says_so() {
+        let dir = TempDir::new().unwrap();
+        let partial = r#"echo '{"type":"result","is_error":false,"result":"","structured_output":{"more":[{"name":"Merge"}],"arrows":[]}}'"#;
+        let claude = claude(dir.path(), partial);
+        let err = nodus_actions::draft_rail_with(
+            &LocalRunner,
+            Some(claude.into()),
+            env(dir.path()),
+            dir.path(),
+            &rail_ask(&[], &[]),
+            "merge them",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.message(), "Claude’s answer wasn’t a rail");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rail_182_stops_a_rails_draft_after_two_minutes() {
+        let dir = TempDir::new().unwrap();
+        let claude = claude(dir.path(), "sleep 30");
+        let err = nodus_actions::draft_rail_with(
+            &LocalRunner,
+            Some(claude.into()),
+            env(dir.path()),
+            dir.path(),
+            &rail_ask(&[], &[]),
+            "x",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.message(), "Setting it up took too long");
+    }
 }

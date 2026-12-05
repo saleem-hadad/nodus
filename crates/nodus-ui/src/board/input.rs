@@ -144,7 +144,10 @@ impl BoardCanvas {
         }
     }
 
-    fn focus_board(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    /// A press on the board takes the keyboard, and closes a rail's add bar
+    /// (TICKET-010).
+    fn focus_board(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.add_bar_pressed_away(window, cx);
         window.focus(&self.focus, cx);
     }
 
@@ -312,6 +315,8 @@ impl BoardCanvas {
         self.ring_move(e.position, cx);
         // BOARD-074: hovering the stack, with no button down.
         if e.pressed_button.is_none() {
+            // TICKET-010: and a rail, whose pill shows.
+            self.pill_hover_move(e.position, cx);
             if self.bounds.contains(&e.position) {
                 let over = contains_point(self.zone(), self.to_flow(e.position));
                 if over != self.stack_hover || (!over && self.stack_dismissed) {

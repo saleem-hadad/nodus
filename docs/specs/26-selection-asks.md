@@ -95,7 +95,7 @@ Sources: `crates/nodus-ui/src/board/overlays/selection.rs` (the bar: `bar_origin
 ### A lone shape
 
 - **ASK-033** A lone shape with words keeps its style bar (SHAPE-070), with a separator and ✦ (`Ask Claude (/)`) as its last button. ✦, or `/` on the board, turns that bar into the selection bar's field in place: the style buttons go, the field comes with the keyboard, over the shape as ASK-021 places it. This field has no actions after it.
-- **ASK-034** Esc in it turns it back into the style bar (ASK-026), as picking anything else does. The two bars never show at once.
+- **ASK-034** Esc in it turns it back into the style bar (ASK-026), as picking anything else does. The two bars never show at once. Nor does the selection bar show with a rail's add bar (23 TICKET-010), the other bar it never shows with: while the add bar is open, a selected rail's selection bar is hidden, and it's back once the add bar closes. Changed after 1.0.54: there was no add bar.
 
 ### The actions, after an ask, and the prompt bar
 

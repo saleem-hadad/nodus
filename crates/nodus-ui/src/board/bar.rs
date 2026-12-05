@@ -767,9 +767,12 @@ impl BoardCanvas {
     /// shape with words included (`shape`).
     pub(crate) fn selection_picked(&self) -> Option<SelectionCounts> {
         let ink = &self.overlays.ink;
+        // ASK-034: never with a rail's add bar (23 TICKET-010).
         if self.merge.is_some()
             || self.read_only()
             || self.renaming.is_some()
+            || self.rails.add.is_some()
+            || self.rails.pending_add.is_some()
             || ink.tool != crate::board::overlays::ink::InkTool::Select
             || ink.busy()
             || ink.menu.is_some()

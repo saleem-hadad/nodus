@@ -64,6 +64,9 @@ pub(crate) struct Ask {
     /// An ask went through: the field empties on the next frame.
     pub clear_pending: bool,
     placeholder: String,
+    /// Where the bar was drawn this frame (canvas px: x, y, w, h), while
+    /// it's up: a rail's pill keeps clear of it (23 TICKET-010).
+    pub drawn: Option<(f32, f32, f32, f32)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -72,6 +75,17 @@ pub(crate) struct Ask {
 /// else 12px under it, else as near above it as fits; always 8px inside the
 /// canvas (`canvas`: w, h) and clear of the prompt bar's row at its foot.
 pub(crate) fn bar_origin(picked: (f32, f32, f32, f32), w: f32, h: f32, canvas: (f32, f32)) -> (f32, f32) {
+    origin(picked, w, h, canvas, false)
+}
+
+/// 23's TICKET-010: ASK-021's rule with under tried first, for a rail's
+/// pill and its add bar: centred 12px under the rail (`rail`: its box in
+/// canvas px), else 12px above it, else as near under it as fits.
+pub(crate) fn under_origin(rail: (f32, f32, f32, f32), w: f32, h: f32, canvas: (f32, f32)) -> (f32, f32) {
+    origin(rail, w, h, canvas, true)
+}
+
+fn origin(picked: (f32, f32, f32, f32), w: f32, h: f32, canvas: (f32, f32), under_first: bool) -> (f32, f32) {
     let (px_, py, pw, ph) = picked;
     let (cw, ch) = canvas;
     let lowest = (ch - BAR_ROW - h).max(EDGE);
@@ -79,12 +93,13 @@ pub(crate) fn bar_origin(picked: (f32, f32, f32, f32), w: f32, h: f32, canvas: (
     let x = (px_ + pw / 2.0 - w / 2.0).clamp(EDGE, (cw - w - EDGE).max(EDGE));
     let above = py - CLEAR - h;
     let below = py + ph + CLEAR;
-    let y = if fits(above) {
-        above
-    } else if fits(below) {
-        below
+    let (first, then) = if under_first { (below, above) } else { (above, below) };
+    let y = if fits(first) {
+        first
+    } else if fits(then) {
+        then
     } else {
-        above.clamp(EDGE, lowest)
+        first.clamp(EDGE, lowest)
     };
     (x, y)
 }
@@ -104,7 +119,7 @@ pub(crate) fn placeholder(into: bool, count: usize, one: Option<Kind>) -> String
 }
 
 /// `label`'s width in the UI font's medium weight at `size`, in px.
-fn label_width(window: &Window, label: &str, size: gpui::Pixels) -> f32 {
+pub(crate) fn label_width(window: &Window, label: &str, size: gpui::Pixels) -> f32 {
     let font = gpui::Font {
         weight: FontWeight::MEDIUM,
         ..gpui::font(fonts::UI)
@@ -547,6 +562,7 @@ impl BoardCanvas {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<AnyElement> {
+        self.overlays.ask.drawn = None;
         let field = self.ask_field(window, cx);
         let focused = field.read(cx).focus_handle(cx).is_focused(window);
         // ASK-043: the chip of the last ask, while what's picked is as it was.
@@ -633,6 +649,9 @@ impl BoardCanvas {
         );
         let (cw, ch) = self.canvas_size();
         let (x, y) = bar_origin(picked, w, HEIGHT, (cw as f32, ch as f32));
+        if leaving.is_none() {
+            self.overlays.ask.drawn = Some((x, y, w, HEIGHT));
+        }
 
         let me = cx.entity().downgrade();
         let send = {

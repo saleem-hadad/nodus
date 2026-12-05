@@ -214,6 +214,9 @@ pub struct BuildInput<'a> {
     pub with_claude: &'a HashSet<String>,
     /// The docs with a comment being written, whose margin shows (DOC-111).
     pub drafting: &'a HashSet<String>,
+    /// TICKET-066: how many chips of tickets Claude is preparing each rail
+    /// shows, which its diagram makes room for.
+    pub preparing: &'a HashMap<String, usize>,
 }
 
 /// `buildNodes` (BOARD-007): archive, pad, sections, cards, views, shapes
@@ -232,6 +235,7 @@ pub fn build_nodes(input: BuildInput<'_>) -> Vec<FlowNode> {
         in_window,
         with_claude,
         drafting,
+        preparing,
     } = input;
     let prev_by_id: HashMap<&str, &FlowNode> = prev.iter().map(|n| (n.id.as_str(), n)).collect();
     let archived_count = board.cards.iter().filter(|c| c.node.archived).count();
@@ -289,6 +293,7 @@ pub fn build_nodes(input: BuildInput<'_>) -> Vec<FlowNode> {
     // BOARD-020, FRAME-001: frames, oldest first.
     let (free_notes, _) = split_notes(&board.notes, &board.cards);
     let tickets = Tickets::new(&board.tickets);
+    let preparing_on = |id: &str| preparing.get(id).copied().unwrap_or(0);
     let rails: Vec<Rect> = board
         .rails
         .iter()
@@ -296,7 +301,7 @@ pub fn build_nodes(input: BuildInput<'_>) -> Vec<FlowNode> {
             x: r.x,
             y: r.y,
             w: r.w,
-            h: diagram::drawn_height(r, &diagram::layout(r, &tickets)),
+            h: diagram::drawn_height(r, &diagram::layout_with(r, &tickets, preparing_on(&r.id))),
         })
         .collect();
     for (index, view) in section_views(&board.sections, &board.cards).into_iter().enumerate() {
@@ -362,7 +367,7 @@ pub fn build_nodes(input: BuildInput<'_>) -> Vec<FlowNode> {
             ..rail.clone()
         });
         let h = match &shown {
-            Some(shown) => diagram::drawn_height(shown, &diagram::layout(shown, &tickets)),
+            Some(shown) => diagram::drawn_height(shown, &diagram::layout_with(shown, &tickets, preparing_on(&rail.id))),
             None => rails[index].h,
         };
         let shown = shown.as_ref().unwrap_or(rail);
@@ -908,6 +913,7 @@ mod tests {
             in_window: &[],
             with_claude: &HashSet::new(),
             drafting: &HashSet::new(),
+            preparing: &HashMap::new(),
         })
     }
 
@@ -1048,6 +1054,7 @@ mod tests {
             in_window: &[],
             with_claude: &HashSet::new(),
             drafting: &HashSet::new(),
+            preparing: &HashMap::new(),
         });
         let d = get(&nodes, "d");
         assert_eq!((d.position.x, d.size.w, d.size.h), (880.0, 720.0, 500.0));
@@ -1066,6 +1073,7 @@ mod tests {
             in_window: &in_window,
             with_claude: &HashSet::new(),
             drafting: &HashSet::new(),
+            preparing: &HashMap::new(),
         });
         let d = get(&nodes, "d");
         assert_eq!((d.size, d.z), (Size { w: 214.0, h: 160.0 }, 0));
@@ -1084,6 +1092,7 @@ mod tests {
             in_window: &[],
             with_claude: &with_claude,
             drafting: &HashSet::new(),
+            preparing: &HashMap::new(),
         });
         assert_eq!(
             get(&nodes, "d").size,
@@ -1109,6 +1118,7 @@ mod tests {
                 in_window: &[],
                 with_claude: &with_claude,
                 drafting,
+                preparing: &HashMap::new(),
             })
         };
         let wide = Size {

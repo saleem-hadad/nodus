@@ -51,6 +51,12 @@
 //!                                                  {words: [{id, start, end}], cards: [{id, x, y,
 //!                                                  w, h}] (`draft` the one being written),
 //!                                                  drafting, ringed, awaiting}}
+//! {"cmd":"rails-ui"}                              rails' pills and add bar as last drawn, and the
+//!                                                  chips of tickets being prepared (points):
+//!                                                  {pills: [{rail, x, y, w, h}], bar: {rail, text,
+//!                                                  focused, x, y, w, h} | null, chips: [{rail, key,
+//!                                                  sentence, state, x, y, w, h}], card: {heading,
+//!                                                  title, brief, error, chip} | null, kept}
 //! {"cmd":"pick","label":"Restore to board"}       the open context menu's row or tile, chosen
 //! {"cmd":"wait","ms":300}
 //! {"cmd":"idle"}                                    until the window stops drawing
@@ -676,6 +682,14 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
             })
             .ok_or_else(|| format!("no node {id}"))
         }
+        // Spec 23 TICKET-010, TICKET-066, TICKET-067: rails' pills, the add
+        // bar, the chips of tickets being prepared, the ticket card's draft.
+        "rails-ui" => with_window(cx, |window, cx| {
+            let canvas = window::main_shell(cx).and_then(|s| s.read(cx).board().cloned());
+            canvas
+                .map(|c| c.read(cx).rails_report(window, cx))
+                .ok_or_else(|| "no board".to_owned())
+        })?,
         // A doc's editor as last drawn (spec 24): its text, selection, the
         // rows of its lines on screen, what its title bar and message line
         // say, whether it has the keyboard and shows the raw markdown.

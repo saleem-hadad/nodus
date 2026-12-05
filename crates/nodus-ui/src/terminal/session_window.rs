@@ -78,6 +78,17 @@ pub fn close_pane_tooltip(platform: Platform) -> String {
     format!("Close this pane ({keys}). Its card stays on the board, still running.")
 }
 
+/// MODAL-007: the window attaches the terminal with focus; of panes opened
+/// together, the focused one's (SPLIT-021). A chat's composer has the
+/// keyboard instead, so its terminal, docked or off screen (CHAT-034), never
+/// takes it by attaching (CHAT-030).
+fn host_config(focus: bool, shows_chat: bool) -> HostConfig {
+    HostConfig {
+        focus_on_attach: focus && !shows_chat,
+        card: false,
+    }
+}
+
 /// SPLIT-008: how far a pane the keyboard isn't in fades toward its background.
 const UNFOCUSED_VEIL: f32 = 0.3;
 
@@ -113,17 +124,14 @@ impl SessionWindow {
     ) -> Self {
         let card = card(state.read(cx), &session_id);
         let kind = card.as_ref().and_then(|c| c.node.kind).unwrap_or(SessionKind::Claude);
-        // MODAL-007: the window attaches the terminal with focus; of panes
-        // opened together, the focused one's (SPLIT-021).
+        // CHAT-029: a Claude card shows its chat, and a shell card its terminal.
+        let shows_chat = crate::chat::shows_chat(&state.read(cx).nodus, &project_id, kind);
         let host = cx.new(|cx| {
             let mut host = TerminalHost::new(
                 session_id.clone(),
                 project_id.clone(),
                 kind,
-                HostConfig {
-                    focus_on_attach: focus,
-                    card: false,
-                },
+                host_config(focus, shows_chat),
                 window,
                 cx,
             );
@@ -134,8 +142,6 @@ impl SessionWindow {
             cx.subscribe(&host, |_, _, _: &HostEvent, cx| cx.notify()),
             cx.observe(&state, |_, _, cx| cx.notify()),
         ];
-        // CHAT-029: a Claude card shows its chat, and a shell card its terminal.
-        let shows_chat = crate::chat::shows_chat(&state.read(cx).nodus, &project_id, kind);
         let chat = shows_chat.then(|| {
             let (state, session_id, project_id, host) =
                 (state.clone(), session_id.clone(), project_id.clone(), host.clone());
@@ -234,7 +240,11 @@ impl SessionWindow {
         if ok {
             actions::stop_sessions(&self.state, vec![self.session_id.clone()], cx);
         }
-        self.host.update(cx, |h, cx| h.focus_terminal(window, cx));
+        // CHAT-030: back to a chat's composer, not its terminal off screen.
+        match &self.chat {
+            Some(chat) => chat.update(cx, |c, cx| c.focus_composer(window, cx)),
+            None => self.host.update(cx, |h, cx| h.focus_terminal(window, cx)),
+        }
         cx.notify();
     }
 
@@ -938,6 +948,17 @@ mod tests {
             ],
             "by when each was last active or edited; what's on show left out"
         );
+    }
+
+    #[test]
+    fn modal_007_chat_030_only_a_terminal_on_show_takes_the_keyboard_as_it_attaches() {
+        // A session shown as its terminal: the focused pane's takes it, the others' don't.
+        assert!(host_config(true, false).focus_on_attach);
+        assert!(!host_config(false, false).focus_on_attach);
+        // A chat's composer keeps it while its terminal attaches off screen or docked.
+        assert!(!host_config(true, true).focus_on_attach);
+        assert!(!host_config(false, true).focus_on_attach);
+        assert!(!host_config(true, true).card);
     }
 
     #[test]

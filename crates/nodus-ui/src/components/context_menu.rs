@@ -613,6 +613,19 @@ impl Rgba8 {
     }
 }
 
+/// How tall a menu of rows and separators is drawn: its 5 px padding, 26
+/// a row and 9 a separator (tiles aren't counted).
+pub fn menu_height(items: &[MenuItem]) -> f32 {
+    10.0 + items
+        .iter()
+        .map(|item| match item {
+            MenuItem::Item { .. } => 26.0,
+            MenuItem::Separator => 9.0,
+            _ => 0.0,
+        })
+        .sum::<f32>()
+}
+
 /// Where a menu dropped from a button goes: right-aligned 4px below it.
 pub fn below_right(bounds: Bounds<Pixels>) -> Point<Pixels> {
     point(bounds.right(), bounds.bottom() + px(4.))

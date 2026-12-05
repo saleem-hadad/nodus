@@ -4,27 +4,29 @@
 //! between them and the places of those that moved on (RAIL-040…RAIL-048),
 //! the dashed chips of tickets Claude is preparing for it and of those it
 //! couldn't (TICKET-066, TICKET-067), the footer with its progress
-//! (RAIL-025), what an empty one says (RAIL-026) and asks while it isn't
-//! set up (RAIL-174…RAIL-178), its ports (RAIL-024), its
-//! ring while it's selected (RAIL-020) and its hot style while a note is
-//! dragged over it (RAIL-034). Inside the lane, lengths are board units ([`fu`]). The
-//! ticket's card, which floats over the board in screen pixels, is here too
-//! (TICKET-020).
+//! (RAIL-025), what an empty one says (RAIL-026), asks while it isn't set
+//! up (RAIL-174…RAIL-178) and explains once it is (its sentence,
+//! RAIL-187…RAIL-189, also its header's tooltip), its ports (RAIL-024),
+//! its ring while it's selected (RAIL-020) and its hot style while a note
+//! is dragged over it (RAIL-034). Inside the lane, lengths are board units
+//! ([`fu`]). The ticket's card, which floats over the board in screen
+//! pixels, is here too (TICKET-020).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::component::input::{Redo, Undo};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, CursorStyle, ElementId, Focusable as _, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, PathBuilder, PathStyle, Rgba, StatefulInteractiveElement,
-    Styled, StyledText, Window, canvas, div, point, px,
+    Styled, StyledText, Window, canvas, div, fill, point, px,
 };
 use lyon::tessellation::{LineCap, LineJoin, StrokeOptions};
 use nodus_board::geometry::Point;
-use nodus_board::rails::diagram::{self, CHIP_H, CHIP_W, FOOTER_GAP, FOOTER_H, HEADER_H, INSET};
+use nodus_board::rails::diagram::{self, CHIP_H, CHIP_W, FOOTER_GAP, FOOTER_H, INSET};
 use nodus_board::rails::order::{self, Tickets};
 use nodus_board::rails::outputs::{self, FooterCounts};
+use nodus_board::rails::text::{self, Bit, Part};
 use nodus_board::routes;
 use nodus_domain::{BoardRail, BoardSnapshot, InkColor, RailMode, TicketStatus, js};
 
@@ -33,10 +35,11 @@ use crate::board::canvas::BoardCanvas;
 use crate::board::moments::Leg;
 use crate::board::overlays::ink::{link_rgba, shape_tone};
 use crate::board::rail_lane::{self as lane, Guesses};
+use crate::board::rail_sentence as sentence;
 use crate::board::rails::Prep;
 use crate::board::units::fu;
 use crate::components::icon::{Icon, icon};
-use crate::components::tooltip::native_tooltip;
+use crate::components::tooltip::{native_tooltip, native_tooltip_within};
 use crate::theme::{self, ai, fonts, motion, tokens::Tokens};
 
 /// RAIL-021: the lane's corners.
@@ -58,6 +61,9 @@ const FOOTER_SIZE: f32 = 11.0;
 const PREP_RADIUS: f32 = 8.0;
 const PREP_IN_MS: u64 = 300;
 const CARD_MAX_H: f32 = 420.0;
+/// RAIL-187: the pointer rests this long on the header before its tooltip
+/// says the sentence.
+const TIP_DELAY: Duration = Duration::from_millis(500);
 
 /// RAIL-047: the line a need's arrow runs along, in the rail's units: its
 /// route through the gaps between the chips (`diagram::route`), its bends
@@ -344,6 +350,18 @@ impl BoardCanvas {
             chips.push(el.into_any_element());
         }
 
+        // RAIL-187: the rail's sentence, in its empty lane once it's set up,
+        // or as the header's tooltip once it has tickets or places.
+        let bits = sentence::rail_sentence(board, rail);
+        let nothing_in_it = layout.slots.is_empty() && layout.preparing.is_empty();
+        let tip = (!nothing_in_it).then(|| text::plain(&bits));
+        let tipped = |el: gpui::Stateful<gpui::Div>| {
+            el.when_some(tip.clone(), |d, tip| {
+                d.tooltip(native_tooltip_within(tip.into(), sentence::TOOLTIP_W))
+                    .tooltip_show_delay(TIP_DELAY)
+            })
+        };
+
         // RAIL-022: the header: the name, then the mode and the pace.
         let renaming = self.renaming.as_deref() == Some(rail.id.as_str()) && !self.rails_locked();
         let name: AnyElement = if renaming {
@@ -418,6 +436,19 @@ impl BoardCanvas {
                         this.open_pace_menu(&id, point(at.x, at.y + px(10. * zoom)), cx);
                     }))
             });
+        // RAIL-187: the sentence is the tooltip of the name and of its line
+        // outside the mode chip and the pace button.
+        let name_row = div()
+            .id(ElementId::Name(format!("rail-name-{rid}").into()))
+            .h(fu(20.))
+            .flex()
+            .items_center()
+            .text_size(fu(14.))
+            .line_height(fu(20.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(t.text_primary)
+            .child(name);
+        let name_row = if renaming { name_row } else { tipped(name_row) };
         let header = div()
             .absolute()
             .left(fu(INSET as f32))
@@ -425,17 +456,7 @@ impl BoardCanvas {
             .top(fu(12.))
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .h(fu(20.))
-                    .flex()
-                    .items_center()
-                    .text_size(fu(14.))
-                    .line_height(fu(20.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.text_primary)
-                    .child(name),
-            )
+            .child(name_row)
             .child(
                 div()
                     .h(fu(16.))
@@ -445,8 +466,19 @@ impl BoardCanvas {
                     .line_height(fu(16.))
                     .whitespace_nowrap()
                     .child(mode)
-                    .child(div().text_color(t.text_tertiary).child("\u{a0}·\u{a0}"))
-                    .child(pace),
+                    .child(tipped(
+                        div()
+                            .id(ElementId::Name(format!("rail-dot-{rid}").into()))
+                            .text_color(t.text_tertiary)
+                            .child("\u{a0}·\u{a0}"),
+                    ))
+                    .child(pace)
+                    .child(tipped(
+                        div()
+                            .id(ElementId::Name(format!("rail-line-{rid}").into()))
+                            .flex_1()
+                            .h_full(),
+                    )),
             );
 
         // TICKET-066, TICKET-067: their chips, where they'll land.
@@ -467,38 +499,12 @@ impl BoardCanvas {
             .collect();
 
         // RAIL-026: what an empty rail says, the one place the app does:
-        // while it isn't set up, what a rail is and what it does (RAIL-174).
-        let nothing_in_it = layout.slots.is_empty() && layout.preparing.is_empty();
+        // while it isn't set up, what a rail is and what it does (RAIL-174);
+        // once it is, its sentence (RAIL-187).
         let asks = nothing_in_it && self.lane_asks(board, rail);
         let asking = asks.then(|| self.render_lane(rail, w, h, zoom, interactive, &t, window, cx));
-        let empty = (nothing_in_it && !asks).then(|| {
-            div()
-                .absolute()
-                .left(fu(INSET as f32 + 10.))
-                .right(fu(INSET as f32 + 10.))
-                .top(fu(HEADER_H as f32 + 32.))
-                .bottom(fu(48.))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(fu(4.))
-                .text_center()
-                .child(
-                    div()
-                        .text_size(fu(13.))
-                        .line_height(fu(18.))
-                        .text_color(t.text_secondary)
-                        .child("A work queue that runs tickets."),
-                )
-                .child(
-                    div()
-                        .text_size(fu(12.))
-                        .line_height(fu(16.))
-                        .text_color(t.text_tertiary)
-                        .child("Add a ticket below, or drop a sticky note or a session here."),
-                )
-        });
+        let empty = (nothing_in_it && !asks)
+            .then(|| self.render_sentence(rail, &bits, w, h, zoom, interactive, &t, window, cx));
 
         let measure = ticket::measurer(window, FOOTER_SIZE, FontWeight::NORMAL, true);
         let footer = footer(
@@ -759,7 +765,7 @@ impl BoardCanvas {
             _ if rows == 0 => None,
             Place::Look(words) => {
                 let id = |part: &str| ElementId::Name(format!("rail-lane-{part}-{rid}").into());
-                let ms = |ms: f64| std::time::Duration::from_millis(ms as u64);
+                let ms = |ms: f64| Duration::from_millis(ms as u64);
                 let (sweep, tw) = if moving {
                     let sweep = crate::components::ambient::cycle(window, cx, id("sweep"), ms(ai::SWEEP_MS));
                     let twinkle = crate::components::ambient::cycle(window, cx, id("twinkle"), ms(ai::TWINKLE_MS));
@@ -862,6 +868,157 @@ impl BoardCanvas {
             .into_any_element()
     }
 
+    /// RAIL-187…RAIL-189: a set-up rail's sentence in its empty lane, at
+    /// the board's zoom, where the explanation would start: 13/18, wrapping
+    /// between words, its plain words in `text_secondary` and its parts in
+    /// `text_primary` over a dotted underline, each a menu; hovered, the
+    /// part and its underline take the accent. The order is at 50% while
+    /// the brain starts. Lines that don't fit above the footer are cut, the
+    /// last with `…`. Once a draft set the rail up, its words ease in out of
+    /// a blur (RAIL-177). A read-only board's has no underlines or menus
+    /// (RAIL-194).
+    #[allow(clippy::too_many_arguments)]
+    fn render_sentence(
+        &mut self,
+        rail: &BoardRail,
+        bits: &[Bit],
+        w: f64,
+        h: f64,
+        zoom: f32,
+        interactive: bool,
+        t: &Tokens,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let rid = rail.id.clone();
+        let room_w = (w - 2.0 * INSET).max(0.0);
+        let room = h - FOOTER_H - FOOTER_GAP - lane::TOP;
+        let max = (room / sentence::LINE_H).floor().max(0.0) as usize;
+        let measure = ticket::measurer(window, sentence::SIZE, FontWeight::NORMAL, false);
+        let lines = sentence::lines(bits, room_w, max, &measure);
+        let baseline = sentence_baseline(window);
+        let hovered = self.rails.sentence.hover.as_ref().filter(|h| h.0 == rid).map(|h| h.1);
+        let starting = rail.mode == RailMode::Brain && rail.brain_id.is_none();
+        let runs: usize = lines.iter().map(Vec::len).sum();
+        let easing = if !crate::parity::frozen(cx) && !cx.reduce_motion() {
+            self.rails.sentence.easing(&rid, runs, Instant::now())
+        } else {
+            self.rails.sentence.easing.remove(&rid);
+            None
+        };
+        // Where each part is, in window points, for the driver.
+        let (ox, oy) = (f32::from(self.bounds.origin.x), f32::from(self.bounds.origin.y));
+        let vp = self.viewport;
+        let origin = self.node(&rid).map(|n| (n.position.x, n.position.y));
+
+        let mut els: Vec<AnyElement> = Vec::new();
+        let mut boxes: Vec<sentence::PartBox> = Vec::new();
+        let mut k = 0;
+        for (li, line) in lines.iter().enumerate() {
+            let top = li as f64 * sentence::LINE_H;
+            for run in line {
+                let part = bits[run.bit].part.clone();
+                let lit = part.is_some() && hovered == Some(run.bit);
+                let color = match (&part, lit) {
+                    (None, _) => t.text_secondary,
+                    (Some(_), true) => t.accent,
+                    (Some(_), false) => t.text_primary,
+                };
+                let words: AnyElement = match easing {
+                    Some(ms) => div()
+                        .flex()
+                        .children(ai::letters_at(
+                            ms - k as f64 * sentence::EASE_STAGGER_MS,
+                            &run.text,
+                            zoom,
+                            window,
+                            cx,
+                        ))
+                        .into_any_element(),
+                    None => run.text.clone().into_any_element(),
+                };
+                k += 1;
+                let el = div()
+                    .id(ElementId::Name(format!("rail-sentence-{rid}-{li}-{}", run.bit).into()))
+                    .absolute()
+                    .left(fu(run.x as f32))
+                    .top(fu(top as f32))
+                    .whitespace_nowrap()
+                    .text_color(color)
+                    .when(starting && part == Some(Part::Order), |d| d.opacity(0.5))
+                    .child(words);
+                let Some(part) = part.filter(|_| interactive) else {
+                    els.push(el.into_any_element());
+                    continue;
+                };
+                // RAIL-189: a 1-unit dotted underline, 2 under its baseline.
+                let dots = if lit { t.accent } else { t.text_tertiary };
+                let underline = canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let dot = zoom.max(0.5);
+                        let y = bounds.origin.y + px((baseline + sentence::UNDERLINE_GAP) * zoom);
+                        let mut x = f32::from(bounds.origin.x);
+                        let end = x + f32::from(bounds.size.width);
+                        while x + dot <= end + 0.01 {
+                            window.paint_quad(fill(
+                                gpui::Bounds::new(point(px(x), y), gpui::size(px(dot), px(dot))),
+                                dots,
+                            ));
+                            x += dot * 2.0;
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full();
+                let at = (INSET + run.x, lane::TOP + top, run.w, sentence::LINE_H);
+                if let Some((nx, ny)) = origin {
+                    boxes.push(sentence::PartBox {
+                        rail: rid.clone(),
+                        bit: run.bit,
+                        text: run.text.clone(),
+                        part: part.clone(),
+                        at: (
+                            ox + (vp.x + (nx + at.0) * vp.zoom) as f32,
+                            oy + (vp.y + (ny + at.1) * vp.zoom) as f32,
+                            (at.2 * vp.zoom) as f32,
+                            (at.3 * vp.zoom) as f32,
+                        ),
+                    });
+                }
+                let (hover, press, bit) = (rid.clone(), rid.clone(), run.bit);
+                els.push(
+                    el.cursor(CursorStyle::PointingHand)
+                        .child(underline)
+                        .on_hover(cx.listener(move |this, on: &bool, _, cx| {
+                            this.sentence_hovered(&hover, bit, li, *on, cx);
+                        }))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_sentence_menu(&press, &part, at, window, cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+        if easing.is_some() {
+            window.request_animation_frame();
+        }
+        self.rails.sentence.boxes.extend(boxes);
+        div()
+            .absolute()
+            .left(fu(INSET as f32))
+            .right(fu(INSET as f32))
+            .top(fu(lane::TOP as f32))
+            .h(fu((lines.len() as f64 * sentence::LINE_H) as f32))
+            .text_size(fu(sentence::SIZE))
+            .line_height(fu(sentence::LINE_H as f32))
+            .children(els)
+            .into_any_element()
+    }
+
     /// TICKET-066: a ticket Claude is preparing: a dashed chip with the
     /// sparkle and `Preparing…` in Claude's light (15 MOTION-001), then the
     /// start of the sentence. TICKET-067: one it couldn't prepare stays
@@ -881,7 +1038,7 @@ impl BoardCanvas {
     ) -> AnyElement {
         let moving = !crate::parity::frozen(cx) && !cx.reduce_motion();
         let id = |part: &str| ElementId::Name(format!("rail-prep-{part}-{key}").into());
-        let ms = |ms: f64| std::time::Duration::from_millis(ms as u64);
+        let ms = |ms: f64| Duration::from_millis(ms as u64);
         let edge = t.border_strong;
         let dashes = canvas(
             |_, _, _| {},
@@ -1438,6 +1595,24 @@ fn paint_arrow(
     if let Ok(tri) = tri.build() {
         window.paint_path(tri, color);
     }
+}
+
+/// RAIL-189: where the sentence's baseline sits in its line, in board
+/// units, as GPUI centres a line's text in its height.
+fn sentence_baseline(window: &Window) -> f32 {
+    let run = gpui::TextRun {
+        len: 2,
+        font: gpui::font(fonts::UI),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped = window
+        .text_system()
+        .shape_line("Ag".into(), px(sentence::SIZE), &[run], None);
+    let (ascent, descent) = (f32::from(shaped.ascent), f32::from(shaped.descent));
+    (sentence::LINE_H as f32 - ascent - descent) / 2.0 + ascent
 }
 
 /// The rails' box for a rail's diagram, reflowed at a width (tests).

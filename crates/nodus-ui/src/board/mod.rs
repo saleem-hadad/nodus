@@ -45,6 +45,7 @@ pub(crate) mod rail_dialogs;
 mod rail_grow;
 mod rail_lane;
 mod rail_links;
+mod rail_sentence;
 pub(crate) mod rails;
 mod render;
 pub mod scene;

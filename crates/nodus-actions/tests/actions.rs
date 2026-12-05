@@ -481,4 +481,92 @@ mod stand_in {
         .unwrap_err();
         assert_eq!(err.message(), "Setting it up took too long");
     }
+
+    #[tokio::test]
+    async fn rail_180_guesses_on_haiku_reading_the_repository() {
+        let dir = TempDir::new().unwrap();
+        let repo = TempDir::new().unwrap();
+        let answer = r#"echo '{"type":"result","is_error":false,"result":"","structured_output":{"guesses":[{"label":"Review the PRs","sentence":"Review each pull request from Building and approve it."},{"label":"Release","sentence":"Tag a release once a week."},{"label":"Fix CI","sentence":"Fix what breaks the build."},{"label":"Docs","sentence":"Write the docs."}]}}'"#;
+        let claude = claude(dir.path(), answer);
+        let rails = ["- Building: a fresh session for each ticket, 2 at a time, simple.".to_owned()];
+        let ask = nodus_actions::GuessAsk {
+            name: "Building",
+            next: true,
+            rails: &rails,
+            from: &[],
+        };
+        let guesses =
+            nodus_actions::guess_rails_with(&LocalRunner, Some(claude.into()), env(dir.path()), repo.path(), &ask)
+                .await
+                .unwrap();
+        let labels: Vec<&str> = guesses.iter().map(|g| g.label.as_str()).collect();
+        assert_eq!(labels, ["Review the PRs", "Release", "Fix CI"]);
+        let args = std::fs::read_to_string(dir.path().join("log.args")).unwrap();
+        let args: Vec<&str> = args.trim_end_matches('\0').split('\0').collect();
+        assert_eq!(args, nodus_actions::guess_args(&ask));
+        assert_eq!(&args[1..3], ["--model", "haiku"]);
+        // ACT-023: in the project's folder, stdin closed.
+        let cwd = std::fs::read_to_string(dir.path().join("log.cwd")).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(cwd.trim()).unwrap(),
+            std::fs::canonicalize(repo.path()).unwrap()
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("log.stdin")).unwrap(),
+            "closed\n"
+        );
+        // ACT-020: no Claude, no guesses.
+        let err = nodus_actions::guess_rails_with(&LocalRunner, None, env(dir.path()), repo.path(), &ask)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, nodus_actions::GuessError::NoClaude(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn rail_180_a_failed_run_gives_no_guesses() {
+        let dir = TempDir::new().unwrap();
+        let ask = nodus_actions::GuessAsk {
+            name: "Rail",
+            next: false,
+            rails: &[],
+            from: &[],
+        };
+        let failed = claude(dir.path(), "echo 'Not logged in' >&2; exit 1");
+        let err = nodus_actions::guess_rails_with(&LocalRunner, Some(failed.into()), env(dir.path()), dir.path(), &ask)
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "Not logged in");
+        let none = claude(
+            dir.path(),
+            r#"echo '{"type":"result","is_error":false,"result":"","structured_output":{"guesses":[]}}'"#,
+        );
+        let err = nodus_actions::guess_rails_with(&LocalRunner, Some(none.into()), env(dir.path()), dir.path(), &ask)
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "Claude had no guesses");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rail_180_stops_guessing_after_45_seconds() {
+        let dir = TempDir::new().unwrap();
+        let claude = claude(dir.path(), "sleep 60");
+        let ask = nodus_actions::GuessAsk {
+            name: "Rail",
+            next: false,
+            rails: &[],
+            from: &[],
+        };
+        let started = tokio::time::Instant::now();
+        let err = nodus_actions::guess_rails_with(&LocalRunner, Some(claude.into()), env(dir.path()), dir.path(), &ask)
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "Guessing took too long");
+        // Paused time can skip the second a stopped run's pipes get to close.
+        let elapsed = started.elapsed();
+        let limit = nodus_actions::GUESS_TIMEOUT;
+        assert!(
+            (limit..=limit + std::time::Duration::from_secs(1)).contains(&elapsed),
+            "{elapsed:?}"
+        );
+    }
 }

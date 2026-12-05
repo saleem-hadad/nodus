@@ -247,13 +247,15 @@ impl World {
 /// sees a run's arguments reads that run's environment, never a half-written
 /// one (`env >` empties the file before it fills it). A headless `-p` run
 /// answers with `<log>/answer.json` when a test wrote one, after
-/// `<log>/answer.delay` seconds when that's there too.
+/// `<log>/answer.delay` seconds when that's there too, and leaves its
+/// arguments in `<log>/p-argv.<pid>`.
 fn write_stand_in(file: &Path, log: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let script = format!(
         r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "9.9.9 (Claude Code)"; exit 0; fi
 if [ "$1" = "-p" ] && [ -f "{log}/answer.json" ]; then
+  for a in "$@"; do printf '%s\000' "$a"; done > "{log}/tmp.p.$$" && mv "{log}/tmp.p.$$" "{log}/p-argv.$$"
   [ -f "{log}/answer.delay" ] && sleep "$(cat "{log}/answer.delay")"
   cat "{log}/answer.json"; exit 0
 fi
@@ -3651,6 +3653,114 @@ async fn rails_set_up_from_one_line_with_claude() {
         (err.channel, err.message()),
         ("rails:restore", "That rail is on the board already")
     );
+    world.stop(nodus).await;
+}
+
+/// The prompts of the guessing runs (RAIL-180) the stand-in saw, sorted,
+/// each run checked to be on Haiku.
+fn guess_prompts(log: &Path) -> Vec<String> {
+    let mut prompts = Vec::new();
+    for entry in std::fs::read_dir(log).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.file_name().unwrap().to_string_lossy().starts_with("p-argv.") {
+            continue;
+        }
+        let args = std::fs::read_to_string(&path).unwrap();
+        let args: Vec<&str> = args.trim_end_matches('\0').split('\0').collect();
+        if args
+            .iter()
+            .any(|a| a.starts_with("You guess what a rail on Nodus could do."))
+        {
+            assert_eq!(&args[..3], ["-p", "--model", "haiku"]);
+            prompts.push(args.last().unwrap().to_string());
+        }
+    }
+    prompts.sort();
+    prompts
+}
+
+/// RAIL-179…RAIL-181: Claude's guesses at what a rail could do, and at the
+/// rail after one, from a headless `claude -p` on Haiku told the board's
+/// rails; kept so they aren't asked for twice, one run shared by two asks,
+/// a failure kept, and the board's rails changing asking again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rails_guess_what_a_rail_could_do() {
+    use nodus_core::domain::RailProcessor;
+    let world = World::new().await;
+    let nodus = world.start().await;
+    let project = plain_project(&world, &nodus, "shop").await;
+    let rails = nodus.rails();
+    let building = named_rail(&nodus, &project.id, "Building", 3.0, RailProcessor::Fresh).await;
+    let rail = rails.create(&project.id, None, None).await.unwrap();
+    let log = world.root().join("log");
+    let (answer, delay) = (log.join("answer.json"), log.join("answer.delay"));
+
+    let err = rails.suggest(&project.id, "gone", false).await.unwrap_err();
+    assert_eq!((err.channel, err.message()), ("rails:suggest", "That rail is gone"));
+
+    // RAIL-180: a failure gives no guesses, and is kept for 60 s (RAIL-181).
+    std::fs::write(&answer, r#"{"type":"result","is_error":true,"result":"Not logged in"}"#).unwrap();
+    let err = rails.suggest(&project.id, &rail.id, false).await.unwrap_err();
+    assert_eq!(err.message(), "Not logged in");
+    std::fs::write(
+        &answer,
+        r#"{"type":"result","is_error":false,"result":"","structured_output":{"guesses":[{"label":"Review the PRs","sentence":"Review each pull request from Building, fix what you find and approve it."},{"label":"review the PRs","sentence":"Review them again."},{"label":"Release","sentence":"Tag a release once a week."},{"label":"Fix CI","sentence":"Fix what breaks the build."},{"label":"Docs","sentence":"Write the docs."}]}}"#,
+    )
+    .unwrap();
+    let err = rails.suggest(&project.id, &rail.id, false).await.unwrap_err();
+    assert_eq!(err.message(), "Not logged in");
+    // Its own guesses, told the board's other rails.
+    assert_eq!(
+        guess_prompts(&log),
+        [
+            "Guess what the new rail “Rail” could do.\n\nThe board’s rails:\n- Building: a fresh session for each ticket, 3 at a time, simple."
+        ]
+    );
+
+    // RAIL-179: the rail after Building, told every rail.
+    let next = rails.suggest(&project.id, &building.id, true).await.unwrap();
+    let labels: Vec<&str> = next.guesses.iter().map(|g| g.label.as_str()).collect();
+    assert_eq!(labels, ["Review the PRs", "Release", "Fix CI"]);
+    assert_eq!(
+        next.guesses[0].sentence,
+        "Review each pull request from Building, fix what you find and approve it."
+    );
+    let prompts = guess_prompts(&log);
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts.contains(&"Guess the rail that comes after “Building”: its finished tickets go on to it.\n\nThe board’s rails:\n- Building: a fresh session for each ticket, 3 at a time, simple.\n- Rail: a fresh session for each ticket, 2 at a time, simple.".to_owned()));
+    // The answer as the wire carries it.
+    assert_eq!(
+        serde_json::to_value(&next).unwrap()["guesses"][1],
+        json!({ "label": "Release", "sentence": "Tag a release once a week." })
+    );
+
+    // RAIL-181: asked again, or once the rail moved, it's given at once.
+    let moved = nodus_core::RailPatch {
+        x: Some(1400.0),
+        y: Some(900.0),
+        ..Default::default()
+    };
+    rails.change(&project.id, &building.id, &moved).await.unwrap();
+    assert_eq!(rails.suggest(&project.id, &building.id, true).await.unwrap(), next);
+    assert_eq!(guess_prompts(&log).len(), 2);
+
+    // The board's rails changed: asked again, two asks sharing one run.
+    let job = nodus_core::RailPatch {
+        job: Some("Build what the ticket says.".into()),
+        ..Default::default()
+    };
+    rails.change(&project.id, &building.id, &job).await.unwrap();
+    std::fs::write(&delay, "2").unwrap();
+    let (one, two) = tokio::join!(
+        rails.suggest(&project.id, &rail.id, false),
+        rails.suggest(&project.id, &rail.id, false)
+    );
+    std::fs::remove_file(&delay).unwrap();
+    assert_eq!(one.unwrap(), next);
+    assert_eq!(two.unwrap(), next);
+    let prompts = guess_prompts(&log);
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts.contains(&"Guess what the new rail “Rail” could do.\n\nThe board’s rails:\n- Building: a fresh session for each ticket, 3 at a time, simple. Job: Build what the ticket says.".to_owned()));
     world.stop(nodus).await;
 }
 

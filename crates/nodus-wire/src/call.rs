@@ -345,6 +345,14 @@ calls! {
     },
     /// `TicketDraft` (TICKET-011), drafted on the server (SRV-232).
     RailsDraftTicket = "rails:draft-ticket" { project_id: String, rail_id: String, sentence: String },
+    /// `RailGuesses` (RAIL-179): `{ guesses: [{ label, sentence }] }`,
+    /// guessed on the server and kept there for every member (RAIL-193).
+    RailsSuggest = "rails:suggest" {
+        project_id: String,
+        rail_id: String,
+        #[serde(default)]
+        next: bool,
+    },
     /// `RailSetUp` (RAIL-182): `{ rail, made, change, failed? }`, drafted
     /// and applied on the server (RAIL-193).
     RailsDraftRail = "rails:draft-rail" { project_id: String, rail_id: String, sentence: String },
@@ -712,6 +720,7 @@ mod tests {
             "rails:clear",
             "rails:add-ticket",
             "rails:draft-ticket",
+            "rails:suggest",
             "rails:draft-rail",
             "rails:restore",
             "rails:change-ticket",
@@ -763,6 +772,20 @@ mod tests {
             }
         );
         assert!(!add.is_server_call());
+        // RAIL-179: `next` is false when left out.
+        for (args, next) in [
+            (json!({ "projectId": "p", "railId": "r" }), false),
+            (json!({ "projectId": "p", "railId": "r", "next": true }), true),
+        ] {
+            assert_eq!(
+                Request::from_call("rails:suggest", args).unwrap(),
+                Request::RailsSuggest {
+                    project_id: "p".into(),
+                    rail_id: "r".into(),
+                    next,
+                }
+            );
+        }
     }
 
     /// SRV-222: a server from before says no `features`, which reads as

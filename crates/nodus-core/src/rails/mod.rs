@@ -6,9 +6,11 @@
 //! (`outputs.rs`). A rail with a brain has a session planning its tickets,
 //! told what happens to them (`brain.rs`). Rails pause at the account's
 //! usage limit, and go on when it resets (`limits.rs`). The board tools'
-//! rail tools poke it (`tools.rs`). Claude sets a rail up from one line
-//! (`rails:draft-rail`, RAIL-182…RAIL-186): a rail has one draft at a
-//! time, and its tickets wait while it runs (RAIL-177).
+//! rail tools poke it (`tools.rs`). Claude guesses what a rail could do
+//! (`rails:suggest`, RAIL-179…RAIL-181), its answers kept in memory
+//! (`guesses.rs`), and sets a rail up from one line (`rails:draft-rail`,
+//! RAIL-182…RAIL-186): a rail has one draft at a time, and its tickets
+//! wait while it runs (RAIL-177).
 //!
 //! On a Nodus server (18 SRV-220…SRV-234) its own core steps its boards'
 //! rails, whether or not anyone's app is open; a member's app sends a
@@ -17,6 +19,7 @@
 
 mod brain;
 mod engine;
+mod guesses;
 mod limits;
 mod outputs;
 mod tools;
@@ -50,6 +53,10 @@ const TICK: Duration = Duration::from_secs(5);
 /// TICKET-011: what Claude drafted from the user's sentence, for the ticket
 /// card to check.
 pub use nodus_actions::TicketDraft;
+
+/// RAIL-179: Claude's guesses at what a rail could do, as `rails:suggest`
+/// answers them.
+pub use nodus_actions::{RailGuess, RailGuesses};
 
 /// How a session's turn ended on an API error (RAIL-085): its
 /// `StopFailure`'s `error` and `last_assistant_message`.
@@ -105,6 +112,8 @@ pub(crate) struct Rails {
     /// RAIL-177: the rails whose draft runs, by id: one at a time each, and
     /// their tickets don't start meanwhile (TICKET-065).
     drafting: Mutex<HashSet<String>>,
+    /// RAIL-181: each board's guesses, kept until the app quits.
+    guesses: Arc<guesses::Guesses>,
 }
 
 /// RAIL-177: a rail's draft under way, until dropped.
@@ -669,6 +678,71 @@ impl RailsApi<'_> {
                 nodus_actions::draft_ticket(&*inner.runner, &env, &repo, &rail.name, rail.job.as_deref(), sentence)
                     .await
                     .map_err(|err| CommandError::new(CHANNEL, format!("Claude couldn’t draft it: {err}")))
+            })
+            .await
+    }
+
+    /// `rails:suggest` (RAIL-179…RAIL-181): up to three guesses at what a
+    /// rail could do, or (`next`) at the rail after it, each a label and the
+    /// line it stands for, from a quick headless `claude -p` on Haiku
+    /// (RAIL-180). Answers are kept in memory for each board, by the rail,
+    /// `next` and what the prompt is made from, so they aren't asked for
+    /// twice, and an ask while its run is under way waits for that run; a
+    /// failure is kept for 60 s (RAIL-181). The run goes on when nobody
+    /// waits for it, and its answer is kept all the same. Its errors are
+    /// `That rail is gone` and the run's, which the canvas doesn't show.
+    pub async fn suggest(&self, project_id: &str, rail_id: &str, next: bool) -> CommandResult<RailGuesses> {
+        const CHANNEL: &str = "rails:suggest";
+        if let Some(route) = self.setup_server(CHANNEL, project_id)? {
+            let (project_id, rail_id) = (project_id.to_owned(), rail_id.to_owned());
+            return route
+                .call(Request::RailsSuggest {
+                    project_id,
+                    rail_id,
+                    next,
+                })
+                .await;
+        }
+        let inner = &self.nodus.inner;
+        self.nodus
+            .on_core(async {
+                let asked = inner
+                    .board
+                    .guess_context(project_id, rail_id, next)
+                    .ok_or_else(|| CommandError::new(CHANNEL, RAIL_GONE))?;
+                let repo = inner
+                    .store
+                    .read(|state| state.project(project_id).map(|p| PathBuf::from(&p.repo_path)))
+                    .on(CHANNEL)?;
+                let key = guesses::GuessKey {
+                    rail_id: rail_id.to_owned(),
+                    next,
+                    board: asked.key,
+                };
+                // Run apart from this ask, so its answer is kept when
+                // nobody waits for it any more (RAIL-179).
+                let core = Arc::downgrade(inner);
+                let run = async move {
+                    let Some(core) = core.upgrade() else {
+                        return Err(guesses::STOPPED.to_owned());
+                    };
+                    let env = core.env().await;
+                    let runner = Arc::clone(&core.runner);
+                    drop(core);
+                    let ask = nodus_actions::GuessAsk {
+                        name: &asked.name,
+                        next,
+                        rails: &asked.rails,
+                        from: &asked.from,
+                    };
+                    nodus_actions::guess_rails(&*runner, &env, &repo, &ask)
+                        .await
+                        .map_err(|err| err.to_string())
+                };
+                let answer = inner.rails.guesses.ask(&inner.runtime, project_id, key, run).await;
+                answer
+                    .map(|guesses| RailGuesses { guesses })
+                    .map_err(|why| CommandError::new(CHANNEL, why))
             })
             .await
     }

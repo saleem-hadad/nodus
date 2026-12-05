@@ -11,7 +11,8 @@
 //!   (ACT-002, ACT-013…015);
 //! - [`draft_action`] asks `claude -p` for a draft (ACT-016, ACT-019…027),
 //!   [`draft_ticket`] for a rail's ticket the same way (spec 23,
-//!   TICKET-011), and [`draft_rail`] for a rail's setup (RAIL-182);
+//!   TICKET-011), [`draft_rail`] for a rail's setup (RAIL-182), and
+//!   [`guess_rails`] for guesses at what a rail could do (RAIL-180);
 //! - [`run_args`] is a press's extra `claude` arguments (ACT-028). Starting,
 //!   finishing and taking over a run are nodus-board's (`create_session`,
 //!   `finish_run`, `on_done`, `claim_run`) and nodus-sessions'
@@ -24,6 +25,7 @@ mod lists;
 mod normalize;
 pub mod rail;
 mod rail_draft;
+mod rail_suggest;
 mod run;
 pub mod schedule;
 mod ticket_draft;
@@ -37,6 +39,10 @@ pub use normalize::{MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, MAX_PROMPT_CHARS, cli
 pub use rail_draft::{
     ARROWS_MAX, MORE_MAX, RAIL_SCHEMA, RAIL_SYSTEM_PROMPT, RailAsk, RailDraftError, SENTENCE_MAX, draft_rail,
     draft_rail_with, rail_draft_args, rail_draft_of, rail_prompt, read_rail_draft,
+};
+pub use rail_suggest::{
+    GUESS_SCHEMA, GUESS_SYSTEM_PROMPT, GUESS_TIMEOUT, GUESSES_MAX, GuessAsk, GuessError, LABEL_MAX, RailGuess,
+    RailGuesses, guess_args, guess_prompt, guess_rails, guess_rails_with, guesses_of, read_guesses,
 };
 pub use run::{run_args, run_system_prompt};
 pub use ticket_draft::{

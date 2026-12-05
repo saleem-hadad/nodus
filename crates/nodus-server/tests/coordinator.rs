@@ -54,6 +54,11 @@ const BOT_ID: u64 = 9999;
 /// doesn't take it for a personal macOS path.
 const BOT_PATH: &str = concat!("/users", "/nodus-box[bot]");
 const BOT: &str = "nodus-box[bot]";
+const BOT_EMAIL: &str = "9999+nodus-box[bot]@users.noreply.github.com";
+const ALICE_NAME: &str = "Alice Liddell";
+const ALICE_EMAIL: &str = "100+alice@users.noreply.github.com";
+const BOB_NAME: &str = "Bob";
+const BOB_EMAIL: &str = "200+bob@users.noreply.github.com";
 const ALICE_TOKEN: &str = "alice-device-token";
 const BOB_TOKEN: &str = "bob-device-token";
 /// COORD-063: the playbook's last line on a server's board, in part.
@@ -1096,6 +1101,18 @@ fn said(result: &Value) -> Value {
     serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
 }
 
+/// Whom a session's commits are authored and committed as: name and email
+/// each (SRV-082).
+fn author_and_committer(start: &Start) -> [&str; 4] {
+    [
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+    ]
+    .map(|key| start.env.get(key).map_or("", String::as_str))
+}
+
 /// The argument after `flag`, if it's there.
 fn arg_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     let at = args.iter().position(|a| a == flag)?;
@@ -1175,7 +1192,8 @@ async fn a_coordinator_started_by_one_member_is_the_boards_and_every_member_sees
             .unwrap()
             .contains(&json!("Bash(git push:*)"))
     );
-    assert_eq!(start.env.get("GIT_AUTHOR_NAME").map(String::as_str), Some(BOT));
+    assert_eq!(author_and_committer(&start), [BOT, BOT_EMAIL, BOT, BOT_EMAIL]);
+    assert_eq!(node.driven_by(), None);
     assert_eq!(start.args.last().map(String::as_str), Some("Look after the shop."));
 
     // COORD-001: one a board, whoever asks.
@@ -1232,11 +1250,12 @@ async fn a_coordinator_started_by_one_member_is_the_boards_and_every_member_sees
     assert!(card(&stopped, &c).is_some(), "its card stays");
 }
 
-/// SRV-240, SRV-243, SRV-244, COORD-064, COORD-065: a member's turn ending
-/// is reported into the coordinator within the report loop's time; its
-/// `start_session` makes a server card inside it, and its `create_session`
-/// one on the board, each in a worktree of its own and started by nobody;
-/// any other session's `create_session` is refused.
+/// SRV-240, SRV-243, SRV-244, SRV-249, COORD-064, COORD-065: a member's
+/// turn ending is reported into the coordinator within the report loop's
+/// time; its `start_session` makes a server card inside it, and its
+/// `create_session` one on the board, each in a worktree of its own,
+/// started by nobody and committing as the member whose message it was
+/// answering; any other session's `create_session` is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_coordinator_hears_from_members_and_is_the_one_that_starts_sessions() {
     let world = World::new(&[("Alpha", "tok-alpha")]).await;
@@ -1257,7 +1276,10 @@ async fn the_coordinator_hears_from_members_and_is_the_one_that_starts_sessions(
         "{line}"
     );
 
-    // SRV-243, COORD-064: start_session makes a server card inside it.
+    // SRV-243, SRV-249, COORD-064: start_session makes a server card inside
+    // it, while it answers Alice's message (her first words, SRV-142).
+    let last = board_until(&alice, &project, |b| card(b, &c)?.node.prompts().pop()).await;
+    assert_eq!(last.by, "alice");
     let started = said(
         &tool(
             &world,
@@ -1274,11 +1296,14 @@ async fn the_coordinator_hears_from_members_and_is_the_one_that_starts_sessions(
         Path::new(start.cwd.lines().next().unwrap()),
         worktree_of(&world, &inside)
     );
-    assert_eq!(start.env.get("GIT_AUTHOR_NAME").map(String::as_str), Some(BOT));
+    // Alice authors its commits and the App's bot commits them, though
+    // nobody started it.
+    assert_eq!(author_and_committer(&start), [ALICE_NAME, ALICE_EMAIL, BOT, BOT_EMAIL]);
     let node = card(&board(&bob, &project).await, &inside).unwrap().node;
     assert!(node.inside());
     assert_eq!(node.started_by().as_deref(), Some(c.as_str()));
     assert_eq!(node.created_by(), None);
+    assert_eq!(node.driven_by(), Some("alice"));
     // COORD-040: told who started it.
     let note = arg_after(&start.args, "--append-system-prompt").unwrap();
     assert!(note.contains("started you"), "{note}");
@@ -1288,7 +1313,20 @@ async fn the_coordinator_hears_from_members_and_is_the_one_that_starts_sessions(
 
     // TOOL-117 on a server: the coordinator's create_session starts a card
     // on the board; anyone else's is refused, the members' and the one it
-    // started alike.
+    // started alike. SRV-249: Bob's message is the one it answers now.
+    let _: Value = call(
+        &bob,
+        Request::SessionSend {
+            project_id: project.id.clone(),
+            session_id: c.clone(),
+            text: "Tidy up next.".into(),
+        },
+    )
+    .await;
+    board_until(&bob, &project, |b| {
+        card(b, &c)?.node.prompts().pop().filter(|p| p.by == "bob")
+    })
+    .await;
     let made = said(
         &tool(
             &world,
@@ -1304,10 +1342,12 @@ async fn the_coordinator_hears_from_members_and_is_the_one_that_starts_sessions(
         Path::new(start.cwd.lines().next().unwrap()),
         worktree_of(&world, &helper)
     );
+    assert_eq!(author_and_committer(&start), [BOB_NAME, BOB_EMAIL, BOT, BOT_EMAIL]);
     let node = card(&board(&alice, &project).await, &helper).unwrap().node;
     assert!(!node.inside());
     assert_eq!(node.started_by().as_deref(), Some(c.as_str()));
     assert_eq!(node.created_by(), None);
+    assert_eq!(node.driven_by(), Some("bob"));
     for other in [&member, &inside] {
         let refused = tool(&world, other, "create_session", json!({ "prompt": "Go." })).await;
         assert_eq!(refused["isError"], json!(true), "{refused}");

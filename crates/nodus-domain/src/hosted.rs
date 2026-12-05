@@ -208,6 +208,27 @@ impl BoardNode {
     pub fn set_account_note(&mut self, note: Option<&str>) {
         set(&mut self.extra, "accountNote", note.map(Value::from));
     }
+
+    /// The member a session nobody started does its work for (SRV-249):
+    /// its ticket's maker, or the member the coordinator was answering when
+    /// it started it. Kept apart from `createdBy`, so its card still says
+    /// nobody started it and notifies nobody (SRV-228, SRV-243).
+    pub fn driven_by(&self) -> Option<&str> {
+        self.extra
+            .get("drivenBy")
+            .and_then(Value::as_str)
+            .filter(|login| !login.is_empty())
+    }
+
+    pub fn set_driven_by(&mut self, login: Option<&str>) {
+        set(&mut self.extra, "drivenBy", login.map(Value::from));
+    }
+
+    /// Whose its commits are, as its process starts (SRV-082, SRV-249):
+    /// its starter, else the member it's driven for. None is the App's bot.
+    pub fn driver(&self) -> Option<&str> {
+        self.created_by().or_else(|| self.driven_by())
+    }
 }
 
 /// How many prompts a card keeps the senders of: the latest.
@@ -307,6 +328,22 @@ mod tests {
             crate::json::to_string(&node).unwrap(),
             r#"{"sessionId":"s1","x":0,"y":0,"archived":false,"createdAt":1,"model":"opus"}"#
         );
+    }
+
+    #[test]
+    fn a_driver_is_its_starter_else_whom_its_driven_for() {
+        let mut node = node();
+        assert_eq!(node.driver(), None);
+        node.set_driven_by(Some("bob"));
+        assert_eq!((node.created_by(), node.driver()), (None, Some("bob")));
+        node.set_created_by(Some("alice"));
+        assert_eq!(node.driver(), Some("alice"));
+        // Lenient: anything but a login is nobody.
+        node.set_created_by(None);
+        node.extra.insert("drivenBy".into(), json!(7));
+        assert_eq!(node.driver(), None);
+        node.set_driven_by(None);
+        assert!(!node.extra.contains_key("drivenBy"));
     }
 
     #[test]

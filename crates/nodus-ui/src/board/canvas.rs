@@ -344,6 +344,9 @@ pub struct BoardCanvas {
     /// SRV-222: the board is a server's whose hello doesn't say `rails`, so
     /// its rails can't be changed from here.
     pub(crate) rails_off: bool,
+    /// RAIL-193: the board is a server's whose hello says `rails` but not
+    /// `rail-setup`, so a link from a rail's right port ends loose there.
+    pub(crate) rail_setup_off: bool,
     /// SRV-241: the board is a server's whose hello doesn't say
     /// `coordinators`, so it can't start or change a coordinator from here.
     pub(crate) coordinators_off: bool,
@@ -479,6 +482,7 @@ impl BoardCanvas {
             last_with_claude: HashSet::new(),
             last_drafting: HashSet::new(),
             rails_off: false,
+            rail_setup_off: false,
             coordinators_off: false,
             last_focused: None,
             run_ids: HashSet::new(),
@@ -556,6 +560,7 @@ impl BoardCanvas {
                 .and_then(|p| p.server.is_some().then(|| s.server_of(p)));
             let lacks = |feature: &str| server.is_some_and(|server| !server.is_some_and(|server| server.has(feature)));
             self.rails_off = lacks(nodus_domain::FEATURE_RAILS);
+            self.rail_setup_off = lacks(nodus_domain::FEATURE_RAIL_SETUP);
             self.coordinators_off = lacks(nodus_domain::FEATURE_COORDINATORS);
             (
                 snapshot,

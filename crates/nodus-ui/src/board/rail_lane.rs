@@ -166,11 +166,18 @@ impl BoardCanvas {
         let input = match self.rails.lanes.fields.get(rail) {
             Some(field) => field.input.clone(),
             None => {
+                // RAIL-191: a rail the arrow out made is drafted before its
+                // lane is first drawn; its field holds the line all the same.
+                let line = self.rails.lanes.drafts.get(rail).map(|d| d.sentence.clone());
                 let input = cx.new(|cx| {
-                    InputState::new(window, cx)
+                    let mut state = InputState::new(window, cx)
                         .placeholder(PLACEHOLDER)
                         .context_menu(false)
-                        .validate(|text, _| js::utf16_len(text) <= FIELD_MAX)
+                        .validate(|text, _| js::utf16_len(text) <= FIELD_MAX);
+                    if let Some(line) = line {
+                        state.set_value(line, window, cx);
+                    }
+                    state
                 });
                 let id = rail.to_owned();
                 let sub = cx.subscribe_in(&input, window, move |c, field, e: &InputEvent, window, cx| match e {
@@ -223,6 +230,12 @@ impl BoardCanvas {
     /// when they come. The core's errors aren't shown.
     pub(crate) fn ask_guesses(&mut self, rail: &str, cx: &mut Context<'_, Self>) {
         if self.rails_locked() || !self.rails.lanes.guesses_due(rail, Instant::now()) {
+            return;
+        }
+        // RAIL-191: while the arrow out makes a rail, its arrow isn't saved
+        // yet: the rail's guesses wait for it, to know where its tickets
+        // come from.
+        if self.rails.grow.menu.as_ref().is_some_and(|g| g.making) {
             return;
         }
         self.rails.lanes.guesses.insert(rail.to_owned(), Guesses::Coming);
@@ -319,7 +332,7 @@ impl BoardCanvas {
                     },
                     cx,
                 );
-                self.draft_landed(setup.change, cx);
+                self.draft_landed(rail, setup.change, cx);
                 for why in setup.failed {
                     self.show_toast(why, cx);
                 }
@@ -329,6 +342,8 @@ impl BoardCanvas {
                 }
             }
             Err(err) => {
+                // RAIL-192: the arrow out's step stays as it was made.
+                self.join_grown_step(rail, None);
                 let why = err.message().to_owned();
                 if let Some(field) = self.rails.lanes.fields.get_mut(rail) {
                     field.error = Some(why);
@@ -433,7 +448,7 @@ impl BoardCanvas {
 
 /// The field takes the keyboard once it has been drawn: a focus handle no
 /// frame has drawn yet doesn't keep it.
-fn focus_soon(input: &Entity<InputState>, window: &mut Window) {
+pub(super) fn focus_soon(input: &Entity<InputState>, window: &mut Window) {
     let input = input.clone();
     window.on_next_frame(move |window, _| {
         window.on_next_frame(move |window, cx| {

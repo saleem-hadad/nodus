@@ -534,12 +534,14 @@ impl BoardCanvas {
                     .border_color(port.edge.unwrap_or(t.border_strong));
                 if interactive {
                     let id = rid.clone();
+                    // RAIL-190: a link from its right port can grow the next rail.
+                    let grows = !port.into && port.at.x >= w - 0.5;
                     el.cursor(CursorStyle::PointingHand)
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                                 cx.stop_propagation();
-                                this.ink_link_from_port(&id, port.into, e.position, window, cx);
+                                this.ink_link_from_port(&id, port.into, grows, e.position, window, cx);
                             }),
                         )
                         .into_any_element()

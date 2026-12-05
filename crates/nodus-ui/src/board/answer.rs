@@ -423,6 +423,7 @@ impl BoardCanvas {
                 let given = (run.sources.clone(), run.context.clone());
                 let started = self.start_bar_card(
                     &run.text,
+                    &[],
                     Place::Beside { at: run.at, keep: true },
                     run.model,
                     run.effort,

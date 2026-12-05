@@ -17,6 +17,7 @@ use super::look;
 use super::view::ChatView;
 use crate::board::overlays::icons::{OvIcon, ov_icon};
 use crate::components::icon::{Icon, icon};
+use crate::components::mention::Mentions as _;
 use crate::components::tooltip::native_tooltip;
 use crate::components::tween::transition;
 use crate::theme::tokens::{DUR_FAST, Tokens, rgba, shadow};
@@ -125,7 +126,7 @@ impl ChatView {
         let stop = busy.then(|| self.stop_button(&t, cx));
         let field = Textarea::new(&self.composer)
             // CHAT-058: a mention is a chip.
-            .token(super::mention::chip(&t, self.scale))
+            .token(crate::components::mention::chip(&t, self.scale))
             .appearance(false)
             .xsmall()
             .text_size(self.px(14.))

@@ -24,6 +24,13 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
+        version: "1.0.53",
+        title: "Sessions close tickets",
+        text: "Any session can mark a ticket done, even after its try ran out. No closing it by hand.",
+        light: shot!("1.0.53-close-tickets-light"),
+        dark: shot!("1.0.53-close-tickets-dark"),
+    },
+    Slide {
         version: "1.0.52",
         title: "Server boards open smoothly",
         text: "Opening a server board no longer freezes the app while its views load.",

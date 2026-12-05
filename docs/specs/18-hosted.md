@@ -234,7 +234,15 @@ The server reuses what the app already has: `nodus-core`'s headless config (`Nod
   - Tokens are cached per installation, repository and use for 50 minutes, then minted again.
   - That narrows what a leaked token can do. Sessions can't mint their own, because `github-app.pem` is `nodus`'s (SRV-005).
 - **SRV-081** Cloning, fetching and pushing go through the credential helper (SESS-209). Tokens are never written into `.git/config`, remote URLs or a session's environment.
-- **SRV-082** Commits are authored as the member who started the card: `GIT_AUTHOR_NAME` is their name (else login), and `GIT_AUTHOR_EMAIL` is `<githubId>+<login>@users.noreply.github.com`. The committer is the App's bot. GitHub shows the person's avatar on each commit, and pushes come from the App (SESS-209).
+- **SRV-082** Commits are authored as the session's driver (SRV-249), who for a card a member started is that member: `GIT_AUTHOR_NAME` is their name (else login), and `GIT_AUTHOR_EMAIL` is `<githubId>+<login>@users.noreply.github.com`. The committer is the App's bot. GitHub shows the person's avatar on each commit, and pushes come from the App (SESS-209). A session with no driver commits as the bot alone.
+- **SRV-249** **A session's driver** (added after 1.0.52) is the member whose work a server session's commits are, though the App makes and pushes them (SRV-080):
+  - a card a member started: its starter (`createdBy`, SRV-183);
+  - a ticket's own session, and ▶'s (RAIL-060, TICKET-036): the ticket's maker (`BoardTicket.createdBy`, SRV-228);
+  - a session the coordinator starts (`start_session`, `create_session`, SRV-243): the member whose message it was answering when it started it, which is the sender SRV-142 recorded for its latest prompt.
+
+  The coordinator's own session (SRV-242), a rail's one session (RAIL-068) and its brain (RAIL-121) have none. The last two work many tickets in one process, whose environment is fixed when it starts. A ticket nobody made, and a card a development token started, have none either. Their commits are the bot's alone, as are Nodus's own merges when it stacks a ticket's worktree (SRV-223).
+  - It's fixed as the session's card joins the board, before its process starts, and kept on the card's node as `drivenBy: <login>`, apart from `createdBy`. So such a card still has no `Started by` (CARD-054), "Needs attention" still notifies nobody (SRV-185), and who may do what doesn't change (SRV-229). No call sets it, since members' node patches carry only their own fields. `state.json` reads anything but a login there as none, and a local board never has it.
+  - `State::session_driver` gives a session's driver now: its starter, else `drivenBy`, else, for a rail's one session, the maker of the ticket it's on now. It's for what a session does after it starts, such as opening a pull request.
 - **SRV-083** `gh` works in sessions through a shim placed first on `PATH`: `/opt/nodus/bin/shims/gh`, a link to the server binary. It asks for the repository's token the way the credential helper does, sets `GH_TOKEN`, then runs the real `gh`. Pull requests open as the App's bot.
 - **SRV-084** `nodus git-credential` runs as `nodus-run` and holds no secret. It asks the host's local port (`NODUS_PORT`) with the session's own token and id (`NODUS_TOKEN`, `NODUS_SESSION`). The host relays the request to `serve`, which checks the token (SRV-143) and mints the token itself, since the App key never leaves `nodus`. It answers only for the repository of the requesting session's project, and only for `github.com` (or the GitHub a test points it at).
 - **SRV-085** **What `docs/server.md` tells teams.** Nodus enforces none of this:
@@ -590,8 +598,8 @@ Built after 1.0.44 (T-64). Code and tests: 23's `On a Nodus server's board`.
 
   Restarting or updating `serve` leaves tickets working, since their sessions go on in the host. A host that stops (a new host protocol, a reboot) stops them too, and a working ticket's turn counts as ended (RAIL-067), as on a Mac.
   - While `serve` waits to start a host of another version again (SRV-004), its rails start no ticket, so the host can come idle. Tickets already working go on, and the rails carry on once the new host is up.
-- **SRV-228** **Whose work it is.** A ticket's work is nobody's. Every session that works for a rail starts with no `createdBy`: a ticket's, ▶'s, a rail's one session and its brain. So:
-  - its commits are authored as the App's bot, as a card nobody started is (SRV-082), and its pull requests open as the bot (SRV-083);
+- **SRV-228** **Whose work it is.** No member starts a ticket's work. Every session that works for a rail starts with no `createdBy`: a ticket's, ▶'s, a rail's one session and its brain. So:
+  - a ticket's own session and ▶'s are driven for the ticket's maker (SRV-249), who authors their commits, with the App's bot as committer (SRV-082). A rail's one session and its brain, and a ticket nobody made, commit as the bot alone. Their pull requests open as the bot (SRV-083);
   - "Needs attention" notifies nobody (SRV-185). A ticket that needs someone shows it on the board, where everyone sees it: its chip's mark, and the rail's footer (`1 needs you`);
   - its card has no `Started by` (CARD-054). Prompts typed into its session still record who sent them (SRV-142).
 
@@ -624,7 +632,7 @@ Built after 1.0.44 (T-64). Code and tests: 23's `On a Nodus server's board`.
 - **SRV-234** **Tests** go in `crates/nodus-server/tests/rails.rs`, with the stand-in `claude` and the fake GitHub:
   - the hello says `rails`;
   - a rail made through one connection shows in another's after `board-changed`;
-  - a ticket runs in `projects/<slug>/worktrees/…` on `nodus/t-…`, its commits authored by the bot. Its `finish_ticket` is taken only with its own token, and it finishes and moves along an arrow;
+  - a ticket runs in `projects/<slug>/worktrees/…` on `nodus/t-…`, its commits authored by the ticket's maker and committed by the bot, and a ticket nobody made commits as the bot alone (SRV-249). Its `finish_ticket` is taken only with its own token, and it finishes and moves along an arrow;
   - a need whose pull request the fake GitHub says is merged isn't stacked on;
   - a `rate_limit` moves the ticket's session while the ticket stays working and nothing pauses, and with every account limited the rails pause until the soonest reset;
   - `serve` restarted mid-ticket picks the ticket up;
@@ -644,13 +652,13 @@ Built after 1.0.45 (T-65). Code and tests: 22's `On a Nodus server's board`.
   - Otherwise the app refuses them itself: `Coordinators aren’t on a Nodus server yet. Update the server in Settings → Servers.`
   - An app from before (b) draws the coordinator's card and its member dots from the snapshot, and refuses its menu items in its own words.
 - **SRV-242** **One per board, and the board's own.** A server's board has at most one coordinator, as any board has (COORD-001). It belongs to the board, not to a member, just as a ticket's work does (SRV-228):
-  - its session starts with no `createdBy`, so it commits as the App's bot, "Needs attention" notifies nobody (SRV-185), and its card has no `Started by`;
+  - its session starts with no `createdBy` and no driver (SRV-249), so it commits as the App's bot, "Needs attention" notifies nobody (SRV-185), and its card has no `Started by`;
   - its members are every Claude card on the board that COORD-003 counts, whoever started them;
   - every member may start it, talk to it, answer it, tuck members in or take them out, and stop it (SRV-040, SRV-229);
   - what each person types into it records who sent it (SRV-142).
 - **SRV-243** **Its session and the ones it starts** are server sessions (SRV-225): each has a worktree of its own (SRV-122), an account from the pool that moves at a limit (SRV-104), and its own token for its tools.
   - COORD-031's `permissions.ask` rules hold. Claude Code asks before the coordinator merges, pushes, publishes or deletes a branch, in its chat or terminal, and any member may answer.
-  - `start_session` and `create_session` start server sessions, each a card with its own worktree (SRV-122). Each has no `createdBy`, and `startedBy` names the coordinator.
+  - `start_session` and `create_session` start server sessions, each a card with its own worktree (SRV-122). Each has no `createdBy`, and `startedBy` names the coordinator. Each is driven for the member whose message the coordinator was answering when it started it (SRV-249), who authors its commits.
   - The coordinator is the one session on a server's board that may start sessions. Every other session's `create_session` still answers `Sessions can’t start other sessions here` (04 TOOL-117). The chain limit holds (TOOL-119).
 - **SRV-244** **Reports and limits.**
   - Pull request events (COORD-020's `pr`) come from SRV-224.
@@ -667,7 +675,7 @@ Built after 1.0.45 (T-65). Code and tests: 22's `On a Nodus server's board`.
   - the hello says `coordinators`;
   - a coordinator started through one connection is seen by another;
   - a member's turn ending is reported into it within the report loop's time;
-  - `start_session` makes a server card inside, with a worktree and no starter;
+  - `start_session` makes a server card inside, with a worktree and no starter, authored as the member whose message the coordinator was answering (SRV-249), while the coordinator's own session commits as the bot;
   - another session's `create_session` is refused;
   - a member's pull request merging on the fake GitHub is reported as `pr`;
   - a member moved to another account at `rate_limit` reports nothing until its turn really ends;

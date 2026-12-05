@@ -27,7 +27,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use nodus_domain::{
-    BoardNode, CreatedBy, Event, FolderColor, Project, ProjectGithub, SessionKind, SetupState, Worktree, WorktreeSetup,
+    BoardNode, Event, FolderColor, Project, ProjectGithub, SessionKind, SetupState, Worktree, WorktreeSetup,
 };
 use nodus_platform::env::EnvMap;
 use nodus_platform::process::Output;
@@ -366,10 +366,12 @@ impl Inner {
         if project.as_ref().and_then(Project::github).is_some() {
             env.extend(helper_env(&hosting.credential_helper()));
             let bot = hosting.committer().await;
-            // A card nobody started (a development token) commits as the bot.
+            // Its starter, else the member it's driven for (SRV-249). One
+            // nobody drives (a development token's card, a rail's one
+            // session, its brain, the coordinator) commits as the bot.
             let author = node
                 .as_ref()
-                .and_then(|n| n.created_by())
+                .and_then(BoardNode::driver)
                 .and_then(|by| hosting.author(by))
                 .or_else(|| bot.clone());
             if let Some(author) = author {

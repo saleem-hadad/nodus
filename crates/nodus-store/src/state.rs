@@ -374,6 +374,26 @@ impl State {
             .find_map(|board| board.nodes.get(session_id))
             .and_then(|node| node.created_by())
     }
+
+    /// The member a server session works for now (SRV-249): its starter,
+    /// else the member it's driven for (`drivenBy`), else, for a rail's one
+    /// session, the maker of the ticket it's on now. None is the App's bot,
+    /// as for a rail's brain, the coordinator, or a ticket nobody made.
+    pub fn session_driver(&self, session_id: &str) -> Option<&str> {
+        use nodus_domain::CreatedBy as _;
+        let (board, node) = self
+            .boards
+            .values()
+            .find_map(|board| Some((board, board.nodes.get(session_id)?)))?;
+        if let Some(by) = node.driver() {
+            return Some(by);
+        }
+        let rail = board.rails.get(&node.rail()?)?;
+        if rail.session_id.as_deref() != Some(session_id) {
+            return None;
+        }
+        board.tickets.get(&node.ticket()?)?.created_by()
+    }
 }
 
 /// Settings as normalizeSettings reads them: defaults for what's missing, and
@@ -553,6 +573,45 @@ mod tests {
         assert_eq!(read.last_ticket, 2);
         let text = |value: &Value| nodus_domain::json::to_string(value).unwrap();
         assert_eq!(text(&serde_json::to_value(&read).unwrap()), text(&board));
+    }
+
+    #[test]
+    fn srv_249_a_sessions_driver_is_its_starter_whom_its_driven_for_or_its_tickets_maker() {
+        let node = |id: &str, extra: Value| {
+            let mut node = json!({ "sessionId": id, "x": 0, "y": 0, "archived": false, "createdAt": 1 });
+            node.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            node
+        };
+        let mut board = serde_json::to_value(BoardState::default()).unwrap();
+        board["nodes"] = json!({
+            "card": node("card", json!({ "createdBy": "alice" })),
+            "ticket": node("ticket", json!({ "rail": "r1", "ticket": "t2", "drivenBy": "bob" })),
+            "one": node("one", json!({ "rail": "r1", "ticket": "t1" })),
+            "brain": node("brain", json!({ "rail": "r1" })),
+            "left": node("left", json!({ "rail": "r1", "ticket": "t1" })),
+            "bot": node("bot", json!({}))
+        });
+        board["rails"] = json!({
+            "r1": { "id": "r1", "name": "Code", "x": 0, "y": 0, "w": 286, "h": 470, "mode": "brain",
+                    "pace": 1, "processor": "session", "sessionId": "one", "brainId": "brain", "createdAt": 1 }
+        });
+        let ticket = |id: &str, number: u32, by: Option<&str>| {
+            let mut ticket = json!({ "id": id, "number": number, "title": "T", "brief": "B", "source": { "kind": "you" },
+                                     "rail": "r1", "status": "working", "since": 2, "createdAt": 2 });
+            if let Some(by) = by {
+                ticket["createdBy"] = json!(by);
+            }
+            ticket
+        };
+        board["tickets"] = json!({ "t1": ticket("t1", 1, Some("carol")), "t2": ticket("t2", 2, None) });
+        let state = State::from_json(json!({ "boards": { "p1": board } })).unwrap();
+        let drivers: Vec<_> = ["card", "ticket", "one", "brain", "left", "bot", "gone"]
+            .map(|id| state.session_driver(id))
+            .into();
+        assert_eq!(
+            drivers,
+            [Some("alice"), Some("bob"), Some("carol"), None, None, None, None]
+        );
     }
 
     #[test]

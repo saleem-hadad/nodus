@@ -6,8 +6,8 @@
 
 use nodus_domain::js::{slice_utf16, trim};
 use nodus_domain::{
-    BoardRail, BoardTicket, CreateSessionOptions, PauseWhy, RailEventKind, RailPause, Rect, SessionCard, TicketReport,
-    TicketStatus, TicketWorktree, Worktree,
+    BoardRail, BoardTicket, CreateSessionOptions, CreatedBy as _, PauseWhy, RailEventKind, RailPause, Rect,
+    SessionCard, TicketReport, TicketStatus, TicketWorktree, Worktree,
 };
 
 use nodus_store::BoardState;
@@ -107,6 +107,7 @@ impl Board {
     /// it works for the rail on the ticket before its process starts. One
     /// that can't start leaves the ticket needing the user. TICKET-036: a
     /// loose ticket's goes beside it, on the board, working for no rail.
+    /// SRV-249: on a server, it's driven for the ticket's maker.
     pub async fn start_ticket(
         &self,
         project_id: &str,
@@ -143,6 +144,7 @@ impl Board {
             .create_session_as(project_id, session_id, &opts, None, launcher, &|board, node| {
                 node.set_rail(rail.as_ref().map(|r| r.id.as_str()));
                 node.set_ticket(Some(ticket_id));
+                node.set_driven_by(ticket.created_by());
                 // RAIL-074, RAIL-075: in the ticket's worktree.
                 node.set_worktree(worktree.as_ref());
                 if let Some(t) = board.tickets.get_mut(ticket_id) {

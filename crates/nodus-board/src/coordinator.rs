@@ -311,6 +311,8 @@ impl Board {
     /// COORD-033, TOOL-117: a session that the session `by` starts, its card
     /// saying so (`startedBy`), inside the coordinator or on the board.
     /// `prepare` places it, and may refuse it, as it joins the board.
+    /// SRV-249: on a server, it's driven for the member whose message `by`
+    /// is answering, the sender of its latest prompt (SRV-142).
     pub(crate) async fn start_by_session(
         &self,
         project_id: &str,
@@ -326,6 +328,8 @@ impl Board {
                 prepare(board, node)?;
                 node.set_inside(inside);
                 node.set_started_by(Some(by));
+                let driver = board.nodes.get(by).and_then(|n| n.prompts().pop()).map(|p| p.by);
+                node.set_driven_by(driver.as_deref());
                 Ok(())
             })
             .await?;

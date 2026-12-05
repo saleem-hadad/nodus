@@ -56,6 +56,9 @@ const BOT_ID: u64 = 9999;
 /// doesn't take it for a personal macOS path.
 const BOT_PATH: &str = concat!("/users", "/nodus-box[bot]");
 const BOT: &str = "nodus-box[bot]";
+const BOT_EMAIL: &str = "9999+nodus-box[bot]@users.noreply.github.com";
+const BOB_NAME: &str = "Bob";
+const BOB_EMAIL: &str = "200+bob@users.noreply.github.com";
 const ALICE_TOKEN: &str = "alice-device-token";
 const BOB_TOKEN: &str = "bob-device-token";
 
@@ -1024,6 +1027,18 @@ fn tool_text(said: &str) -> (bool, String) {
     (result["isError"] == true, text)
 }
 
+/// Whom a session's commits are authored and committed as: name and email
+/// each (SRV-082).
+fn author_and_committer(start: &Start) -> [&str; 4] {
+    [
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+    ]
+    .map(|key| start.env.get(key).map_or("", String::as_str))
+}
+
 /// A finish_ticket call as `session_id`, with `token`.
 async fn finish_ticket_as(port: &str, token: &str, session_id: &str) -> (u16, String) {
     let report = json!({ "summary": "Not mine", "done": true });
@@ -1133,9 +1148,10 @@ async fn a_ticket_runs_in_its_own_server_worktree_and_moves_along_an_arrow() {
     assert_eq!(worktree.branch, "nodus/t-1-first-step");
     assert_eq!(worktree.base, "main");
     assert_eq!(working.status, TicketStatus::Working);
-    // SRV-225, SRV-228: a server session nobody started, so the App's bot
-    // authors its commits, with its own token and an account from the pool.
-    assert_eq!(start.env.get("GIT_AUTHOR_NAME").map(String::as_str), Some(BOT));
+    // SRV-225, SRV-228, SRV-249: a server session nobody started, driven
+    // for the ticket's maker, so Bob authors its commits and the App's bot
+    // commits them, with its own token and an account from the pool.
+    assert_eq!(author_and_committer(&start), [BOB_NAME, BOB_EMAIL, BOT, BOT_EMAIL]);
     assert_eq!(
         start.env.get("CLAUDE_CODE_OAUTH_TOKEN").map(String::as_str),
         Some("tok-alpha")
@@ -1144,6 +1160,7 @@ async fn a_ticket_runs_in_its_own_server_worktree_and_moves_along_an_arrow() {
     let cards = board(&alice, &project).await.cards;
     let ticket_card = cards.iter().find(|c| c.node.session_id == session).unwrap();
     assert_eq!(ticket_card.node.created_by(), None);
+    assert_eq!(ticket_card.node.driven_by(), Some("bob"));
 
     // SRV-226: finish_ticket is taken only with the ticket's session's own
     // token, and only from it.
@@ -1160,6 +1177,45 @@ async fn a_ticket_runs_in_its_own_server_worktree_and_moves_along_an_arrow() {
             .is_none()
     );
 
+    // SRV-228, SRV-249: a ticket nobody made (the ticket's own session
+    // made it) runs with its commits the bot's alone, ▶'s session too.
+    let (status, said) = tool_as(
+        &port,
+        &start.env["NODUS_TOKEN"],
+        &session,
+        "create_ticket",
+        &json!({ "title": "Loose end", "brief": "Tie the loose end.", "at": { "x": 0, "y": 1400 } }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (failed, text) = tool_text(&said);
+    assert!(!failed, "{said}");
+    let loose_id = serde_json::from_str::<Value>(&text).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let loose = ticket(&board(&alice, &project).await, &loose_id).unwrap();
+    assert_eq!(loose.created_by(), None);
+    let _: Value = call(
+        &alice,
+        Request::RailsStartHere {
+            project_id: project.id.clone(),
+            ticket_id: loose_id.clone(),
+        },
+    )
+    .await;
+    let played = session_of(&alice, &project, &loose_id).await;
+    let played_start = world.started(&played, 1).await;
+    assert_eq!(author_and_committer(&played_start), [BOT, BOT_EMAIL, BOT, BOT_EMAIL]);
+    let played_node = board(&alice, &project)
+        .await
+        .cards
+        .into_iter()
+        .find(|c| c.node.session_id == played)
+        .unwrap()
+        .node;
+    assert_eq!((played_node.created_by(), played_node.driven_by()), (None, None));
+
     // It finishes, and moves along the arrow to Review.
     world.go();
     let moved = board_until(&bob, &project, |b| ticket(b, &added.id).filter(|t| t.rail == review.id)).await;
@@ -1169,9 +1225,20 @@ async fn a_ticket_runs_in_its_own_server_worktree_and_moves_along_an_arrow() {
         moved.worktree.as_ref().map(|w| w.branch.as_str()),
         Some("nodus/t-1-first-step")
     );
-    // Its commit is the bot's.
-    let author = plain_git(&worktrees.join(&short), &["log", "-1", "--format=%an|%cn|%s"]);
-    assert_eq!(author.trim(), format!("{BOT}|{BOT}|Work of {session}"));
+    // Its commit is Bob's, committed by the bot; the loose ticket's is the
+    // bot's alone.
+    let author = plain_git(&worktrees.join(&short), &["log", "-1", "--format=%an|%ae|%cn|%ce|%s"]);
+    assert_eq!(
+        author.trim(),
+        format!("{BOB_NAME}|{BOB_EMAIL}|{BOT}|{BOT_EMAIL}|Work of {session}")
+    );
+    let done = board_until(&alice, &project, |b| {
+        ticket(b, &loose_id).filter(|t| t.status == TicketStatus::Done)
+    })
+    .await;
+    let played_tree = Path::new(&done.worktree.unwrap().path).to_owned();
+    let author = plain_git(&played_tree, &["log", "-1", "--format=%an|%cn|%s"]);
+    assert_eq!(author.trim(), format!("{BOT}|{BOT}|Work of {played}"));
 }
 
 /// RAIL-171, RAIL-136: mark_ticket_done on a server's board, as on a Mac's:

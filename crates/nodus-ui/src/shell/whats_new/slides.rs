@@ -24,6 +24,13 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
+        version: "1.0.54",
+        title: "Mention a rail",
+        text: "Type @ and a rail’s name in a chat or the prompt bar to hand that rail the work.",
+        light: shot!("1.0.54-mention-rail-light"),
+        dark: shot!("1.0.54-mention-rail-dark"),
+    },
+    Slide {
         version: "1.0.53",
         title: "Sessions close tickets",
         text: "Any session can mark a ticket done, even after its try ran out. No closing it by hand.",

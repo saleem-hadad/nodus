@@ -230,20 +230,26 @@ The server reuses what the app already has: `nodus-core`'s headless config (`Nod
 - **SRV-080** The App is the only git credential on the server.
   - The server mints each installation token for one repository, with only the permissions the job needs (the token API takes `permissions`):
     - git: `contents: write`;
-    - the `gh` shim: contents, pull requests and issues, write.
+    - the `gh` shim: contents, pull requests and issues, write;
+    - naming a pull request's driver, from `serve` (SRV-083): pull requests and issues, write.
   - Tokens are cached per installation, repository and use for 50 minutes, then minted again.
   - That narrows what a leaked token can do. Sessions can't mint their own, because `github-app.pem` is `nodus`'s (SRV-005).
 - **SRV-081** Cloning, fetching and pushing go through the credential helper (SESS-209). Tokens are never written into `.git/config`, remote URLs or a session's environment.
 - **SRV-082** Commits are authored as the session's driver (SRV-249), who for a card a member started is that member: `GIT_AUTHOR_NAME` is their name (else login), and `GIT_AUTHOR_EMAIL` is `<githubId>+<login>@users.noreply.github.com`. The committer is the App's bot. GitHub shows the person's avatar on each commit, and pushes come from the App (SESS-209). A session with no driver commits as the bot alone.
-- **SRV-249** **A session's driver** (added after 1.0.52) is the member whose work a server session's commits are, though the App makes and pushes them (SRV-080):
+- **SRV-249** **A session's driver** (added after 1.0.52) is the member whose work a server session's commits and pull requests are, though the App makes, pushes and opens them (SRV-080):
   - a card a member started: its starter (`createdBy`, SRV-183);
   - a ticket's own session, and ▶'s (RAIL-060, TICKET-036): the ticket's maker (`BoardTicket.createdBy`, SRV-228);
   - a session the coordinator starts (`start_session`, `create_session`, SRV-243): the member whose message it was answering when it started it, which is the sender SRV-142 recorded for its latest prompt.
 
   The coordinator's own session (SRV-242), a rail's one session (RAIL-068) and its brain (RAIL-121) have none. The last two work many tickets in one process, whose environment is fixed when it starts. A ticket nobody made, and a card a development token started, have none either. Their commits are the bot's alone, as are Nodus's own merges when it stacks a ticket's worktree (SRV-223).
   - It's fixed as the session's card joins the board, before its process starts, and kept on the card's node as `drivenBy: <login>`, apart from `createdBy`. So such a card still has no `Started by` (CARD-054), "Needs attention" still notifies nobody (SRV-185), and who may do what doesn't change (SRV-229). No call sets it, since members' node patches carry only their own fields. `state.json` reads anything but a login there as none, and a local board never has it.
-  - `State::session_driver` gives a session's driver now: its starter, else `drivenBy`, else, for a rail's one session, the maker of the ticket it's on now. It's for what a session does after it starts, such as opening a pull request.
-- **SRV-083** `gh` works in sessions through a shim placed first on `PATH`: `/opt/nodus/bin/shims/gh`, a link to the server binary. It asks for the repository's token the way the credential helper does, sets `GH_TOKEN`, then runs the real `gh`. Pull requests open as the App's bot.
+  - `State::session_driver` gives a session's driver now: its starter, else `drivenBy`, else, for a rail's one session, the maker of the ticket it's on now. It's for what a session does after it starts: a pull request it opens names the driver then, as its assignee and in a last line `Driven by @<login> on Nodus` (SRV-083). So a rail's one session, whose commits are the bot's, still opens each ticket's pull request for that ticket's maker.
+- **SRV-083** `gh` works in sessions through a shim placed first on `PATH`: `/opt/nodus/bin/shims/gh`, a link to the server binary. It asks for the repository's token the way the credential helper does, sets `GH_TOKEN`, then runs the real `gh`. Pull requests open as the App's bot. After 1.0.52, one a session opens with `gh pr create` (or `gh pr new`) names the session's driver (SRV-249):
+  - The shim runs that `gh` as a child with its output read, passes the output on as it comes, and exits with its code. When it exits 0 having printed a pull request's address (the last `<github>/<owner>/<repo>/pull/<n>` in its output), the shim asks the host's port, as the credential helper does (SRV-084), with `{ kind: "gh-pr", url }`.
+  - `serve` takes that only for a pull request on the session's own repository. It works out the session's driver then, with `State::session_driver`. With one, it mints a token for that repository with only `pull_requests: write` and `issues: write` (SRV-080), adds `Driven by @<login> on Nodus` as the last line of the description, after a blank line, unless that line is there already, and, apart, adds the driver as an assignee. With no driver it adds nothing.
+  - Naming never fails the pull request. GitHub refusing either change (it won't assign someone without access to the repository), or the server not answering, leaves `gh`'s output and exit code as they were, and the shim adds nothing to them. `serve` logs the failure.
+  - On a terminal, `gh pr create` asks its questions, which it can't do with its output read, so there the shim runs it like any other command and names nobody. Claude Code runs commands without a terminal.
+  - Teams see who drove a pull request by its assignee, that line, and its commits' authors (SRV-082).
 - **SRV-084** `nodus git-credential` runs as `nodus-run` and holds no secret. It asks the host's local port (`NODUS_PORT`) with the session's own token and id (`NODUS_TOKEN`, `NODUS_SESSION`). The host relays the request to `serve`, which checks the token (SRV-143) and mints the token itself, since the App key never leaves `nodus`. It answers only for the repository of the requesting session's project, and only for `github.com` (or the GitHub a test points it at).
 - **SRV-085** **What `docs/server.md` tells teams.** Nodus enforces none of this:
   - protect the default branch with a ruleset, so the App can't push to it directly;
@@ -599,7 +605,7 @@ Built after 1.0.44 (T-64). Code and tests: 23's `On a Nodus server's board`.
   Restarting or updating `serve` leaves tickets working, since their sessions go on in the host. A host that stops (a new host protocol, a reboot) stops them too, and a working ticket's turn counts as ended (RAIL-067), as on a Mac.
   - While `serve` waits to start a host of another version again (SRV-004), its rails start no ticket, so the host can come idle. Tickets already working go on, and the rails carry on once the new host is up.
 - **SRV-228** **Whose work it is.** No member starts a ticket's work. Every session that works for a rail starts with no `createdBy`: a ticket's, ▶'s, a rail's one session and its brain. So:
-  - a ticket's own session and ▶'s are driven for the ticket's maker (SRV-249), who authors their commits, with the App's bot as committer (SRV-082). A rail's one session and its brain, and a ticket nobody made, commit as the bot alone. Their pull requests open as the bot (SRV-083);
+  - a ticket's own session and ▶'s are driven for the ticket's maker (SRV-249), who authors their commits, with the App's bot as committer (SRV-082). A rail's one session and its brain, and a ticket nobody made, commit as the bot alone. Their pull requests open as the bot (SRV-083), and name the maker of the ticket they're for, when it has one, as their driver (SRV-249);
   - "Needs attention" notifies nobody (SRV-185). A ticket that needs someone shows it on the board, where everyone sees it: its chip's mark, and the rail's footer (`1 needs you`);
   - its card has no `Started by` (CARD-054). Prompts typed into its session still record who sent them (SRV-142).
 
@@ -632,7 +638,7 @@ Built after 1.0.44 (T-64). Code and tests: 23's `On a Nodus server's board`.
 - **SRV-234** **Tests** go in `crates/nodus-server/tests/rails.rs`, with the stand-in `claude` and the fake GitHub:
   - the hello says `rails`;
   - a rail made through one connection shows in another's after `board-changed`;
-  - a ticket runs in `projects/<slug>/worktrees/…` on `nodus/t-…`, its commits authored by the ticket's maker and committed by the bot, and a ticket nobody made commits as the bot alone (SRV-249). Its `finish_ticket` is taken only with its own token, and it finishes and moves along an arrow;
+  - a ticket runs in `projects/<slug>/worktrees/…` on `nodus/t-…`, its commits authored by the ticket's maker and committed by the bot, and a ticket nobody made commits as the bot alone (SRV-249). The pull request its `gh pr create` opens is assigned to the ticket's maker and ends with `Driven by @<login> on Nodus`, and one for a ticket nobody made is left as it was (SRV-083). Its `finish_ticket` is taken only with its own token, and it finishes and moves along an arrow;
   - a need whose pull request the fake GitHub says is merged isn't stacked on;
   - a `rate_limit` moves the ticket's session while the ticket stays working and nothing pauses, and with every account limited the rails pause until the soonest reset;
   - `serve` restarted mid-ticket picks the ticket up;

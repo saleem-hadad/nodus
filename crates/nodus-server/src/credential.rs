@@ -10,16 +10,22 @@
 //! nodus git-credential get      git's helper: reads the request on stdin
 //! nodus git-credential gh       prints a token for the session's repository
 //! gh …                          (as the shim) runs the real gh with it
+//! gh pr create …                the same, then has the server name the
+//!                               session's driver on the pull request
 //! ```
 
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
 
 /// How long the helper waits on the server.
 const WAIT: Duration = Duration::from_secs(30);
+/// How much of `gh pr create`'s output the shim keeps, to find the pull
+/// request's address in.
+const SAID_MAX: usize = 64 * 1024;
 
 /// `git-credential <action>`: the exit code.
 pub(crate) fn helper(args: &[String]) -> i32 {
@@ -71,7 +77,8 @@ pub(crate) fn helper(args: &[String]) -> i32 {
 /// SRV-083: `gh` in a session, through the shim placed first on its
 /// `PATH`: the real `gh`, with `GH_TOKEN` a token for the session's own
 /// repository with pull requests and issues too. Pull requests open as the
-/// App's bot.
+/// App's bot, and one `gh pr create` opens is then named for the session's
+/// driver (SRV-249).
 pub(crate) fn gh(args: &[String]) -> i32 {
     let Some(real) = real_gh() else {
         let _ = writeln!(std::io::stderr().lock(), "gh isn't installed on this server");
@@ -84,8 +91,13 @@ pub(crate) fn gh(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let mut command = std::process::Command::new(real);
+    let mut command = Command::new(real);
     command.args(args).env("GH_TOKEN", token).env_remove("GITHUB_TOKEN");
+    // On a terminal gh asks its questions, which it can't with its output
+    // read, so it runs as it is. Claude Code runs commands without one.
+    if opens_pr(args) && !std::io::stdout().is_terminal() {
+        return open_pr(command);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -101,6 +113,80 @@ pub(crate) fn gh(args: &[String]) -> i32 {
             126
         }
     }
+}
+
+/// `gh pr create`, or its other name `gh pr new`.
+fn opens_pr(args: &[String]) -> bool {
+    matches!(
+        (args.first().map(String::as_str), args.get(1).map(String::as_str)),
+        (Some("pr"), Some("create" | "new"))
+    )
+}
+
+/// SRV-083: `gh pr create` as a child, its output passed on as it comes and
+/// its exit code given back, so the session sees just what gh says. When it
+/// opened a pull request, the server is asked to name the session's driver
+/// on it. Whatever comes of that, gh's answer stands.
+fn open_pr(mut command: Command) -> i32 {
+    let mut child = match command.stdout(Stdio::piped()).spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            let _ = writeln!(std::io::stderr().lock(), "nodus: can't run gh: {err}");
+            return 126;
+        }
+    };
+    let mut said = Vec::new();
+    if let Some(mut out) = child.stdout.take() {
+        let mut stdout = std::io::stdout();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match out.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let _ = stdout.write_all(&chunk[..n]);
+                    let _ = stdout.flush();
+                    let room = SAID_MAX.saturating_sub(said.len());
+                    said.extend_from_slice(&chunk[..n.min(room)]);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+    }
+    let code = child.wait().map_or(1, exit_code);
+    if code == 0
+        && let Some(url) = pr_url(&String::from_utf8_lossy(&said))
+    {
+        let mut request = Map::new();
+        request.insert("kind".into(), Value::from("gh-pr"));
+        request.insert("url".into(), Value::from(url));
+        let _ = ask(Value::Object(request));
+    }
+    code
+}
+
+/// The pull request `gh pr create` printed: the last
+/// `…/<owner>/<repo>/pull/<number>` address in what it said.
+fn pr_url(said: &str) -> Option<&str> {
+    said.split_whitespace().rev().find(|word| {
+        word.starts_with("http")
+            && word
+                .rsplit_once("/pull/")
+                .is_some_and(|(_, number)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// A child's exit code as a shell gives it: 128 and the signal for one a
+/// signal ended.
+fn exit_code(status: ExitStatus) -> i32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return 128 + signal;
+        }
+    }
+    status.code().unwrap_or(1)
 }
 
 fn gh_token() -> Result<String, String> {
@@ -196,5 +282,28 @@ mod tests {
             Value::Object(request),
             serde_json::json!({ "protocol": "https", "host": "github.com", "path": "acme/shop.git" })
         );
+    }
+
+    #[test]
+    fn finds_the_pull_request_gh_pr_create_opened() {
+        let args = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        assert!(opens_pr(&args("pr create --fill")) && opens_pr(&args("pr new")));
+        assert!(!opens_pr(&args("pr list")) && !opens_pr(&args("issue create")) && !opens_pr(&[]));
+        // Without a terminal gh prints just the address; on one, more.
+        assert_eq!(
+            pr_url("https://github.com/acme/shop/pull/12\n"),
+            Some("https://github.com/acme/shop/pull/12")
+        );
+        assert_eq!(
+            pr_url("Creating pull request for nodus/x into main in acme/shop\n\nhttps://github.com/acme/shop/pull/3\n"),
+            Some("https://github.com/acme/shop/pull/3")
+        );
+        // `--web` and `--dry-run` open none.
+        assert_eq!(
+            pr_url("Opening https://github.com/acme/shop/compare/main...x in your browser.\n"),
+            None
+        );
+        assert_eq!(pr_url("Would have created a Pull Request with:\ntitle:\tFix\n"), None);
+        assert_eq!(pr_url(""), None);
     }
 }

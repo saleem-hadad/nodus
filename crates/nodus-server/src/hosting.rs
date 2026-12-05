@@ -203,6 +203,8 @@ impl Hosting for ServerHosting {
                 TokenScope::Gh => json!({ "contents": "write", "pull_requests": "write", "issues": "write" }),
                 // SRV-224: only reading them.
                 TokenScope::Prs => json!({ "pull_requests": "read", "checks": "read" }),
+                // SRV-083: a pull request's description and assignees.
+                TokenScope::PrDriver => json!({ "pull_requests": "write", "issues": "write" }),
             };
             let (key, app_id) = self.auth.app_key()?;
             let token = self
@@ -251,6 +253,47 @@ impl Hosting for ServerHosting {
             self.auth.github.graphql(&token, query, &variables).await
         })
     }
+
+    /// SRV-083, SRV-249: from `serve` too, with a token that may only write
+    /// the repository's pull requests and issues. The line and the assignee
+    /// are asked for apart, so GitHub refusing one (someone it can't
+    /// assign) leaves the other.
+    fn name_driver<'a>(
+        &'a self,
+        github: &'a ProjectGithub,
+        number: u64,
+        login: &'a str,
+    ) -> HostingFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let token = self.mint(github, TokenScope::PrDriver).await?;
+            let api = &self.auth.github;
+            let repo = &github.full_name;
+            let lined = async {
+                match with_driver_line(&api.pull_body(&token, repo, number).await?, login) {
+                    Some(body) => api.set_pull_body(&token, repo, number, &body).await,
+                    None => Ok(()),
+                }
+            }
+            .await;
+            let assigned = api.add_assignee(&token, repo, number, login).await;
+            lined.and(assigned)
+        })
+    }
+}
+
+/// A pull request's description with `Driven by @<login> on Nodus` as its
+/// last line (SRV-083); none when the line is there already.
+fn with_driver_line(body: &str, login: &str) -> Option<String> {
+    let line = format!("Driven by @{login} on Nodus");
+    if body.lines().any(|l| l.trim() == line) {
+        return None;
+    }
+    let body = body.trim_end();
+    Some(if body.is_empty() {
+        line
+    } else {
+        format!("{body}\n\n{line}")
+    })
 }
 
 /// A project's folder name: lower case letters, digits, `-`, `_` and `.`.
@@ -359,6 +402,29 @@ mod tests {
         assert_eq!(
             project_folder(dir.path(), "shop"),
             dir.path().join("projects/shop-2/main")
+        );
+    }
+
+    #[test]
+    fn ends_a_description_with_its_driver_once() {
+        assert_eq!(
+            with_driver_line("Fixes the cart.\n\n", "alice").as_deref(),
+            Some("Fixes the cart.\n\nDriven by @alice on Nodus")
+        );
+        assert_eq!(with_driver_line("", "bob").as_deref(), Some("Driven by @bob on Nodus"));
+        // Not twice, wherever it is.
+        assert_eq!(
+            with_driver_line("Fixes it.\n\nDriven by @alice on Nodus\n", "alice"),
+            None
+        );
+        assert_eq!(
+            with_driver_line("Driven by @alice on Nodus\r\n\r\nMore.", "alice"),
+            None
+        );
+        // Another login's line isn't this one's.
+        assert_eq!(
+            with_driver_line("Driven by @alice on Nodus", "bob").as_deref(),
+            Some("Driven by @alice on Nodus\n\nDriven by @bob on Nodus")
         );
     }
 

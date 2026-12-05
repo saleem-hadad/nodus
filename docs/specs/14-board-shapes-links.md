@@ -89,6 +89,7 @@ A **shape** is a thing on the board, like a note: a rectangle, ellipse, diamond,
 - **LINK-010** The **Arrow** tool (`A`) draws a link from what's pressed, or from the spot.
   - While dragging, what's under the pointer that it can hold has a dashed accent box 6px outside it, and a loose end is dashed.
   - On release it holds what's under the pointer, or ends loose there. It has the shapes' colour (SHAPE-017), and the tool stays out. 1.0.7's ink arrows stay as ink.
+  - A link drawn from a rail's right port with the Pointer (23 RAIL-024) and let go on nothing it can hold doesn't end loose: it opens `Next after <rail>`, which makes the next rail at its end, held by it (23 RAIL-190…RAIL-192). Changed after 1.0.54: it ended loose there too.
 - **LINK-011** A link that reached nothing and moved less than 8 screen px is a slip and isn't kept.
 - **LINK-012** With the Pointer, a press within 10 screen px of a link (6 until 1.0.38), or on its label, selects it. On or beside a node (over its box, within 10 screen px or 9 units of it, whichever is further, or on a frame's header or edges; inside a frame is the board) it takes only presses within 6, and the node keeps the rest. This drops the selection of cards, notes, views and ink, and the board doesn't see the press. A press elsewhere drops it. Hovering one shows the pointing hand. Its menu (LINK-022) opens as near.
 - **LINK-013** ⌫ / Delete deletes the selected link. Esc lets go of it.

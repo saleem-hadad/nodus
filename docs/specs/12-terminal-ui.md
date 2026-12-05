@@ -338,7 +338,7 @@ Cursor visibility: the cursor is not drawn until the terminal has been focused o
 - **MODAL-004** Pointer-down on the dimmed backdrop closes the window.
 - **MODAL-005** ⌘W (Mac) / Ctrl+Shift+W in a terminal / Ctrl+W outside one (Windows) closes the topmost layer in this order: Settings, agents viewer, session window, transcript preview, diff; with none open on a board it goes back to the projects view.
 - **MODAL-006** Closing the window never stops the session or shell.
-- **MODAL-007** The window attaches the terminal with focus.
+- **MODAL-007** The window attaches the terminal with focus. A session shown as its chat has the keyboard in its composer instead, and its terminal never takes it by attaching (16's CHAT-030).
 - **MODAL-008** Pointer-down anywhere in the terminal area (incl. its padding) focuses the terminal.
 - **MODAL-009** While loading, a non-blocking pill reads `Starting shell…` for a shell, `Starting Claude…` if the session was live when the window opened, else `Resuming session…`; typing still reaches the terminal under it.
 - **MODAL-010** The loading label is decided when the window opens and changes to `Resuming session…` only when the user presses Resume/Try again (it doesn't flip when the session goes live mid-load).

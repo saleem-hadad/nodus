@@ -230,9 +230,18 @@ def run(a):
     a.steps([{"cmd": "menu", "command": "new-session"}, W(1500)])
     claude = a.route().get("terminal")
     a.expect("New Session opens the new session's window", claude is not None, a.route())
+    # Its terminal attaches off screen once the session runs (CHAT-034), and
+    # mustn't take the keyboard from the chat's composer as it does.
+    a.until("its session runs", lambda: (a.card(claude) or {}).get("live"))
+    a.steps([{"cmd": "type", "text": "a draft"}, W(600)])
+    route = a.route()
+    a.expect("…and what's typed goes into its chat's composer, not its terminal (MODAL-007, CHAT-030)",
+             route.get("keyboard") == "composer" and route.get("composer") == "a draft", route)
+    a.steps([K("cmd-a"), K("backspace"), W(200)])
     a.steps([{"cmd": "menu", "command": "close"}, W(600), {"cmd": "menu", "command": "new-terminal"}, W(1500)])
     terminal = a.route().get("terminal")
     a.expect("New Terminal opens the new terminal's window", terminal not in (None, claude), a.route())
+    a.expect("…with the keyboard in its terminal (MODAL-007)", a.route().get("keyboard") == "terminal", a.route())
     made = new_cards(before, a.cards())
     kinds = sorted((c.get("kind") or "claude") for c in made)
     a.expect("two new cards: a Claude session and a terminal", kinds == ["claude", "terminal"], made)

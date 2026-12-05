@@ -11,7 +11,8 @@
 //! {"cmd":"terminal","action":"close"}                              ⌘W's layer
 //! {"cmd":"terminal","action":"screen","session":"<id>"}            the terminal's visible text
 //! {"cmd":"terminal","action":"type","session":"<id>","text":"…"}   typed into the terminal
-//! {"cmd":"terminal","action":"route"}                              what's open (windows, search, find, cards, views)
+//! {"cmd":"terminal","action":"route"}                              what's open (windows, search, find, cards, views,
+//!                                                                  the focused pane's keyboard: composer | terminal | null)
 //! {"cmd":"terminal","action":"save-nodes","project":"<id>","patches":[…]}   changed from outside, then board-changed
 //! {"cmd":"terminal","action":"run-finished","run":{"projectId":…,"sessionId":…,"actionName":…}}
 //! {"cmd":"terminal","action":"remove-view","view":"<id>"}          the store's removeView
@@ -258,6 +259,27 @@ pub async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
             let find = actions::preview_find(cx).map(|f| {
                 json!({ "query": f.query, "snippet": f.snippet.map(|s| json!({ "text": s.text, "timestamp": s.timestamp })) })
             });
+            // The focused pane: where the keyboard is (its chat's composer,
+            // its terminal, or neither) and what's in the composer.
+            let (keyboard, composer) = window::main_window(cx)
+                .and_then(|handle| {
+                    gpui::AppContext::update_window(cx, handle.into(), |_, window, cx| {
+                        let pane = window::main_shell(cx)?.read(cx).terminal_layers.read(cx).session_window(cx)?;
+                        let pane = pane.read(cx);
+                        let chat = pane.chat.as_ref().map(|c| c.read(cx));
+                        let keyboard = if chat.is_some_and(|c| c.composer_handle(cx).is_focused(window)) {
+                            Some("composer")
+                        } else if pane.host.read(cx).is_focused(window) {
+                            Some("terminal")
+                        } else {
+                            None
+                        };
+                        Some((keyboard, chat.map(|c| c.composer.read(cx).value().to_string())))
+                    })
+                    .ok()
+                    .flatten()
+                })
+                .unwrap_or_default();
             let s = state.read(cx);
             json!({
                 "confirm": confirm,
@@ -265,6 +287,8 @@ pub async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
                 "board": s.board.as_ref().map(|b| b.project.id.clone()),
                 "terminal": s.session_window.focused(),
                 "panes": s.session_window.ids(),
+                "keyboard": keyboard,
+                "composer": composer,
                 "preview": s.preview_session_id,
                 "agents": s.agent_view.as_ref().map(|(id, _)| id.clone()),
                 "search": search,

@@ -1,7 +1,8 @@
 //! A rail's tickets drawn as a small dependency diagram (RAIL-040…RAIL-048):
 //! each a row below what it needs, groups joined by arrows in the leftmost
 //! columns, loners filling the free places, and the places of tickets that
-//! moved on kept where they were. Positions are in board units from the
+//! moved on kept where they were, then the chips of tickets Claude is
+//! preparing for it (TICKET-066). Positions are in board units from the
 //! rail's top-left corner.
 
 use std::cmp::Ordering;
@@ -43,11 +44,14 @@ pub const INSET: f64 = 14.0;
 /// How far in from the lane's right the last column may come: less than
 /// the left's, so the default rail (286 wide) holds two columns (RAIL-042).
 pub const RIGHT_INSET_MIN: f64 = 8.0;
-/// RAIL-043: the add row is this far under the last row.
-pub const ADD_ROW_GAP: f64 = 16.0;
-/// RAIL-029: a rail's height without rows; each row adds a step. The add
-/// row's top stays 60 above the lane's bottom.
-pub const BASE_H: f64 = DIAGRAM_TOP + CHIP_H + ADD_ROW_GAP + 60.0 - ROW_STEP;
+/// RAIL-043: the footer is this far under the last row.
+pub const FOOTER_GAP: f64 = 16.0;
+/// RAIL-025: the footer's height, from its progress bar's top to the
+/// lane's bottom.
+pub const FOOTER_H: f64 = 36.0;
+/// RAIL-029: a rail's height without rows; each row adds a step, keeping
+/// the footer 16 under the last row.
+pub const BASE_H: f64 = DIAGRAM_TOP + CHIP_H + FOOTER_GAP + FOOTER_H - ROW_STEP;
 
 /// RAIL-042: how many columns of chips fit across a rail `w` wide.
 pub fn columns(w: f64) -> usize {
@@ -106,25 +110,20 @@ pub struct Arrow {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Layout {
     pub cols: usize,
+    /// Every row, the preparing chips' too.
     pub rows: usize,
     /// The tickets and places, in the rail's order.
     pub slots: Vec<Slot>,
     pub arrows: Vec<Arrow>,
+    /// TICKET-066: where the tickets Claude is preparing will land, in the
+    /// order they were sent: after the rail's tickets, as a new ticket goes
+    /// (TICKET-017).
+    pub preparing: Vec<Rect>,
 }
 
 impl Layout {
     pub fn slot(&self, id: &str) -> Option<&Slot> {
         self.slots.iter().find(|s| s.id == id)
-    }
-
-    /// TICKET-010: the top of the add row: under the last row, or at the top
-    /// of an empty rail's diagram.
-    pub fn add_row_y(&self) -> f64 {
-        if self.rows == 0 {
-            DIAGRAM_TOP
-        } else {
-            row_y(self.rows - 1) + CHIP_H + ADD_ROW_GAP
-        }
     }
 }
 
@@ -274,6 +273,12 @@ impl Grid {
 /// that moved on, laid out in rows by what they need and in as many columns
 /// as fit across it.
 pub fn layout(rail: &BoardRail, tickets: &Tickets<'_>) -> Layout {
+    layout_with(rail, tickets, 0)
+}
+
+/// [`layout`] with `preparing` chips after the tickets (TICKET-066), each
+/// in the place a new ticket would take: the first free one, as a loner's.
+pub fn layout_with(rail: &BoardRail, tickets: &Tickets<'_>, preparing: usize) -> Layout {
     let mut items: Vec<Item<'_>> = tickets
         .on_rail(&rail.id)
         .into_iter()
@@ -355,8 +360,19 @@ pub fn layout(rail: &BoardRail, tickets: &Tickets<'_>) -> Layout {
             at[i] = grid.take_anywhere();
         }
     }
+    // TICKET-066: and the tickets being prepared, which come as loners.
+    let preparing: Vec<(usize, usize, usize)> = (0..preparing).map(|_| grid.take_anywhere()).collect();
 
     let drawn = grid.drawn_rows();
+    let preparing: Vec<Rect> = preparing
+        .into_iter()
+        .map(|(row, line, col)| Rect {
+            x: col_x(col),
+            y: row_y(drawn[&(row, line)]),
+            w: CHIP_W,
+            h: CHIP_H,
+        })
+        .collect();
     let slots: Vec<Slot> = items
         .iter()
         .zip(&at)
@@ -398,6 +414,7 @@ pub fn layout(rail: &BoardRail, tickets: &Tickets<'_>) -> Layout {
         rows: grid.line_count(),
         slots,
         arrows,
+        preparing,
     }
 }
 
@@ -846,20 +863,64 @@ mod tests {
                 })
                 .collect()
         };
-        // The default rail (470 high) holds 4 rows.
+        // The default rail (470 high) holds 4 rows: `max(h, 76 + 84 × rows)`.
         let four = chain(4);
         assert_eq!(drawn_height(&rail, &layout(&rail, &Tickets::new(&four))), 470.0);
         let five = chain(5);
-        assert_eq!(drawn_height(&rail, &layout(&rail, &Tickets::new(&five))), 520.0);
+        assert_eq!(drawn_height(&rail, &layout(&rail, &Tickets::new(&five))), 496.0);
         let six = chain(6);
-        assert_eq!(drawn_height(&rail, &layout(&rail, &Tickets::new(&six))), 604.0);
-        assert_eq!(drawn_rect(&rail, &Tickets::new(&six)).h, 604.0);
-        let empty = layout(&rail, &Tickets::new([]));
-        assert_eq!((empty.rows, empty.add_row_y()), (0, 64.0));
-        // The add row 16 under the last row, and 60 above the lane's end.
+        assert_eq!(drawn_height(&rail, &layout(&rail, &Tickets::new(&six))), 580.0);
+        assert_eq!(drawn_rect(&rail, &Tickets::new(&six)).h, 580.0);
+        // RAIL-043: with no add row, the footer's bar is 16 under the last
+        // row, and the lane ends 36 under that.
         let l = layout(&rail, &Tickets::new(&five));
-        assert_eq!(l.add_row_y(), 64.0 + 4.0 * 84.0 + 44.0 + 16.0);
-        assert_eq!(drawn_height(&rail, &l) - l.add_row_y(), 60.0);
+        let last = l.slots.iter().map(|s| s.rect.y + s.rect.h).fold(0.0, f64::max);
+        assert_eq!(drawn_height(&rail, &l) - last, 16.0 + 36.0);
+        // Never shorter than it was given, however few its rows.
+        let tall = BoardRail {
+            h: 900.0,
+            ..rail.clone()
+        };
+        assert_eq!(drawn_height(&tall, &layout(&tall, &Tickets::new(&six))), 900.0);
+        let empty = layout(&rail, &Tickets::new([]));
+        assert_eq!((empty.rows, drawn_height(&rail, &empty)), (0, 470.0));
+    }
+
+    #[test]
+    fn ticket_066_preparing_chips_take_the_next_places_and_grow_the_rail() {
+        let rail = rail("code");
+        let a = needing("a", 1, &[]);
+        let b = needing("b", 2, &["a"]);
+        let c = needing("c", 3, &[]);
+        let tickets = Tickets::new([&a, &b, &c]);
+        let without = layout(&rail, &tickets);
+        let l = layout_with(&rail, &tickets, 3);
+        // The tickets stay where they were.
+        assert_eq!((&l.slots, &l.arrows), (&without.slots, &without.arrows));
+        // The chain takes column 0 and the loner the place beside it: the
+        // chips go where new loners would, in the order they were sent.
+        let at = |r: &Rect| ((r.y - DIAGRAM_TOP) / ROW_STEP, (r.x - INSET) / (CHIP_W + COL_GAP));
+        let places: Vec<(f64, f64)> = l.preparing.iter().map(at).collect();
+        assert_eq!(places, [(1.0, 1.0), (2.0, 0.0), (2.0, 1.0)]);
+        assert_eq!((without.rows, l.rows), (2, 3));
+        // The first is where the ticket lands.
+        let d = needing("d", 4, &[]);
+        let landed = layout(&rail, &Tickets::new([&a, &b, &c, &d]));
+        assert_eq!(landed.slot("d").map(|s| s.rect), Some(l.preparing[0]));
+        // They grow the rail as tickets do.
+        let many = layout_with(&rail, &tickets, 9);
+        // One beside the loner, then 4 rows of 2.
+        assert_eq!(many.rows, 6);
+        assert_eq!(drawn_height(&rail, &many), 76.0 + 84.0 * 6.0);
+        // On an empty rail, from the first place.
+        let empty = layout_with(&rail, &Tickets::new([]), 1);
+        let first = Rect {
+            x: INSET,
+            y: DIAGRAM_TOP,
+            w: CHIP_W,
+            h: CHIP_H,
+        };
+        assert_eq!(empty.preparing, [first]);
     }
 
     /// The straight runs of a line, each (from, to).

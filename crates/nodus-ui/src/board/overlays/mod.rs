@@ -1,11 +1,13 @@
 //! The board's overlays (spec 11): the ink layer and its dock, the prompt
 //! bar with the toast stacked above it, the selection bar over what's
-//! picked and the answer bubble beside it (spec 26), the ring a long
+//! picked and the answer bubble beside it (spec 26), rails' pills and the
+//! add bar under a rail (23 TICKET-010), the ring a long
 //! press opens and speaking to Claude on the spot from it, ⌘K search and
 //! the merge dialog. The canvas holds their state in [`Overlays`] and draws
 //! them from its render; the board's side of what they do is in
 //! `board/bar.rs`.
 
+pub mod add_bar;
 mod answer;
 pub mod bar;
 pub mod icons;
@@ -48,6 +50,8 @@ pub struct Overlays {
     /// The toast and the selection bar, sinking away once gone (MOTION-011).
     pub(crate) toast: crate::components::presence::Presence<crate::board::canvas::Toast>,
     pub(crate) selection_bar: crate::components::presence::Presence<crate::board::bar::SelectionCounts>,
+    /// 23's TICKET-010: a rail's add bar, sinking away once closed.
+    pub(crate) add_bar: crate::components::presence::Presence<add_bar::BarLook>,
     /// The selection bar's field (ASK-022).
     pub(crate) ask: selection::Ask,
     /// The last ask that went to Claude's pick, while its chip is live

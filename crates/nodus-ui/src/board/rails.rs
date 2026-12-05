@@ -1,12 +1,15 @@
 //! Rails on the canvas (spec 23), the board's side of them: making one and
 //! writing its name (RAIL-010…RAIL-013), moving and resizing it (RAIL-027,
 //! RAIL-028), its menus and what they do (RAIL-023, RAIL-030…RAIL-033), its
-//! tickets' clicks, menu, card and add field with its mic, and Claude's
-//! drafts (TICKET-010…TICKET-012, TICKET-018, TICKET-020…TICKET-025),
+//! tickets' clicks, menu and card, the pill and the add bar under it with
+//! its mic, and the tickets Claude prepares from it, as chips until they
+//! land (TICKET-010…TICKET-012, TICKET-018, TICKET-020…TICKET-025,
+//! TICKET-066, TICKET-067),
 //! sticky notes and sessions dropped on it (TICKET-014, TICKET-015), links
 //! drawn from its ports (RAIL-024) and its arrows' transfers (RAIL-102). A
 //! rail is drawn by `cards/rail.rs` and a ticket by `cards/ticket.rs`; the
-//! dialogs are `rail_dialogs.rs`.
+//! pill and the add bar by `overlays/add_bar.rs`; the dialogs are
+//! `rail_dialogs.rs`.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -38,13 +41,16 @@ const HOVER_MS: u64 = 500;
 const LEAVE_MS: u64 = 120;
 /// RAIL-048: the ring round a ticket's chip a place's click pans to.
 pub const RING_MS: f64 = 1000.0;
+/// TICKET-010: how long a rail's pill stays once the pointer leaves the
+/// rail, so it can cross the gap to the pill.
+pub const PILL_GRACE: Duration = Duration::from_millis(250);
 
-/// TICKET-010: the add field open on a rail.
-pub(crate) struct AddField {
+/// TICKET-010: the add bar open under a rail.
+pub(crate) struct AddBar {
     pub rail: String,
     pub input: Entity<InputState>,
-    /// TICKET-018: its mic, held here so the field knows while it listens.
-    /// It goes, and stops, with the field (VOICE-035).
+    /// TICKET-018: its mic, held here so the bar knows while it listens.
+    /// It goes, and stops, with the bar (VOICE-035).
     pub mic: Entity<crate::voice::Mic>,
     /// The mic's phase when it last changed.
     heard: Phase,
@@ -54,7 +60,7 @@ pub(crate) struct AddField {
     _mic_sub: Subscription,
 }
 
-/// TICKET-018: what the add field's mic types in at the caret: what was
+/// TICKET-018: what the add bar's mic types in at the caret: what was
 /// said, on one line, after a space when the field has words already.
 /// Nothing for nothing said.
 pub(crate) fn typed_in(value: &str, said: &str) -> Option<String> {
@@ -68,16 +74,76 @@ pub(crate) fn typed_in(value: &str, said: &str) -> Option<String> {
     }
 }
 
-/// TICKET-010, TICKET-018: whether an empty add field the keyboard has
-/// left closes, given its mic's phase before and now, and whether its
-/// notice is up. Not while the mic listens or writes down, nor while its
-/// notice is up, nor just after it wrote something down, which is on its
-/// way into the field.
-pub(crate) fn empty_field_closes(was: Phase, now: Phase, notice: bool) -> bool {
+/// TICKET-010, TICKET-018: whether an add bar the keyboard has left
+/// closes, given its mic's phase before and now, and whether its notice is
+/// up. Not while the mic listens or writes down, nor while its notice is
+/// up, nor just after it wrote something down, which is on its way into
+/// the field.
+pub(crate) fn left_bar_closes(was: Phase, now: Phase, notice: bool) -> bool {
     now == Phase::Idle && !notice && was != Phase::Transcribing
 }
 
-/// TICKET-018: what the add field's mic does with what was said: it goes
+/// TICKET-010: what Return (or ⌘Return, Ctrl+Return elsewhere) in the add
+/// bar sends Claude to prepare: the field's words, trimmed; nothing while
+/// it's empty. Both keys prepare the ticket.
+pub(crate) fn bar_sentence(value: &str, _secondary: bool) -> Option<String> {
+    let sentence = js::trim(value);
+    (!sentence.is_empty()).then(|| sentence.to_owned())
+}
+
+/// TICKET-067: the ticket card's line for a ticket Claude couldn't
+/// prepare, from the run's failure (TICKET-011) or the rail's refusal.
+pub fn prepare_failure(error: &str) -> String {
+    let why = error.strip_prefix("Claude couldn’t draft it: ").unwrap_or(error);
+    let why = match why {
+        "Drafting the ticket took too long" => "it took too long",
+        why => why,
+    };
+    format!("Claude couldn’t prepare it: {why}")
+}
+
+/// TICKET-010: whether a rail's pill shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct PillState {
+    /// The pointer is over the rail or the pill, or left them within the
+    /// grace (PILL_GRACE).
+    pub hovered: bool,
+    pub selected: bool,
+    /// Nothing is drawn in its lane: no tickets, places or chips.
+    pub empty: bool,
+    /// A read-only board, or one whose rails can't change.
+    pub locked: bool,
+    /// Its add bar is open, in the pill's place.
+    pub bar_open: bool,
+    /// Something is dragged, or a rail resized.
+    pub busy: bool,
+}
+
+impl PillState {
+    pub fn shows(&self) -> bool {
+        !self.locked && !self.bar_open && !self.busy && (self.hovered || self.selected || self.empty)
+    }
+}
+
+/// TICKET-010: the rail the pointer is over, or was until `left`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PillHover {
+    pub rail: String,
+    pub left: Option<Instant>,
+}
+
+impl PillHover {
+    /// Whether `rail`'s pill is still hovered at `now`: the pointer is on
+    /// it, or left it less than PILL_GRACE ago.
+    pub fn holds(&self, rail: &str, now: Instant) -> bool {
+        self.rail == rail
+            && self
+                .left
+                .is_none_or(|at| now.saturating_duration_since(at) < PILL_GRACE)
+    }
+}
+
+/// TICKET-018: what the add bar's mic does with what was said: it goes
 /// into the field on `rail`, if that's still the one open.
 fn said_into(canvas: WeakEntity<BoardCanvas>, rail: String) -> crate::voice::OnText {
     Rc::new(move |text: String, cx: &mut gpui::App| {
@@ -103,22 +169,28 @@ pub(crate) struct RenameField {
     _sub: Subscription,
 }
 
-/// TICKET-010: a sentence Claude is drafting for a rail, in the background.
+/// TICKET-010, TICKET-066: a sentence Claude is preparing a ticket from
+/// for a rail, in the background, and its chip on the rail.
 pub(crate) struct Drafting {
     /// Which one this is, so it takes only itself off when it's done.
-    key: u64,
+    pub key: u64,
     pub rail: String,
+    pub sentence: String,
+    pub state: Prep,
     _task: Task<()>,
 }
 
-/// TICKET-010: what a rail's add row says while Claude drafts `n` of its
-/// sentences.
-pub fn drafting_label(n: usize) -> String {
-    if n > 1 {
-        format!("Drafting {n}…")
-    } else {
-        "Drafting…".to_owned()
-    }
+/// Where a ticket being prepared is.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Prep {
+    /// Claude is at it (TICKET-066).
+    Preparing,
+    /// TICKET-067: Claude couldn't prepare it, or the rail wouldn't take
+    /// it: Claude's draft then, and why not.
+    Failed { draft: Option<TicketDraft>, error: String },
+    /// It's on the rail as this ticket: its chip goes once the board has
+    /// it, so it takes the chip's place with no gap.
+    Landed(String),
 }
 
 /// TICKET-012: the ticket Claude drafted, from the user, as it goes on the
@@ -139,6 +211,9 @@ pub(crate) fn drafted_ticket(draft: &TicketDraft) -> NewTicket {
 pub(crate) struct DraftCard {
     /// Which draft this is, so a new one gets fields of its own.
     pub key: u64,
+    /// TICKET-067: the chip it came from (a `Drafting`'s key), which
+    /// `Add ticket` turns into the ticket and `Cancel` drops.
+    pub chip: Option<u64>,
     /// Its rail; empty for one made on the board.
     pub rail: String,
     /// The rail's name when it was drafted, for the card's title.
@@ -170,6 +245,7 @@ impl DraftCard {
         };
         Self {
             key,
+            chip: None,
             rail: rail.id.clone(),
             rail_name: rail.name.clone(),
             at: None,
@@ -186,6 +262,7 @@ impl DraftCard {
     pub fn loose(key: u64, p: Point) -> Self {
         Self {
             key,
+            chip: None,
             rail: String::new(),
             rail_name: String::new(),
             at: Some(Point {
@@ -256,7 +333,16 @@ pub(crate) struct Hover {
 #[derive(Default)]
 pub(crate) struct RailsUi {
     pub rename: Option<RenameField>,
-    pub add: Option<AddField>,
+    /// TICKET-010: the add bar, one at a time.
+    pub add: Option<AddBar>,
+    /// TICKET-010, ASK-028: what was typed in each rail's add bar, kept
+    /// for the next time it opens there.
+    pub kept: std::collections::HashMap<String, String>,
+    /// TICKET-010: the rail whose pill shows for the pointer, and each
+    /// pill's box as last drawn, in canvas px (x, y, w, h).
+    pub pill: Option<PillHover>,
+    pub pill_boxes: Vec<(String, super::overlays::add_bar::CanvasBox)>,
+    pill_timer: Option<Task<()>>,
     pub hover: Option<Hover>,
     hover_timer: Option<Task<()>>,
     /// RAIL-034: the rail a dragged note would land on.
@@ -265,17 +351,16 @@ pub(crate) struct RailsUi {
     pub job: Option<String>,
     /// TICKET-023: the ticket card up for this ticket.
     pub edit: Option<String>,
-    /// TICKET-010: the sentences Claude is drafting, any number at once and
-    /// on any rails, and how many there have been.
+    /// TICKET-010, TICKET-066: the sentences Claude is preparing tickets
+    /// from, any number at once and on any rails, oldest first, and how many
+    /// there have been. These chips are this app's: they aren't saved or
+    /// sent to a server board's other members.
     pub drafting: Vec<Drafting>,
     draftings: u64,
-    /// TICKET-012: a draft that couldn't go on its rail, up in the ticket
-    /// card, and how many there have been.
+    /// TICKET-012, TICKET-067: a ticket that couldn't go on its rail, up in
+    /// the ticket card, and how many there have been.
     pub draft: Option<DraftCard>,
     drafts: u64,
-    /// TICKET-012: drafts that couldn't go on their rails while the card
-    /// was up for another, each up in turn as the one before closes.
-    failed: std::collections::VecDeque<DraftCard>,
     /// TICKET-015: a session card let go over a rail, asking for its step.
     pub take: Option<TakeSession>,
     /// RAIL-084: `Retry with a note…` up for this ticket.
@@ -283,8 +368,8 @@ pub(crate) struct RailsUi {
     /// RAIL-048: a chip ringed after its place was clicked, and since when.
     pub ring: Option<(String, Instant)>,
     ring_timer: Option<Task<()>>,
-    /// TICKET-010: the rail whose add field opens when next drawn.
-    pending_add: Option<String>,
+    /// TICKET-010: the rail whose add bar opens when next drawn.
+    pub pending_add: Option<String>,
     /// TICKET-027, TICKET-028: a chip gliding into its place once let go.
     pub settle: Option<super::ticket_drag::Settle>,
     /// TICKET-028: the hint under a working ticket that was dragged.
@@ -319,25 +404,49 @@ impl RailsUi {
             || self.take.is_some()
     }
 
-    /// TICKET-010: how many of a rail's sentences Claude is drafting.
-    pub fn drafting_on(&self, rail: &str) -> usize {
-        self.drafting.iter().filter(|d| d.rail == rail).count()
+    /// TICKET-010: how many of a rail's tickets Claude is preparing now:
+    /// its add bar's ✦ twinkles while there are any.
+    pub fn preparing_on(&self, rail: &str) -> usize {
+        self.drafting
+            .iter()
+            .filter(|d| d.rail == rail && d.state == Prep::Preparing)
+            .count()
     }
 
-    /// TICKET-012: a draft that couldn't go on its rail goes up in the
-    /// ticket card, or waits its turn while the card is up for another.
-    fn failed_draft(&mut self, card: DraftCard) {
-        if self.draft.is_some() {
-            self.failed.push_back(card);
-        } else {
-            self.draft = Some(card);
+    /// TICKET-066, TICKET-067: the chips a rail shows, oldest first: those
+    /// being prepared, those Claude couldn't prepare, and those that landed
+    /// as tickets the board doesn't have yet (`on_board`).
+    pub fn chips_on<'a>(
+        &'a self,
+        rail: &'a str,
+        on_board: &'a dyn Fn(&str) -> bool,
+    ) -> impl Iterator<Item = &'a Drafting> {
+        self.drafting
+            .iter()
+            .filter(move |d| d.rail == rail && !matches!(&d.state, Prep::Landed(id) if on_board(id)))
+    }
+
+    /// TICKET-066: how many chips each rail shows, for its diagram.
+    pub fn chip_counts(&self, on_board: &dyn Fn(&str) -> bool) -> std::collections::HashMap<String, usize> {
+        let mut out = std::collections::HashMap::new();
+        for d in &self.drafting {
+            if !matches!(&d.state, Prep::Landed(id) if on_board(id)) {
+                *out.entry(d.rail.clone()).or_insert(0) += 1;
+            }
         }
+        out
     }
 
-    /// TICKET-012: the ticket card's draft closes, and the next one that
-    /// couldn't go on its rail, if any, goes up.
+    /// TICKET-066: chips whose ticket the board has now go, the ticket in
+    /// their place, and so do those of rails that are gone.
+    pub fn settle_chips(&mut self, on_board: &dyn Fn(&str) -> bool, rail_here: &dyn Fn(&str) -> bool) {
+        self.drafting
+            .retain(|d| rail_here(&d.rail) && !matches!(&d.state, Prep::Landed(id) if on_board(id)));
+    }
+
+    /// TICKET-067: the ticket card's draft closes; a chip it came from stays.
     pub fn close_draft(&mut self) {
-        self.draft = self.failed.pop_front();
+        self.draft = None;
     }
 
     /// How far through its ring a ticket's chip is (RAIL-048).
@@ -496,11 +605,21 @@ impl BoardCanvas {
 
     /// A rail's diagram as drawn: at the width its node has now.
     pub(crate) fn rail_layout(board: &BoardSnapshot, rail: &BoardRail, w: f64) -> diagram::Layout {
+        Self::rail_layout_with(board, rail, w, 0)
+    }
+
+    /// [`Self::rail_layout`] with room for `preparing` chips (TICKET-066).
+    pub(crate) fn rail_layout_with(
+        board: &BoardSnapshot,
+        rail: &BoardRail,
+        w: f64,
+        preparing: usize,
+    ) -> diagram::Layout {
         let tickets = Tickets::new(&board.tickets);
         if (rail.w - w).abs() < f64::EPSILON {
-            diagram::layout(rail, &tickets)
+            diagram::layout_with(rail, &tickets, preparing)
         } else {
-            diagram::layout(&BoardRail { w, ..rail.clone() }, &tickets)
+            diagram::layout_with(&BoardRail { w, ..rail.clone() }, &tickets, preparing)
         }
     }
 
@@ -882,7 +1001,7 @@ impl BoardCanvas {
         {
             let id = id.clone();
             items.push(item(me, "Add ticket", Icon::Plus, move |c, cx| {
-                c.open_add_field(&id, cx);
+                c.open_add_bar(&id, cx);
             }));
         }
         {
@@ -1105,91 +1224,101 @@ impl BoardCanvas {
 
     // ---- tickets (TICKET-010…TICKET-025) ----------------------------------------------
 
-    /// TICKET-010: the add field opens on a rail, with the keyboard.
-    pub(crate) fn open_add_field(&mut self, rail: &str, cx: &mut Context<'_, Self>) {
+    /// TICKET-010: the add bar opens under a rail, in its pill's place,
+    /// with the keyboard; one on another rail closes, its words kept.
+    pub(crate) fn open_add_bar(&mut self, rail: &str, cx: &mut Context<'_, Self>) {
         if self.rails_locked() {
             return;
         }
+        self.keep_bar_words(cx);
         self.rails.add = None;
-        // Made with the window when next drawn.
         self.rails.hover = None;
+        // Made with the window when next drawn.
         self.rails.pending_add = Some(rail.to_owned());
         cx.notify();
     }
 
-    /// The add field, made the first frame after it was asked for.
-    pub(crate) fn rail_add_field(
+    /// ASK-028: what's typed in the open bar is kept for the next time it
+    /// opens on its rail.
+    fn keep_bar_words(&mut self, cx: &gpui::App) {
+        let Some(bar) = self.rails.add.as_ref() else { return };
+        let value = bar.input.read(cx).value().to_string();
+        if js::trim(&value).is_empty() {
+            self.rails.kept.remove(&bar.rail);
+        } else {
+            self.rails.kept.insert(bar.rail.clone(), value);
+        }
+    }
+
+    /// The add bar's field and its rail, made the first frame after it was
+    /// asked for; none while no bar is open, or its rail is gone or can't
+    /// change.
+    pub(crate) fn add_bar_field(
         &mut self,
-        rail: &str,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> Option<Entity<InputState>> {
-        if let Some(field) = self.rails.add.as_mut()
-            && field.rail == rail
-        {
+    ) -> Option<(String, Entity<InputState>)> {
+        let open = self
+            .rails
+            .add
+            .as_ref()
+            .map(|b| b.rail.clone())
+            .or_else(|| self.rails.pending_add.clone())?;
+        if self.rails_locked() || self.rail(&open).is_none() {
+            self.rails.add = None;
+            self.rails.pending_add = None;
+            return None;
+        }
+        if let Some(bar) = self.rails.add.as_mut() {
             // TICKET-018: what was said goes in at the caret, and the field
-            // takes the keyboard for Return to draft it.
-            if let Some(said) = field.said.take() {
-                field.input.update(cx, |s, cx| {
+            // takes the keyboard for Return to prepare it.
+            if let Some(said) = bar.said.take() {
+                bar.input.update(cx, |s, cx| {
                     if let Some(words) = typed_in(&s.value(), &said) {
                         s.insert(words, window, cx);
                     }
                     s.focus(window, cx);
                 });
             }
-            return Some(field.input.clone());
+            return Some((bar.rail.clone(), bar.input.clone()));
         }
-        if self.rails.pending_add.as_deref() != Some(rail) {
-            return None;
-        }
-        self.rails.pending_add = None;
-        let input = crate::components::text_field::new_input("", "What needs doing? One sentence.", false, window, cx);
-        let id = rail.to_owned();
+        let rail = self.rails.pending_add.take()?;
+        let kept = self.rails.kept.get(&rail).cloned().unwrap_or_default();
+        let input =
+            crate::components::text_field::new_input(&kept, "What needs doing? One sentence.", false, window, cx);
         let sub = cx.subscribe_in(&input, window, move |c, field, e: &InputEvent, window, cx| match e {
-            // TICKET-010: Return drafts it with Claude in the background;
-            // ⌘Return adds it as written (TICKET-013). Either way the field
-            // empties for the next one. Empty, Return does nothing.
+            // TICKET-010: Return, or ⌘Return, prepares it with Claude in the
+            // background; the field empties for the next one. Empty, Return
+            // does nothing.
             InputEvent::PressEnter { secondary, .. } => {
-                let value = field.read(cx).value().to_string();
-                let sentence = js::trim(&value).to_owned();
-                if sentence.is_empty() {
-                    return;
-                }
-                field.update(cx, |f, cx| f.set_value("", window, cx));
-                if *secondary {
-                    c.add_ticket(&id, &sentence, cx);
-                } else {
-                    c.draft_ticket(&id, &sentence, cx);
+                if let Some(sentence) = bar_sentence(&field.read(cx).value(), *secondary) {
+                    c.prepare_from_bar(&sentence, window, cx);
                 }
             }
-            // Leaving an empty field closes it, unless its mic is busy
-            // (TICKET-018).
-            InputEvent::Blur if js::trim(&field.read(cx).value()).is_empty() && c.add_field_mic_lets_go(cx) => {
-                c.rails.add = None;
-                cx.notify();
-            }
+            // The send button follows what's typed.
+            InputEvent::Change => cx.notify(),
+            // A press anywhere else closes it, unless its mic is busy
+            // (TICKET-018); the board's own presses close it too
+            // (`focus_board`). Not when the window just went to the back.
+            InputEvent::Blur if window.is_window_active() => c.add_bar_pressed_away(window, cx),
             _ => {}
         });
         // TICKET-018: the mic, which types what was said in at the caret.
         let (nodus, project) = (self.nodus(cx), self.project_id.clone());
-        let on_text = said_into(cx.entity().downgrade(), rail.to_owned());
+        let on_text = said_into(cx.entity().downgrade(), rail.clone());
         let mic = cx.new(|cx| crate::voice::Mic::new(&nodus, project, on_text, window, cx));
         let mic_sub = cx.observe_in(&mic, window, |c, mic, window, cx| {
-            let Some(field) = c.rails.add.as_mut().filter(|f| f.mic == mic) else {
+            let Some(bar) = c.rails.add.as_mut().filter(|b| b.mic == mic) else {
                 return;
             };
             let m = mic.read(cx);
             let (now, notice) = (m.phase(), m.state.notice.is_some());
-            let was = std::mem::replace(&mut field.heard, now);
-            // Left empty while it listened: it closes once the mic is done
-            // with nothing to type in.
-            let input = field.input.read(cx);
-            let away = field.said.is_none()
-                && js::trim(&input.value()).is_empty()
-                && !input.focus_handle(cx).is_focused(window);
-            if away && empty_field_closes(was, now, notice) {
-                c.rails.add = None;
-                cx.notify();
+            let was = std::mem::replace(&mut bar.heard, now);
+            // Left while it listened: it closes once the mic is done with
+            // nothing to type in.
+            let away = bar.said.is_none() && !bar.input.read(cx).focus_handle(cx).is_focused(window);
+            if away && left_bar_closes(was, now, notice) {
+                c.close_add_bar(false, window, cx);
             }
         });
         let focus = input.clone();
@@ -1198,8 +1327,8 @@ impl BoardCanvas {
                 focus.update(cx, |s, cx| s.focus(window, cx));
             });
         });
-        self.rails.add = Some(AddField {
-            rail: rail.to_owned(),
+        self.rails.add = Some(AddBar {
+            rail: rail.clone(),
             input: input.clone(),
             mic,
             heard: Phase::Idle,
@@ -1207,129 +1336,305 @@ impl BoardCanvas {
             _sub: sub,
             _mic_sub: mic_sub,
         });
-        Some(input)
+        Some((rail, input))
     }
 
-    /// TICKET-018: the open add field's mic is idle, its notice down and
-    /// nothing it wrote down on the way, so leaving the field empty can
-    /// close it.
-    fn add_field_mic_lets_go(&self, cx: &gpui::App) -> bool {
-        self.rails.add.as_ref().is_none_or(|f| {
-            let m = f.mic.read(cx);
-            f.said.is_none() && empty_field_closes(f.heard, m.phase(), m.state.notice.is_some())
+    /// TICKET-010: a press anywhere else closes the add bar, its words
+    /// kept, unless its mic is busy (TICKET-018).
+    pub(crate) fn add_bar_pressed_away(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.rails.add.is_some() && self.add_bar_mic_lets_go(cx) {
+            self.close_add_bar(false, window, cx);
+        }
+    }
+
+    /// TICKET-018: the open bar's mic is idle, its notice down and nothing
+    /// it wrote down on the way, so leaving the bar can close it.
+    fn add_bar_mic_lets_go(&self, cx: &gpui::App) -> bool {
+        self.rails.add.as_ref().is_none_or(|b| {
+            let m = b.mic.read(cx);
+            b.said.is_none() && left_bar_closes(b.heard, m.phase(), m.state.notice.is_some())
         })
     }
 
-    /// TICKET-018: the add field's mic, at its right end, drawn at `zoom`:
-    /// the session mic of a composer (05 VOICE-041…VOICE-045), the field's
-    /// size.
-    pub(crate) fn rail_add_mic(
-        &self,
-        zoom: f32,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Option<AnyElement> {
-        let field = self.rails.add.as_ref()?;
+    /// TICKET-018: the add bar's mic, between its field and the send
+    /// button: the session mic of a composer (05 VOICE-041…VOICE-045), the
+    /// bar's buttons' size.
+    pub(crate) fn add_bar_mic(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
+        let bar = self.rails.add.as_ref()?;
         let props = crate::voice::SessionMicProps {
             project_id: self.project_id.clone(),
-            variant: crate::voice::MicVariant::Field,
-            scale: zoom,
-            own_field: Some(field.input.read(cx).focus_handle(cx)),
-            on_text: said_into(cx.entity().downgrade(), field.rail.clone()),
+            variant: crate::voice::MicVariant::Bar,
+            scale: 1.0,
+            own_field: Some(bar.input.read(cx).focus_handle(cx)),
+            on_text: said_into(cx.entity().downgrade(), bar.rail.clone()),
         };
-        let id = SharedString::from(format!("rail-mic-{}", field.rail));
-        Some(crate::voice::held_mic(id, &field.mic, props, window, cx))
+        let id = SharedString::from(format!("rail-mic-{}", bar.rail));
+        Some(crate::voice::held_mic(id, &bar.mic, props, window, cx))
     }
 
-    /// Esc closes the add field; drafts sent from it go on.
-    pub(crate) fn close_add_field(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    /// Esc (`to_board`, which gives the keyboard back to the board) or a
+    /// click elsewhere closes the add bar, its words kept; tickets being
+    /// prepared from it go on.
+    pub(crate) fn close_add_bar(&mut self, to_board: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.keep_bar_words(cx);
+        self.rails.pending_add = None;
         if self.rails.add.take().is_some() {
-            window.focus(&self.focus, cx);
+            if to_board {
+                window.focus(&self.focus, cx);
+            }
             cx.notify();
         }
     }
 
-    /// TICKET-013: a ticket as written.
-    fn add_ticket(&mut self, rail: &str, sentence: &str, cx: &mut Context<'_, Self>) {
-        let (rail, new) = (rail.to_owned(), NewTicket::from_you(sentence));
-        self.rails_do(
-            cx,
-            move |n, p| async move { n.rails().add_ticket(&p, &rail, &new).await },
-            |_, _, _| {},
-        );
+    /// TICKET-010: the send button, or Return: the open bar's words go to
+    /// Claude to prepare, and the field empties, keeping the keyboard.
+    pub(crate) fn submit_add_bar(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(value) = self.rails.add.as_ref().map(|b| b.input.read(cx).value().to_string()) else {
+            return;
+        };
+        if let Some(sentence) = bar_sentence(&value, false) {
+            self.prepare_from_bar(&sentence, window, cx);
+        }
     }
 
-    /// TICKET-011, TICKET-012: Claude drafts a ticket from the sentence in
-    /// the background and it goes straight on the rail; the add row says so
-    /// until it's there, however many are drafting. Only when it can't does
-    /// the ticket card open, with the draft (or the sentence) and why not.
+    fn prepare_from_bar(&mut self, sentence: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(bar) = self.rails.add.as_ref() else { return };
+        let (rail, input) = (bar.rail.clone(), bar.input.clone());
+        input.update(cx, |f, cx| {
+            f.set_value("", window, cx);
+            f.focus(window, cx);
+        });
+        self.rails.kept.remove(&rail);
+        self.draft_ticket(&rail, sentence, cx);
+    }
+
+    /// TICKET-011, TICKET-012: Claude prepares a ticket from the sentence
+    /// in the background and it goes straight on the rail; its chip holds
+    /// its place until it's there (TICKET-066), however many are being
+    /// prepared. When it can't, the chip says so, for the user to finish it
+    /// in the ticket card (TICKET-067).
     fn draft_ticket(&mut self, rail: &str, sentence: &str, cx: &mut Context<'_, Self>) {
         let (nodus, rt) = (self.nodus(cx), crate::board::core_rt(cx));
         let (project_id, rail_id, text) = (self.project_id.clone(), rail.to_owned(), sentence.to_owned());
-        // For the card's title should the rail go meanwhile.
-        let name = self.rail(rail).map(|r| r.name.clone()).unwrap_or_default();
         self.rails.draftings += 1;
         let key = self.rails.draftings;
         let task = cx.spawn(async move |this, cx| {
-            let (r, t) = (rail_id.clone(), text.clone());
             let added = crate::board::on_core(&rt, async move {
                 let rails = nodus.rails();
                 let draft = rails
-                    .draft_ticket(&project_id, &r, &t)
+                    .draft_ticket(&project_id, &rail_id, &text)
                     .await
                     .map_err(|err| (None, err.message().to_owned()))?;
-                match rails.add_ticket(&project_id, &r, &drafted_ticket(&draft)).await {
-                    Ok(_) => Ok(()),
+                match rails.add_ticket(&project_id, &rail_id, &drafted_ticket(&draft)).await {
+                    Ok(ticket) => Ok(ticket.id),
                     Err(err) => Err((Some(draft), err.message().to_owned())),
                 }
             })
             .await;
             let _ = this.update(cx, |c, cx| {
-                // Only this one; the field, and the others, stay as they are.
-                c.rails.drafting.retain(|d| d.key != key);
-                if let Err((draft, error)) = added {
-                    c.rails.drafts += 1;
-                    let rail = c
-                        .rail(&rail_id)
-                        .cloned()
-                        .unwrap_or_else(|| BoardRail::new(&rail_id, &name, 0.0, 0.0, 0.0));
-                    let card = DraftCard::of(c.rails.drafts, &rail, &text, draft, error);
-                    c.rails.failed_draft(card);
-                }
-                cx.notify();
+                // Only this one; the bar, and the others, stay as they are.
+                let state = match added {
+                    Ok(id) => Prep::Landed(id),
+                    Err((draft, error)) => Prep::Failed { draft, error },
+                };
+                c.chip_now(key, state, cx);
             });
         });
         self.rails.drafting.push(Drafting {
             key,
             rail: rail.to_owned(),
+            sentence: sentence.to_owned(),
+            state: Prep::Preparing,
             _task: task,
+        });
+        self.rebuild(cx);
+    }
+
+    /// A chip's ticket landed, or couldn't: it's drawn so, and goes once
+    /// the board has its ticket (TICKET-066).
+    fn chip_now(&mut self, key: u64, state: Prep, cx: &mut Context<'_, Self>) {
+        if let Some(d) = self.rails.drafting.iter_mut().find(|d| d.key == key) {
+            d.state = state;
+        }
+        self.rebuild(cx);
+    }
+
+    /// TICKET-067: a click on a chip Claude couldn't prepare opens the
+    /// ticket card with the sentence (or Claude's fields) and why not.
+    pub(crate) fn open_failed_chip(&mut self, key: u64, cx: &mut Context<'_, Self>) {
+        if self.rails_locked() {
+            return;
+        }
+        let Some(d) = self.rails.drafting.iter().find(|d| d.key == key) else {
+            return;
+        };
+        let Prep::Failed { draft, error } = &d.state else {
+            return;
+        };
+        let Some(rail) = self.rail(&d.rail).cloned() else {
+            return;
+        };
+        let (sentence, draft, error) = (d.sentence.clone(), draft.clone(), prepare_failure(error));
+        self.rails.hover = None;
+        self.rails.drafts += 1;
+        self.rails.draft = Some(DraftCard {
+            chip: Some(key),
+            ..DraftCard::of(self.rails.drafts, &rail, &sentence, draft, error)
         });
         cx.notify();
     }
 
+    /// TICKET-067: `Cancel` on the card of a chip Claude couldn't prepare:
+    /// the chip goes, and the card closes.
+    pub(crate) fn drop_chip(&mut self, key: Option<u64>, cx: &mut Context<'_, Self>) {
+        self.rails.close_draft();
+        if let Some(key) = key {
+            self.rails.drafting.retain(|d| d.key != key);
+            self.rebuild(cx);
+        }
+        cx.notify();
+    }
+
+    /// The driver's `rails-ui` (automation.rs), in window points: the pills
+    /// as last drawn, the add bar and where it goes, each chip on its rail,
+    /// and the ticket card's draft.
+    pub(crate) fn rails_report(&self, window: &Window, cx: &gpui::App) -> serde_json::Value {
+        use serde_json::json;
+        let (ox, oy) = (f32::from(self.bounds.origin.x), f32::from(self.bounds.origin.y));
+        let (cw, ch) = self.canvas_size();
+        let pills: Vec<serde_json::Value> = self
+            .rails
+            .pill_boxes
+            .iter()
+            .map(|(rail, (x, y, w, h))| json!({ "rail": rail, "x": ox + x, "y": oy + y, "w": w, "h": h }))
+            .collect();
+        let bar = self.rails.add.as_ref().map(|b| {
+            let input = b.input.read(cx);
+            let at = self.node(&b.rail).map(|n| {
+                let o = super::overlays::selection::under_origin(
+                    self.screen_box(n),
+                    super::overlays::add_bar::BAR_W,
+                    super::overlays::add_bar::BAR_H,
+                    (cw as f32, ch as f32),
+                );
+                (ox + o.0, oy + o.1)
+            });
+            json!({
+                "rail": b.rail,
+                "text": input.value().to_string(),
+                "focused": input.focus_handle(cx).is_focused(window),
+                "x": at.map(|a| a.0),
+                "y": at.map(|a| a.1),
+                "w": super::overlays::add_bar::BAR_W,
+                "h": super::overlays::add_bar::BAR_H,
+            })
+        });
+        let mut chips = Vec::new();
+        if let Some(board) = self.board.as_ref() {
+            let on_board = |id: &str| board.tickets.iter().any(|t| t.id == id);
+            for rail in &board.rails {
+                let Some(node) = self.node(&rail.id) else { continue };
+                let on: Vec<&Drafting> = self.rails.chips_on(&rail.id, &on_board).collect();
+                let layout = Self::rail_layout_with(board, rail, node.size.w, on.len());
+                let vp = self.viewport;
+                for (d, r) in on.iter().zip(&layout.preparing) {
+                    let state = match &d.state {
+                        Prep::Preparing => "preparing",
+                        Prep::Failed { .. } => "failed",
+                        Prep::Landed(_) => "landed",
+                    };
+                    chips.push(json!({
+                        "rail": rail.id, "key": d.key, "sentence": d.sentence, "state": state,
+                        "x": f64::from(ox) + vp.x + (node.position.x + r.x) * vp.zoom,
+                        "y": f64::from(oy) + vp.y + (node.position.y + r.y) * vp.zoom,
+                        "w": r.w * vp.zoom, "h": r.h * vp.zoom,
+                    }));
+                }
+            }
+        }
+        let card = self.rails.draft.as_ref().map(
+            |d| json!({ "heading": d.heading(), "title": d.title, "brief": d.brief, "error": d.error, "chip": d.chip }),
+        );
+        json!({ "pills": pills, "bar": bar, "chips": chips, "card": card, "kept": self.rails.kept })
+    }
+
+    /// TICKET-010: the pointer moved: the rail it's over, or the pill it's
+    /// on, shows its pill, and one it left keeps it for PILL_GRACE.
+    pub(crate) fn pill_hover_move(&mut self, at: GPoint<Pixels>, cx: &mut Context<'_, Self>) {
+        let over = self.pill_under(at).or_else(|| {
+            self.bounds
+                .contains(&at)
+                .then(|| self.rail_at(self.to_flow(at), &[]))
+                .flatten()
+        });
+        self.pill_hover_to(over, cx);
+    }
+
+    /// The rail whose pill, as last drawn, is under a window point.
+    pub(crate) fn pill_under(&self, at: GPoint<Pixels>) -> Option<String> {
+        let (x, y) = self.local(at);
+        let (x, y) = (x as f32, y as f32);
+        self.rails
+            .pill_boxes
+            .iter()
+            .find(|(_, (bx, by, bw, bh))| x >= *bx && x <= bx + bw && y >= *by && y <= by + bh)
+            .map(|(id, _)| id.clone())
+    }
+
+    fn pill_hover_to(&mut self, over: Option<String>, cx: &mut Context<'_, Self>) {
+        match (over, self.rails.pill.as_ref()) {
+            (Some(rail), Some(h)) if h.rail == rail && h.left.is_none() => {}
+            (Some(rail), _) => {
+                self.rails.pill = Some(PillHover { rail, left: None });
+                self.rails.pill_timer = None;
+                cx.notify();
+            }
+            (None, Some(h)) if h.left.is_none() => {
+                self.rails.pill = Some(PillHover {
+                    rail: h.rail.clone(),
+                    left: Some(Instant::now()),
+                });
+                self.rails.pill_timer = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(PILL_GRACE).await;
+                    let _ = this.update(cx, |c, cx| {
+                        if c.rails.pill.as_ref().is_some_and(|h| h.left.is_some()) {
+                            c.rails.pill = None;
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
+            (None, _) => {}
+        }
+    }
+
     /// TICKET-012: `Add ticket` on the card of a draft that couldn't go on
-    /// its rail: the ticket with the card's fields, on its rail; or,
-    /// TICKET-035, loose on the board `at` its spot. The card closes on
-    /// success, and says why not on a failure.
+    /// its rail: the ticket with the card's fields, on its rail, its chip
+    /// becoming it (TICKET-067); or, TICKET-035, loose on the board `at`
+    /// its spot. The card closes on success, and says why not on a failure.
     pub(crate) fn add_drafted_ticket(
         &mut self,
         rail: &str,
         at: Option<Point>,
+        chip: Option<u64>,
         new: NewTicket,
         cx: &mut Context<'_, Self>,
     ) -> Task<Result<(), String>> {
         let (nodus, rt) = (self.nodus(cx), crate::board::core_rt(cx));
         let (project_id, rail) = (self.project_id.clone(), rail.to_owned());
-        cx.spawn(async move |_, _| {
-            crate::board::on_core(&rt, async move {
+        cx.spawn(async move |this, cx| {
+            let added = crate::board::on_core(&rt, async move {
                 match at {
                     Some(at) => nodus.rails().add_loose_ticket(&project_id, at, &new).await,
                     None => nodus.rails().add_ticket(&project_id, &rail, &new).await,
                 }
             })
             .await
-            .map(|_| ())
-            .map_err(|err| err.message().to_owned())
+            .map_err(|err| err.message().to_owned())?;
+            if let Some(key) = chip {
+                let _ = this.update(cx, |c, cx| c.chip_now(key, Prep::Landed(added.id), cx));
+            }
+            Ok(())
         })
     }
 
@@ -2073,25 +2378,112 @@ mod tests {
         );
     }
 
-    #[test]
-    fn ticket_010_any_number_draft_at_once_each_rail_counting_its_own() {
-        let mut ui = RailsUi::default();
-        let drafting = |key, rail: &str| Drafting {
+    fn drafting(key: u64, rail: &str, state: Prep) -> Drafting {
+        Drafting {
             key,
             rail: rail.into(),
+            sentence: format!("sentence {key}"),
+            state,
             _task: Task::ready(()),
+        }
+    }
+
+    #[test]
+    fn ticket_066_any_number_are_prepared_at_once_each_rail_with_its_chips() {
+        let mut ui = RailsUi::default();
+        let failed = Prep::Failed {
+            draft: None,
+            error: "no".into(),
         };
-        ui.drafting
-            .extend([drafting(1, "a"), drafting(2, "b"), drafting(3, "a")]);
+        ui.drafting.extend([
+            drafting(1, "a", Prep::Preparing),
+            drafting(2, "b", Prep::Preparing),
+            drafting(3, "a", Prep::Preparing),
+            drafting(4, "a", failed),
+            drafting(5, "a", Prep::Landed("t9".into())),
+        ]);
+        // ✦ twinkles while any of a rail's tickets are being prepared.
         assert_eq!(
-            (ui.drafting_on("a"), ui.drafting_on("b"), ui.drafting_on("c")),
+            (ui.preparing_on("a"), ui.preparing_on("b"), ui.preparing_on("c")),
             (2, 1, 0)
         );
-        assert_eq!(drafting_label(1), "Drafting…");
-        assert_eq!(drafting_label(ui.drafting_on("a")), "Drafting 2…");
-        // One done takes only itself off.
-        ui.drafting.retain(|d| d.key != 1);
-        assert_eq!((ui.drafting_on("a"), ui.drafting_on("b")), (1, 1));
+        // The chips, oldest first: one that couldn't be prepared stays, and
+        // one that landed stays until the board has its ticket.
+        let none = |_: &str| false;
+        let keys: Vec<u64> = ui.chips_on("a", &none).map(|d| d.key).collect();
+        assert_eq!(keys, [1, 3, 4, 5]);
+        let has_t9 = |id: &str| id == "t9";
+        let keys: Vec<u64> = ui.chips_on("a", &has_t9).map(|d| d.key).collect();
+        assert_eq!(keys, [1, 3, 4]);
+        let counts = ui.chip_counts(&has_t9);
+        assert_eq!((counts.get("a"), counts.get("b")), (Some(&3), Some(&1)));
+        // The board has it: its chip goes, the ticket in its place; and so
+        // do the chips of a rail that's gone.
+        ui.settle_chips(&has_t9, &|rail| rail == "a");
+        let keys: Vec<u64> = ui.drafting.iter().map(|d| d.key).collect();
+        assert_eq!(keys, [1, 3, 4]);
+    }
+
+    #[test]
+    fn ticket_010_return_and_cmd_return_both_prepare_the_ticket() {
+        for secondary in [false, true] {
+            assert_eq!(
+                bar_sentence("  Export orders as CSV  ", secondary).as_deref(),
+                Some("Export orders as CSV")
+            );
+            // Empty, Return does nothing.
+            assert_eq!(bar_sentence(" \t ", secondary), None);
+            assert_eq!(bar_sentence("", secondary), None);
+        }
+    }
+
+    #[test]
+    fn ticket_010_when_a_rails_pill_shows() {
+        let at = PillState::default();
+        assert!(!at.shows(), "not at rest on a rail with tickets");
+        // Hovered, selected or empty.
+        for show in [
+            PillState { hovered: true, ..at },
+            PillState { selected: true, ..at },
+            PillState { empty: true, ..at },
+        ] {
+            assert!(show.shows());
+            // Never on a read-only board, while its bar is open, or while
+            // something is dragged or a rail resized.
+            assert!(!PillState { locked: true, ..show }.shows());
+            assert!(!PillState { bar_open: true, ..show }.shows());
+            assert!(!PillState { busy: true, ..show }.shows());
+        }
+    }
+
+    #[test]
+    fn ticket_010_a_pill_stays_250ms_once_the_pointer_leaves() {
+        let now = Instant::now();
+        let on = PillHover {
+            rail: "a".into(),
+            left: None,
+        };
+        assert!(on.holds("a", now) && !on.holds("b", now));
+        let left = PillHover { left: Some(now), ..on };
+        assert!(left.holds("a", now + Duration::from_millis(200)));
+        assert!(!left.holds("a", now + PILL_GRACE));
+    }
+
+    #[test]
+    fn ticket_067_says_why_claude_couldnt_prepare_it() {
+        assert_eq!(
+            prepare_failure("Claude couldn’t draft it: claude exited with code 1"),
+            "Claude couldn’t prepare it: claude exited with code 1"
+        );
+        assert_eq!(
+            prepare_failure("Drafting the ticket took too long"),
+            "Claude couldn’t prepare it: it took too long"
+        );
+        // The rail wouldn't take Claude's draft.
+        assert_eq!(
+            prepare_failure("A rail holds at most 500 tickets"),
+            "Claude couldn’t prepare it: A rail holds at most 500 tickets"
+        );
     }
 
     #[test]
@@ -2115,39 +2507,43 @@ mod tests {
     }
 
     #[test]
-    fn ticket_018_an_empty_field_stays_open_while_its_mic_is_busy() {
+    fn ticket_018_a_bar_left_stays_open_while_its_mic_is_busy() {
         use Phase::*;
-        // Idle, as without a mic: leaving it empty closes it.
-        assert!(empty_field_closes(Idle, Idle, false));
+        // Idle, as without a mic: a click elsewhere closes it.
+        assert!(left_bar_closes(Idle, Idle, false));
         // Not while it opens the mic, listens or writes down.
         for busy in [Opening, Recording, Transcribing] {
-            assert!(!empty_field_closes(Idle, busy, false));
+            assert!(!left_bar_closes(Idle, busy, false));
         }
         // Cancelled: it closes.
-        assert!(empty_field_closes(Recording, Idle, false));
+        assert!(left_bar_closes(Recording, Idle, false));
         // Just written down: the words are on their way into the field.
-        assert!(!empty_field_closes(Transcribing, Idle, false));
+        assert!(!left_bar_closes(Transcribing, Idle, false));
         // Its notice is up (nothing heard, no key): not until it goes.
-        assert!(!empty_field_closes(Transcribing, Idle, true));
-        assert!(empty_field_closes(Idle, Idle, false));
+        assert!(!left_bar_closes(Transcribing, Idle, true));
+        assert!(left_bar_closes(Idle, Idle, false));
     }
 
     #[test]
-    fn ticket_012_drafts_that_fail_together_go_up_one_after_another() {
+    fn ticket_067_its_card_closes_and_the_chip_stays() {
         let mut ui = RailsUi::default();
         let rail = BoardRail::new("r", "Code", 0.0, 0.0, 0.0);
-        let card = |key, sentence: &str| DraftCard::of(key, &rail, sentence, None, "no".into());
-        ui.failed_draft(card(1, "first"));
-        ui.failed_draft(card(2, "second"));
-        ui.failed_draft(card(3, "third"));
-        // The first is up; the others wait rather than take its place.
-        assert_eq!(ui.draft.as_ref().map(|d| d.key), Some(1));
-        ui.close_draft();
-        assert_eq!(ui.draft.as_ref().map(|d| d.brief.as_str()), Some("second"));
-        ui.close_draft();
-        assert_eq!(ui.draft.as_ref().map(|d| d.key), Some(3));
+        ui.drafting.push(drafting(
+            7,
+            "r",
+            Prep::Failed {
+                draft: None,
+                error: "no".into(),
+            },
+        ));
+        ui.draft = Some(DraftCard {
+            chip: Some(7),
+            ..DraftCard::of(1, &rail, "sentence 7", None, prepare_failure("no"))
+        });
+        // Esc or a click away: the card goes, the chip stays.
         ui.close_draft();
         assert!(ui.draft.is_none());
+        assert_eq!(ui.chips_on("r", &|_| false).count(), 1);
     }
 
     #[test]

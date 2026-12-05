@@ -2,10 +2,11 @@
 //! (RAIL-020, RAIL-021), its header with the name, mode and pace
 //! (RAIL-022, RAIL-023), its tickets drawn as a diagram with the arrows
 //! between them and the places of those that moved on (RAIL-040…RAIL-048),
-//! the add row (TICKET-010), the footer with its progress (RAIL-025), what an
-//! empty one says (RAIL-026), its ports (RAIL-024), its ring while it's
-//! selected (RAIL-020) and its hot style while a note is dragged over it
-//! (RAIL-034). Inside the lane, lengths are board units ([`fu`]). The
+//! the dashed chips of tickets Claude is preparing for it and of those it
+//! couldn't (TICKET-066, TICKET-067), the footer with its progress
+//! (RAIL-025), what an empty one says (RAIL-026), its ports (RAIL-024), its
+//! ring while it's selected (RAIL-020) and its hot style while a note is
+//! dragged over it (RAIL-034). Inside the lane, lengths are board units ([`fu`]). The
 //! ticket's card, which floats over the board in screen pixels, is here too
 //! (TICKET-020).
 
@@ -14,8 +15,8 @@ use std::time::Instant;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, CursorStyle, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, PathBuilder, PathStyle, Rgba, StatefulInteractiveElement, Styled, Window, canvas,
-    div, point, px,
+    MouseDownEvent, ParentElement, PathBuilder, PathStyle, Rgba, StatefulInteractiveElement, Styled, StyledText,
+    Window, canvas, div, point, px,
 };
 use lyon::tessellation::{LineCap, LineJoin, StrokeOptions};
 use nodus_board::geometry::Point;
@@ -29,10 +30,11 @@ use super::ticket::{self, ChipLook, Tone};
 use crate::board::canvas::BoardCanvas;
 use crate::board::moments::Leg;
 use crate::board::overlays::ink::{link_rgba, shape_tone};
+use crate::board::rails::Prep;
 use crate::board::units::fu;
 use crate::components::icon::{Icon, icon};
 use crate::components::tooltip::native_tooltip;
-use crate::theme::{self, fonts, motion, tokens::Tokens};
+use crate::theme::{self, ai, fonts, motion, tokens::Tokens};
 
 /// RAIL-021: the lane's corners.
 const RADIUS: f32 = 16.0;
@@ -49,6 +51,9 @@ const ARROW_BEND: f64 = 6.0;
 pub const CARD_W: f32 = 320.0;
 /// RAIL-025: the footer line's font size.
 const FOOTER_SIZE: f32 = 11.0;
+/// TICKET-066: a preparing chip's corners, and its entrance.
+const PREP_RADIUS: f32 = 8.0;
+const PREP_IN_MS: u64 = 300;
 const CARD_MAX_H: f32 = 420.0;
 
 /// RAIL-047: the line a need's arrow runs along, in the rail's units: its
@@ -122,7 +127,15 @@ impl BoardCanvas {
         let t = theme::tokens(cx);
         let rail = &board.rails[index];
         let tickets = Tickets::new(&board.tickets);
-        let layout = Self::rail_layout(board, rail, w);
+        // TICKET-066, TICKET-067: the tickets Claude is preparing for it,
+        // and those it couldn't, after its tickets.
+        let on_board = |id: &str| board.tickets.iter().any(|t| t.id == id);
+        let prepping: Vec<(u64, String, bool)> = self
+            .rails
+            .chips_on(&rail.id, &on_board)
+            .map(|d| (d.key, d.sentence.clone(), matches!(d.state, Prep::Failed { .. })))
+            .collect();
+        let layout = Self::rail_layout_with(board, rail, w, prepping.len());
         let counts = outputs::footer_counts(rail, &tickets);
         let is_rail = |id: &str| board.rails.iter().any(|r| r.id == id);
         let moves_on = outputs::leads_to_a_rail(&board.links, &rail.id, is_rail);
@@ -433,115 +446,25 @@ impl BoardCanvas {
                     .child(pace),
             );
 
-        // TICKET-010: the add row, or its field; `Drafting…` at the row's
-        // end while Claude drafts its sentences in the background
-        // (TICKET-011), the field still taking the next. TICKET-018: the
-        // field's mic at its right end.
-        let add_y = layout.add_row_y() as f32;
-        let field = if interactive {
-            self.rail_add_field(&rid, window, cx)
-        } else {
-            None
-        };
-        let mic = field.is_some().then(|| self.rail_add_mic(zoom, window, cx)).flatten();
-        let drafting = self.rails.drafting_on(&rid);
-        let mut spinner = (drafting > 0).then(|| {
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(fu(5.))
-                .text_size(fu(12.))
-                .line_height(fu(16.))
-                .whitespace_nowrap()
-                .text_color(t.text_secondary)
-                .child(crate::views::card::spinning(
-                    icon(Icon::Loader2, 12.0 * zoom, 2.0, t.text_secondary),
-                    ElementId::Name(format!("rail-drafting-{rid}").into()),
-                    cx,
-                ))
-                .child(crate::board::rails::drafting_label(drafting))
-        });
-        let add: Option<AnyElement> = match field {
-            Some(field) => Some(
+        // TICKET-066, TICKET-067: their chips, where they'll land.
+        let prep_chips: Vec<AnyElement> = prepping
+            .into_iter()
+            .zip(&layout.preparing)
+            .map(|((key, sentence, failed), at)| {
+                let el = self.prep_chip(key, &sentence, failed, zoom, interactive, &t, window, cx);
                 div()
                     .absolute()
-                    .left(fu(INSET as f32))
-                    .right(fu(INSET as f32))
-                    .top(fu(add_y - 5.))
-                    .h(fu(26.))
-                    .pl(fu(8.))
-                    .pr(fu(3.))
-                    .flex()
-                    .items_center()
-                    .rounded(fu(7.))
-                    .bg(t.bg_elevated)
-                    .shadow(vec![theme::tokens::ring(1.5 * zoom, t.accent)])
-                    .text_size(fu(12.))
-                    .text_color(t.text_primary)
-                    .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
-                        if e.keystroke.key == "escape" {
-                            window.prevent_default();
-                            this.close_add_field(window, cx);
-                        }
-                    }))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(div().flex_1().min_w_0().child(crate::components::text_field::input(
-                        &field,
-                        px(16. * zoom),
-                        false,
-                    )))
-                    .children(spinner.take().map(|s| s.ml(fu(6.))))
-                    .children(mic.map(|m| div().flex_none().ml(fu(6.)).child(m)))
-                    .into_any_element(),
-            ),
-            None if interactive => {
-                let id = rid.clone();
-                Some(
-                    div()
-                        .id(ElementId::Name(format!("rail-add-{rid}").into()))
-                        .absolute()
-                        .left(fu(INSET as f32))
-                        .top(fu(add_y))
-                        .h(fu(16.))
-                        .flex()
-                        .items_center()
-                        .gap(fu(4.))
-                        .text_size(fu(12.))
-                        .line_height(fu(16.))
-                        .text_color(t.text_tertiary)
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(|d| d.text_color(t.text_secondary))
-                        .child(icon(Icon::Plus, 12.0 * zoom, 2.0, t.text_tertiary))
-                        .child("Add ticket")
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_add_field(&id, cx)))
-                        .into_any_element(),
-                )
-            }
-            None => None,
-        };
-        // Beside `+ Add ticket`, at the row's end; alone at its start on a
-        // read-only board.
-        let drafting = spinner.map(|s| {
-            div()
-                .absolute()
-                .map(|d| {
-                    if interactive {
-                        d.right(fu(INSET as f32))
-                    } else {
-                        d.left(fu(INSET as f32))
-                    }
-                })
-                .top(fu(add_y))
-                .h(fu(16.))
-                .flex()
-                .items_center()
-                .child(s)
-        });
+                    .left(fu(at.x as f32))
+                    .top(fu(at.y as f32))
+                    .w(fu(CHIP_W as f32))
+                    .h(fu(CHIP_H as f32))
+                    .child(el)
+                    .into_any_element()
+            })
+            .collect();
 
         // RAIL-026: what an empty rail says, the one place the app does.
-        let empty = layout.slots.is_empty().then(|| {
+        let empty = (layout.slots.is_empty() && layout.preparing.is_empty()).then(|| {
             div()
                 .absolute()
                 .left(fu(INSET as f32 + 10.))
@@ -641,13 +564,140 @@ impl BoardCanvas {
             .children(ring)
             .child(arrows_layer)
             .children(chips)
+            .children(prep_chips)
             .child(header)
             .children(empty)
-            .children(add)
-            .children(drafting)
             .child(footer)
             .children(port_els)
             .into_any_element()
+    }
+
+    /// TICKET-066: a ticket Claude is preparing: a dashed chip with the
+    /// sparkle and `Preparing…` in Claude's light (15 MOTION-001), then the
+    /// start of the sentence. TICKET-067: one it couldn't prepare stays
+    /// dashed, with a red dot and `Couldn’t prepare`, and a click opens the
+    /// ticket card to finish it.
+    #[allow(clippy::too_many_arguments)]
+    fn prep_chip(
+        &mut self,
+        key: u64,
+        sentence: &str,
+        failed: bool,
+        zoom: f32,
+        interactive: bool,
+        t: &Tokens,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let moving = !crate::parity::frozen(cx) && !cx.reduce_motion();
+        let id = |part: &str| ElementId::Name(format!("rail-prep-{part}-{key}").into());
+        let ms = |ms: f64| std::time::Duration::from_millis(ms as u64);
+        let edge = t.border_strong;
+        let dashes = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                ticket::dashed_rect(
+                    bounds.origin,
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height),
+                    PREP_RADIUS * zoom,
+                    zoom,
+                    (4.0 * zoom, 3.0 * zoom),
+                    edge,
+                    window,
+                );
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let first: AnyElement = if failed {
+            div()
+                .flex()
+                .items_center()
+                .gap(fu(6.))
+                .child(div().flex_none().size(fu(7.)).rounded_full().bg(t.status_waiting))
+                .child(div().text_color(t.text_primary).child("Couldn’t prepare"))
+                .into_any_element()
+        } else {
+            let (sweep, tw) = if moving {
+                let sweep = crate::components::ambient::cycle(window, cx, id("sweep"), ms(ai::SWEEP_MS));
+                let twinkle = crate::components::ambient::cycle(window, cx, id("twinkle"), ms(ai::TWINKLE_MS));
+                (Some(f64::from(sweep)), ai::twinkle(f64::from(twinkle)))
+            } else {
+                (None, 0.0)
+            };
+            const WORDS: &str = "Preparing…";
+            let words = match sweep {
+                Some(phase) => StyledText::new(WORDS)
+                    .with_highlights(ai::sweep_highlights(WORDS, phase, t.text_primary))
+                    .into_any_element(),
+                None => WORDS.into_any_element(),
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(fu(6.))
+                .text_color(t.text_secondary)
+                .child(ai::sparkle(12.0 * zoom, 2.0, ai::SPARKLE, tw))
+                .child(words)
+                .into_any_element()
+        };
+        let second = if failed {
+            "Click to finish it".to_owned()
+        } else {
+            nodus_board::rails::first_line(sentence)
+        };
+        // It rises in as the mock's chips do; a failed one is already there.
+        let rise = if failed {
+            1.0
+        } else {
+            crate::components::tween::enter(window, cx, id("in"), ms(PREP_IN_MS as f64), motion::ease_out)
+        };
+        let chip = div()
+            .id(id("chip"))
+            .relative()
+            .size_full()
+            .px(fu(8.))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(fu(2.))
+            .rounded(fu(PREP_RADIUS))
+            .opacity(rise)
+            .translate(px(0.), px(6.0 * zoom * (1.0 - rise)))
+            .tooltip(native_tooltip(sentence.to_owned().into()))
+            .child(dashes)
+            .child(
+                div()
+                    .h(fu(16.))
+                    .text_size(fu(12.))
+                    .line_height(fu(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .whitespace_nowrap()
+                    .child(first),
+            )
+            .child(
+                div()
+                    .text_size(fu(11.))
+                    .line_height(fu(14.))
+                    .text_color(t.text_tertiary)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(second),
+            );
+        if failed && interactive {
+            let hover = t.bg_hover;
+            chip.cursor(CursorStyle::PointingHand)
+                .hover(move |d| d.bg(hover))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| this.open_failed_chip(key, cx)))
+                .into_any_element()
+        } else {
+            chip.into_any_element()
+        }
     }
 
     /// TICKET-020: the card of the ticket the pointer rests on, beside its
@@ -1160,8 +1210,8 @@ mod tests {
             .collect();
         let tickets = Tickets::new(&made);
         // Twelve loners: 12 rows at 200 wide, 6 at 286, 4 at 426.
-        assert_eq!(drawn_height_at(&rail, &tickets, 200.0), 100.0 + 84.0 * 12.0);
-        assert_eq!(drawn_height_at(&rail, &tickets, 286.0), 100.0 + 84.0 * 6.0);
+        assert_eq!(drawn_height_at(&rail, &tickets, 200.0), 76.0 + 84.0 * 12.0);
+        assert_eq!(drawn_height_at(&rail, &tickets, 286.0), 76.0 + 84.0 * 6.0);
         assert_eq!(drawn_height_at(&rail, &tickets, 426.0), 470.0);
     }
 }

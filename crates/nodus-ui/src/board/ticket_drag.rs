@@ -334,6 +334,8 @@ impl BoardCanvas {
         cx: &mut Context<'_, Self>,
     ) {
         let Some(chip) = self.ticket_box(id) else { return };
+        // TICKET-010: a press elsewhere closes a rail's add bar.
+        self.add_bar_pressed_away(window, cx);
         window.focus(&self.focus, cx);
         let p = self.to_flow(e.position);
         self.pointer = Some(e.position);

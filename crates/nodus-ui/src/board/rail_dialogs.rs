@@ -348,11 +348,11 @@ fn job_dialog(canvas: &BoardCanvas, window: &mut Window, cx: &mut Context<'_, Bo
 /// (TICKET-035). It closes once the core has them, and says why not when
 /// it refuses them.
 fn save_card(me: &WeakEntity<BoardCanvas>, state: &Entity<Option<CardUi>>, window: &mut Window, cx: &mut App) {
-    let Some((of, (rail, at), title, brief, checks, links, needs)) =
+    let Some((of, (rail, at, chip), title, brief, checks, links, needs)) =
         state.read(cx).as_ref().filter(|c| !c.saving).map(|c| {
             (
                 c.of.clone(),
-                (c.rail.clone(), c.at),
+                (c.rail.clone(), c.at, c.chip),
                 c.title.clone(),
                 c.brief.clone(),
                 c.checks.clone(),
@@ -403,7 +403,7 @@ fn save_card(me: &WeakEntity<BoardCanvas>, state: &Entity<Option<CardUi>>, windo
                 links,
                 ..NewTicket::from_you(&brief)
             };
-            canvas.update(cx, |c, cx| c.add_drafted_ticket(&rail, at, new, cx))
+            canvas.update(cx, |c, cx| c.add_drafted_ticket(&rail, at, chip, new, cx))
         }
     };
     let (state, close) = (state.clone(), card_closer(me, &of));
@@ -433,7 +433,8 @@ enum CardFor {
     Draft(u64),
 }
 
-/// Closes the ticket card, whichever it's up for.
+/// Closes the ticket card, whichever it's up for: Esc, a click away, or
+/// once it's saved. TICKET-067: a chip it came from stays.
 fn card_closer(me: &WeakEntity<BoardCanvas>, of: &CardFor) -> impl Fn(&mut Window, &mut App) + Clone + 'static {
     closer(
         me,
@@ -444,6 +445,24 @@ fn card_closer(me: &WeakEntity<BoardCanvas>, of: &CardFor) -> impl Fn(&mut Windo
     )
 }
 
+/// The ticket card's `Cancel`: it closes, and TICKET-067, the chip of a
+/// ticket Claude couldn't prepare goes with it.
+fn card_canceller(
+    me: &WeakEntity<BoardCanvas>,
+    of: &CardFor,
+    chip: Option<u64>,
+) -> impl Fn(&mut Window, &mut App) + Clone + 'static {
+    let close = card_closer(me, of);
+    let me = me.clone();
+    move |window: &mut Window, cx: &mut App| match (chip, me.upgrade()) {
+        (Some(key), Some(c)) => c.update(cx, |c, cx| {
+            c.drop_chip(Some(key), cx);
+            window.focus(&c.focus, cx);
+        }),
+        _ => close(window, cx),
+    }
+}
+
 /// What the ticket card starts with.
 struct CardSeed {
     of: CardFor,
@@ -451,6 +470,8 @@ struct CardSeed {
     rail: String,
     /// TICKET-035: where a draft made on the board goes.
     at: Option<Point>,
+    /// TICKET-067: the chip a draft came from.
+    chip: Option<u64>,
     /// The ticket's id, so it isn't among its own needs.
     own: Option<String>,
     heading: String,
@@ -470,6 +491,7 @@ impl CardSeed {
                 of: CardFor::Edit(tk.id.clone()),
                 rail: tk.rail.clone(),
                 at: None,
+                chip: None,
                 own: Some(tk.id.clone()),
                 heading: format!("Edit {}", tk.label()),
                 action: "Save",
@@ -486,6 +508,7 @@ impl CardSeed {
             of: CardFor::Draft(d.key),
             rail: d.rail.clone(),
             at: d.at,
+            chip: d.chip,
             own: None,
             heading: d.heading(),
             action: "Add ticket",
@@ -503,6 +526,7 @@ struct CardUi {
     of: CardFor,
     rail: String,
     at: Option<Point>,
+    chip: Option<u64>,
     title: Entity<InputState>,
     brief: Entity<TextareaState>,
     checks: Entity<TextareaState>,
@@ -565,6 +589,7 @@ fn ticket_card(canvas: &BoardCanvas, window: &mut Window, cx: &mut Context<'_, B
                 of: seed.of.clone(),
                 rail: seed.rail.clone(),
                 at: seed.at,
+                chip: seed.chip,
                 title,
                 brief,
                 checks,
@@ -750,7 +775,15 @@ fn ticket_card(canvas: &BoardCanvas, window: &mut Window, cx: &mut Context<'_, B
                         .child(one_line(&links, window, cx)),
                 ),
         )
-        .child(foot("rail-card", error, seed.action, saving, close.clone(), save, &t));
+        .child(foot(
+            "rail-card",
+            error,
+            seed.action,
+            saving,
+            card_canceller(&me, &seed.of, seed.chip),
+            save,
+            &t,
+        ));
     let width = px(560.0_f32.min(f32::from(window.viewport_size().width) - 48.));
     Some(Modal::new(ElementId::Name("rail-card-modal".into()), width, close).render(content, window, cx))
 }

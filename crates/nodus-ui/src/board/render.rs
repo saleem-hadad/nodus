@@ -1563,6 +1563,9 @@ impl Render for BoardCanvas {
         let selection_bar = self.render_selection_bar(window, cx);
         // ASK-053: and the answer bubble beside it.
         let answer_bubble = self.render_answer_bubble(window, cx);
+        // TICKET-010: rails' pills, and the add bar under a rail.
+        let rail_pills = self.render_rail_pills(window, cx);
+        let add_bar = self.render_add_bar(window, cx);
         let mut spot = if read_only {
             Vec::new()
         } else {
@@ -1646,6 +1649,8 @@ impl Render for BoardCanvas {
             .children(shape_bar)
             .children(selection_bar)
             .children(answer_bubble)
+            .children(rail_pills)
+            .children(add_bar)
             .children(shape_menu)
             .children(read_only_cover)
             .children(following)

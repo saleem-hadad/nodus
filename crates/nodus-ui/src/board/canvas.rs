@@ -737,6 +737,12 @@ impl BoardCanvas {
             self.moments.reset();
             return;
         };
+        // TICKET-066: chips whose tickets landed give them their places, and
+        // each rail makes room for the rest.
+        let on_board = |id: &str| board.tickets.iter().any(|t| t.id == id);
+        let rail_here = |id: &str| board.rails.iter().any(|r| r.id == id);
+        self.rails.settle_chips(&on_board, &rail_here);
+        let preparing = self.rails.chip_counts(&on_board);
         let stack = self.stack_view();
         let now = self.now();
         let prev = std::mem::take(&mut self.nodes);
@@ -753,6 +759,7 @@ impl BoardCanvas {
             in_window: &self.last_in_modal,
             with_claude: &self.last_with_claude,
             drafting: &self.last_drafting,
+            preparing: &preparing,
         });
         for node in &mut self.nodes {
             if self.raised.contains(&node.id) {

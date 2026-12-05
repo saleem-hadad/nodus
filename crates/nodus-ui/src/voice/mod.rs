@@ -13,8 +13,8 @@
 //!   beside the field (`MicVariant::Composer`), or, for a session shown as
 //!   its terminal, in the session window's title bar (`MicVariant::Window`)
 //!   or the expanded card's (`MicVariant::Card`); what's said is typed in,
-//!   not sent (VOICE-041). A rail's add field has one too
-//!   (`MicVariant::Field`, 23's TICKET-018), held by the field.
+//!   not sent (VOICE-041). A rail's add bar has one too
+//!   (`MicVariant::Bar`, 23's TICKET-018), held by the bar.
 
 use std::f32::consts::TAU;
 use std::rc::Rc;
@@ -571,13 +571,13 @@ pub enum MicVariant {
     /// A chat composer's pill, right of the field: round like Send, drawn at
     /// the chat's scale, its notice hanging above it.
     Composer,
-    /// A rail's add field (23's TICKET-018), at its right end: round as in a
-    /// composer but the field's size, drawn at the board's zoom, its notice
-    /// hanging below.
-    Field,
+    /// A rail's add bar (23's TICKET-018), between its field and the send
+    /// button: round as in a composer, the bar's buttons' size, its notice
+    /// hanging 8px under the bar.
+    Bar,
 }
 
-/// TICKET-018: the add field's mic at rest says what it's for; recording
+/// TICKET-018: the add bar's mic at rest says what it's for; recording
 /// and transcribing it says what the session mic says (VOICE-043).
 pub const FIELD_MIC_TIP: &str = "Say what needs doing. It’s typed in for you to send.";
 
@@ -615,7 +615,7 @@ pub fn session_mic(id: impl Into<ElementId>, props: SessionMicProps, window: &mu
 }
 
 /// [`session_mic`] for a mic its caller holds and can ask what it's doing
-/// (TICKET-018: a rail's add field stays open while its mic is busy). It
+/// (TICKET-018: a rail's add bar stays open while its mic is busy). It
 /// still stops when its holder lets go of it (VOICE-035).
 pub fn held_mic(
     id: impl Into<ElementId>,
@@ -684,18 +684,17 @@ impl Render for SessionMic {
         let variant = self.props.variant;
         let z = Z(match variant {
             MicVariant::Window => 1.0,
-            MicVariant::Card | MicVariant::Composer | MicVariant::Field => self.props.scale,
+            MicVariant::Card | MicVariant::Composer | MicVariant::Bar => self.props.scale,
         });
         let composer = variant == MicVariant::Composer;
-        let field = variant == MicVariant::Field;
-        // Send's size beside it in the composer; 3 in from a 26-unit field's
-        // edges; a title bar's tool elsewhere. Its glyph and cancel follow.
+        let field = variant == MicVariant::Bar;
+        // Send's size beside it in the composer and the add bar; a title
+        // bar's tool elsewhere. Its glyph and cancel follow.
         let side = match variant {
             MicVariant::Composer => 30.,
-            MicVariant::Field => 20.,
-            MicVariant::Window | MicVariant::Card => 28.,
+            MicVariant::Bar | MicVariant::Window | MicVariant::Card => 28.,
         };
-        let (glyph_size, square, cancel_side) = if field { (12., 8., 20.) } else { (14., 9., 24.) };
+        let (glyph_size, square, cancel_side) = if field { (14., 9., 20.) } else { (14., 9., 24.) };
         let phase = self.mic.read(cx).phase();
         let listening = phase == Phase::Recording;
         let (title, _label, enabled) = session_mic_button(phase);
@@ -737,7 +736,7 @@ impl Render for SessionMic {
         } else {
             let rest = match variant {
                 MicVariant::Window => t.text_primary,
-                MicVariant::Card | MicVariant::Composer | MicVariant::Field => t.text_secondary,
+                MicVariant::Card | MicVariant::Composer | MicVariant::Bar => t.text_secondary,
             };
             (hover.then_some(t.bg_hover), if hover { t.text_primary } else { rest })
         };
@@ -755,7 +754,7 @@ impl Render for SessionMic {
             .justify_center()
             .h(z.px(side))
             .map(|d| match variant {
-                MicVariant::Window | MicVariant::Composer | MicVariant::Field => d.w(z.px(side)),
+                MicVariant::Window | MicVariant::Composer | MicVariant::Bar => d.w(z.px(side)),
                 MicVariant::Card => d.min_w(z.px(side)),
             })
             .map(|d| {
@@ -792,8 +791,8 @@ impl Render for SessionMic {
             })
             .child(icon);
 
-        // VOICE-045: the notice hangs 8px below, right edges lined up (a
-        // field's 8 below the field, which has 3 under the mic); the
+        // VOICE-045: the notice hangs 8px below, right edges lined up (the
+        // add bar's 8 below the bar, which has 6 under the mic); the
         // composer's sits 8px above, as nothing is below it.
         let notice = voice_notice(
             (id.clone(), "notice"),
@@ -809,7 +808,7 @@ impl Render for SessionMic {
             let at = div().absolute().right_0();
             let at = match variant {
                 MicVariant::Composer => at.bottom(z.px(side + 8.)),
-                MicVariant::Field => at.top(z.px(side + 3. + 8.)),
+                MicVariant::Bar => at.top(z.px(side + 6. + 8.)),
                 MicVariant::Window | MicVariant::Card => at.top(z.px(side + 8.)),
             };
             gpui::deferred(at.child(n)).with_priority(20)

@@ -1,6 +1,7 @@
 //! GitHub, as a server asks it: the device flow (SRV-041), people by id and
-//! login (SRV-040, SRV-044), the manifest conversion (SRV-062), and the
-//! App's own calls with its JWT (SRV-063).
+//! login (SRV-040, SRV-044), the manifest conversion (SRV-062), the App's
+//! own calls with its JWT (SRV-063), and naming pull requests' drivers with
+//! an installation's token (SRV-083).
 //!
 //! Its two addresses come from `NODUS_GITHUB_API_URL` (`https://api.github.com`)
 //! and `NODUS_GITHUB_URL` (`https://github.com`), so tests can stand a fake
@@ -334,6 +335,57 @@ impl GitHub {
             return Err(failed(status, &body));
         }
         Ok(body)
+    }
+
+    /// `GET /repos/<repo>/pulls/<number>` with an installation's token: its
+    /// description, empty when it has none.
+    pub(crate) async fn pull_body(&self, token: &str, repo: &str, number: u64) -> Result<String, String> {
+        let request = self
+            .api_get(&format!("/repos/{repo}/pulls/{number}"))
+            .bearer_auth(token);
+        let (status, body) = send(request).await?;
+        if status != 200 {
+            return Err(failed(status, &body));
+        }
+        Ok(body.get("body").and_then(Value::as_str).unwrap_or("").to_owned())
+    }
+
+    /// `PATCH /repos/<repo>/pulls/<number>`: its description.
+    pub(crate) async fn set_pull_body(&self, token: &str, repo: &str, number: u64, text: &str) -> Result<(), String> {
+        let path = format!("/repos/{repo}/pulls/{number}");
+        let request = self.api_write(
+            reqwest::Method::PATCH,
+            &path,
+            token,
+            &serde_json::json!({ "body": text }),
+        );
+        let (status, body) = send(request).await?;
+        if status != 200 {
+            return Err(failed(status, &body));
+        }
+        Ok(())
+    }
+
+    /// `POST /repos/<repo>/issues/<number>/assignees`: `login` among a pull
+    /// request's assignees, since GitHub keeps them as an issue's.
+    pub(crate) async fn add_assignee(&self, token: &str, repo: &str, number: u64, login: &str) -> Result<(), String> {
+        let path = format!("/repos/{repo}/issues/{number}/assignees");
+        let asked = serde_json::json!({ "assignees": [login] });
+        let (status, body) = send(self.api_write(reqwest::Method::POST, &path, token, &asked)).await?;
+        if status != 201 && status != 200 {
+            return Err(failed(status, &body));
+        }
+        Ok(())
+    }
+
+    fn api_write(&self, method: reqwest::Method, path: &str, token: &str, body: &Value) -> reqwest::RequestBuilder {
+        self.http
+            .request(method, format!("{}{path}", self.api))
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .bearer_auth(token)
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
     }
 
     fn api_get(&self, path: &str) -> reqwest::RequestBuilder {

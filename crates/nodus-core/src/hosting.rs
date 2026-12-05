@@ -73,6 +73,9 @@ pub enum TokenScope {
     /// Asking about pull requests (SRV-224): `pull_requests: read` and
     /// `checks: read`.
     Prs,
+    /// Naming a pull request's driver (SRV-083): `pull_requests: write` and
+    /// `issues: write`, for its description and its assignee.
+    PrDriver,
 }
 
 /// How the server's pool of Claude accounts stands (SRV-230).
@@ -135,6 +138,18 @@ pub trait Hosting: Send + Sync {
         variables: Value,
     ) -> BoxFuture<'a, Result<Value, String>> {
         let _ = (github, query, variables);
+        Box::pin(async { Err("GitHub can’t be asked here".to_owned()) })
+    }
+    /// SRV-083, SRV-249: names `login` as the driver of pull request
+    /// `number` on a project's repository: its assignee, and `Driven by
+    /// @<login> on Nodus` at the end of its description, once.
+    fn name_driver<'a>(
+        &'a self,
+        github: &'a ProjectGithub,
+        number: u64,
+        login: &'a str,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        let _ = (github, number, login);
         Box::pin(async { Err("GitHub can’t be asked here".to_owned()) })
     }
 }
@@ -882,6 +897,18 @@ fn refused(why: &str) -> Value {
     json!({ "error": why })
 }
 
+/// The number of the pull request at `url`, `<github>/<owner>/<repo>/pull/<n>`,
+/// when it's on `full_name`.
+fn pr_number(github_url: &str, full_name: &str, url: &str) -> Option<u64> {
+    let rest = url.strip_prefix(github_url.trim_end_matches('/'))?.strip_prefix('/')?;
+    let (repo, number) = rest.split_once("/pull/")?;
+    let number = number.split(['/', '#', '?']).next()?;
+    if !repo.eq_ignore_ascii_case(full_name) {
+        return None;
+    }
+    number.parse().ok()
+}
+
 impl Inner {
     /// SRV-084: a credential for a session's helper, or for the core's own
     /// git work, only for `github.com` (the server's GitHub) and only for
@@ -912,6 +939,10 @@ impl Inner {
             let token = hosting.mint(&github, TokenScope::Gh).await?;
             return Ok(json!({ "token": token, "repo": github.full_name }));
         }
+        if text("kind") == "gh-pr" {
+            let session_id = session_id.ok_or("Only a session's pull requests are named")?;
+            return self.name_pr_driver(&github, session_id, text("url")).await;
+        }
         let url = hosting.github_url();
         let (scheme, host) = url.split_once("://").unwrap_or(("https", url.as_str()));
         let host = host.trim_end_matches('/');
@@ -925,6 +956,27 @@ impl Inner {
         }
         let token = hosting.mint(&github, TokenScope::Git).await?;
         Ok(json!({ "username": "x-access-token", "password": token }))
+    }
+
+    /// SRV-083, SRV-249: the shim's `gh pr create` opened the pull request
+    /// at `url`, which must be on the session's own repository. The
+    /// session's driver now (for a rail's one session, the ticket it's on)
+    /// is named on it. One nobody drives leaves it as it is.
+    async fn name_pr_driver(&self, github: &ProjectGithub, session_id: &str, url: &str) -> Result<Value, String> {
+        let hosted = self.hosted().ok_or("This isn't a server")?;
+        let number = pr_number(&hosted.hosting.github_url(), &github.full_name, url)
+            .ok_or_else(|| format!("That isn't a pull request on {}", github.full_name))?;
+        let driver = self
+            .store
+            .read(|state| state.session_driver(session_id).map(str::to_owned));
+        let Some(driver) = driver else {
+            return Ok(json!({ "driver": null }));
+        };
+        if let Err(why) = hosted.hosting.name_driver(github, number, &driver).await {
+            tracing::warn!(session_id, url, "couldn't name {driver} on the pull request: {why}");
+            return Err(why);
+        }
+        Ok(json!({ "driver": driver }))
     }
 
     /// SRV-127: whether something listens on each card's preview port, as
@@ -1073,6 +1125,33 @@ mod tests {
             ]
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
         );
+    }
+
+    #[test]
+    fn reads_a_pull_requests_number_only_on_the_sessions_repository() {
+        let github = "https://github.com";
+        let number = |url: &str| pr_number(github, "acme/shop", url);
+        assert_eq!(number("https://github.com/acme/shop/pull/12"), Some(12));
+        assert_eq!(number("https://github.com/Acme/Shop/pull/7/files"), Some(7));
+        assert_eq!(number("https://github.com/acme/shop/pull/7#top"), Some(7));
+        assert_eq!(
+            pr_number(
+                "http://127.0.0.1:9/",
+                "acme/shop",
+                "http://127.0.0.1:9/acme/shop/pull/3"
+            ),
+            Some(3)
+        );
+        for other in [
+            "https://github.com/acme/other/pull/12",
+            "https://evil.example/acme/shop/pull/12",
+            "https://github.com/acme/shop/issues/12",
+            "https://github.com/acme/shop/pull/",
+            "https://github.com.evil/acme/shop/pull/12",
+            "",
+        ] {
+            assert_eq!(number(other), None, "{other}");
+        }
     }
 
     #[test]

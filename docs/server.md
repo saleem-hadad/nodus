@@ -7,7 +7,7 @@ A Nodus server runs your projects' boards and Claude Code sessions on a Linux ma
 - **Working together.** Everyone sees the same boards: the same cards, notes and views, each other's pointers, and who started what. Anyone can type into any session.
 - **Sessions that don't stop.** Sessions run on the server, so they keep going while your laptop sleeps or the app is closed.
 - **A branch per card.** Each card gets its own git worktree and branch, so two people, or two sessions, in one repo don't step on each other.
-- **No personal GitHub tokens on the server.** Members sign in with GitHub. Pushes and pull requests go through a GitHub App of the server's own.
+- **No personal GitHub tokens on the server.** Members sign in with GitHub. Pushes and pull requests go through a GitHub App of the server's own. Pull requests open as the App's bot, so to see who drove one, look at its assignee, the `Driven by @<login> on Nodus` line at the end of its description, and who authored its commits.
 - **Shared Claude accounts.** Sessions run on Claude accounts the members add, and move to another account when one hits its limit.
 
 ## Requirements

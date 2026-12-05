@@ -5,11 +5,12 @@
 //! process. The fake answers the App's calls, checking its JWT, mints
 //! installation tokens and remembers what each was for, and serves the
 //! repositories over git's smart HTTP through `git http-backend`, only to a
-//! token minted for that repository. The server is set up as the wizard
-//! would leave it: an App, its key (made by `openssl genrsa` as the test
-//! runs), and Alice and Bob each signed in on a device. A stand-in `claude`
-//! says where it started and what it was given, and a `git` in front of the
-//! real one writes down which process ran it.
+//! token minted for that repository, and keeps the pull requests opened on
+//! `acme/shop`, with their descriptions and assignees. The server is set up
+//! as the wizard would leave it: an App, its key (made by `openssl genrsa`
+//! as the test runs), and Alice and Bob each signed in on a device. A
+//! stand-in `claude` says where it started and what it was given, and a
+//! `git` in front of the real one writes down which process ran it.
 #![cfg(unix)]
 
 use std::collections::{BTreeMap, HashMap};
@@ -55,6 +56,7 @@ struct GitHub {
 }
 
 struct Fake {
+    url: String,
     /// The App's key's public half.
     key: Vec<u8>,
     /// Where the bare repositories are: `<owner>/<name>.git`.
@@ -65,6 +67,17 @@ struct Fake {
     pushes: Vec<(String, String)>,
     /// Git requests turned away for want of a token for their repository.
     refused: u32,
+    /// The pull requests opened on `acme/shop`, numbered from 1.
+    prs: Vec<Pr>,
+    /// Whether adding an assignee is refused, as GitHub does someone
+    /// without access to the repository.
+    refuse_assignees: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Pr {
+    body: String,
+    assignees: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -79,11 +92,14 @@ impl GitHub {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let fake = Arc::new(Mutex::new(Fake {
+            url: url.clone(),
             key: public_key(pem),
             repos,
             minted: Vec::new(),
             pushes: Vec::new(),
             refused: 0,
+            prs: Vec::new(),
+            refuse_assignees: false,
         }));
         let serving = Arc::clone(&fake);
         tokio::spawn(async move {
@@ -139,6 +155,11 @@ async fn answer(fake: Arc<Mutex<Fake>>, req: HttpRequest<Incoming>) -> Result<Re
 impl Fake {
     fn api(&mut self, method: &str, path: &str, bearer: Option<&str>, body: &[u8]) -> (u16, Value) {
         let app = self.app_jwt(bearer);
+        // SRV-083: pull requests on acme/shop, with a token for it that may
+        // write them.
+        if let Some(rest) = path.strip_prefix("/repos/acme/shop/") {
+            return self.pulls(method, rest, bearer, body);
+        }
         match (method, path) {
             ("GET", "/app/installations") if app => (
                 200,
@@ -179,6 +200,65 @@ impl Fake {
             ("GET", path) if path == BOT_PATH => (200, json!({ "id": BOT_ID, "login": "nodus-box[bot]" })),
             ("GET" | "POST", "/app/installations" | "/app/installations/77/access_tokens") => {
                 (401, json!({ "message": "A JSON web token could not be decoded" }))
+            }
+            _ => (404, json!({ "message": "Not Found" })),
+        }
+    }
+
+    /// `/repos/acme/shop/<rest>`: opening a pull request, reading and
+    /// changing its description, and adding its assignees, each only with
+    /// a token for the repository that may write pull requests.
+    fn pulls(&mut self, method: &str, rest: &str, bearer: Option<&str>, body: &[u8]) -> (u16, Value) {
+        let writes = bearer.is_some_and(|b| {
+            self.minted.iter().any(|m| {
+                m.token == b
+                    && m.repositories.as_deref() == Some(&["shop".to_owned()][..])
+                    && m.permissions["pull_requests"] == "write"
+            })
+        });
+        if !writes {
+            return (401, json!({ "message": "Bad credentials" }));
+        }
+        let asked: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+        if (method, rest) == ("POST", "pulls") {
+            self.prs.push(Pr {
+                body: asked["body"].as_str().unwrap_or("").to_owned(),
+                assignees: Vec::new(),
+            });
+            let number = self.prs.len();
+            let url = format!("{}/acme/shop/pull/{number}", self.url);
+            return (201, json!({ "number": number, "html_url": url }));
+        }
+        let (kind, number) = rest
+            .strip_prefix("pulls/")
+            .map(|n| ("pull", n))
+            .or_else(|| {
+                rest.strip_prefix("issues/")
+                    .and_then(|r| r.strip_suffix("/assignees"))
+                    .map(|n| ("assignees", n))
+            })
+            .unwrap_or(("", ""));
+        let Some(pr) = number
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| self.prs.get_mut(n.wrapping_sub(1)))
+        else {
+            return (404, json!({ "message": "Not Found" }));
+        };
+        match (method, kind) {
+            ("GET", "pull") => (200, json!({ "number": number, "body": pr.body })),
+            ("PATCH", "pull") => {
+                if let Some(text) = asked["body"].as_str() {
+                    pr.body = text.to_owned();
+                }
+                (200, json!({ "number": number, "body": pr.body }))
+            }
+            ("POST", "assignees") if self.refuse_assignees => (422, json!({ "message": "Validation Failed" })),
+            ("POST", "assignees") => {
+                let logins = asked["assignees"].as_array().cloned().unwrap_or_default();
+                pr.assignees
+                    .extend(logins.iter().filter_map(Value::as_str).map(str::to_owned));
+                (201, json!({ "number": number }))
             }
             _ => (404, json!({ "message": "Not Found" })),
         }
@@ -586,6 +666,27 @@ while IFS= read -r line; do echo "got: $line"; done
             .recv_timeout(WAIT)
             .unwrap_or_else(|_| panic!("the server didn't listen: {}", output.lock().unwrap()));
         Server { child, url }
+    }
+
+    /// `gh` in sessions as the shim (SRV-083), and a stand-in for the real
+    /// one behind it: `gh pr create` and `gh pr new` open a pull request on
+    /// the fake GitHub with `GH_TOKEN` and print its address, as the real
+    /// one does without a terminal.
+    fn stand_in_gh(&self) {
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_nodus-server"), self.root().join("shims/gh")).unwrap();
+        stand_in(
+            &self.root().join("bin/gh"),
+            &format!(
+                r#"#!/bin/sh
+case "$1 $2" in "pr create"|"pr new") ;; *) echo "gh $* with $GH_TOKEN"; exit 0 ;; esac
+url=$(curl -s -m 10 -X POST -H "Authorization: token $GH_TOKEN" -H 'Content-Type: application/json' \
+  --data '{{"head":"x","base":"main","title":"Cart","body":"Fixes the cart."}}' "{}/repos/acme/shop/pulls" \
+  | sed -n 's/.*"html_url":"\([^"]*\)".*/\1/p')
+echo "$url"
+"#,
+                self.github.url
+            ),
+        );
     }
 
     /// What a session's process was started with.
@@ -1161,6 +1262,66 @@ async fn only_a_sessions_own_token_gets_in_and_only_for_its_own_repository() {
         config.contains(&env_a["NODUS_TOKEN"]) && !config.contains(&shared),
         "{config}"
     );
+}
+
+/// SRV-083, SRV-249: a pull request a member's card opens with `gh pr
+/// create` names its driver, the member: they're its assignee, and its
+/// description ends with `Driven by @<login> on Nodus`. GitHub refusing the
+/// assignee leaves the pull request and the line, and gh's answer stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pull_request_a_members_card_opens_names_them_as_its_driver() {
+    let world = World::new().await;
+    let _host = world.host();
+    let server = world.serve();
+    let (alice, _a) = server.connect(ALICE_TOKEN).await;
+    let project = world.shop(&alice).await;
+    let card = new_card(&alice, &project, "Cart").await;
+    let env = world.session_env(&card.node.session_id).await;
+    world.stand_in_gh();
+    let gh = |args: &[&str]| {
+        Command::new("gh")
+            .args(args)
+            .current_dir(&worktree(&card).path)
+            .env_clear()
+            .envs(&env)
+            .output()
+            .unwrap()
+    };
+    let line = "Fixes the cart.\n\nDriven by @alice on Nodus";
+
+    let opened = gh(&["pr", "create", "--fill"]);
+    // gh's own answer, just as it gave it.
+    let stderr = String::from_utf8_lossy(&opened.stderr);
+    assert_eq!(opened.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&opened.stdout),
+        format!("{}/acme/shop/pull/1\n", world.github.url)
+    );
+    let pr = world.github.fake().prs[0].clone();
+    assert_eq!((pr.assignees, pr.body.as_str()), (vec!["alice".to_owned()], line));
+    // Named with a token for the repository that may write only its pull
+    // requests and issues.
+    let minted = world.github.fake().minted.clone();
+    assert!(
+        minted.iter().any(|m| {
+            m.permissions == json!({ "pull_requests": "write", "issues": "write" })
+                && m.repositories.as_deref() == Some(&["shop".to_owned()][..])
+        }),
+        "{minted:?}"
+    );
+
+    // GitHub won't assign them: the pull request is there, with the line,
+    // and gh still says it made it.
+    world.github.fake().refuse_assignees = true;
+    let opened = gh(&["pr", "new", "--fill"]);
+    let stderr = String::from_utf8_lossy(&opened.stderr);
+    assert_eq!(opened.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&opened.stdout),
+        format!("{}/acme/shop/pull/2\n", world.github.url)
+    );
+    let pr = world.github.fake().prs[1].clone();
+    assert_eq!((pr.assignees, pr.body.as_str()), (vec![], line));
 }
 
 /// SRV-124

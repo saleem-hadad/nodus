@@ -15,9 +15,9 @@
 //! saying when its account's five hours reset; `limit-once` does that the
 //! first time and holds after; `hold` waits for `$LOG/go`, then finishes;
 //! `push` pushes its branch through the App's credential helper and opens a
-//! pull request on the fake GitHub with that credential, after `$LOG/delay`
-//! seconds. Its `claude -p` drafts every ticket as the same one. The real
-//! claude is never run.
+//! pull request on the fake GitHub with `gh pr create` through the shim
+//! (SRV-083), after `$LOG/delay` seconds. Its `claude -p` drafts every
+//! ticket as the same one. The real claude is never run.
 //!
 //! `live_server_for_apps` (ignored) is the live recipe: the same world on a
 //! fixed port, for the app to connect to (see its comment).
@@ -81,6 +81,9 @@ struct Fake {
     minted: Vec<Minted>,
     /// The pull requests it knows: number, branch, state.
     prs: Vec<(u64, String, &'static str)>,
+    /// The descriptions and assignees of those opened through it, by number.
+    bodies: HashMap<u64, String>,
+    assignees: HashMap<u64, Vec<String>>,
     /// The GraphQL questions it was asked, with the token's permissions.
     asked: Vec<Value>,
 }
@@ -102,6 +105,8 @@ impl GitHub {
             repos,
             minted: Vec::new(),
             prs: Vec::new(),
+            bodies: HashMap::new(),
+            assignees: HashMap::new(),
             asked: Vec::new(),
         }));
         let serving = Arc::clone(&fake);
@@ -202,10 +207,52 @@ impl Fake {
                 let number = 1 + self.prs.iter().map(|p| p.0).max().unwrap_or(0);
                 let head = asked["head"].as_str().unwrap_or("").to_owned();
                 self.prs.push((number, head, "OPEN"));
+                let text = asked["body"].as_str().unwrap_or("").to_owned();
+                self.bodies.insert(number, text);
                 let url = format!("{}/acme/shop/pull/{number}", self.url);
                 (201, json!({ "number": number, "html_url": url }))
             }
+            (_, path) if path.starts_with("/repos/acme/shop/") => self.named(method, path, bearer, body),
             ("GET", path) if path == BOT_PATH => (200, json!({ "id": BOT_ID, "login": BOT })),
+            _ => (404, json!({ "message": "Not Found" })),
+        }
+    }
+
+    /// SRV-083: a pull request's description, read and changed, and its
+    /// assignees added to, with a token that may write pull requests.
+    fn named(&mut self, method: &str, path: &str, bearer: Option<&str>, body: &[u8]) -> (u16, Value) {
+        let writes = bearer.is_some_and(|b| {
+            self.minted
+                .iter()
+                .any(|m| m.token == b && m.permissions["pull_requests"] == "write")
+        });
+        if !writes {
+            return (401, json!({ "message": "Bad credentials" }));
+        }
+        let asked: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+        let rest = path.trim_start_matches("/repos/acme/shop/");
+        let pull = rest.strip_prefix("pulls/").and_then(|n| n.parse::<u64>().ok());
+        let assign = rest
+            .strip_prefix("issues/")
+            .and_then(|r| r.strip_suffix("/assignees"))
+            .and_then(|n| n.parse::<u64>().ok());
+        match (method, pull, assign) {
+            ("GET", Some(number), _) if self.bodies.contains_key(&number) => {
+                (200, json!({ "number": number, "body": self.bodies[&number] }))
+            }
+            ("PATCH", Some(number), _) if self.bodies.contains_key(&number) => {
+                let text = asked["body"].as_str().unwrap_or("").to_owned();
+                self.bodies.insert(number, text);
+                (200, json!({ "number": number, "body": self.bodies[&number] }))
+            }
+            ("POST", _, Some(number)) if self.bodies.contains_key(&number) => {
+                let logins = asked["assignees"].as_array().cloned().unwrap_or_default();
+                self.assignees
+                    .entry(number)
+                    .or_default()
+                    .extend(logins.iter().filter_map(Value::as_str).map(str::to_owned));
+                (201, json!({ "number": number }))
+            }
             _ => (404, json!({ "message": "Not Found" })),
         }
     }
@@ -521,13 +568,7 @@ limit() {
 }
 open_pr() {
   git push -q origin HEAD >/dev/null 2>&1 || return
-  origin=$(git remote get-url origin)
-  base=${origin%/acme/shop.git}
-  password=$(printf 'protocol=http\nhost=%s\npath=acme/shop.git\n\n' "${base#http://}" | git credential fill 2>/dev/null | sed -n 's/^password=//p')
-  head=$(git branch --show-current)
-  curl -s -m 10 -X POST -H "Authorization: token $password" -H 'Content-Type: application/json' \
-    --data "{\"head\":\"$head\",\"base\":\"main\",\"title\":\"$head\"}" "$base/repos/acme/shop/pulls" \
-    | sed -n 's/.*"html_url":"\([^"]*\)".*/\1/p' > "$LOG/pr.$(echo "$head" | tr / -)"
+  gh pr create --fill > "$LOG/pr.$(git branch --show-current | tr / -)" 2>> "$LOG/gh.$NODUS_SESSION"
 }
 finish() {
   [ -f "$LOG/delay" ] && sleep "$(cat "$LOG/delay")"
@@ -577,6 +618,19 @@ while IFS= read -r typed; do turn; done
 "#
         .replace("@LOG@", &self.log().to_string_lossy());
         stand_in(&self.root().join("bin/claude"), &script);
+        // SRV-083: `gh` is the shim, in front of a stand-in for the real one
+        // whose `gh pr create` opens a pull request on the fake GitHub with
+        // `GH_TOKEN` and prints its address, as gh does without a terminal.
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_nodus-server"), self.root().join("shims/gh")).unwrap();
+        let gh = r#"#!/bin/sh
+case "$1 $2" in "pr create"|"pr new") ;; *) echo "stand-in gh can't $*" >&2; exit 1 ;; esac
+head=$(git branch --show-current)
+curl -s -m 10 -X POST -H "Authorization: token $GH_TOKEN" -H 'Content-Type: application/json' \
+  --data "{\"head\":\"$head\",\"base\":\"main\",\"title\":\"$head\",\"body\":\"Did it.\"}" "@GITHUB@/repos/acme/shop/pulls" \
+  | sed -n 's/.*"html_url":"\([^"]*\)".*/\1/p'
+"#
+        .replace("@GITHUB@", &self.github.url);
+        stand_in(&self.root().join("bin/gh"), &gh);
         // SRV-141: the sessions' environment.
         std::fs::write(
             self.data().join("env"),
@@ -1216,7 +1270,9 @@ async fn a_ticket_runs_in_its_own_server_worktree_and_moves_along_an_arrow() {
         .node;
     assert_eq!((played_node.created_by(), played_node.driven_by()), (None, None));
 
-    // It finishes, and moves along the arrow to Review.
+    // It finishes, pushing and opening its pull request with `gh pr
+    // create`, and moves along the arrow to Review. ▶'s session does too.
+    world.mode("push");
     world.go();
     let moved = board_until(&bob, &project, |b| ticket(b, &added.id).filter(|t| t.rail == review.id)).await;
     assert_eq!(moved.passed, vec![build.id.clone()]);
@@ -1236,9 +1292,27 @@ async fn a_ticket_runs_in_its_own_server_worktree_and_moves_along_an_arrow() {
         ticket(b, &loose_id).filter(|t| t.status == TicketStatus::Done)
     })
     .await;
-    let played_tree = Path::new(&done.worktree.unwrap().path).to_owned();
+    let played_worktree = done.worktree.unwrap();
+    let played_tree = Path::new(&played_worktree.path).to_owned();
     let author = plain_git(&played_tree, &["log", "-1", "--format=%an|%cn|%s"]);
     assert_eq!(author.trim(), format!("{BOT}|{BOT}|Work of {played}"));
+
+    // SRV-083, SRV-249: Bob's ticket's pull request names him, its driver:
+    // he's its assignee, and its description ends with the line. The loose
+    // ticket's, which nobody drives, is left as gh opened it.
+    let opened = |branch: &str| {
+        let fake = world.github.fake();
+        let number = fake.prs.iter().find(|p| p.1 == branch).map(|p| p.0)?;
+        Some((fake.bodies[&number].clone(), fake.assignees.get(&number).cloned()))
+    };
+    assert_eq!(
+        opened("nodus/t-1-first-step"),
+        Some((
+            "Did it.\n\nDriven by @bob on Nodus".to_owned(),
+            Some(vec!["bob".to_owned()])
+        ))
+    );
+    assert_eq!(opened(&played_worktree.branch), Some(("Did it.".to_owned(), None)));
 }
 
 /// RAIL-171, RAIL-136: mark_ticket_done on a server's board, as on a Mac's:

@@ -77,6 +77,17 @@ pub fn queued_text(line: &str) -> Option<&str> {
     Some(rest.trim_start_matches(['\n', '\r']))
 }
 
+/// The head of a message sent with `@` mentions (16 CHAT-059), ahead of what
+/// each mentioned thing tells Claude (`nodus-board`'s compose.rs writes it).
+pub const MENTIONED: &str = "For context, I mentioned these from my board with @, each with its id (the one list_board gives and the Nodus board tools take):";
+
+/// 16 CHAT-062: a message sent with mentions, as its context and what was
+/// typed; `None` for any other message.
+pub fn split_mentioned(message: &str) -> Option<(&str, &str)> {
+    let rest = message.strip_prefix(MENTIONED)?.strip_prefix("\n\n")?;
+    rest.split_once("\n\n---\n\n")
+}
+
 /// How many lines a call that changes a file adds and takes away, for the
 /// chat's `+12 −3` (CHAT-047).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

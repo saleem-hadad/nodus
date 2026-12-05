@@ -5,12 +5,12 @@
 //! state from the canvas and call these commands.
 
 use gpui::{Context, Task};
-use nodus_board::compose::{ContextItem, Kind, Thing, opening, unless_bare, with_context};
+use nodus_board::compose::{ContextItem, Kind, Thing, opening, status_word, unless_bare, with_context};
 use nodus_board::geometry::Point;
 use nodus_board::ink_draw::{fallback_width, stroke_box};
 use nodus_domain::{
     BoardNote, BubbleRoute, CreateSessionOptions, FolderColor, Rect, SessionEffort, SessionModel, SessionStatus,
-    ShapeKind, TicketStatus, file_stem, js,
+    ShapeKind, file_stem, js,
 };
 
 use super::canvas::BoardCanvas;
@@ -366,21 +366,19 @@ impl BoardCanvas {
         }));
         // ASK-008.
         let ticket_ids = self.selected_tickets();
-        items.extend(board.tickets.iter().filter(|t| ticket_ids.contains(&t.id)).map(|t| {
-            ContextItem::Ticket {
-                id: t.id.clone(),
-                number: t.number,
-                title: t.title.clone(),
-                rail: board.rails.iter().find(|r| r.id == t.rail).map(|r| r.name.clone()),
-                status: match t.status {
-                    TicketStatus::Waiting => "waiting",
-                    TicketStatus::Working => "working",
-                    TicketStatus::Done => "done",
-                    TicketStatus::NeedsYou => "needs me",
-                }
-                .to_owned(),
-            }
-        }));
+        items.extend(
+            board
+                .tickets
+                .iter()
+                .filter(|t| ticket_ids.contains(&t.id))
+                .map(|t| ContextItem::Ticket {
+                    id: t.id.clone(),
+                    number: t.number,
+                    title: t.title.clone(),
+                    rail: board.rails.iter().find(|r| r.id == t.rail).map(|r| r.name.clone()),
+                    status: status_word(t.status).to_owned(),
+                }),
+        );
         // ASK-009.
         let rail_ids = self.selected_ids(|k| matches!(k, NodeKind::Rail { .. }));
         items.extend(
@@ -392,6 +390,8 @@ impl BoardCanvas {
                     id: r.id.clone(),
                     name: r.name.clone(),
                     tickets: board.tickets.iter().filter(|t| t.rail == r.id).count(),
+                    job: None,
+                    open: None,
                 }),
         );
         // ASK-010.

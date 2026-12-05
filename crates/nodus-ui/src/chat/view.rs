@@ -14,6 +14,7 @@ use gpui::{
     IntoElement, ListAlignment, ListState, ParentElement, Render, StatefulInteractiveElement as _, Styled,
     Subscription, Task, WeakEntity, Window, div, list, px, relative,
 };
+use nodus_board::mention::{Composed, Mention};
 use nodus_core::ChatSource;
 use nodus_domain::{Answers, ChatEntry, QueuedPrompt, SessionCard, SessionStatus};
 use nodus_transcripts::ChatLog;
@@ -270,6 +271,8 @@ pub struct ChatView {
     pub(crate) composer: Entity<TextareaState>,
     /// The composer's `/` menu (CHAT-042).
     pub(crate) slash: super::slash::SlashMenu,
+    /// The composer's `@` picker (CHAT-056).
+    pub(crate) mention: super::mention::MentionMenu,
     /// Claude's charts and forms, read once each.
     pub(crate) shows: super::shows::Shows,
     /// Tool runs shown in full, by their first call's id.
@@ -307,8 +310,9 @@ pub struct ChatView {
     pub(crate) sending: bool,
     /// The API error whose `Continue` was pressed, which offers it once (CHAT-053).
     pub(crate) continued: Option<String>,
-    /// Words for the composer that came without a window (the card's mic).
-    pending_text: Option<String>,
+    /// Words for the composer that came without a window (the card's mic),
+    /// or that went back to it, their mentions with them (CHAT-062).
+    pending: Option<Composed>,
     /// Claude shows a dialog in its terminal (a trust check, a permission
     /// prompt, a picker), so the terminal docks and nothing is typed in.
     pub(crate) dialog: bool,
@@ -378,6 +382,7 @@ impl ChatView {
                 InputEvent::Change => {
                     this.error = None;
                     this.slash_changed(cx);
+                    this.mention_changed(window, cx);
                     cx.notify();
                 }
                 // CHAT-020: Return sends (or queues), ⌘Return sends at once.
@@ -406,6 +411,7 @@ impl ChatView {
             list,
             composer,
             slash: super::slash::SlashMenu::default(),
+            mention: super::mention::MentionMenu::default(),
             shows: super::shows::Shows::default(),
             opened: HashSet::new(),
             born: HashMap::new(),
@@ -422,7 +428,7 @@ impl ChatView {
             error: None,
             sending: false,
             continued: None,
-            pending_text: None,
+            pending: None,
             dialog: false,
             model_open: false,
             model_chip: None,
@@ -723,15 +729,12 @@ impl ChatView {
         let queue = self.queue(cx);
         let live = self.card(cx).is_some_and(|c| c.live);
         if queue.is_empty() && !self.last_queue.is_empty() && !live {
-            let left: Vec<String> = std::mem::take(&mut self.last_queue)
+            let left = std::mem::take(&mut self.last_queue)
                 .into_iter()
-                .map(|p| p.text)
-                .collect();
-            let pending = self.pending_text.get_or_insert_default();
-            if !pending.is_empty() {
-                pending.push_str("\n\n");
-            }
-            pending.push_str(&left.join("\n\n"));
+                .map(|p| Composed::from_message(&p.text))
+                .fold(Composed::default(), |all, p| all.join("\n\n", p));
+            let pending = self.pending.take().unwrap_or_default();
+            self.pending = Some(pending.join("\n\n", left));
             self.error = Some("Claude stopped before your queued messages went out. They’re back in the box.".into());
         }
         self.last_queue = queue;
@@ -798,11 +801,8 @@ impl ChatView {
 
     /// [`Self::insert_text`] on the next frame, for callers without a window.
     pub fn insert_later(&mut self, text: &str, cx: &mut Context<'_, Self>) {
-        let pending = self.pending_text.get_or_insert_default();
-        if !pending.is_empty() {
-            pending.push(' ');
-        }
-        pending.push_str(text);
+        let pending = self.pending.take().unwrap_or_default();
+        self.pending = Some(pending.join(" ", Composed::plain(text)));
         cx.notify();
     }
 
@@ -812,19 +812,30 @@ impl ChatView {
     ///   go when the turn ends.
     /// - `now` types them in at once: Claude takes them at its next step.
     /// - An idle session gets them typed; one that isn't running resumes with them.
+    ///
+    /// CHAT-059: what each `@` mention stands for goes ahead of the words,
+    /// unless they're a slash command, which goes as typed.
     pub(crate) fn submit(&mut self, now: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let text = self.composer.read(cx).value().trim().to_owned();
+        let composed = self.composed(cx);
+        let text = composed.text.trim().to_owned();
         if text.is_empty() {
             return;
         }
+        let message = if text.starts_with('/') {
+            text
+        } else {
+            let mentions: Vec<Mention> = composed.mentions.into_iter().map(|(_, m)| m).collect();
+            self.mention_message(&text, &mentions, cx)
+        };
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
-        self.deliver(text, now, cx);
+        self.deliver(message, now, cx);
     }
 
-    /// Return (⌘Return when `now`): CHAT-045's `/` menu runs its command
-    /// while it's open, else CHAT-020 sends the composer's words.
+    /// Return (⌘Return when `now`): CHAT-058's `@` picker picks its row
+    /// and CHAT-045's `/` menu runs its command while they're open, else
+    /// CHAT-020 sends the composer's words.
     fn press_enter(&mut self, now: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !self.slash_run(now, window, cx) {
+        if !self.mention_pick(None, window, cx) && !self.slash_run(now, window, cx) {
             self.submit(now, window, cx);
         }
     }
@@ -835,7 +846,7 @@ impl ChatView {
         // CHAT-033: words typed into a dialog would answer it; they wait in
         // the queue while Claude works, else in the composer.
         if self.dialog && (now || !self.busy(cx)) {
-            self.pending_text = Some(text);
+            self.pending = Some(Composed::from_message(&text));
             self.error = Some("Claude is asking something in the terminal below. Answer it first.".into());
             cx.notify();
             return;
@@ -968,7 +979,8 @@ impl ChatView {
     /// CHAT-021: back into the composer to change it.
     pub(crate) fn edit_queued(&mut self, id: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
         if let Some(item) = self.unqueue(id, cx) {
-            self.composer.update(cx, |s, cx| s.set_value(item.text, window, cx));
+            // CHAT-062: its mentions come back as chips.
+            self.put_composed(&Composed::from_message(&item.text), true, window, cx);
             self.focus_composer(window, cx);
         }
     }
@@ -1031,8 +1043,13 @@ impl ChatView {
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        if let Some(text) = self.pending_text.take() {
-            self.insert_text(&text, window, cx);
+        if let Some(pending) = self.pending.take() {
+            if pending.mentions.is_empty() {
+                self.insert_text(&pending.text, window, cx);
+            } else {
+                self.put_composed(&pending, false, window, cx);
+                self.focus_composer(window, cx);
+            }
         }
         let live = self.card(cx).is_some_and(|c| c.live);
         // CHAT-034: the session window's terminal attaches while the session

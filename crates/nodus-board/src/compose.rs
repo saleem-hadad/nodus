@@ -3,7 +3,8 @@
 //! commands and Context template). The board builds the context from its
 //! selection (BOARD-133, BAR-025, spec 26); the bar matches the slash commands.
 
-use nodus_domain::js;
+pub use nodus_domain::{MENTIONED, split_mentioned};
+use nodus_domain::{TicketStatus, js};
 
 /// What the bar makes besides a session, which is what it makes unless told
 /// otherwise.
@@ -111,6 +112,28 @@ pub struct Thing {
     pub words: String,
 }
 
+/// A ticket on a rail that isn't done, as a mentioned rail lists it
+/// (16 CHAT-059): `number` as list_rails gives it (`T-41`), `status` in
+/// words ([`status_word`]), and what it needs by number.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenTicket {
+    pub id: String,
+    pub number: String,
+    pub title: String,
+    pub status: String,
+    pub needs: Vec<String>,
+}
+
+/// ASK-008: a ticket's status in the template's words.
+pub fn status_word(status: TicketStatus) -> &'static str {
+    match status {
+        TicketStatus::Waiting => "waiting",
+        TicketStatus::Working => "working",
+        TicketStatus::Done => "done",
+        TicketStatus::NeedsYou => "needs me",
+    }
+}
+
 /// Something selected on the board, which a session gets to read first,
 /// each thing with the id the board tools take (ASK-001).
 #[derive(Debug, Clone, PartialEq)]
@@ -147,11 +170,15 @@ pub enum ContextItem {
         rail: Option<String>,
         status: String,
     },
-    /// ASK-009.
+    /// ASK-009: `tickets` counts those on it. A rail mentioned with `@`
+    /// (16 CHAT-059) also gives its job and its open tickets; one selected
+    /// gives none (`job` and `open` are None).
     Rail {
         id: String,
         name: String,
         tickets: usize,
+        job: Option<String>,
+        open: Option<Vec<OpenTicket>>,
     },
     /// ASK-010: a frame all of whose things are picked, and their ids.
     Frame {
@@ -236,6 +263,8 @@ pub const DOC_LINES: usize = 5;
 pub const LINE_CHARS: usize = 160;
 pub const WORDS_CHARS: usize = 80;
 pub const LISTED: usize = 20;
+/// 16 CHAT-059: how much of a mentioned rail's job goes.
+pub const JOB_CHARS: usize = 400;
 
 /// How a session is told to look: `look_at_board` is a board tool, and a
 /// session started with a prompt may build its first turn before its board
@@ -313,6 +342,22 @@ fn thing_line(t: &Thing) -> String {
     format!("- {kind} {}", titled(&clip(&words, WORDS_CHARS), &t.id))
 }
 
+/// `- T-41 “Fix the cart” (id: …): waiting, needs T-40`: a mentioned rail's
+/// open ticket (16 CHAT-059).
+fn open_line(t: &OpenTicket) -> String {
+    let title = t.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut line = format!(
+        "- {} {}: {}",
+        t.number,
+        titled(&clip(&title, LINE_CHARS), &t.id),
+        t.status
+    );
+    if !t.needs.is_empty() {
+        line.push_str(&format!(", needs {}", t.needs.join(", ")));
+    }
+    line
+}
+
 fn describe(item: &ContextItem) -> String {
     match item {
         ContextItem::Session {
@@ -368,13 +413,35 @@ fn describe(item: &ContextItem) -> String {
                 titled(&clip(title, LINE_CHARS), id)
             )
         }
-        ContextItem::Rail { id, name, tickets } => {
+        ContextItem::Rail {
+            id,
+            name,
+            tickets,
+            job,
+            open,
+        } => {
             let has = match tickets {
                 0 => "no tickets".to_owned(),
                 1 => "1 ticket".to_owned(),
                 n => format!("{n} tickets"),
             };
-            format!("## Rail {}\nIt has {has}.", titled(name, id))
+            let mut lines = vec![format!("## Rail {}", titled(name, id)), format!("It has {has}.")];
+            // 16 CHAT-059: a mentioned rail's job and open tickets.
+            if let Some(job) = job.as_deref().map(js::trim).filter(|j| !j.is_empty()) {
+                lines.push(format!("Its job:\n{}", quote(&clip(job, JOB_CHARS))));
+            }
+            match open.as_deref() {
+                Some([]) => lines.push("It has no open tickets.".to_owned()),
+                Some(open) => {
+                    lines.push("Its open tickets, in its order:".to_owned());
+                    lines.extend(open.iter().take(LISTED).map(open_line));
+                    if open.len() > LISTED {
+                        lines.push(format!("- and {} more", open.len() - LISTED));
+                    }
+                }
+                None => {}
+            }
+            lines.join("\n")
         }
         ContextItem::Frame { id, name, holds } => {
             let head = format!("## Frame {}", titled(name, id));
@@ -449,6 +516,20 @@ pub fn with_context(items: &[ContextItem], prompt: &str) -> String {
     } else {
         "For context:"
     };
+    written(head, items, prompt)
+}
+
+/// The prompt, after what its `@` mentions stand for (16 CHAT-059), in
+/// ASK-003's template under its own head ([`MENTIONED`], which the
+/// transcripts' readers know too); as typed when there are none.
+pub fn with_mentions(items: &[ContextItem], prompt: &str) -> String {
+    if items.is_empty() {
+        return prompt.to_owned();
+    }
+    written(MENTIONED, items, prompt)
+}
+
+fn written(head: &str, items: &[ContextItem], prompt: &str) -> String {
     let body = items.iter().map(describe).collect::<Vec<_>>().join("\n\n");
     format!("{head}\n\n{body}\n\n---\n\n{prompt}")
 }
@@ -642,6 +723,8 @@ mod tests {
                 id: "r1".into(),
                 name: "Building".into(),
                 tickets: 1,
+                job: None,
+                open: None,
             },
             ContextItem::Frame {
                 id: "f1".into(),
@@ -756,6 +839,8 @@ mod tests {
             id: "r2".into(),
             name: String::new(),
             tickets,
+            job: None,
+            open: None,
         };
         assert_eq!(describe(&rail(0)), "## Rail (id: r2)\nIt has no tickets.");
         assert_eq!(describe(&rail(3)), "## Rail (id: r2)\nIt has 3 tickets.");

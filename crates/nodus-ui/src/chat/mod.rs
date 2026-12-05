@@ -11,6 +11,7 @@ mod consult;
 mod entries;
 pub mod form;
 mod look;
+mod mention;
 mod shows;
 mod slash;
 mod syntax;

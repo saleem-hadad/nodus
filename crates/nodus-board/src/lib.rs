@@ -32,6 +32,7 @@ pub mod guides;
 mod handlers;
 pub mod ink;
 pub mod ink_draw;
+pub mod mention;
 pub mod merge;
 pub mod notes;
 pub mod pictures;

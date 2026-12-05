@@ -16,7 +16,7 @@ use nodus_domain::json::number_to_string;
 use serde_json::Value;
 
 use crate::lines::{Json, read_lines};
-use crate::parse::{assistant_parts, prompt_summary, time_of, truncate, user_text};
+use crate::parse::{assistant_parts, prompt_full, prompt_summary, time_of, truncate, user_text};
 use crate::paths::{list_session_files, mtime_ms};
 use crate::peers::Peers;
 use crate::prs::OpenedPrs;
@@ -138,7 +138,13 @@ impl ParseState {
                 if u.is_command {
                     self.first_command.get_or_insert(u.text);
                 } else {
-                    let summary = prompt_summary(&u.text);
+                    // 16 CHAT-062: a message sent with `@` mentions is
+                    // summed up by what was typed, not its context.
+                    let full = prompt_full(&u.text);
+                    let summary = match nodus_domain::split_mentioned(&full) {
+                        Some((_, typed)) => prompt_summary(typed),
+                        None => prompt_summary(&u.text),
+                    };
                     self.first_prompt.get_or_insert_with(|| summary.clone());
                     self.last_prompt = Some(summary);
                 }
@@ -372,6 +378,24 @@ mod tests {
         assert_eq!(meta.transcript_path, file.to_string_lossy());
         assert!(found.eligible && found.has_content);
         assert_eq!(found.last_prompt_at, Some(date_ms(8)));
+    }
+
+    /// 16 CHAT-062: a message sent with `@` mentions names the session by
+    /// what was typed, its context left out, pasted in or not.
+    #[test]
+    fn a_message_with_mentions_is_summed_up_by_what_was_typed() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join(format!("{ID}.jsonl"));
+        let sent = format!(
+            "{}\n\n## Rail “Building” (id: r1)\nIt has no tickets.\n\n---\n\nTidy @Building",
+            nodus_domain::MENTIONED
+        );
+        let pasted = format!("<pasted_content>{sent}</pasted_content> please");
+        write_lines(&file, &[prompt(&sent, 1), reply("Done", "m1", 2), prompt(&pasted, 3)]);
+        let meta = read(&file).meta;
+        assert_eq!(meta.title, "Tidy @Building");
+        assert_eq!(meta.first_prompt.as_deref(), Some("Tidy @Building"));
+        assert_eq!(meta.last_prompt.as_deref(), Some("Tidy @Building please"));
     }
 
     fn date_ms(s: u32) -> f64 {

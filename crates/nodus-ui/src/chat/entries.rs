@@ -348,9 +348,11 @@ impl ChatView {
             None => div()
                 .text_size(self.px(13.5))
                 .line_height(self.px(20.))
-                // DOC-085: an ask from a doc, drawn short.
+                // DOC-085: an ask from a doc, drawn short; CHAT-062: a message
+                // with mentions, as typed.
                 .child(SharedString::from(
-                    nodus_domain::shown_ask(text).unwrap_or_else(|| text.clone()),
+                    nodus_domain::shown_ask(text)
+                        .unwrap_or_else(|| nodus_board::mention::Composed::shown(text).to_owned()),
                 ))
                 .into_any_element(),
         };

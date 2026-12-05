@@ -245,12 +245,18 @@ impl World {
 /// on bracketed paste, says it's ready and echoes every line it reads. Each
 /// log is renamed into place whole, and the environment first: a test that
 /// sees a run's arguments reads that run's environment, never a half-written
-/// one (`env >` empties the file before it fills it).
+/// one (`env >` empties the file before it fills it). A headless `-p` run
+/// answers with `<log>/answer.json` when a test wrote one, after
+/// `<log>/answer.delay` seconds when that's there too.
 fn write_stand_in(file: &Path, log: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let script = format!(
         r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "9.9.9 (Claude Code)"; exit 0; fi
+if [ "$1" = "-p" ] && [ -f "{log}/answer.json" ]; then
+  [ -f "{log}/answer.delay" ] && sleep "$(cat "{log}/answer.delay")"
+  cat "{log}/answer.json"; exit 0
+fi
 env > "{log}/tmp.env.$$" && mv "{log}/tmp.env.$$" "{log}/env.$NODUS_SESSION"
 for a in "$@"; do printf '%s\000' "$a"; done > "{log}/tmp.argv.$$" && mv "{log}/tmp.argv.$$" "{log}/argv.$NODUS_SESSION.$$"
 printf '\033[?2004h'
@@ -3517,6 +3523,134 @@ async fn rails_draft_a_ticket_with_claude_and_say_why_when_they_cant() {
     assert_eq!(err.message(), "Claude couldn’t draft it: claude exited with code 0");
     let err = rails.draft_ticket(&project.id, "gone", "x").await.unwrap_err();
     assert_eq!(err.message(), "That rail is gone");
+    world.stop(nodus).await;
+}
+
+/// RAIL-182…RAIL-185, RAIL-177, TICKET-065: a rail set up from one line by
+/// a headless `claude -p`, with the rails the line asks for beside it, their
+/// arrows and a brain; one draft of a rail at a time, its tickets waiting
+/// meanwhile; and a bad answer leaving the board as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rails_set_up_from_one_line_with_claude() {
+    use nodus_core::domain::{RailMode, RailProcessor, TicketStatus, Transfer};
+    let world = World::new().await;
+    let nodus = world.start().await;
+    let project = plain_project(&world, &nodus, "shop").await;
+    let mut events = Events::new(&nodus);
+    let rails = nodus.rails();
+    let review = named_rail(&nodus, &project.id, "Review", 2.0, RailProcessor::Fresh).await;
+    let rail = rails.create(&project.id, None, None).await.unwrap();
+    assert_eq!(rail.name, "Rail");
+    let answer = world.root().join("log/answer.json");
+    let delay = world.root().join("log/answer.delay");
+
+    // RAIL-185: what the lane would show; none of them changes the board.
+    let before = nodus.board().load(&project.id).await.unwrap();
+    let err = rails.draft_rail(&project.id, &rail.id, "  ").await.unwrap_err();
+    assert_eq!((err.channel, err.message()), ("rails:draft-rail", "Say what it does"));
+    let err = rails.draft_rail(&project.id, "gone", "x").await.unwrap_err();
+    assert_eq!(err.message(), "That rail is gone");
+    let err = rails.draft_rail(&project.id, &rail.id, "build it").await.unwrap_err();
+    assert_eq!(err.message(), "Claude couldn’t set it up: claude exited with code 0");
+    std::fs::write(
+        &answer,
+        r#"{"type":"result","is_error":false,"result":"","structured_output":{"more":[{"name":"Merge","job":"","does":"","processor":"none","pace":1,"brain":false}],"arrows":[]}}"#,
+    )
+    .unwrap();
+    let err = rails.draft_rail(&project.id, &rail.id, "build it").await.unwrap_err();
+    assert_eq!(err.message(), "Claude’s answer wasn’t a rail");
+    let after = nodus.board().load(&project.id).await.unwrap();
+    assert_eq!((after.rails, after.links), (before.rails, before.links));
+
+    // `build, review, then merge`, slowly enough to try things meanwhile.
+    std::fs::write(
+        &answer,
+        r#"{"type":"result","is_error":false,"result":"","structured_output":{"rail":{"name":"Build","job":"Build what the ticket says, with tests.","does":"builds each ticket with tests","processor":"fresh","pace":3,"brain":false},"more":[{"name":"Review","job":"Review the PR, fix what you find and approve it.","does":"reviews each PR","processor":"fresh","pace":2,"brain":true},{"name":"Merge","job":"Merge the PR.","does":"merges each PR","processor":"session","pace":1,"brain":false}],"arrows":[{"from":"Build","to":"Review","transfer":"move"},{"from":"Review","to":"Merge","transfer":"copy"}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(&delay, "3").unwrap();
+    let drafting = tokio::spawn({
+        let (nodus, project_id, rail_id) = (nodus.clone(), project.id.clone(), rail.id.clone());
+        async move {
+            nodus
+                .rails()
+                .draft_rail(&project_id, &rail_id, "build, review, then merge")
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    // RAIL-177: one draft of a rail at a time.
+    let err = rails.draft_rail(&project.id, &rail.id, "again").await.unwrap_err();
+    assert_eq!(err.message(), "It’s being set up already");
+    // TICKET-065: a ticket that comes meanwhile waits for the setup.
+    let ticket = rails
+        .add_ticket(&project.id, &rail.id, &new_ticket("Add an export", "Add it.", &[], &[]))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let waiting = ticket_now(&nodus, &project.id, &ticket.id).await.unwrap();
+    assert_eq!((waiting.status, waiting.sessions.len()), (TicketStatus::Waiting, 0));
+
+    let setup = drafting.await.unwrap().unwrap();
+    std::fs::remove_file(&delay).unwrap();
+    assert_eq!(setup.rail.name, "Build");
+    assert_eq!(setup.rail.does.as_deref(), Some("builds each ticket with tests"));
+    assert_eq!((setup.rail.pace, setup.rail.mode), (3, RailMode::Simple));
+    let made: Vec<(&str, RailProcessor, u32)> = setup
+        .made
+        .iter()
+        .map(|r| (r.name.as_str(), r.processor, r.pace))
+        .collect();
+    // RAIL-184: the board's Review is taken, so Claude's is Review 2.
+    assert_eq!(
+        made,
+        [
+            ("Review 2", RailProcessor::Fresh, 2),
+            ("Merge", RailProcessor::Session, 1)
+        ]
+    );
+    assert!(setup.failed.is_empty(), "{:?}", setup.failed);
+    // RAIL-120: Review 2's brain started, a session working for it.
+    let second = &setup.made[0];
+    assert_eq!(second.mode, RailMode::Brain);
+    let brain = second.brain_id.clone().expect("its brain");
+    events.printed(&brain, "stand-in ready").await;
+    // RAIL-186: the step holds the rails as they are now, its brain too.
+    assert!(setup.change.rails.contains(&(None, Some(second.clone()))));
+    assert!(
+        setup
+            .change
+            .rails
+            .contains(&(Some(rail.clone()), Some(setup.rail.clone())))
+    );
+    assert_eq!(setup.change.links.len(), 2);
+    let board = nodus.board().load(&project.id).await.unwrap();
+    let arrows: Vec<(String, String, Option<Transfer>)> = board
+        .links
+        .iter()
+        .map(|l| (l.from.node.clone().unwrap(), l.to.node.clone().unwrap(), l.transfer))
+        .collect();
+    assert_eq!(
+        arrows,
+        [
+            (rail.id.clone(), second.id.clone(), Some(Transfer::Move)),
+            (second.id.clone(), setup.made[1].id.clone(), Some(Transfer::Copy)),
+        ]
+    );
+    assert!(board.rails.iter().any(|r| r.id == review.id && r.name == "Review"));
+    // RAIL-184: the rails are stepped once it's applied, so the ticket goes on.
+    ticket_until(&nodus, &project.id, &ticket.id, |t| !t.sessions.is_empty()).await;
+
+    // RAIL-186: ⇧⌘Z's `rails:restore` puts a rail the step took away back.
+    let merge = setup.made[1].clone();
+    rails.remove(&project.id, &merge.id).await.unwrap();
+    let back = rails.restore(&project.id, &merge).await.unwrap();
+    assert_eq!((back.id.as_str(), back.name.as_str()), (merge.id.as_str(), "Merge"));
+    let err = rails.restore(&project.id, &merge).await.unwrap_err();
+    assert_eq!(
+        (err.channel, err.message()),
+        ("rails:restore", "That rail is on the board already")
+    );
     world.stop(nodus).await;
 }
 

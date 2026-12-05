@@ -308,10 +308,12 @@ impl Nodus {
         }
         let mut tried: HashSet<String> = HashSet::new();
         loop {
+            // TICKET-065: a rail whose draft runs starts none of its tickets.
+            let drafting = self.inner.rails_drafting();
             let next = self.inner.store.read(|state| {
                 let b = state.board(project_id)?;
                 let tickets = Tickets::new(b.tickets.values());
-                let mut rails: Vec<&BoardRail> = b.rails.values().collect();
+                let mut rails: Vec<&BoardRail> = b.rails.values().filter(|r| !drafting.contains(&r.id)).collect();
                 rails.sort_by(|x, y| x.created_at.total_cmp(&y.created_at));
                 rails.into_iter().find_map(|rail| {
                     order::to_start(&tickets, rail, brain_on_board(b, rail))

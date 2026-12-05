@@ -12,7 +12,8 @@ use nodus_board::docs::DocPatch;
 use nodus_board::drawing::{Change, Edit, Step, rebase_ink};
 use nodus_board::geometry::{EXPANDED_H, EXPANDED_W, Point, VIEW_H, VIEW_W};
 use nodus_board::rails::RailPatch;
-use nodus_domain::{BoardDoc, BoardNode, BoardSnapshot, BoardView, CreatedBy as _, NodePatch, ViewPatch};
+use nodus_board::rails::setup::{rail_patch, settle_step};
+use nodus_domain::{BoardDoc, BoardNode, BoardRail, BoardSnapshot, BoardView, CreatedBy as _, NodePatch, ViewPatch};
 
 use super::canvas::BoardCanvas;
 use super::ticket_drag::Landing;
@@ -252,7 +253,8 @@ impl BoardCanvas {
     }
 
     /// A step back or forward: its ink, then the things it changed, put
-    /// onto the board as it is now (BOARD-193).
+    /// onto the board as it is now (BOARD-193; rails as 23 RAIL-186 has
+    /// them).
     pub(super) fn apply_step(&mut self, step: Step, cx: &mut Context<'_, Self>) {
         // SRV-184, INKUI-029: only what the step itself changed.
         match (&step.ink_change, step.ink) {
@@ -266,7 +268,7 @@ impl BoardCanvas {
         if step.change.is_empty() {
             return;
         }
-        let Some(change) = self.stored(cx).map(|board| step.change.onto(board)) else {
+        let Some(change) = self.stored(cx).map(|board| settle_step(&step.change, board)) else {
             return;
         };
         self.put_change(change, cx);
@@ -274,9 +276,10 @@ impl BoardCanvas {
 
     /// BOARD-194: a change settled on the board as it is (each thing from
     /// how it is now to how it's to be) made at once, and saved, each kind
-    /// as the user's own gesture saves it. Views and docs coming back come
-    /// from the core (VIEW-181, DOC-139); the links and groups that hold
-    /// them wait for them, since the core keeps none to things not there.
+    /// as the user's own gesture saves it. Views, docs and rails coming
+    /// back come from the core (VIEW-181, DOC-139, 23 RAIL-186); the links
+    /// and groups that hold them wait for them, since the core keeps none
+    /// to things not there.
     fn put_change(&mut self, mut change: Change, cx: &mut Context<'_, Self>) {
         let views: Vec<String> = change
             .views
@@ -294,7 +297,15 @@ impl BoardCanvas {
                 _ => None,
             })
             .collect();
-        if views.is_empty() && docs.is_empty() {
+        let rails: Vec<BoardRail> = change
+            .rails
+            .iter()
+            .filter_map(|edit| match edit {
+                (None, Some(rail)) => Some(rail.clone()),
+                _ => None,
+            })
+            .collect();
+        if views.is_empty() && docs.is_empty() && rails.is_empty() {
             self.put_now(&change, cx);
             return;
         }
@@ -317,9 +328,22 @@ impl BoardCanvas {
             let back_docs = if docs.is_empty() {
                 Ok(Vec::new())
             } else {
+                let (nodus, project_id) = (nodus.clone(), project_id.clone());
                 crate::board::on_core(&rt, async move { nodus.docs().restore(&project_id, &docs).await }).await
             };
+            let mut back_rails = Vec::new();
+            for rail in rails {
+                let (nodus, project_id) = (nodus.clone(), project_id.clone());
+                back_rails.push(
+                    crate::board::on_core(&rt, async move { nodus.rails().restore(&project_id, &rail).await }).await,
+                );
+            }
             let _ = this.update(cx, |c, cx| {
+                for back in back_rails {
+                    if let Err(err) = back {
+                        c.show_toast(format!("Couldn’t bring the rail back: {}", err.ipc_message()), cx);
+                    }
+                }
                 for back in back_views {
                     match back {
                         Ok(view) => c.state.update(cx, |s, cx| s.upsert_view(view, cx)),
@@ -431,17 +455,27 @@ impl BoardCanvas {
             .filter_map(|(_, c)| c.as_ref().map(|c| (c.id.clone(), to_point(c.x, c.y))))
             .collect();
         self.move_consultants(&consultants, cx);
+        // 23 RAIL-186: a rail's settings through `rails:change`, and one
+        // the step took away through `rails:remove` (one coming back came
+        // from `rails:restore`, in `put_change`).
         for (now, next) in &change.rails {
-            let (Some(now), Some(next)) = (now, next) else { continue };
-            let patch = RailPatch {
-                name: differs(&now.name, &next.name),
-                x: differs(&now.x, &next.x),
-                y: differs(&now.y, &next.y),
-                w: differs(&now.w, &next.w),
-                h: differs(&now.h, &next.h),
-                ..RailPatch::default()
-            };
-            self.change_rail(&next.id, patch, cx);
+            match (now, next) {
+                (Some(now), Some(next)) => {
+                    let patch = rail_patch(now, next);
+                    if patch != RailPatch::default() {
+                        self.change_rail(&next.id, patch, cx);
+                    }
+                }
+                (Some(now), None) => {
+                    let id = now.id.clone();
+                    self.rails_do(
+                        cx,
+                        move |n, p| async move { n.rails().remove(&p, &id).await },
+                        |_, (), _| {},
+                    );
+                }
+                _ => {}
+            }
         }
         for id in frames_gone {
             self.state.update(cx, |s, cx| s.remove_section(&id, cx));

@@ -17,7 +17,8 @@
 //! `push` pushes its branch through the App's credential helper and opens a
 //! pull request on the fake GitHub with `gh pr create` through the shim
 //! (SRV-083), after `$LOG/delay` seconds. Its `claude -p` drafts every
-//! ticket as the same one. The real claude is never run.
+//! ticket as the same one, and sets every rail up as Review then Merge
+//! (RAIL-193). The real claude is never run.
 //!
 //! `live_server_for_apps` (ignored) is the live recipe: the same world on a
 //! fixed port, for the app to connect to (see its comment).
@@ -531,6 +532,7 @@ if [ "$1" = "--version" ]; then echo "9.9.9 (Claude Code)"; exit 0; fi
 if [ "$1" = "-p" ]; then
   case "$*" in
     *doneWhen*) echo '{"type":"result","is_error":false,"result":"","structured_output":{"title":"Add a CSV export","brief":"Let people export their orders as a CSV file from the orders page.","doneWhen":["The export button downloads every order"],"links":[]}}' ;;
+    *"Set up the rail"*) echo '{"type":"result","is_error":false,"result":"","structured_output":{"rail":{"name":"Review","job":"Review the PR and approve it.","does":"reviews each PR","processor":"fresh","pace":1,"brain":false},"more":[{"name":"Merge","job":"Merge the PR.","does":"merges each PR","processor":"session","pace":1,"brain":false}],"arrows":[{"from":"Review","to":"Merge","transfer":"move"}]}}' ;;
     *) echo '{"type":"result","is_error":false,"result":"OK"}' ;;
   esac
   exit 0
@@ -1626,7 +1628,7 @@ async fn an_app_refuses_rail_commands_for_a_server_without_rails() {
     assert_eq!(self::ticket(&seen, &ticket.id).unwrap().created_by(), Some("alice"));
 
     // Through a front that answers an older server's hello.
-    let old = old_hello(&server.url).await;
+    let old = old_hello(&server.url, &[]).await;
     let app = world.app("old").await;
     let added = app.servers().add(&old, ALICE_TOKEN).await.unwrap();
     assert!(connected(&app, &added.id).await.features.is_empty());
@@ -1639,6 +1641,77 @@ async fn an_app_refuses_rail_commands_for_a_server_without_rails() {
     let refused = app.rails().remove(&project.id, &made.id).await.unwrap_err();
     assert_eq!(refused.channel, "rails:remove");
     assert!(rail(&board(&alice, &project).await, &made.id).is_some());
+}
+
+/// RAIL-193: an app's `rails:draft-rail` on a server's board is drafted
+/// and applied on the server, with what it makes recording the member who
+/// asked (SRV-228), and its step comes back for the app's history;
+/// `rails:restore` puts a rail back there. A server whose hello says
+/// `rails` but not `rail-setup` is refused without asking it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_sets_a_rail_up_on_the_server() {
+    let world = World::new(&[("Alpha", "tok-alpha")]).await;
+    let _host = world.host();
+    let server = world.serve();
+    let hello = nodus_wire::client::hello(&server.url).await.unwrap();
+    assert!(hello.features.iter().any(|f| f == "rail-setup"), "{:?}", hello.features);
+    let (alice, _a) = server.connect(ALICE_TOKEN).await;
+    let project = world.shop(&alice).await;
+    let at = nodus_core::Point { x: 0.0, y: 0.0 };
+
+    let app = world.app("direct").await;
+    let added = app.servers().add(&server.url, ALICE_TOKEN).await.unwrap();
+    connected(&app, &added.id).await;
+    app.servers().link(&added.id, &project.id).await.unwrap();
+    let made = app.rails().create(&project.id, Some(at), None).await.unwrap();
+    let setup = app
+        .rails()
+        .draft_rail(&project.id, &made.id, "review each PR, then merge it")
+        .await
+        .unwrap();
+    assert_eq!(setup.rail.id, made.id);
+    assert_eq!(
+        (setup.rail.name.as_str(), setup.rail.does.as_deref(), setup.rail.pace),
+        ("Review", Some("reviews each PR"), 1)
+    );
+    let merge = setup.made.first().cloned().expect("Merge");
+    assert_eq!(merge.name, "Merge");
+    assert_eq!(setup.change.rails.len(), 2);
+    assert_eq!(setup.change.links.len(), 1);
+    let seen = board(&alice, &project).await;
+    assert_eq!(rail(&seen, &merge.id).unwrap().created_by(), Some("alice"));
+    let link = &seen.links[0];
+    assert_eq!(
+        (link.from.node.as_deref(), link.to.node.as_deref()),
+        (Some(made.id.as_str()), Some(merge.id.as_str()))
+    );
+
+    // ⌘Z takes Merge away (`rails:remove`), ⇧⌘Z brings it back.
+    app.rails().remove(&project.id, &merge.id).await.unwrap();
+    let back = app.rails().restore(&project.id, &merge).await.unwrap();
+    assert_eq!((back.id.as_str(), back.name.as_str()), (merge.id.as_str(), "Merge"));
+    assert!(rail(&board(&alice, &project).await, &merge.id).is_some());
+
+    // A server that has rails but doesn't set them up.
+    let old = old_hello(&server.url, &["rails", "coordinators"]).await;
+    let app = world.app("old").await;
+    let added = app.servers().add(&old, ALICE_TOKEN).await.unwrap();
+    connected(&app, &added.id).await;
+    app.servers().link(&added.id, &project.id).await.unwrap();
+    let refused = app
+        .rails()
+        .draft_rail(&project.id, &made.id, "merge them")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (refused.channel, refused.message()),
+        (
+            "rails:draft-rail",
+            "This server can’t set rails up yet. Update the server in Settings → Servers."
+        )
+    );
+    let refused = app.rails().restore(&project.id, &merge).await.unwrap_err();
+    assert_eq!(refused.channel, "rails:restore");
 }
 
 /// The server as the app shows it, once the app is connected to it.
@@ -1655,17 +1728,21 @@ async fn connected(app: &Nodus, server_id: &str) -> ServerInfo {
 }
 
 /// A front for `upstream` that answers `GET /api/hello` as a server from
-/// before rails would, with no `features`, and passes everything else on.
-async fn old_hello(upstream: &str) -> String {
+/// before would, saying only `features` (none: from before rails), and
+/// passes everything else on.
+async fn old_hello(upstream: &str, features: &[&str]) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let upstream = upstream.trim_start_matches("http://").to_owned();
     let hello = nodus_wire::client::hello(&format!("http://{upstream}")).await.unwrap();
-    let body = json!({
+    let mut body = json!({
         "name": hello.name, "version": hello.version, "protocol": hello.protocol, "needsSetup": false
-    })
-    .to_string();
+    });
+    if !features.is_empty() {
+        body["features"] = json!(features);
+    }
+    let body = body.to_string();
     tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {

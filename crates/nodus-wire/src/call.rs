@@ -345,6 +345,16 @@ calls! {
     },
     /// `TicketDraft` (TICKET-011), drafted on the server (SRV-232).
     RailsDraftTicket = "rails:draft-ticket" { project_id: String, rail_id: String, sentence: String },
+    /// `RailSetUp` (RAIL-182): `{ rail, made, change, failed? }`, drafted
+    /// and applied on the server (RAIL-193).
+    RailsDraftRail = "rails:draft-rail" { project_id: String, rail_id: String, sentence: String },
+    /// `BoardRail` (RAIL-186): `rail` as a step of the board's history
+    /// kept it.
+    RailsRestore = "rails:restore" {
+        project_id: String,
+        #[serde(default)]
+        rail: Value,
+    },
     /// `BoardTicket`: `patch` is `{ title?, brief?, doneWhen?, needs?,
     /// links? }` (TICKET-023).
     RailsChangeTicket = "rails:change-ticket" {
@@ -702,6 +712,8 @@ mod tests {
             "rails:clear",
             "rails:add-ticket",
             "rails:draft-ticket",
+            "rails:draft-rail",
+            "rails:restore",
             "rails:change-ticket",
             "rails:remove-ticket",
             "rails:note-to-ticket",
@@ -763,6 +775,7 @@ mod tests {
         assert!(old.features.is_empty());
         assert!(crate::FEATURES.contains(&crate::RAILS));
         assert!(crate::FEATURES.contains(&crate::COORDINATORS));
+        assert!(crate::FEATURES.contains(&"rail-setup"));
     }
 
     /// SRV-187: a server from before says no `calls`, which reads as false;

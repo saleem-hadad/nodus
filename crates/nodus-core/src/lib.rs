@@ -150,7 +150,7 @@ pub use zoom::ZoomApi;
 pub use nodus_board::docs::{AddedDocs, DocCard, DocPatch, NewDocKind, PutDoc};
 /// What the window gives `window.api.rails` (spec 23).
 pub use nodus_board::geometry::Point;
-pub use nodus_board::rails::{NewTicket, RailPatch, TicketPatch};
+pub use nodus_board::rails::{NewTicket, RailPatch, RailSetUp, TicketPatch};
 /// The board's stop rules, for the window's Stop (SESS-149…152).
 pub use nodus_board::{StopConfirmation, stop_confirmation, stoppable};
 /// The types the API takes and gives, for callers that don't depend on

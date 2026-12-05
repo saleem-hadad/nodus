@@ -707,7 +707,7 @@ impl BoardCanvas {
 
     /// Runs a rail command on the core; a failure is the board's toast
     /// (ACT-083), a success goes to `then`.
-    fn rails_do<T, F>(
+    pub(super) fn rails_do<T, F>(
         &mut self,
         cx: &mut Context<'_, Self>,
         call: impl FnOnce(Nodus, String) -> F,
@@ -775,7 +775,15 @@ impl BoardCanvas {
                     r.pace = pace as u32;
                 }
                 if let Some(job) = &here.job {
-                    r.job = Some(js::trim(job).to_owned()).filter(|j| !j.is_empty());
+                    let job = Some(js::trim(job).to_owned()).filter(|j| !j.is_empty());
+                    // RAIL-172: a new job takes `does` away, unless it's said.
+                    if job != r.job && here.does.is_none() {
+                        r.does = None;
+                    }
+                    r.job = job;
+                }
+                if let Some(does) = &here.does {
+                    r.does = Some(js::trim(does).to_owned()).filter(|d| !d.is_empty());
                 }
                 if let Some(processor) = here.processor {
                     r.processor = processor;

@@ -96,5 +96,9 @@ pub const RAILS: &str = nodus_domain::FEATURE_RAILS;
 /// SRV-241: a server's boards have coordinators, whose loop its core runs.
 pub const COORDINATORS: &str = nodus_domain::FEATURE_COORDINATORS;
 
+/// 23 RAIL-193: a server sets rails up from one line (`rails:suggest`,
+/// `rails:draft-rail`, `rails:restore`).
+pub const RAIL_SETUP: &str = nodus_domain::FEATURE_RAIL_SETUP;
+
 /// What this version's server says it does, in its hello (SRV-222).
-pub const FEATURES: &[&str] = &[RAILS, COORDINATORS];
+pub const FEATURES: &[&str] = &[RAILS, COORDINATORS, RAIL_SETUP];

@@ -10,8 +10,8 @@
 //! - [`Actions`] keeps the project's own and the global lists in state.json
 //!   (ACT-002, ACT-013…015);
 //! - [`draft_action`] asks `claude -p` for a draft (ACT-016, ACT-019…027),
-//!   and [`draft_ticket`] for a rail's ticket the same way (spec 23,
-//!   TICKET-011);
+//!   [`draft_ticket`] for a rail's ticket the same way (spec 23,
+//!   TICKET-011), and [`draft_rail`] for a rail's setup (RAIL-182);
 //! - [`run_args`] is a press's extra `claude` arguments (ACT-028). Starting,
 //!   finishing and taking over a run are nodus-board's (`create_session`,
 //!   `finish_run`, `on_done`, `claim_run`) and nodus-sessions'
@@ -23,6 +23,7 @@ mod draft;
 mod lists;
 mod normalize;
 pub mod rail;
+mod rail_draft;
 mod run;
 pub mod schedule;
 mod ticket_draft;
@@ -33,6 +34,10 @@ pub use draft::{
 };
 pub use lists::{Actions, find_action, is_run};
 pub use normalize::{MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, MAX_PROMPT_CHARS, clip, is_action_icon, normalize_action};
+pub use rail_draft::{
+    ARROWS_MAX, MORE_MAX, RAIL_SCHEMA, RAIL_SYSTEM_PROMPT, RailAsk, RailDraftError, SENTENCE_MAX, draft_rail,
+    draft_rail_with, rail_draft_args, rail_draft_of, rail_prompt, read_rail_draft,
+};
 pub use run::{run_args, run_system_prompt};
 pub use ticket_draft::{
     TICKET_SCHEMA, TICKET_SYSTEM_PROMPT, TicketDraft, TicketDraftError, draft_ticket, draft_ticket_with,

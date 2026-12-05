@@ -200,18 +200,19 @@ impl BoardCanvas {
                     cx.stop_propagation();
                 }
             }))
+            // BAR-044: the `@` picker first, as the composer's.
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
-                if this.bar_menu_move(true, window, cx) {
+                if this.bar_mention_move(true, window, cx) || this.bar_menu_move(true, window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
-                if this.bar_menu_move(false, window, cx) {
+                if this.bar_mention_move(false, window, cx) || this.bar_menu_move(false, window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                if this.bar_menu_tab(window, cx) {
+                if this.bar_mention_pick(None, window, cx) || this.bar_menu_tab(window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -232,6 +233,8 @@ impl BoardCanvas {
                     .when(listening, Styled::hidden)
                     .child(
                         Textarea::new(&field)
+                            // BAR-044: a mention is a chip.
+                            .token(crate::mention::chip(&t, 1.))
                             .appearance(false)
                             .xsmall()
                             .text_size(px(14.))

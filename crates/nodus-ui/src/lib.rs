@@ -21,6 +21,7 @@ pub mod format;
 pub mod git;
 #[cfg(target_os = "macos")]
 pub mod mac;
+pub mod mention;
 pub mod model_menu;
 pub mod parity;
 pub mod platform;

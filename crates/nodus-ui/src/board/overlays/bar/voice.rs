@@ -66,19 +66,24 @@ impl BoardCanvas {
     }
 
     /// BAR-039: what was said lands in the field, after what's there, and
-    /// the keyboard comes back to it with the caret at the end.
+    /// the keyboard comes back to it with the caret at the end. BAR-046: the
+    /// words' mentions stay chips.
     pub(crate) fn bar_take_heard(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.overlays.bar.heard.is_empty() || self.bar_listening_in(cx) {
             return;
         }
         for said in std::mem::take(&mut self.overlays.bar.heard) {
-            let text = &self.overlays.bar.text;
-            let next = if nodus_domain::js::trim(text).is_empty() {
-                said
+            let mut words = self.bar_composed(cx);
+            if nodus_domain::js::trim(&words.text).is_empty() {
+                words = nodus_board::mention::Composed::plain(said);
             } else {
-                format!("{} {said}", nodus_domain::js::trim_end(text))
-            };
-            self.bar_set_text(next, window, cx);
+                // Only spaces go, after the last chip.
+                let kept = nodus_domain::js::trim_end(&words.text).len();
+                words.text.truncate(kept);
+                words.text.push(' ');
+                words.text.push_str(&said);
+            }
+            self.bar_set_composed(&words, window, cx);
         }
         self.bar_focus_field(window, cx);
     }

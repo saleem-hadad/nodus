@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use nodus_domain::{BoardSnapshot, BoardTicket, TicketStatus, js};
 
-use crate::compose::{ContextItem, OpenTicket, split_mentioned, status_word, with_mentions};
+use crate::compose::{ContextItem, OpenTicket, split_mentioned, status_word, with_mentions, with_picked_and_mentioned};
 use crate::rails::order::Tickets;
 
 /// What can be mentioned.
@@ -338,6 +338,20 @@ pub fn context(board: Option<&BoardSnapshot>, mentions: &[Mention]) -> Vec<Conte
 /// each mentioned thing tells Claude; the words alone when none goes.
 pub fn message(board: Option<&BoardSnapshot>, text: &str, mentions: &[Mention]) -> String {
     with_mentions(&context(board, mentions), text)
+}
+
+/// 11 BAR-045: the prompt the board's bar sends for what's typed: what's
+/// picked on the board (`picked`, BAR-025, ASK-016) and what each mentioned
+/// thing tells Claude, each thing once, then the words
+/// ([`with_picked_and_mentioned`]). Words that start with `/` take no
+/// mentions' context, as a slash command in the composer doesn't.
+pub fn bar_message(board: Option<&BoardSnapshot>, picked: &[ContextItem], text: &str, mentions: &[Mention]) -> String {
+    let mentioned = if text.starts_with('/') {
+        Vec::new()
+    } else {
+        context(board, mentions)
+    };
+    with_picked_and_mentioned(picked, &mentioned, text)
 }
 
 /// The composer's words and the mentions in them, each by its range in
@@ -689,6 +703,132 @@ mod tests {
             crate::compose::LISTED
         );
         assert!(sent.contains("\n- and 5 more\n\n---\n\nGo"));
+    }
+
+    /// Building's item as a mention gives it (CHAT-059).
+    const BUILDING: &str = "## Rail “Building” (id: r1)
+It has 5 tickets.
+Its job:
+> Build each ticket.
+>
+> Open a PR.
+Its open tickets, in its order:
+- T-41 “Ticket 41” (id: t1): working
+- T-42 “Ticket 42” (id: t2): waiting, needs T-41
+- T-43 “Ticket 43” (id: t3): waiting
+- T-45 “Ticket 45” (id: t5): needs me, needs T-41, T-44";
+
+    /// What the board's selection gives for a note and a rail picked
+    /// (BAR-025, ASK-009): the rail with no job or tickets.
+    fn picked_note() -> ContextItem {
+        ContextItem::Note {
+            id: "n1".into(),
+            text: "Ship by Friday".into(),
+        }
+    }
+
+    fn picked_rail(board: &BoardSnapshot, id: &str) -> ContextItem {
+        let rail = board.rails.iter().find(|r| r.id == id).unwrap();
+        ContextItem::Rail {
+            id: rail.id.clone(),
+            name: rail.name.clone(),
+            tickets: board.tickets.iter().filter(|t| t.rail == rail.id).count(),
+            job: None,
+            open: None,
+        }
+    }
+
+    #[test]
+    fn a_bar_prompt_carries_a_mentioned_rails_context_after_whats_picked() {
+        let board = board();
+        let text = "What's left on @Building?";
+        let sent = bar_message(Some(&board), &[picked_note()], text, &[building()]);
+        assert_eq!(
+            sent,
+            [
+                crate::compose::PICKED_AND_MENTIONED,
+                "",
+                "## Note (id: n1)",
+                "Ship by Friday",
+                "",
+                BUILDING,
+                "",
+                "---",
+                "",
+                text,
+            ]
+            .join("\n")
+        );
+        // With nothing picked it's the composer's message, so the chat shows
+        // what was typed.
+        let alone = bar_message(Some(&board), &[], text, &[building()]);
+        assert_eq!(alone, message(Some(&board), text, &[building()]));
+        assert_eq!(Composed::shown(&alone), text);
+    }
+
+    #[test]
+    fn a_rail_picked_and_mentioned_goes_once_as_mentioned_where_it_was_picked() {
+        let board = board();
+        let release = Mention {
+            kind: MentionKind::Rail,
+            id: "r3".into(),
+            name: "Release".into(),
+        };
+        let picked = [picked_note(), picked_rail(&board, "r1"), picked_rail(&board, "r2")];
+        let text = "Move @Building on to @Release";
+        let sent = bar_message(Some(&board), &picked, text, &[building(), release, building()]);
+        assert_eq!(sent.matches("## Rail “Building”").count(), 1);
+        assert_eq!(
+            sent,
+            [
+                crate::compose::PICKED_AND_MENTIONED,
+                "",
+                "## Note (id: n1)",
+                "Ship by Friday",
+                "",
+                BUILDING,
+                "",
+                "## Rail “Code review” (id: r2)",
+                "It has no tickets.",
+                "",
+                "## Rail “Release” (id: r3)",
+                "It has 1 ticket.",
+                "It has no open tickets.",
+                "",
+                "---",
+                "",
+                text,
+            ]
+            .join("\n")
+        );
+        // The rail picked alone and mentioned goes once too.
+        let only = bar_message(
+            Some(&board),
+            &[picked_rail(&board, "r1")],
+            "Go @Building",
+            &[building()],
+        );
+        assert_eq!(only.matches("## Rail “Building”").count(), 1);
+        assert!(only.contains(BUILDING));
+    }
+
+    #[test]
+    fn a_bar_prompt_with_nothing_mentioned_or_a_slash_goes_as_picked() {
+        let board = board();
+        let picked = [picked_rail(&board, "r1")];
+        let as_picked = crate::compose::with_context(&picked, "Go");
+        assert_eq!(bar_message(Some(&board), &picked, "Go", &[]), as_picked);
+        assert!(!as_picked.contains("Its job"));
+        // A mention renamed since goes as words, and a slash command takes no
+        // mentions.
+        let mut renamed = board.clone();
+        renamed.rails[1].name = "Built".into();
+        assert_eq!(bar_message(Some(&renamed), &picked, "Go", &[building()]), as_picked);
+        assert_eq!(
+            bar_message(Some(&board), &[], "/compact @Building", &[building()]),
+            "/compact @Building"
+        );
+        assert_eq!(bar_message(Some(&board), &[], "plain", &[]), "plain");
     }
 
     #[test]

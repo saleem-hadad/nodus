@@ -272,7 +272,7 @@ pub struct ChatView {
     /// The composer's `/` menu (CHAT-042).
     pub(crate) slash: super::slash::SlashMenu,
     /// The composer's `@` picker (CHAT-056).
-    pub(crate) mention: super::mention::MentionMenu,
+    pub(crate) mention: crate::mention::MentionMenu,
     /// Claude's charts and forms, read once each.
     pub(crate) shows: super::shows::Shows,
     /// Tool runs shown in full, by their first call's id.
@@ -411,7 +411,7 @@ impl ChatView {
             list,
             composer,
             slash: super::slash::SlashMenu::default(),
-            mention: super::mention::MentionMenu::default(),
+            mention: crate::mention::MentionMenu::default(),
             shows: super::shows::Shows::default(),
             opened: HashSet::new(),
             born: HashMap::new(),

@@ -22,7 +22,7 @@ Cross-domain owners: canvas mechanics, viewport, selection model, z-order, `ensu
 
 Seven overlays sit on the board:
 
-1. **Prompt bar** ("sidekick"): a frosted pill, bottom centre, with a round mic button beside it. Type and press Return to start a Claude session in auto mode; its card lands **expanded** in a free spot in view, with the words stuck on it as a note; if it can't start, the words become a note. `/` opens a two-item menu; `/view` and `/note` turn into a token at the start of the pill so the bar makes a view or a note instead (a note token has a colour swatch). With exactly one live Claude session selected, the bar shows its name as a token and Return sends the text into that session (a session waiting on a question is opened instead). With more selected (sessions, notes, views) the new session gets them as context, in a fixed Markdown template, ahead of the prompt. The toast and voice notices stack above the bar.
+1. **Prompt bar** ("sidekick"): a frosted pill, bottom centre, with a round mic button beside it. Type and press Return to start a Claude session in auto mode; its card lands **expanded** in a free spot in view, with the words stuck on it as a note; if it can't start, the words become a note. `/` opens a two-item menu; `/view` and `/note` turn into a token at the start of the pill so the bar makes a view or a note instead (a note token has a colour swatch). With exactly one live Claude session selected, the bar shows its name as a token and Return sends the text into that session (a session waiting on a question is opened instead). With more selected (sessions, notes, views) the new session gets them as context, in a fixed Markdown template, ahead of the prompt. Since T-143, `@` in the field opens the session composer's picker of the board's rails, and each rail mentioned goes to Claude with that context, its id, job and open tickets (BAR-043…BAR-047). The toast and voice notices stack above the bar.
 2. **⌘K search**: a Spotlight-like modal high on the window. Empty query lists the 30 latest sessions; typing searches every session's transcript (debounced, via 03) and shows rows with status, highlighted title, match count, time and up to a few snippets with highlighted ranges. ↑/↓, Return opens (centres and flashes a live card, or opens an archived one's transcript at the match), Tab marks rows, ⌘Return starts a new session from the marked rows (or the current one) through the merge dialog, focused on the query.
 3. **Merge dialog** ("New session from context"): summarizes each source session in a forked copy (03), showing per-session progress (Queued / Summarizing… / Ready / Failed) and an elapsed counter, then a review step to edit the combined handoff, write an instruction and a name; ⌘Return starts the session with `context + --- + instruction`.
 4. **Ink**: a vertical tool dock above the zoom controls (pointer, pen, arrow, rectangle, text, eraser, colour, clear) and a layer that draws pen strokes, arrows, rectangles and text labels over every card, sized so they keep the on-screen thickness they had when drawn. Pointer events are taken ahead of the board in the capture phase; the pointer tool selects, moves, recolours and deletes ink; ⌘Z/⇧⌘Z undo/redo up to 100 changes per board, ink's among everything else's (09 BOARD-159).
@@ -87,6 +87,14 @@ The theme follows `nativeTheme.themeSource` (System/Light/Dark, 01/08); the CSS 
 - **BAR-030** A `view` submission creates a view (04) at `findFreeSpot(viewport centre for 480×360, …)`, adds it, pans to show it, answers `true`; a failure → toast `Couldn't create the view: ${message}`, `false`.
 - **BAR-031** A `note` submission saves a note `{ id: new uuid, text, color: <picked colour>, x, y (rounded), createdAt: now }` at `findFreeSpot(viewport centre for 216×216, cards + notes + views, dock, 216×216)`, pans to show it, answers `true`.
 - **BAR-032** The toast shows one message at a time, replacing any previous one, and hides 4200ms after it was shown unless another message replaced it meanwhile. It sits at the top of the bar's column (BAR-002) and is read as a status (polite live region).
+
+**`@` mentions** (since T-143; the session composer's, 16 CHAT-056…CHAT-062)
+
+- **BAR-043** Typing `@` in the field, at its start or after a space or a line break, opens the session composer's picker (16 CHAT-056, CHAT-057) over the pill, offering the open board's rails: the same rows (the rail glyph, `@<name>`, its tickets by status), narrowed as the composer's are as the name is typed, 8 rows of 30px before it scrolls. It's one of the bar's popovers (§ UI details › Prompt bar): its bottom 8px over the pill's top, as wide as the pill, in the slash menu's frosted card, rising in over 120ms and sinking away once closed (MOTION-011). It's only open while the field has the keyboard and no `/view` or `/note` target is set (BAR-046); a board with no named rail has no picker. It and the slash menu never open together: a lone slash word (BAR-014) has no `@` that opens it.
+- **BAR-044** Its keys and picks are the composer's (CHAT-058): the first row is highlighted; ↓ and ↑ move it, both wrapping; the pointer moving over a row highlights it; Return, Tab or a click picks it, and the `@` and what was typed after it become `@<name>` as one chip (CHAT-058's look, at the field's 14px), then a space, the caret after it. Backspace after a chip or Delete before it removes it whole. While the picker is open Return picks and never submits. Esc closes it for that `@`, leaving what was typed; the field keeps the keyboard (BAR-023's blur waits for the next Esc). ↑, ↓ and Tab are the field's own bindings, so the pill takes them as actions, the picker before the slash menu (BAR-015); while an input method composes they're the field's.
+- **BAR-045** A `session` or `into` submission (BAR-011) carries the field's mentions in the order typed, and each rail mentioned goes as CHAT-059's rail item (its name and id, `It has <n> tickets.`, its job, its open tickets) with the context the bar already sends: BAR-025's selection for a new session, ASK-016's for a session sent into. Each thing goes once: a rail that's picked and mentioned goes as mentioned (with its job and open tickets) where the selection had it, and the other rails mentioned follow what's picked, in the order first mentioned. With something picked the items go under the head `For context, I selected these on my board or mentioned them with @, each with its id (the one list_board gives and the Nodus board tools take):`, then `---` and the words (ASK-003's layout); with nothing picked the prompt is the composer's (CHAT-059's head), so the session's chat and title show what was typed (CHAT-062). Nothing mentioned, it's BAR-025 and ASK-016 as before. A rail deleted or renamed since it was picked goes as the words typed, and words that start with `/` go with no mention's context (CHAT-059). The new session is named for its first line (BAR-027) whenever its prompt opens with context, a mention's included, and its sticker note holds the words as typed.
+- **BAR-046** Under a `/view` or `/note` target there's no picker and `@` is just a character: a note doesn't go to Claude, and a view's words become its description, shown on it, so a mention would have nowhere to go. Chips in the field when `/view ` or `/note ` is typed out (BAR-018) stay as their words. Words said into the mic (BAR-039) go after what's typed, its chips kept.
+- **BAR-047** The selection bar's field (26 ASK-022) doesn't take `@`: it's a field of its own, not the prompt bar's, and its asks go as ASK-030 says.
 
 **Keyboard entry from the board**
 
@@ -237,8 +245,8 @@ Changed after 1.0.46 (spec 26, ASK-020…ASK-039): the bar moved out of the prom
 
 ```
 Submission =
-  | { kind: 'session'; text }                 // text = trimmed field text
-  | { kind: 'into'; sessionId; text }
+  | { kind: 'session'; text; mentions }       // text = trimmed field text; mentions in the order typed (BAR-045)
+  | { kind: 'into'; sessionId; text; mentions }
   | { kind: 'view'; text }
   | { kind: 'note'; text; color: FolderColor } // blue|purple|pink|red|orange|yellow|green|graphite
 ```
@@ -567,6 +575,7 @@ Horizontal, items centred, 40px tall, gap 4px, padding 0 6px 0 12px, radius 14px
 | Board | Space held | Ink ignores presses (pan) | INKUI-020 |
 | Bar field | Return / ⇧Return | Submit / newline | BAR-009 |
 | Bar field, menu open | ↓ ↑ / Return, Tab / Esc | Move (wrap) / pick / dismiss | BAR-015/016 |
+| Bar field, `@` picker open | ↓ ↑ / Return, Tab, click / Esc | Move (wrap) / put the rail in as a chip / close for that `@` | BAR-044 |
 | Bar field | Backspace (empty) | Remove token | BAR-021 |
 | Bar field | Esc | Close picker, else blur | BAR-023 |
 | Bar pill | Mouse-down on background | Focus field | BAR-008 |
@@ -654,14 +663,15 @@ Recommended additions (no new behaviour): Rust unit tests for merge `compose` / 
 ## Rust mapping
 
 Pure logic (no GPUI):
-- `nodus-board::compose` — `ContextItem`, `with_context`, `COMMANDS`, `match_commands`, `take_command` (+ compose tests).
+- `nodus-board::compose` — `ContextItem`, `with_context`, `COMMANDS`, `match_commands`, `take_command` (+ compose tests); `with_picked_and_mentioned` (BAR-045).
+- `nodus-board::mention` — the `@` mentions shared with the session composer (16 CHAT-056…CHAT-062): `mentionables`, `typed`, `matching`, `Picker`, `Pick`, `context`, and the bar's prompt, `bar_message` (BAR-045, + tests).
 - `nodus-board::merge` — `section`, `compose_handoff`, `default_name`, `initial_prompt`, `DEFAULT_INSTRUCTION`, the merge state machine (items, phases, dirty/append rule, `can_start`) so it's testable headless; `nodus-core` exposes `summarize` + the progress stream (03).
 - `nodus-board::fuzzy` — `fuzzy_match(query, text) -> Option<FuzzyMatch { score: f64, indices: Vec<usize /* UTF-16 */> }>` over `Vec<u16>` of the original and lowercased strings (+ tests).
 - `nodus-board::ink` — geometry (`pen_path`, `arrow_path` as path commands **and** their string form for tests, `simplify`, `stroke_box` with an injectable label measurer, `hit_stroke`, `stroke_at`, `strokes_along`, `translate`, `size_at`, `r1`) and the undo history (`InkHistory { past, future }`, cap 100) (+ tests).
 - `nodus-board::search_view` (or in nodus-ui) — latest-sessions ordering, row mapping, start-ids rule.
 
 UI (`nodus-ui::board::overlays`):
-- `prompt_bar` (column layout, pill, tokens, slash menu, colour picker, send, status line, mic orb), `toast`, `selection_bar`, `search` (+ `highlight` runs from UTF-16 ranges), `merge_dialog`, `ink::{layer, dock, label_input}`. The board view owns the wiring (BAR-024…031, SRCH-014/015, MERGE-001/016) and calls `nodus-core` commands (`sessions.create/send/search/summarize`, `views.create`, `board.save_note/save_ink`).
+- `prompt_bar` (column layout, pill, tokens, slash menu, `@` picker, colour picker, send, status line, mic orb; the `@` picker, its chips and the field's mentions are `nodus-ui::mention`, which the session composer uses too), `toast`, `selection_bar`, `search` (+ `highlight` runs from UTF-16 ranges), `merge_dialog`, `ink::{layer, dock, label_input}`. The board view owns the wiring (BAR-024…031, SRCH-014/015, MERGE-001/016) and calls `nodus-core` commands (`sessions.create/send/search/summarize`, `views.create`, `board.save_note/save_ink`).
 
 Text input needs:
 - Prompt field: multi-line, auto-grow 1–5 lines of 20px then scroll, placeholder (wrapping placeholder grows the field), IME with composition state visible to key handlers (Return/arrows/Tab/Backspace/Esc ignored while composing), key interception before default editing (Return, Tab, ↑/↓ only while the menu is open, Backspace-on-empty, Esc), programmatic text set + caret-to-end + focus, focus/blur events, paste of multi-line text (feeds `take_command`), hidden but keeping its value while listening, spellcheck underline (see risks). Tokens are separate elements before the field, not inline chips, so no rich-text editing is needed.
@@ -725,6 +735,11 @@ Risks:
 - [x] BAR-039 Transcript appended with a space, caret to end
 - [x] BAR-040 Voice notice above the row
 - [x] BAR-041 Bar state per board mount
+- [x] BAR-043 `@` opens the composer's rail picker over the pill (not under /view or /note)
+- [x] BAR-044 Picker keys, chips, Esc keeps the keyboard
+- [x] BAR-045 Mentioned rails go with the selection's context, each once
+- [x] BAR-046 No picker under /view or /note; mic words keep the chips
+- [x] BAR-047 The selection bar's field has no `@`
 - [x] SRCH-001 ⌘K open guards; closes preview first
 - [x] SRCH-002 Menu `Search Sessions…` closes terminal/preview
 - [x] SRCH-003 Close on Esc, ⌘K, backdrop, open, start

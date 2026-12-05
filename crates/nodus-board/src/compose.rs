@@ -529,6 +529,37 @@ pub fn with_mentions(items: &[ContextItem], prompt: &str) -> String {
     written(MENTIONED, items, prompt)
 }
 
+/// 11 BAR-045: the head when what's picked and what's mentioned go together.
+pub const PICKED_AND_MENTIONED: &str = "For context, I selected these on my board or mentioned them with @, each with its id (the one list_board gives and the Nodus board tools take):";
+
+/// 11 BAR-045: what's picked on the board (BAR-025, ASK-016) with what the
+/// words' `@` mentions stand for (16 CHAT-059), each thing once: a thing
+/// mentioned and picked goes as mentioned (a rail with its job and open
+/// tickets) where it was picked, and the rest of the mentioned go after
+/// what's picked, in the order first mentioned.
+pub fn picked_and_mentioned(picked: &[ContextItem], mentioned: &[ContextItem]) -> Vec<ContextItem> {
+    let same = |a: &ContextItem, b: &ContextItem| a.id().is_some() && a.kind() == b.kind() && a.id() == b.id();
+    let mut items: Vec<ContextItem> = picked
+        .iter()
+        .map(|p| mentioned.iter().find(|m| same(p, m)).unwrap_or(p).clone())
+        .collect();
+    items.extend(mentioned.iter().filter(|m| !picked.iter().any(|p| same(p, m))).cloned());
+    items
+}
+
+/// 11 BAR-045: the prompt, after what's picked and what's mentioned
+/// ([`picked_and_mentioned`]) under [`PICKED_AND_MENTIONED`]; with nothing
+/// picked, as the composer sends it ([`with_mentions`], so the session's
+/// chat shows what was typed, 16 CHAT-062), and with nothing mentioned, as
+/// [`with_context`] does.
+pub fn with_picked_and_mentioned(picked: &[ContextItem], mentioned: &[ContextItem], prompt: &str) -> String {
+    match (picked.is_empty(), mentioned.is_empty()) {
+        (_, true) => with_context(picked, prompt),
+        (true, false) => with_mentions(mentioned, prompt),
+        (false, false) => written(PICKED_AND_MENTIONED, &picked_and_mentioned(picked, mentioned), prompt),
+    }
+}
+
 fn written(head: &str, items: &[ContextItem], prompt: &str) -> String {
     let body = items.iter().map(describe).collect::<Vec<_>>().join("\n\n");
     format!("{head}\n\n{body}\n\n---\n\n{prompt}")

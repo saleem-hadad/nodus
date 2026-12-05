@@ -529,6 +529,32 @@ pub fn with_mentions(items: &[ContextItem], prompt: &str) -> String {
     written(MENTIONED, items, prompt)
 }
 
+/// 11 BAR-044: the head over what's both selected and `@` mentioned.
+pub const SELECTED_OR_MENTIONED: &str = "For context, I selected these on my board or mentioned them with @, each with its id (the one list_board gives and the Nodus board tools take):";
+
+/// 11 BAR-044: the bar's prompt, after what's selected (ASK-003) and what
+/// its `@` mentions stand for (16 CHAT-059), each thing once. A thing both
+/// selected and mentioned goes where the selection puts it, as the mention
+/// tells it (a rail with its job and open tickets); the others mentioned
+/// follow the selection. Only one of them there, it's [`with_context`] or
+/// [`with_mentions`].
+pub fn with_context_and_mentions(selected: &[ContextItem], mentioned: &[ContextItem], prompt: &str) -> String {
+    if mentioned.is_empty() {
+        return with_context(selected, prompt);
+    }
+    if selected.is_empty() {
+        return with_mentions(mentioned, prompt);
+    }
+    let mut items = selected.to_vec();
+    for m in mentioned {
+        match items.iter_mut().find(|i| i.kind() == m.kind() && i.id() == m.id()) {
+            Some(same) => *same = m.clone(),
+            None => items.push(m.clone()),
+        }
+    }
+    written(SELECTED_OR_MENTIONED, &items, prompt)
+}
+
 fn written(head: &str, items: &[ContextItem], prompt: &str) -> String {
     let body = items.iter().map(describe).collect::<Vec<_>>().join("\n\n");
     format!("{head}\n\n{body}\n\n---\n\n{prompt}")

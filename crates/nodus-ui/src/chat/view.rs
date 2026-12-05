@@ -20,6 +20,7 @@ use nodus_domain::{Answers, ChatEntry, QueuedPrompt, SessionCard, SessionStatus}
 use nodus_transcripts::ChatLog;
 use serde_json::Value;
 
+use crate::components::mention::Mentions as _;
 use crate::state::AppState;
 use crate::terminal::actions::card;
 use crate::terminal::host::{HostEvent, TerminalHost};
@@ -272,7 +273,7 @@ pub struct ChatView {
     /// The composer's `/` menu (CHAT-042).
     pub(crate) slash: super::slash::SlashMenu,
     /// The composer's `@` picker (CHAT-056).
-    pub(crate) mention: super::mention::MentionMenu,
+    pub(crate) mention: crate::components::mention::MentionMenu,
     /// Claude's charts and forms, read once each.
     pub(crate) shows: super::shows::Shows,
     /// Tool runs shown in full, by their first call's id.
@@ -411,7 +412,7 @@ impl ChatView {
             list,
             composer,
             slash: super::slash::SlashMenu::default(),
-            mention: super::mention::MentionMenu::default(),
+            mention: crate::components::mention::MentionMenu::default(),
             shows: super::shows::Shows::default(),
             opened: HashSet::new(),
             born: HashMap::new(),
@@ -816,7 +817,7 @@ impl ChatView {
     /// CHAT-059: what each `@` mention stands for goes ahead of the words,
     /// unless they're a slash command, which goes as typed.
     pub(crate) fn submit(&mut self, now: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let composed = self.composed(cx);
+        let composed = self.mention_composed(cx);
         let text = composed.text.trim().to_owned();
         if text.is_empty() {
             return;

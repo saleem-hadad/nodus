@@ -1,5 +1,6 @@
-//! Above the pill: the slash menu (BAR-014, BAR-015) and the note's colour
-//! picker (BAR-022). Both sit with their left edge at the pill's and their
+//! Above the pill: the slash menu (BAR-014, BAR-015), the `@` picker
+//! (BAR-043) and the note's colour picker (BAR-022). They sit with their
+//! left edge at the pill's (the `@` picker as wide as the pill) and their
 //! bottom 8px above its top, rise in over 120ms, and sink away as they rose
 //! once closed (MOTION-011).
 
@@ -19,14 +20,15 @@ use crate::board::hud::rgba_mix;
 use crate::components::color_swatches::color_swatches;
 use crate::components::frosted::frosted;
 use crate::components::icon::{Icon, icon};
+use crate::components::mention::Mentions as _;
 use crate::components::presence::inert;
 use crate::components::tween::enter;
 use crate::theme::tokens::{DUR_FAST, RADIUS_LG, TEXT_SM, Tokens, inset_shadow, rgba};
 use crate::theme::{fonts, motion};
 
 impl BoardCanvas {
-    /// The menu while it's open, else the picker while it's up; else the
-    /// last of them leaving.
+    /// The `@` picker or the menu while it's open, else the colour picker
+    /// or the model menu while it's up; else the last of them leaving.
     pub(crate) fn render_bar_popover(
         &mut self,
         t: &Tokens,
@@ -34,7 +36,10 @@ impl BoardCanvas {
         cx: &mut Context<'_, Self>,
     ) -> Option<AnyElement> {
         let commands = self.bar_commands();
-        let open = if !commands.is_empty() {
+        let mentions = self.mention_items(window, cx);
+        let open = if !mentions.is_empty() {
+            Some(Popover::Mention(mentions))
+        } else if !commands.is_empty() {
             let active = self.overlays.bar.active.min(commands.len() - 1);
             Some(Popover::Menu(commands, active))
         } else if self.overlays.bar.picking && self.overlays.bar.target == Some(Target::Note) {
@@ -48,6 +53,7 @@ impl BoardCanvas {
         let rise = match (leaving, &popover) {
             (Some(shown), _) => shown,
             (None, Popover::Menu(..)) => enter(window, cx, "bar-menu", DUR_FAST, motion::ease_out),
+            (None, Popover::Mention(..)) => enter(window, cx, "bar-mention", DUR_FAST, motion::ease_out),
             (None, Popover::Picker) => enter(window, cx, "bar-picker", DUR_FAST, motion::ease_out),
             (None, Popover::Model) => enter(window, cx, "bar-model", DUR_FAST, motion::ease_out),
         };
@@ -66,6 +72,7 @@ impl BoardCanvas {
     ) -> AnyElement {
         let (key, body) = match popover {
             Popover::Menu(commands, active) => ("bar-menu", self.render_slash_menu(t, commands, *active, cx)),
+            Popover::Mention(items) => ("bar-mention", self.mention_list(items, t, 1., cx)),
             Popover::Picker => ("bar-picker", self.render_picker(window, cx)),
             Popover::Model => ("bar-model", self.render_model_menu(t, cx)),
         };
@@ -94,10 +101,15 @@ impl BoardCanvas {
                     c.overlays.bar.model_area[0] = Some(b);
                 }))
             });
-        // MODEL-020: the model menu stands over its chip, at the pill's right.
+        // MODEL-020: the model menu stands over its chip, at the pill's right;
+        // BAR-043: the `@` picker spans the pill.
         let popover = div()
             .absolute()
-            .map(|d| if key == "bar-model" { d.right_0() } else { d.left_0() })
+            .map(|d| match key {
+                "bar-model" => d.right_0(),
+                "bar-mention" => d.left_0().right_0(),
+                _ => d.left_0(),
+            })
             .bottom_full()
             .pb(px(8.))
             .child(card);

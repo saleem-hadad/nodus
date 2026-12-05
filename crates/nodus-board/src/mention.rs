@@ -1,9 +1,9 @@
-//! The session composer's `@` mentions (16 CHAT-056…CHAT-062): what the
-//! board offers to mention, narrowed as its name is typed, where a picked
-//! one goes in the words, and what each mentioned thing tells Claude when
-//! the message goes. Only rails can be mentioned now; another kind joins
-//! [`MentionKind`] with its rows in [`mentionables`] and its item in
-//! [`context`].
+//! The `@` mentions of the session composer (16 CHAT-056…CHAT-062) and the
+//! board's prompt bar (11 BAR-043, BAR-044): what the board offers to
+//! mention, narrowed as its name is typed, where a picked one goes in the
+//! words, and what each mentioned thing tells Claude when the message goes.
+//! Only rails can be mentioned now; another kind joins [`MentionKind`] with
+//! its rows in [`mentionables`] and its item in [`context`].
 
 use std::ops::Range;
 
@@ -430,6 +430,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::compose::{SELECTED_OR_MENTIONED, with_context_and_mentions};
 
     fn rail(id: &str, name: &str, at: f64, job: Option<&str>) -> BoardRail {
         let mut rail: BoardRail = serde_json::from_value(json!({
@@ -689,6 +690,90 @@ mod tests {
             crate::compose::LISTED
         );
         assert!(sent.contains("\n- and 5 more\n\n---\n\nGo"));
+    }
+
+    /// 11 BAR-044: a rail mentioned in the bar goes as the composer's does,
+    /// alone or after what's selected.
+    #[test]
+    fn the_bar_sends_a_mentioned_rail_with_what_is_selected() {
+        let board = board();
+        let typed = "Pick up @Building";
+        let mentioned = context(Some(&board), &[building()]);
+        let rail = [
+            "## Rail “Building” (id: r1)",
+            "It has 5 tickets.",
+            "Its job:",
+            "> Build each ticket.",
+            ">",
+            "> Open a PR.",
+            "Its open tickets, in its order:",
+            "- T-41 “Ticket 41” (id: t1): working",
+            "- T-42 “Ticket 42” (id: t2): waiting, needs T-41",
+            "- T-43 “Ticket 43” (id: t3): waiting",
+            "- T-45 “Ticket 45” (id: t5): needs me, needs T-41, T-44",
+        ]
+        .join("\n");
+        // Nothing selected: as the composer sends it.
+        assert_eq!(
+            with_context_and_mentions(&[], &mentioned, typed),
+            message(Some(&board), typed, &[building()])
+        );
+        // A note selected: it goes first, then the rail.
+        let note = ContextItem::Note {
+            id: "n1".into(),
+            text: "Ship by Friday".into(),
+        };
+        assert_eq!(
+            with_context_and_mentions(std::slice::from_ref(&note), &mentioned, typed),
+            format!("{SELECTED_OR_MENTIONED}\n\n## Note (id: n1)\nShip by Friday\n\n{rail}\n\n---\n\n{typed}")
+        );
+        // No mention: the selection alone, as before.
+        assert_eq!(
+            with_context_and_mentions(std::slice::from_ref(&note), &[], typed),
+            crate::compose::with_context(std::slice::from_ref(&note), typed)
+        );
+    }
+
+    /// 11 BAR-044: a rail both selected and mentioned goes once, where the
+    /// selection puts it, with what the mention tells.
+    #[test]
+    fn a_rail_selected_and_mentioned_in_the_bar_goes_once() {
+        let board = board();
+        let selected = [
+            ContextItem::Rail {
+                id: "r1".into(),
+                name: "Building".into(),
+                tickets: 5,
+                job: None,
+                open: None,
+            },
+            ContextItem::Frame {
+                id: "f1".into(),
+                name: "Rails".into(),
+                holds: vec!["r1".into()],
+            },
+        ];
+        let release = Mention {
+            kind: MentionKind::Rail,
+            id: "r3".into(),
+            name: "Release".into(),
+        };
+        let mentioned = context(Some(&board), &[release, building()]);
+        let sent = with_context_and_mentions(&selected, &mentioned, "Move @Release after @Building");
+        assert_eq!(sent.matches("## Rail “Building” (id: r1)").count(), 1);
+        let heads: Vec<&str> = sent.lines().filter(|l| l.starts_with("## ")).collect();
+        assert_eq!(
+            heads,
+            [
+                "## Rail “Building” (id: r1)",
+                "## Frame “Rails” (id: f1)",
+                "## Rail “Release” (id: r3)",
+            ]
+        );
+        assert!(sent.starts_with(SELECTED_OR_MENTIONED));
+        assert!(sent.contains("(id: r1)\nIt has 5 tickets.\nIts job:\n> Build each ticket."));
+        assert!(sent.contains("- T-41 “Ticket 41” (id: t1): working"));
+        assert!(sent.ends_with("\n\n---\n\nMove @Release after @Building"));
     }
 
     #[test]

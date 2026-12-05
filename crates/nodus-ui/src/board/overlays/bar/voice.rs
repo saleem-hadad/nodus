@@ -8,6 +8,7 @@ use gpui::{
     AnyElement, AppContext as _, Context, CursorStyle, Entity, Focusable as _, InteractiveElement, IntoElement,
     MouseButton, ParentElement, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use nodus_board::mention::Composed;
 use nodus_voice::controller::Phase;
 
 use super::super::icons::{OvIcon, ov_icon};
@@ -15,6 +16,7 @@ use crate::board::canvas::BoardCanvas;
 use crate::board::hud::rgba_mix;
 use crate::components::frosted::frosted;
 use crate::components::icon::{Icon, icon};
+use crate::components::mention::Mentions as _;
 use crate::components::tooltip::native_tooltip;
 use crate::components::tween::transition;
 use crate::theme::motion;
@@ -72,13 +74,17 @@ impl BoardCanvas {
             return;
         }
         for said in std::mem::take(&mut self.overlays.bar.heard) {
-            let text = &self.overlays.bar.text;
-            let next = if nodus_domain::js::trim(text).is_empty() {
-                said
+            // BAR-045: the mentions typed before stay chips.
+            let mut words = self.mention_composed(cx);
+            let kept = nodus_domain::js::trim_end(&words.text).len();
+            words.text.truncate(kept);
+            words.mentions.retain(|(r, _)| r.end <= kept);
+            let next = if words.is_blank() {
+                Composed::plain(said)
             } else {
-                format!("{} {said}", nodus_domain::js::trim_end(text))
+                words.join(" ", Composed::plain(said))
             };
-            self.bar_set_text(next, window, cx);
+            self.bar_set_words(&next, window, cx);
         }
         self.bar_focus_field(window, cx);
     }

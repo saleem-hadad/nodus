@@ -232,6 +232,8 @@ impl BoardCanvas {
                     .when(listening, Styled::hidden)
                     .child(
                         Textarea::new(&field)
+                            // BAR-043: a mention is a chip.
+                            .token(crate::components::mention::chip(&t, 1.))
                             .appearance(false)
                             .xsmall()
                             .text_size(px(14.))

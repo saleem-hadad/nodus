@@ -1,10 +1,12 @@
 //! The board's prompt bar (`Sidekick.tsx`, spec 11 BAR): what's typed or
 //! said starts a session; `/view` and `/note` make those instead; with one
 //! session selected it's sent into that session, and with more selected
-//! they go to the new session as context. This file holds its state and
-//! what it does; `view.rs` draws it, `popovers.rs` the slash menu and the
-//! colour picker. The board's side (`submit_from_bar`, `bar_into`,
-//! `bar_context_count`) is in `board/bar.rs`.
+//! they go to the new session as context, as do the rails mentioned with
+//! `@` (BAR-043: the composer's picker and chips, `components::mention`).
+//! This file holds its state and what it does; `view.rs` draws it,
+//! `popovers.rs` the slash menu, the `@` picker and the colour picker. The
+//! board's side (`submit_from_bar`, `bar_into`, `bar_context_count`) is in
+//! `board/bar.rs`.
 
 mod keys;
 mod popovers;
@@ -15,17 +17,21 @@ mod voice;
 use gpui::component::input::{InputEvent, TextareaState};
 use gpui::{AppContext as _, Context, Entity, Focusable as _, Subscription, Window};
 use nodus_board::compose::{SlashCommand, Target, match_commands, take_command};
-use nodus_domain::{FolderColor, js};
+use nodus_board::mention::{Composed, Mentionable};
+use nodus_domain::{BoardSnapshot, FolderColor, js};
 
 use crate::board::bar::Submission;
 use crate::board::canvas::BoardCanvas;
 use crate::board::layout::card_title;
+use crate::components::mention::{MentionMenu, Mentions, content};
 
 /// What's open above the pill: the slash menu with its commands and the
-/// one highlighted, or the colour picker.
+/// one highlighted, the `@` picker, or the colour picker.
 #[derive(Clone, PartialEq)]
 pub(crate) enum Popover {
     Menu(Vec<SlashCommand>, usize),
+    /// BAR-043: the `@` picker's rows.
+    Mention(Vec<Mentionable>),
     Picker,
     /// MODEL-020: the model menu.
     Model,
@@ -46,6 +52,8 @@ pub(crate) struct Bar {
     pub active: usize,
     /// Esc closed the slash menu; typing opens it again.
     pub menu_dismissed: bool,
+    /// The `@` picker (BAR-043).
+    pub mention: MentionMenu,
     /// The selected session the user chose not to send into.
     pub dropped: Option<String>,
     /// The `into` session last seen, to forget `dropped` when it changes.
@@ -87,6 +95,7 @@ impl Default for Bar {
             focused: false,
             active: 0,
             menu_dismissed: false,
+            mention: MentionMenu::default(),
             dropped: None,
             last_into: None,
             picking: false,
@@ -112,6 +121,21 @@ impl Default for Bar {
 pub(crate) struct SendsInto {
     pub session_id: String,
     pub title: String,
+}
+
+/// BAR-043: the bar's field takes `@` mentions of the board's rails.
+impl Mentions for BoardCanvas {
+    fn mention_field(&self) -> Option<&Entity<TextareaState>> {
+        self.overlays.bar.field.as_ref()
+    }
+
+    fn mention_menu(&mut self) -> &mut MentionMenu {
+        &mut self.overlays.bar.mention
+    }
+
+    fn mention_board<'a>(&'a self, _: &'a gpui::App) -> Option<&'a BoardSnapshot> {
+        self.board.as_ref()
+    }
 }
 
 impl BoardCanvas {
@@ -175,18 +199,25 @@ impl BoardCanvas {
         // BAR-015, BAR-016: every edit resets the highlight and reopens the menu.
         self.overlays.bar.active = 0;
         self.overlays.bar.menu_dismissed = false;
+        // BAR-043: and the `@` picker, unless Esc closed it for this `@`.
+        self.mention_changed(window, cx);
         cx.notify();
     }
 
     /// Sets the field's text from the bar, the caret at the end.
     pub(crate) fn bar_set_text(&mut self, text: String, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.overlays.bar.text = text.clone();
+        self.bar_set_words(&Composed::plain(text), window, cx);
+    }
+
+    /// [`Self::bar_set_text`], its mentions as chips (BAR-045).
+    pub(crate) fn bar_set_words(&mut self, words: &Composed, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.overlays.bar.text = words.text.clone();
         let Some(field) = self.overlays.bar.field.clone() else {
             return;
         };
         self.overlays.bar.setting = true;
         field.update(cx, |s, cx| {
-            s.set_value(text, window, cx);
+            s.set_value(content(words), window, cx);
             let end = s.value().len();
             s.set_selected_range(end..end, cx);
         });
@@ -385,13 +416,18 @@ impl BoardCanvas {
                 text: words,
                 color: self.overlays.bar.color,
             },
-            None => match self.bar_sends_into() {
-                Some(into) => Submission::Into {
-                    session_id: into.session_id,
-                    text: words,
-                },
-                None => Submission::Session { text: words },
-            },
+            // BAR-044: with the rails mentioned in the words.
+            None => {
+                let mentions = self.mention_composed(cx).mentions.into_iter().map(|(_, m)| m).collect();
+                match self.bar_sends_into() {
+                    Some(into) => Submission::Into {
+                        session_id: into.session_id,
+                        text: words,
+                        mentions,
+                    },
+                    None => Submission::Session { text: words, mentions },
+                }
+            }
         };
         self.overlays.bar.sending = true;
         cx.notify();

@@ -4,7 +4,8 @@
 //! between them and the places of those that moved on (RAIL-040…RAIL-048),
 //! the dashed chips of tickets Claude is preparing for it and of those it
 //! couldn't (TICKET-066, TICKET-067), the footer with its progress
-//! (RAIL-025), what an empty one says (RAIL-026), its ports (RAIL-024), its
+//! (RAIL-025), what an empty one says (RAIL-026) and asks while it isn't
+//! set up (RAIL-174…RAIL-178), its ports (RAIL-024), its
 //! ring while it's selected (RAIL-020) and its hot style while a note is
 //! dragged over it (RAIL-034). Inside the lane, lengths are board units ([`fu`]). The
 //! ticket's card, which floats over the board in screen pixels, is here too
@@ -12,24 +13,26 @@
 
 use std::time::Instant;
 
+use gpui::component::input::{Redo, Undo};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, CursorStyle, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, PathBuilder, PathStyle, Rgba, StatefulInteractiveElement, Styled, StyledText,
-    Window, canvas, div, point, px,
+    AnyElement, Context, CursorStyle, ElementId, Focusable as _, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, PathBuilder, PathStyle, Rgba, StatefulInteractiveElement,
+    Styled, StyledText, Window, canvas, div, point, px,
 };
 use lyon::tessellation::{LineCap, LineJoin, StrokeOptions};
 use nodus_board::geometry::Point;
-use nodus_board::rails::diagram::{self, CHIP_H, CHIP_W, HEADER_H, INSET};
+use nodus_board::rails::diagram::{self, CHIP_H, CHIP_W, FOOTER_GAP, FOOTER_H, HEADER_H, INSET};
 use nodus_board::rails::order::{self, Tickets};
 use nodus_board::rails::outputs::{self, FooterCounts};
 use nodus_board::routes;
-use nodus_domain::{BoardRail, BoardSnapshot, InkColor, RailMode, TicketStatus};
+use nodus_domain::{BoardRail, BoardSnapshot, InkColor, RailMode, TicketStatus, js};
 
 use super::ticket::{self, ChipLook, Tone};
 use crate::board::canvas::BoardCanvas;
 use crate::board::moments::Leg;
 use crate::board::overlays::ink::{link_rgba, shape_tone};
+use crate::board::rail_lane::{self as lane, Guesses};
 use crate::board::rails::Prep;
 use crate::board::units::fu;
 use crate::components::icon::{Icon, icon};
@@ -356,7 +359,7 @@ impl BoardCanvas {
                 .bg(t.bg_window)
                 .shadow(vec![theme::tokens::ring(2. * zoom, t.accent)])
                 .text_color(t.text_primary)
-                .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                     window.prevent_default();
                     if e.keystroke.key == "escape" {
                         this.cancel_rail_rename(window, cx);
@@ -463,8 +466,12 @@ impl BoardCanvas {
             })
             .collect();
 
-        // RAIL-026: what an empty rail says, the one place the app does.
-        let empty = (layout.slots.is_empty() && layout.preparing.is_empty()).then(|| {
+        // RAIL-026: what an empty rail says, the one place the app does:
+        // while it isn't set up, what a rail is and what it does (RAIL-174).
+        let nothing_in_it = layout.slots.is_empty() && layout.preparing.is_empty();
+        let asks = nothing_in_it && self.lane_asks(board, rail);
+        let asking = asks.then(|| self.render_lane(rail, w, h, zoom, interactive, &t, window, cx));
+        let empty = (nothing_in_it && !asks).then(|| {
             div()
                 .absolute()
                 .left(fu(INSET as f32 + 10.))
@@ -567,8 +574,289 @@ impl BoardCanvas {
             .children(prep_chips)
             .child(header)
             .children(empty)
+            .children(asking)
             .child(footer)
             .children(port_els)
+            .into_any_element()
+    }
+
+    /// RAIL-174…RAIL-178: an empty lane that asks what its rail does, at
+    /// the board's zoom: what a rail is, the field `What does it do?`, and
+    /// Claude's guesses, or Claude's look while they come or a draft runs.
+    /// A draft's failure sits under the field. A read-only board says what
+    /// a rail is, and no more.
+    #[allow(clippy::too_many_arguments)]
+    fn render_lane(
+        &mut self,
+        rail: &BoardRail,
+        w: f64,
+        h: f64,
+        zoom: f32,
+        interactive: bool,
+        t: &Tokens,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let rid = rail.id.clone();
+        let room_w = (w - 2.0 * INSET).max(0.0);
+        let measure = ticket::measurer(window, 12.0, FontWeight::NORMAL, false);
+        let explain = ticket::title_lines(lane::EXPLANATION, room_w, 8, &measure);
+        let explain_h = explain.len() as f64 * lane::LINE_H;
+        let lines = |text: Vec<String>, color: Rgba| {
+            div()
+                .flex()
+                .flex_col()
+                .text_size(fu(12.))
+                .line_height(fu(lane::LINE_H as f32))
+                .text_color(color)
+                .children(text.into_iter().map(|l| div().whitespace_nowrap().child(l)))
+        };
+        let column = div()
+            .absolute()
+            .left(fu(INSET as f32))
+            .right(fu(INSET as f32))
+            .top(fu(lane::TOP as f32))
+            .flex()
+            .flex_col();
+        if !interactive {
+            return column.child(lines(explain, t.text_secondary)).into_any_element();
+        }
+        self.ask_guesses(&rid, cx);
+        let input = self.lane_field(&rid, window, cx);
+        let drafting = self.rails.lanes.drafts.get(&rid).map(|d| d.sentence.clone());
+        let error = self.rails.lanes.fields.get(&rid).and_then(|f| f.error.clone());
+        let error = error.map_or_else(Vec::new, |e| ticket::title_lines(&e, room_w, 6, &measure));
+        let field_h = if error.is_empty() {
+            lane::FIELD_H
+        } else {
+            lane::FIELD_H + lane::ERROR_GAP + error.len() as f64 * lane::LINE_H
+        };
+        // RAIL-176, RAIL-177: what's in the guesses' place: each guess as a
+        // pill as wide as its label (cut with `…`), with its sentence.
+        enum Place {
+            Look(&'static str),
+            Guesses(Vec<(String, String, f64)>, Instant),
+            Empty,
+        }
+        let medium = ticket::measurer(window, 12.0, FontWeight::MEDIUM, false);
+        let pill = |guess: &nodus_core::RailGuess| {
+            let label = ticket::ellipsized(&guess.label, (room_w - 21.0).max(0.0), &medium);
+            let w = (medium(&label) + 21.0).min(room_w);
+            (label, guess.sentence.clone(), w)
+        };
+        let place = match (&drafting, self.rails.lanes.guesses.get(&rid)) {
+            (Some(_), _) => Place::Look(lane::SETTING_UP),
+            (None, Some(Guesses::Here { guesses, at })) => Place::Guesses(guesses.iter().map(pill).collect(), *at),
+            (None, Some(Guesses::Coming) | None) => Place::Look(lane::THINKING),
+            (None, Some(Guesses::None { .. })) => Place::Empty,
+        };
+        let rows = match &place {
+            Place::Look(_) => 1,
+            Place::Guesses(g, _) => g.len().min(3),
+            Place::Empty => 0,
+        };
+        let room = h - FOOTER_H - FOOTER_GAP - lane::TOP;
+        let (explained, rows) = lane::lane_fits(room, explain_h, field_h, rows);
+
+        // RAIL-175: the field, with the keyboard's accent edge; while a draft
+        // runs, the line it was given, which can't be written in.
+        let focused = input.read(cx).focus_handle(cx).is_focused(window);
+        let field = div()
+            .id(ElementId::Name(format!("rail-lane-field-{rid}").into()))
+            .flex_none()
+            .h(fu(lane::FIELD_H as f32))
+            .px(fu(10.))
+            .flex()
+            .items_center()
+            .rounded(fu(8.))
+            .bg(t.bg_elevated)
+            .border(fu(1.))
+            .border_color(if focused { t.accent } else { t.border })
+            .text_size(fu(13.))
+            .line_height(fu(18.))
+            .text_color(t.text_primary)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let field = match drafting {
+            Some(sentence) => field.child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(t.text_secondary)
+                    .child(sentence),
+            ),
+            None => {
+                let (press, esc) = (input.clone(), rid.clone());
+                let (undo, redo) = (input.clone(), input.clone());
+                field
+                    .cursor(CursorStyle::IBeam)
+                    // A press gives it the keyboard.
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        if !press.read(cx).focus_handle(cx).is_focused(window) {
+                            press.update(cx, |s, cx| s.focus(window, cx));
+                        }
+                    })
+                    .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                        if e.keystroke.key == "escape" {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            this.lane_escape(&esc, window, cx);
+                        }
+                    }))
+                    // The field's own ⌘Z and ⇧⌘Z run first: empty, they're
+                    // the board's.
+                    .capture_action(cx.listener(move |this, _: &Undo, _, cx| {
+                        if js::trim(&undo.read(cx).value()).is_empty() && this.undo(cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(move |this, _: &Redo, _, cx| {
+                        if js::trim(&redo.read(cx).value()).is_empty() && this.redo(cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(crate::components::text_field::paste_within(&input, lane::FIELD_MAX))
+                    .child(div().flex_1().min_w_0().child(crate::components::text_field::input(
+                        &input,
+                        px(18. * zoom),
+                        false,
+                    )))
+            }
+        };
+
+        // Where the field and the guesses are, for the driver.
+        if let Some(node) = self.node(&rid) {
+            let (ox, oy) = (f32::from(self.bounds.origin.x), f32::from(self.bounds.origin.y));
+            let vp = self.viewport;
+            let at = |x: f64, y: f64, w: f64, h: f64| {
+                (
+                    ox + (vp.x + (node.position.x + x) * vp.zoom) as f32,
+                    oy + (vp.y + (node.position.y + y) * vp.zoom) as f32,
+                    (w * vp.zoom) as f32,
+                    (h * vp.zoom) as f32,
+                )
+            };
+            let mut y = lane::TOP + if explained { explain_h + lane::EXPLAIN_GAP } else { 0.0 };
+            let mut boxes = vec![(rid.clone(), "field", at(INSET, y, room_w, lane::FIELD_H))];
+            y += field_h + lane::GUESSES_GAP;
+            if let Place::Guesses(guesses, _) = &place {
+                for (_, _, pill_w) in guesses.iter().take(rows) {
+                    boxes.push((rid.clone(), "guess", at(INSET, y, *pill_w, lane::GUESS_H)));
+                    y += lane::GUESS_H + lane::GUESS_GAP;
+                }
+            }
+            self.rails.lane_boxes.extend(boxes);
+        }
+
+        // RAIL-176: the guesses, each as wide as its words, easing in one
+        // after another; RAIL-176, RAIL-177: Claude's look while they come
+        // or a draft runs.
+        let moving = !crate::parity::frozen(cx) && !cx.reduce_motion();
+        let place_el: Option<AnyElement> = match place {
+            _ if rows == 0 => None,
+            Place::Look(words) => {
+                let id = |part: &str| ElementId::Name(format!("rail-lane-{part}-{rid}").into());
+                let ms = |ms: f64| std::time::Duration::from_millis(ms as u64);
+                let (sweep, tw) = if moving {
+                    let sweep = crate::components::ambient::cycle(window, cx, id("sweep"), ms(ai::SWEEP_MS));
+                    let twinkle = crate::components::ambient::cycle(window, cx, id("twinkle"), ms(ai::TWINKLE_MS));
+                    (Some(f64::from(sweep)), ai::twinkle(f64::from(twinkle)))
+                } else {
+                    (None, 0.0)
+                };
+                let text = match sweep {
+                    Some(phase) => StyledText::new(words)
+                        .with_highlights(ai::sweep_highlights(words, phase, t.text_primary))
+                        .into_any_element(),
+                    None => words.into_any_element(),
+                };
+                Some(
+                    div()
+                        .h(fu(lane::GUESS_H as f32))
+                        .flex()
+                        .items_center()
+                        .gap(fu(6.))
+                        .text_size(fu(12.))
+                        .line_height(fu(16.))
+                        .text_color(t.text_secondary)
+                        .whitespace_nowrap()
+                        .child(ai::sparkle(12.0 * zoom, 2.0, ai::SPARKLE, tw))
+                        .child(text)
+                        .into_any_element(),
+                )
+            }
+            Place::Guesses(guesses, since) => {
+                let since = if moving {
+                    since.elapsed().as_secs_f64() * 1000.0
+                } else {
+                    f64::from(u32::MAX)
+                };
+                let accent = t.accent;
+                let pills: Vec<AnyElement> = guesses
+                    .iter()
+                    .take(rows)
+                    .enumerate()
+                    .map(|(i, (label, sentence, pill_w))| {
+                        let elapsed = since - i as f64 * lane::GUESS_STAGGER_MS;
+                        let shell = motion::ease_out((elapsed / 200.0).clamp(0.0, 1.0) as f32);
+                        let (id, picked) = (rid.clone(), sentence.clone());
+                        div()
+                            .id(ElementId::Name(format!("rail-lane-guess-{rid}-{i}").into()))
+                            .flex_none()
+                            .h(fu(lane::GUESS_H as f32))
+                            .w(fu(*pill_w as f32))
+                            .px(fu(10.))
+                            .flex()
+                            .items_center()
+                            .overflow_hidden()
+                            .rounded_full()
+                            .bg(t.bg_elevated)
+                            .border(fu(1.))
+                            .border_color(t.border)
+                            .opacity(shell)
+                            .text_size(fu(12.))
+                            .line_height(fu(16.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text_primary)
+                            .whitespace_nowrap()
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |d| d.border_color(accent))
+                            .tooltip(native_tooltip(sentence.clone().into()))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.pick_guess(&id, &picked, window, cx);
+                            }))
+                            .child(div().flex().children(ai::letters_at(elapsed, label, zoom, window, cx)))
+                            .into_any_element()
+                    })
+                    .collect();
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(fu(lane::GUESS_GAP as f32))
+                        .children(pills)
+                        .into_any_element(),
+                )
+            }
+            Place::Empty => None,
+        };
+
+        column
+            .when(explained, |d| {
+                d.child(lines(explain, t.text_secondary))
+                    .child(div().flex_none().h(fu(lane::EXPLAIN_GAP as f32)))
+            })
+            .child(field)
+            .when(!error.is_empty(), |d| {
+                d.child(div().flex_none().h(fu(lane::ERROR_GAP as f32)))
+                    .child(lines(error, t.status_waiting))
+            })
+            .when_some(place_el, |d, el| {
+                d.child(div().flex_none().h(fu(lane::GUESSES_GAP as f32))).child(el)
+            })
             .into_any_element()
     }
 

@@ -4,7 +4,8 @@
 // - `claude --version` answers like Claude Code.
 // - `claude -p …` (section names, summaries, action drafts, capture guesses)
 //   prints the JSON the app expects, from <work>/responses.json (a ticket's
-//   draft from its `ticketDraft`; none there, and the draft fails).
+//   draft from its `ticketDraft`, a new rail's guesses from `railGuesses` and
+//   its setup from `railDraft`; none there, and the draft fails).
 // - Anything else is an interactive session: it draws a static, Claude-Code-like
 //   screen from the session's transcript (its last prompt, tool calls and reply),
 //   turns on bracketed paste like Claude does, and waits on its input. It redraws
@@ -37,6 +38,8 @@ function headless() {
   if (schema && schema.includes('"reason"')) out = { structured_output: r.guess }
   else if (schema && schema.includes('"icon"')) out = { structured_output: r.draft }
   else if (schema && schema.includes('"doneWhen"')) out = { structured_output: r.ticketDraft }
+  else if (schema && schema.includes('"guesses"')) out = { structured_output: r.railGuesses }
+  else if (schema && schema.includes('"arrows"')) out = { structured_output: r.railDraft }
   else if (has('--fork-session')) out = { result: r.summary ?? 'Summary.' }
   else if (has('--system-prompt')) out = { result: r.sectionName ?? 'Untitled' }
   else out = { result: 'OK' }

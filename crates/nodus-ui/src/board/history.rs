@@ -167,6 +167,14 @@ impl BoardCanvas {
         }
     }
 
+    /// 23 RAIL-177, RAIL-186: a rail's draft that was applied glows as a
+    /// session's changes do, and is one step of the user's, where their
+    /// next one would go, so one ⌘Z takes it all back.
+    pub(crate) fn draft_landed(&mut self, change: Change, cx: &mut Context<'_, Self>) {
+        self.light_up(change.touched(), cx);
+        self.history.commit(None, change);
+    }
+
     /// SRV-183: on a server board, a session's changes are its starter's
     /// to take back, not every member's; on this machine's, they're all the
     /// user's.

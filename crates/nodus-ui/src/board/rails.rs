@@ -392,6 +392,10 @@ pub(crate) struct RailsUi {
     /// TICKET-060: a chip fading out where it was let go into a view whose
     /// page draws its tickets.
     pub fade: Option<super::ticket_drag::Fade>,
+    /// RAIL-174…RAIL-178: the empty lanes that ask what their rail does.
+    pub lanes: super::rail_lane::Lanes,
+    /// Each lane's field and guesses as last drawn, for the driver.
+    pub lane_boxes: Vec<super::rail_lane::LaneBox>,
 }
 
 impl RailsUi {
@@ -730,7 +734,7 @@ impl BoardCanvas {
 
     /// A rail changed here at once, before the core has it: in what the
     /// board draws, and in the store's board it follows.
-    fn patch_rail_here(&mut self, id: &str, f: impl Fn(&mut BoardRail), cx: &mut Context<'_, Self>) {
+    pub(super) fn patch_rail_here(&mut self, id: &str, f: impl Fn(&mut BoardRail), cx: &mut Context<'_, Self>) {
         for board in [self.board.as_mut(), self.source.as_mut()].into_iter().flatten() {
             if let Some(rail) = board.rails.iter_mut().find(|r| r.id == id) {
                 f(rail);
@@ -827,7 +831,7 @@ impl BoardCanvas {
 
     /// RAIL-012: a new rail, its top-left at `at` (the board menu's spot) or
     /// its middle in the middle of the view; the board pans to it and its
-    /// name opens for writing.
+    /// lane's field `What does it do?` takes the keyboard (RAIL-175).
     pub(crate) fn new_rail(&mut self, at: Option<Point>, cx: &mut Context<'_, Self>) {
         if self.rails_locked() {
             return;
@@ -844,8 +848,7 @@ impl BoardCanvas {
             move |n, p| async move { n.rails().create(&p, at, middle).await },
             |c, rail, cx| {
                 c.ensure_visible(Point { x: rail.x, y: rail.y }, Size { w: rail.w, h: rail.h }, cx);
-                c.rails.rename = None;
-                c.set_renaming(Some(rail.id), cx);
+                c.rail_made(&rail, cx);
             },
         );
     }
@@ -1563,7 +1566,8 @@ impl BoardCanvas {
         let card = self.rails.draft.as_ref().map(
             |d| json!({ "heading": d.heading(), "title": d.title, "brief": d.brief, "error": d.error, "chip": d.chip }),
         );
-        json!({ "pills": pills, "bar": bar, "chips": chips, "card": card, "kept": self.rails.kept })
+        let lanes = self.lanes_report(window, cx);
+        json!({ "pills": pills, "bar": bar, "chips": chips, "card": card, "kept": self.rails.kept, "lanes": lanes })
     }
 
     /// TICKET-010: the pointer moved: the rail it's over, or the pill it's

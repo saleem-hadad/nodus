@@ -222,6 +222,8 @@ impl BoardCanvas {
             for c in &targets {
                 renderers.wake(&c.node.session_id, cx);
             }
+        } else {
+            self.collapsed.extend(targets.iter().map(|c| c.node.session_id.clone()));
         }
         self.patch_cards(
             targets

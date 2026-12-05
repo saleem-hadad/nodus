@@ -12,7 +12,8 @@
 //! {"cmd":"terminal","action":"screen","session":"<id>"}            the terminal's visible text
 //! {"cmd":"terminal","action":"type","session":"<id>","text":"…"}   typed into the terminal
 //! {"cmd":"terminal","action":"route"}                              what's open (windows, search, find, cards, views,
-//!                                                                  the focused pane's keyboard: composer | terminal | null)
+//!                                                                  the focused pane's keyboard: composer | terminal | null,
+//!                                                                  each expanded card's, whether the board has the keys)
 //! {"cmd":"terminal","action":"save-nodes","project":"<id>","patches":[…]}   changed from outside, then board-changed
 //! {"cmd":"terminal","action":"run-finished","run":{"projectId":…,"sessionId":…,"actionName":…}}
 //! {"cmd":"terminal","action":"remove-view","view":"<id>"}          the store's removeView
@@ -280,6 +281,34 @@ pub async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
                     .flatten()
                 })
                 .unwrap_or_default();
+            // The board's expanded cards: each one's keyboard and composer;
+            // and whether the board has the keys (no field or terminal does).
+            let (expanded, board_keys) = window::main_window(cx)
+                .and_then(|handle| {
+                    gpui::AppContext::update_window(cx, handle.into(), |_, window, cx| {
+                        let shell = window::main_shell(cx)?;
+                        let board = shell.read(cx).board()?.read(cx).focus.clone();
+                        let shell = gpui::Focusable::focus_handle(shell.read(cx), cx);
+                        let typing = window.focused(cx).is_some_and(|f| f != shell && f != board);
+                        let ids: Vec<String> = state
+                            .read(cx)
+                            .board
+                            .as_ref()
+                            .map(|b| b.cards.iter().map(|c| c.node.session_id.clone()).collect())
+                            .unwrap_or_default();
+                        let expanded: Vec<Value> = ids
+                            .iter()
+                            .filter_map(|id| {
+                                let (keyboard, composer) = super::card::card_keyboard(id, window, cx)?;
+                                Some(json!({ "id": id, "keyboard": keyboard, "composer": composer }))
+                            })
+                            .collect();
+                        Some((expanded, !typing))
+                    })
+                    .ok()
+                    .flatten()
+                })
+                .unwrap_or_default();
             let s = state.read(cx);
             json!({
                 "confirm": confirm,
@@ -289,6 +318,8 @@ pub async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
                 "panes": s.session_window.ids(),
                 "keyboard": keyboard,
                 "composer": composer,
+                "expanded": expanded,
+                "boardKeys": board_keys,
                 "preview": s.preview_session_id,
                 "agents": s.agent_view.as_ref().map(|(id, _)| id.clone()),
                 "search": search,

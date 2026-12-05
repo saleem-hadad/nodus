@@ -10,6 +10,7 @@ use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use nodus_board::mention::Composed;
 use nodus_domain::SessionStatus;
 
 use super::look;
@@ -27,6 +28,14 @@ const RADIUS: f32 = 22.;
 /// The widest the composer gets in the session window, as the column above.
 const COMPOSER_W: f32 = 780.;
 
+/// The menu open over the field: the `/` menu (CHAT-042) or the `@`
+/// picker (CHAT-056).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Slash,
+    Mention,
+}
+
 /// Which queued prompts have `Send now` (CHAT-023, CHAT-049).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SendNow {
@@ -40,8 +49,8 @@ enum SendNow {
 
 impl ChatView {
     /// CHAT-020: Return sends (or queues while Claude works), ⌘Return sends
-    /// at once, Esc stops Claude; ⇧Return is a new line. CHAT-045: Esc
-    /// closes the `/` menu first.
+    /// at once, Esc stops Claude; ⇧Return is a new line. CHAT-045, CHAT-058:
+    /// Esc closes the `/` menu or the `@` picker first.
     fn composer_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         let k = &e.keystroke;
         let m = k.modifiers;
@@ -56,6 +65,7 @@ impl ChatView {
                 self.model_open = false;
                 cx.notify();
             }
+            "escape" if self.mention_dismiss(window, cx) => cx.stop_propagation(),
             "escape" if self.slash_dismiss(window, cx) => cx.stop_propagation(),
             "escape" if busy => {
                 cx.stop_propagation();
@@ -104,11 +114,18 @@ impl ChatView {
                 .child(SharedString::from(e))
         });
         let menu = self.render_slash_menu(&t, window, cx);
-        let menu_open = menu.is_some();
+        let picker = self.render_mention_menu(&t, window, cx);
+        let menu_open = if picker.is_some() {
+            Some(Menu::Mention)
+        } else {
+            menu.is_some().then_some(Menu::Slash)
+        };
         let mic = self.mic(window, cx);
         let send = self.send_button(&t, busy, window, cx);
         let stop = busy.then(|| self.stop_button(&t, cx));
         let field = Textarea::new(&self.composer)
+            // CHAT-058: a mention is a chip.
+            .token(super::mention::chip(&t, self.scale))
             .appearance(false)
             .xsmall()
             .text_size(self.px(14.))
@@ -168,7 +185,8 @@ impl ChatView {
             .child(mic)
             .children(stop)
             .child(send)
-            .children(menu);
+            .children(menu)
+            .children(picker);
         let side = if self.in_card { 10. } else { 24. };
         div()
             .flex_none()
@@ -179,20 +197,21 @@ impl ChatView {
             .pt(self.px(4.))
             .pb(self.px(if self.in_card { 10. } else { 18. }))
             .on_key_down(cx.listener(Self::composer_key))
-            // CHAT-045: ↑, ↓ and Tab are the field's own bindings, which run
-            // before any key handler, so the `/` menu takes them as actions.
+            // CHAT-045, CHAT-058: ↑, ↓ and Tab are the field's own bindings,
+            // which run before any key handler, so the `@` picker and the `/`
+            // menu take them as actions.
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
-                if this.slash_move(true, window, cx) {
+                if this.mention_move(true, window, cx) || this.slash_move(true, window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
-                if this.slash_move(false, window, cx) {
+                if this.mention_move(false, window, cx) || this.slash_move(false, window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                if this.slash_complete(None, window, cx) {
+                if this.mention_pick(None, window, cx) || this.slash_complete(None, window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -238,6 +257,7 @@ impl ChatView {
                 .text_size(self.px(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
         };
+        // CHAT-062: a message with mentions shows what was typed.
         let words = |text: &str| {
             div()
                 .flex_1()
@@ -245,7 +265,7 @@ impl ChatView {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .child(SharedString::from(text.replace('\n', " ")))
+                .child(SharedString::from(Composed::shown(text).replace('\n', " ")))
         };
         let row = || {
             div()
@@ -560,16 +580,19 @@ impl ChatView {
         t: &Tokens,
         live: bool,
         status: Option<SessionStatus>,
-        menu_open: bool,
+        menu_open: Option<Menu>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let text = match (live, status) {
-            _ if menu_open => "↑↓ choose · ↩ runs · ⇥ completes · Esc closes",
+            _ if menu_open == Some(Menu::Mention) => "↑↓ choose · ↩ or ⇥ picks · Esc closes",
+            _ if menu_open == Some(Menu::Slash) => "↑↓ choose · ↩ runs · ⇥ completes · Esc closes",
             _ if self.dialog => "Claude is asking something in the terminal below",
             (false, _) => "Not running · sending resumes it",
             (true, Some(SessionStatus::Working)) => "Working · ↩ queues · ⌘↩ sends now · Esc stops",
             (true, Some(SessionStatus::Waiting)) => "Claude is asking something below · ↩ queues",
+            // CHAT-061
+            _ if self.can_mention(cx) => "↩ sends · ⇧↩ new line · / for commands · @ for rails",
             _ => "↩ sends · ⇧↩ new line · / for commands",
         };
         let open = self.dock.open;

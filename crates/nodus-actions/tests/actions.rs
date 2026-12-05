@@ -561,6 +561,12 @@ mod stand_in {
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), "Guessing took too long");
-        assert_eq!(started.elapsed(), nodus_actions::GUESS_TIMEOUT);
+        // Paused time can skip the second a stopped run's pipes get to close.
+        let elapsed = started.elapsed();
+        let limit = nodus_actions::GUESS_TIMEOUT;
+        assert!(
+            (limit..=limit + std::time::Duration::from_secs(1)).contains(&elapsed),
+            "{elapsed:?}"
+        );
     }
 }

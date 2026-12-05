@@ -44,7 +44,7 @@ pub use arrows::RailMessage;
 pub use create_rail::MadeRail;
 pub use held::IN_A_VIEW;
 pub use order::Tickets;
-pub use setup::{RailSetUp, SetupContext};
+pub use setup::{GuessContext, RailSetUp, SetupContext};
 pub use tools::{MarkedDone, NOT_ON_A_TICKET, SAY_WHICH_TICKET, YOURS_AT_WORK};
 
 use crate::archive::archive_node;

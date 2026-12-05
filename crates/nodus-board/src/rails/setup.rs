@@ -1,6 +1,7 @@
 //! Setting a rail up from one line (spec 23, RAIL-172…RAIL-186), added
-//! after 1.0.54: what the drafting run is told about the board (RAIL-180's
-//! listing of its rails), and Claude's draft applied (RAIL-184): this
+//! after 1.0.54: what the guessing and drafting runs are told about the
+//! board (RAIL-180's listing of its rails), the key a rail's guesses are
+//! kept by (RAIL-181), and Claude's draft applied (RAIL-184): this
 //! rail's settings, the other rails the line asks for in a row beside it,
 //! the arrows between them, and brains for the core to start, as one step
 //! of the board's history that ⌘Z takes back (RAIL-186). `rails:restore`
@@ -74,6 +75,60 @@ pub struct SetupContext {
     pub rails: Vec<String>,
     pub from: Vec<String>,
     pub to: Vec<String>,
+}
+
+/// What a rail's guesses are asked with (RAIL-180): its name, the board's
+/// rails as RAIL-180 lists them, the rails whose arrows lead into it (for
+/// its own guesses only), and the key its answer is kept by (RAIL-181).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuessContext {
+    pub name: String,
+    pub rails: Vec<String>,
+    pub from: Vec<String>,
+    pub key: u64,
+}
+
+/// RAIL-180: what a rail's guesses are asked with. For its own (`next`
+/// false), the board's other rails and the rails whose arrows lead into
+/// it, as its draft is asked (RAIL-182); for the rail after it, every
+/// rail, this one too, since what it does says what comes next. None when
+/// the rail isn't on the board.
+pub fn guess_context(board: &BoardState, rail_id: &str, next: bool) -> Option<GuessContext> {
+    let rail = board.rails.get(rail_id)?;
+    Some(GuessContext {
+        name: rail.name.clone(),
+        rails: rail_lines(board, (!next).then_some(rail_id)),
+        from: if next { Vec::new() } else { names_into(board, rail_id) },
+        key: guess_key(board),
+    })
+}
+
+/// RAIL-181: what the guesses' prompts are made from, as one number: the
+/// board's rails' names, jobs, processors, paces and modes, oldest first,
+/// and the links between rails. Tickets, places and where things sit
+/// don't count, nor does the repository.
+pub fn guess_key(board: &BoardState) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    let mut rails: Vec<&BoardRail> = board.rails.values().collect();
+    rails.sort_by(|a, b| a.created_at.total_cmp(&b.created_at));
+    rails.len().hash(&mut hasher);
+    for rail in rails {
+        (&rail.id, &rail.name, &rail.job, rail.processor, rail.pace, rail.mode).hash(&mut hasher);
+    }
+    let mut links: Vec<&BoardLink> = board
+        .links
+        .values()
+        .filter(|l| {
+            let on_a_rail = |node: Option<&str>| node.is_some_and(|id| board.rails.get(id).is_some());
+            on_a_rail(l.from.node.as_deref()) && on_a_rail(l.to.node.as_deref())
+        })
+        .collect();
+    links.sort_by(|a, b| a.created_at.total_cmp(&b.created_at));
+    for link in links {
+        (&link.from.node, &link.to.node).hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// The names of the rails a rail's links lead to, oldest first.
@@ -556,6 +611,12 @@ impl Board {
         })
     }
 
+    /// RAIL-180: what the rail's guesses are asked with, for its own or
+    /// (`next`) for the rail after it, while the rail is on the board.
+    pub fn guess_context(&self, project_id: &str, rail_id: &str, next: bool) -> Option<GuessContext> {
+        self.read_board(project_id, |_, board| guess_context(board, rail_id, next))
+    }
+
     /// RAIL-184 `rails:draft-rail`'s answer applied to the rail, which was
     /// `was` when the draft started, and saved once. The step (RAIL-186)
     /// holds this rail as it was and is, the rails and links the draft made
@@ -690,6 +751,126 @@ mod tests {
         assert_eq!(names_into(&board, "r"), ["Building"]);
         assert_eq!(names_out_of(&board, "b"), ["Release"]);
         assert!(names_into(&board, "b").is_empty());
+    }
+
+    fn link(id: &str, from: nodus_domain::LinkEnd, to: nodus_domain::LinkEnd, created_at: f64) -> BoardLink {
+        BoardLink {
+            id: id.into(),
+            from,
+            to,
+            color: InkColor::Graphite,
+            label: String::new(),
+            by: None,
+            transfer: Some(Transfer::Move),
+            created_at,
+            style: Default::default(),
+            extra: Map::new(),
+        }
+    }
+
+    /// Building → Rail 2, a new rail, and Release on its own.
+    fn guessing_board() -> BoardState {
+        use nodus_domain::LinkEnd;
+        let mut board = BoardState::default();
+        let mut build = rail("b");
+        build.name = "Building".into();
+        build.job = Some("Build what the ticket says.".into());
+        let mut new = rail("n");
+        new.name = "Rail 2".into();
+        new.created_at = 2.0;
+        let mut release = rail("r");
+        release.name = "Release".into();
+        release.processor = RailProcessor::None;
+        release.pace = 1;
+        release.created_at = 3.0;
+        for r in [build, new, release] {
+            board.rails.insert(r.id.clone(), r);
+        }
+        let to_new = link("l1", LinkEnd::on("b"), LinkEnd::on("n"), 1.0);
+        board.links.insert(to_new.id.clone(), to_new);
+        board
+    }
+
+    #[test]
+    fn rail_180_asks_for_a_rails_own_guesses_with_the_other_rails() {
+        let board = guessing_board();
+        let own = guess_context(&board, "n", false).unwrap();
+        assert_eq!(own.name, "Rail 2");
+        assert_eq!(
+            own.rails,
+            [
+                "- Building: a fresh session for each ticket, 2 at a time, simple. Job: Build what the ticket says. Arrows to: Rail 2.",
+                "- Release: no session, 1 at a time, simple.",
+            ]
+        );
+        assert_eq!(own.from, ["Building"]);
+        assert!(guess_context(&board, "gone", false).is_none());
+        // The board's only rail: no other rails.
+        let mut alone = BoardState::default();
+        alone.rails.insert("a".into(), rail("a"));
+        let own = guess_context(&alone, "a", false).unwrap();
+        assert!(own.rails.is_empty() && own.from.is_empty());
+    }
+
+    #[test]
+    fn rail_180_asks_for_the_next_rail_with_every_rail() {
+        let board = guessing_board();
+        let next = guess_context(&board, "b", true).unwrap();
+        assert_eq!(next.name, "Building");
+        assert_eq!(next.rails, rail_lines(&board, None));
+        assert_eq!(next.rails.len(), 3);
+        assert!(
+            next.from.is_empty(),
+            "only a rail's own guesses say where its tickets come from"
+        );
+        // What it's made from is the same either way.
+        assert_eq!(next.key, guess_context(&board, "n", false).unwrap().key);
+    }
+
+    #[test]
+    fn rail_181_keys_guesses_by_what_the_prompt_is_made_from() {
+        use nodus_domain::LinkEnd;
+        let board = guessing_board();
+        let key = guess_key(&board);
+        assert_eq!(guess_key(&board.clone()), key);
+        // Tickets, places and where things sit don't count; nor do links
+        // that don't join two rails, or what a link carries.
+        let mut same = board.clone();
+        let b = same.rails.get_mut("b").unwrap();
+        (b.x, b.y, b.w, b.h) = (500.0, 400.0, 600.0, 700.0);
+        b.does = Some("builds it".into());
+        b.cleared = vec!["t1".into()];
+        let t = ticket("t1", 1, "b");
+        same.tickets.insert(t.id.clone(), t);
+        let loose = link("l2", LinkEnd::on("b"), LinkEnd::at(5.0, 5.0), 2.0);
+        same.links.insert(loose.id.clone(), loose);
+        same.links.get_mut("l1").unwrap().transfer = Some(Transfer::Copy);
+        assert_eq!(guess_key(&same), key);
+        // The rails' names, jobs, processors, paces and modes do, and the
+        // links between rails.
+        let changes: [fn(&mut BoardState); 7] = [
+            |b| b.rails.get_mut("r").unwrap().name = "Ship".into(),
+            |b| b.rails.get_mut("r").unwrap().job = Some("Ship it.".into()),
+            |b| b.rails.get_mut("r").unwrap().processor = RailProcessor::Fresh,
+            |b| b.rails.get_mut("r").unwrap().pace = 3,
+            |b| b.rails.get_mut("r").unwrap().mode = RailMode::Brain,
+            |b| {
+                let l = link("l3", LinkEnd::on("n"), LinkEnd::on("r"), 4.0);
+                b.links.insert(l.id.clone(), l);
+            },
+            |b| {
+                b.links.shift_remove("l1");
+            },
+        ];
+        for (i, change) in changes.into_iter().enumerate() {
+            let mut changed = board.clone();
+            change(&mut changed);
+            assert_ne!(guess_key(&changed), key, "change {i}");
+        }
+        let mut more = board.clone();
+        let extra = rail("x");
+        more.rails.insert(extra.id.clone(), extra);
+        assert_ne!(guess_key(&more), key);
     }
 
     #[test]

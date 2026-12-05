@@ -118,12 +118,12 @@ pub fn rail_draft_args(ask: &RailAsk<'_>, sentence: &str) -> Vec<String> {
 }
 
 /// A text of the answer, trimmed.
-fn text<'a>(fields: &'a Map<String, Value>, key: &str) -> &'a str {
+pub(crate) fn text<'a>(fields: &'a Map<String, Value>, key: &str) -> &'a str {
     fields.get(key).and_then(Value::as_str).map(trim).unwrap_or_default()
 }
 
 /// A text's first line with words, trimmed and cut to `max` units.
-fn first_line(text: &str, max: usize) -> String {
+pub(crate) fn first_line(text: &str, max: usize) -> String {
     let line = text.lines().map(trim).find(|l| !l.is_empty()).unwrap_or_default();
     slice_utf16(line, 0, max)
 }

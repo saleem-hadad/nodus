@@ -375,6 +375,13 @@ pub(crate) async fn answer(nodus: Nodus, member: Option<String>, request: Reques
             rail_id,
             sentence,
         } => done(channel, by.rails().draft_ticket(&project_id, &rail_id, &sentence).await),
+        // RAIL-193: guessed here and kept in this core's memory, so every
+        // member gets the same guesses from one run (RAIL-181).
+        Request::RailsSuggest {
+            project_id,
+            rail_id,
+            next,
+        } => done(channel, by.rails().suggest(&project_id, &rail_id, next).await),
         // RAIL-193: drafted and applied here; the member's app puts the
         // step in their history.
         Request::RailsDraftRail {

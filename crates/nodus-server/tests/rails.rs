@@ -17,8 +17,9 @@
 //! `push` pushes its branch through the App's credential helper and opens a
 //! pull request on the fake GitHub with `gh pr create` through the shim
 //! (SRV-083), after `$LOG/delay` seconds. Its `claude -p` drafts every
-//! ticket as the same one, and sets every rail up as Review then Merge
-//! (RAIL-193). The real claude is never run.
+//! ticket as the same one, sets every rail up as Review then Merge, and
+//! guesses Review, Release and Fix CI for any rail, writing each guessing
+//! prompt to `$LOG/guessed` (RAIL-193). The real claude is never run.
 //!
 //! `live_server_for_apps` (ignored) is the live recipe: the same world on a
 //! fixed port, for the app to connect to (see its comment).
@@ -531,6 +532,10 @@ LOG="@LOG@"
 if [ "$1" = "--version" ]; then echo "9.9.9 (Claude Code)"; exit 0; fi
 if [ "$1" = "-p" ]; then
   case "$*" in
+    *"You guess what a rail"*)
+      for a in "$@"; do last="$a"; done
+      printf '%s\n--\n' "$last" >> "$LOG/guessed"
+      echo '{"type":"result","is_error":false,"result":"","structured_output":{"guesses":[{"label":"Review the PRs","sentence":"Review each pull request, fix what you find and approve it."},{"label":"Release","sentence":"Tag a release once a week."},{"label":"Fix CI","sentence":"Fix what breaks the build."}]}}' ;;
     *doneWhen*) echo '{"type":"result","is_error":false,"result":"","structured_output":{"title":"Add a CSV export","brief":"Let people export their orders as a CSV file from the orders page.","doneWhen":["The export button downloads every order"],"links":[]}}' ;;
     *"Set up the rail"*) echo '{"type":"result","is_error":false,"result":"","structured_output":{"rail":{"name":"Review","job":"Review the PR and approve it.","does":"reviews each PR","processor":"fresh","pace":1,"brain":false},"more":[{"name":"Merge","job":"Merge the PR.","does":"merges each PR","processor":"session","pace":1,"brain":false}],"arrows":[{"from":"Review","to":"Merge","transfer":"move"}]}}' ;;
     *) echo '{"type":"result","is_error":false,"result":"OK"}' ;;
@@ -1712,6 +1717,80 @@ async fn an_app_sets_a_rail_up_on_the_server() {
     );
     let refused = app.rails().restore(&project.id, &merge).await.unwrap_err();
     assert_eq!(refused.channel, "rails:restore");
+}
+
+/// The prompts of the guessing runs the stand-in saw on the server
+/// (RAIL-180), oldest first.
+fn guessed(world: &World) -> Vec<String> {
+    let all = std::fs::read_to_string(world.log().join("guessed")).unwrap_or_default();
+    all.split("\n--\n")
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// RAIL-193: an app's `rails:suggest` on a server's board is guessed on
+/// the server and kept in its memory, so every member's app gets the same
+/// guesses from one run (RAIL-181), for a rail's own lane and for the rail
+/// after it. A server whose hello says `rails` but not `rail-setup` is
+/// refused without asking it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn members_get_the_servers_guesses_for_a_rail() {
+    let world = World::new(&[("Alpha", "tok-alpha")]).await;
+    let _host = world.host();
+    let server = world.serve();
+    let (alice, _a) = server.connect(ALICE_TOKEN).await;
+    let project = world.shop(&alice).await;
+    let at = nodus_core::Point { x: 0.0, y: 0.0 };
+
+    let app = world.app("alice").await;
+    let added = app.servers().add(&server.url, ALICE_TOKEN).await.unwrap();
+    connected(&app, &added.id).await;
+    app.servers().link(&added.id, &project.id).await.unwrap();
+    let made = app.rails().create(&project.id, Some(at), None).await.unwrap();
+    let own = app.rails().suggest(&project.id, &made.id, false).await.unwrap();
+    let labels: Vec<&str> = own.guesses.iter().map(|g| g.label.as_str()).collect();
+    assert_eq!(labels, ["Review the PRs", "Release", "Fix CI"]);
+    assert_eq!(own.guesses[1].sentence, "Tag a release once a week.");
+    let next = app.rails().suggest(&project.id, &made.id, true).await.unwrap();
+    assert_eq!(next, own);
+    let prompts = guessed(&world);
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(
+        prompts[0],
+        "Guess what the new rail “Rail” could do.\n\nThe board has no other rails."
+    );
+    assert_eq!(
+        prompts[1],
+        "Guess the rail that comes after “Rail”: its finished tickets go on to it.\n\nThe board’s rails:\n- Rail: a fresh session for each ticket, 2 at a time, simple."
+    );
+
+    // Bob's app gets them from the server's memory, with no run.
+    let bobs = world.app("bob").await;
+    let added = bobs.servers().add(&server.url, BOB_TOKEN).await.unwrap();
+    connected(&bobs, &added.id).await;
+    bobs.servers().link(&added.id, &project.id).await.unwrap();
+    assert_eq!(bobs.rails().suggest(&project.id, &made.id, false).await.unwrap(), own);
+    assert_eq!(bobs.rails().suggest(&project.id, &made.id, true).await.unwrap(), next);
+    assert_eq!(guessed(&world).len(), 2);
+    let gone = bobs.rails().suggest(&project.id, "gone", false).await.unwrap_err();
+    assert_eq!((gone.channel, gone.message()), ("rails:suggest", "That rail is gone"));
+
+    // A server that has rails but doesn't set them up.
+    let old = old_hello(&server.url, &["rails", "coordinators"]).await;
+    let app = world.app("old").await;
+    let added = app.servers().add(&old, ALICE_TOKEN).await.unwrap();
+    connected(&app, &added.id).await;
+    app.servers().link(&added.id, &project.id).await.unwrap();
+    let refused = app.rails().suggest(&project.id, &made.id, false).await.unwrap_err();
+    assert_eq!(
+        (refused.channel, refused.message()),
+        (
+            "rails:suggest",
+            "This server can’t set rails up yet. Update the server in Settings → Servers."
+        )
+    );
+    assert_eq!(guessed(&world).len(), 2);
 }
 
 /// The server as the app shows it, once the app is connected to it.

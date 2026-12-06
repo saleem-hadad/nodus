@@ -139,11 +139,18 @@ impl ParseState {
                     self.first_command.get_or_insert(u.text);
                 } else {
                     // 16 CHAT-062: a message sent with `@` mentions is
-                    // summed up by what was typed, not its context.
+                    // summed up by what was typed, not its context; CHAT-069:
+                    // one with pictures or files by its words, not their
+                    // lines (typed in, it's all one paste).
                     let full = prompt_full(&u.text);
                     let summary = match nodus_domain::split_mentioned(&full) {
-                        Some((_, typed)) => prompt_summary(typed),
-                        None => prompt_summary(&u.text),
+                        Some((_, typed)) => {
+                            prompt_summary(&nodus_domain::attached_summary(typed).unwrap_or_else(|| typed.to_owned()))
+                        }
+                        None => match nodus_domain::attached_summary(&full) {
+                            Some(words) => prompt_summary(&words),
+                            None => prompt_summary(&u.text),
+                        },
                     };
                     self.first_prompt.get_or_insert_with(|| summary.clone());
                     self.last_prompt = Some(summary);
@@ -396,6 +403,21 @@ mod tests {
         assert_eq!(meta.title, "Tidy @Building");
         assert_eq!(meta.first_prompt.as_deref(), Some("Tidy @Building"));
         assert_eq!(meta.last_prompt.as_deref(), Some("Tidy @Building please"));
+    }
+
+    /// 16 CHAT-069: a message with pictures and files names the session by
+    /// its words, typed in (one paste, a picture marked) or not.
+    #[test]
+    fn a_message_with_attachments_is_summed_up_by_its_words() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join(format!("{ID}.jsonl"));
+        let sent = "Why does it fail?\n\nAttached:\n- An image: `/u/captures/1.png`\n- A file: `/tmp/a.log`";
+        let typed = format!("[Image #1]<pasted_content>{sent}</pasted_content>");
+        let only = "Attached:\n- A file: `/tmp/a.log`";
+        write_lines(&file, &[prompt(&typed, 1), reply("Done", "m1", 2), prompt(only, 3)]);
+        let meta = read(&file).meta;
+        assert_eq!(meta.title, "Why does it fail?");
+        assert_eq!(meta.last_prompt.as_deref(), Some("1 file"));
     }
 
     fn date_ms(s: u32) -> f64 {

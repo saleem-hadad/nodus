@@ -4,13 +4,12 @@
 use std::time::Duration;
 
 use gpui::component::Sizable as _;
-use gpui::component::input::{IndentInline, MoveDown, MoveUp, Textarea};
+use gpui::component::input::{IndentInline, MoveDown, MoveUp, Paste, Textarea};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, Context, ExternalPaths, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use nodus_board::mention::Composed;
 use nodus_domain::SessionStatus;
 
 use super::look;
@@ -168,12 +167,28 @@ impl ChatView {
         } else {
             None
         };
-        let pill = div()
-            .relative()
+        // CHAT-063: what the message carries, over the field.
+        let attached = self.render_attached(&t, cx);
+        let chips = attached.is_some();
+        let row = div()
             .flex()
             .items_end()
             .gap(self.px(6.))
-            .pl(self.px(16.))
+            .child(div().flex_1().min_w_0().child(field))
+            .child(mic)
+            .children(stop)
+            .child(send);
+        // CHAT-064: files dragged over the chat light the composer, which
+        // says it takes them.
+        let group = self.drop_group(cx);
+        let takes = self.takes_attachments();
+        let (accent, wash) = (t.accent, look::drop_wash(&t));
+        let pill = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(self.px(6.))
+            .pl(self.px(if chips { 8. } else { 16. }))
             .pr(self.px(7.))
             .py(self.px(7.))
             .rounded(self.px(RADIUS))
@@ -181,11 +196,15 @@ impl ChatView {
             .border_color(ai::lerp(t.border, t.border_strong, focus))
             .bg(look::field_bg(&t))
             .shadow(shadows)
+            .when(takes, |d| {
+                // A drag-over style needs a hitbox of its own, which a group gives.
+                d.group(SharedString::from(format!("{group}-pill")))
+                    .group_drag_over::<ExternalPaths>(group.clone(), move |s| s.border_color(accent).bg(wash))
+            })
             .children(light)
-            .child(div().flex_1().min_w_0().child(field))
-            .child(mic)
-            .children(stop)
-            .child(send)
+            .children(attached)
+            .child(row.when(chips, |d| d.pl(self.px(8.))))
+            .when(takes, |d| d.child(self.drop_hint(&t, group)))
             .children(menu)
             .children(picker);
         let side = if self.in_card { 10. } else { 24. };
@@ -213,6 +232,13 @@ impl ChatView {
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
                 if this.mention_pick(None, window, cx) || this.slash_complete(None, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            // CHAT-065: ⌘V with a picture or files attaches them, before the
+            // field pastes text.
+            .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                if this.paste_attachments(window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -258,7 +284,8 @@ impl ChatView {
                 .text_size(self.px(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
         };
-        // CHAT-062: a message with mentions shows what was typed.
+        // CHAT-062: a message with mentions shows what was typed; CHAT-071:
+        // and how many pictures and files it carries.
         let words = |text: &str| {
             div()
                 .flex_1()
@@ -266,7 +293,7 @@ impl ChatView {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .child(SharedString::from(Composed::shown(text).replace('\n', " ")))
+                .child(SharedString::from(super::attach::one_line(text)))
         };
         let row = || {
             div()
@@ -425,7 +452,7 @@ impl ChatView {
     /// CHAT-041: the accent once there's something to send, springing up
     /// as it fills; grey while the field is empty.
     fn send_button(&mut self, t: &Tokens, busy: bool, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
-        let empty = self.composer.read(cx).value().trim().is_empty();
+        let empty = self.composer.read(cx).value().trim().is_empty() && self.attached.is_empty();
         let id = cx.entity_id();
         let target = if empty { 0f32 } else { 1. };
         let ready = transition(
@@ -473,6 +500,32 @@ impl ChatView {
                 let now = e.modifiers().platform || e.modifiers().control;
                 let _ = me.update(cx, |this, cx| this.submit(now, window, cx));
             })
+            .into_any_element()
+    }
+
+    /// CHAT-064: over the field while files are dragged over the chat, the
+    /// word that it takes them.
+    fn drop_hint(&self, t: &Tokens, group: SharedString) -> AnyElement {
+        let accent = t.accent;
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .rounded(self.px(RADIUS - 1.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(self.px(6.))
+            .bg(look::drop_wash(t))
+            .text_size(self.px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(accent)
+            .opacity(0.)
+            .group(SharedString::from(format!("{group}-hint")))
+            .group_drag_over::<ExternalPaths>(group, |s| s.opacity(1.))
+            .child(icon(Icon::Plus, 14. * self.scale, 2., accent))
+            .child("Drop to attach")
             .into_any_element()
     }
 

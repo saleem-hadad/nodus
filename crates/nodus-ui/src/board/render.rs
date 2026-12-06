@@ -1542,6 +1542,12 @@ impl Render for BoardCanvas {
             .on_drop::<gpui::ExternalPaths>(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
                 let at = window.mouse_position();
                 let at = this.bounds.contains(&at).then(|| this.to_flow(at));
+                // CHAT-064: on an expanded card's chat, they're attached to
+                // its next message.
+                if let Some(chat) = at.and_then(|at| this.chat_at(at, cx)) {
+                    chat.update(cx, |c, cx| c.attach_dropped(paths.paths(), window, cx));
+                    return;
+                }
                 this.drop_files(paths.paths().to_vec(), at, cx);
             }))
             .on_drop::<crate::git::diff_modal::DraggedFile>(cx.listener(

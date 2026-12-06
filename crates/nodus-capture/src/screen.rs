@@ -19,7 +19,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use image::{DynamicImage, ImageFormat, imageops::FilterType};
 use nodus_domain::js;
 use nodus_domain::{
-    CaptureAttachment, ClipboardOffer, FileAttachment, ImageAttachment, MAX_COPIED_CHARS, TabAttachment,
+    Attaching, CaptureAttachment, ClipboardOffer, FileAttachment, ImageAttachment, MAX_COPIED_CHARS, MAX_PICTURE_BYTES,
+    TabAttachment,
 };
 use nodus_platform::process::{Command, NODE_MAX_BUFFER};
 use nodus_platform::secrets::encode_base64;
@@ -488,6 +489,69 @@ pub fn describe_files(paths: &[String]) -> Vec<CaptureAttachment> {
 pub fn describe_dropped(paths: &[String]) -> Vec<CaptureAttachment> {
     let absolute: Vec<String> = paths.iter().filter(|p| is_absolute(p)).cloned().collect();
     describe_files(&absolute)
+}
+
+/// The pictures Claude Code reads as images from their path (its own
+/// `\.(png|jpe?g|gif|webp)$`, any case): copied as they are (CHAT-064).
+pub const CLAUDE_PICTURES: [ImageFormat; 4] =
+    [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Gif, ImageFormat::WebP];
+
+/// Files dropped on a session's chat, attached (CHAT-064): each picture
+/// copied into `captures/`, so the original can move or go (as PNG when
+/// Claude Code wouldn't read its format), and every other file or folder by
+/// its own path, where it is. Relative paths and things gone are left out,
+/// and so is a picture over [`MAX_PICTURE_BYTES`], by name. A file whose
+/// name says picture but whose bytes aren't one is a file.
+pub fn attach_dropped(paths: &[String], user_data: &Path) -> Attaching {
+    let mut out = Attaching::default();
+    for path in paths.iter().filter(|p| is_absolute(p)).take(MAX_FILES) {
+        let Ok(meta) = fs::metadata(path) else { continue };
+        let format = ImageFormat::from_path(path).ok().filter(|_| meta.is_file());
+        if format.is_some() && meta.len() > MAX_PICTURE_BYTES {
+            out.too_big.push(basename(path));
+            continue;
+        }
+        let picture = format
+            .and_then(|_| fs::read(path).ok())
+            .and_then(|bytes| keep_picture(&bytes, user_data, false));
+        match picture {
+            Some(image) => out.attachments.push(CaptureAttachment::Image(image)),
+            None => out.attachments.extend(describe_files(std::slice::from_ref(path))),
+        }
+    }
+    out
+}
+
+/// A picture pasted into a session's chat (CHAT-065), copied into
+/// `captures/` as [`attach_dropped`] copies one; nothing when the bytes
+/// aren't a picture, and `too_big` past [`MAX_PICTURE_BYTES`].
+pub fn attach_pasted(bytes: &[u8], user_data: &Path) -> Attaching {
+    let mut out = Attaching::default();
+    if bytes.len() as u64 > MAX_PICTURE_BYTES {
+        out.too_big.push("The pasted image".into());
+    } else if let Some(image) = keep_picture(bytes, user_data, true) {
+        out.attachments.push(CaptureAttachment::Image(image));
+    }
+    out
+}
+
+/// A picture's bytes saved in `captures/` under a new name: as they are in
+/// a format Claude Code reads, else as PNG. Nothing when they don't decode
+/// or can't be written.
+fn keep_picture(bytes: &[u8], user_data: &Path, copied: bool) -> Option<ImageAttachment> {
+    let image = decode(bytes)?;
+    let format = image::guess_format(bytes).ok().filter(|f| CLAUDE_PICTURES.contains(f));
+    let (ext, kept) = match format {
+        Some(format) => (format.extensions_str()[0], None),
+        None => ("png", Some(png_of(&image))),
+    };
+    let file = shots_dir(user_data).join(format!("{}.{ext}", uuid::Uuid::new_v4()));
+    fs::write(&file, kept.as_deref().unwrap_or(bytes)).ok()?;
+    Some(ImageAttachment {
+        path: file.to_string_lossy().into_owned(),
+        thumb: thumb_of(&image),
+        copied: copied.then_some(true),
+    })
 }
 
 /// Clears away screenshots and copied images older than 30 days, by when

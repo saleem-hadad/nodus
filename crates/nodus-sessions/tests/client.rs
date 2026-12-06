@@ -819,6 +819,41 @@ async fn host_122_a_prompt_is_pasted_then_entered_200_ms_later() {
     assert!(started.elapsed() >= Duration::from_millis(200));
 }
 
+/// Spec 16 CHAT-068: a prompt carrying pictures has the ones that are there
+/// pasted on their own first (Claude Code takes them as images), then its
+/// text 600 ms later, then Return 200 ms after that.
+#[tokio::test(start_paused = true)]
+async fn chat_068_attached_pictures_are_pasted_ahead_of_the_words() {
+    let setup = Setup::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two) = (dir.path().join("1.png"), dir.path().join("2.jpg"));
+    std::fs::write(&one, b"png").unwrap();
+    std::fs::write(&two, b"jpg").unwrap();
+    let gone = dir.path().join("gone.png");
+    let (client, mut conn) = adopted(&setup, json!([session("s1", "p1", "")])).await;
+    let message = format!(
+        "Fix it\n\nAttached:\n- An image: `{}`\n- A file: `/tmp/r.pdf`\n- An image: `{}`\n- An image: `{}`",
+        one.display(),
+        gone.display(),
+        two.display()
+    );
+    let started = tokio::time::Instant::now();
+    client.send_prompt("s1", &message);
+    let paste =
+        |text: &str| json!({"type": "write", "sessionId": "s1", "data": format!("\u{1b}[200~{text}\u{1b}[201~")});
+    assert_eq!(
+        conn.recv().await,
+        Some(paste(&format!("{}\n{}", one.display(), two.display())))
+    );
+    assert_eq!(conn.recv().await, Some(paste(&message)));
+    assert!(started.elapsed() >= Duration::from_millis(600));
+    assert_eq!(
+        conn.recv().await,
+        Some(json!({"type": "write", "sessionId": "s1", "data": "\r"}))
+    );
+    assert!(started.elapsed() >= Duration::from_millis(800));
+}
+
 #[tokio::test]
 async fn host_125_kills_every_session_of_a_project() {
     let setup = Setup::new();

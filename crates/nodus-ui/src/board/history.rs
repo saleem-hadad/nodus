@@ -169,10 +169,13 @@ impl BoardCanvas {
 
     /// 23 RAIL-177, RAIL-186: a rail's draft that was applied glows as a
     /// session's changes do, and is one step of the user's, where their
-    /// next one would go, so one ⌘Z takes it all back.
-    pub(crate) fn draft_landed(&mut self, change: Change, cx: &mut Context<'_, Self>) {
+    /// next one would go, so one ⌘Z takes it all back. RAIL-192: a rail
+    /// the arrow out made has its step already, which the draft joins.
+    pub(crate) fn draft_landed(&mut self, rail: &str, change: Change, cx: &mut Context<'_, Self>) {
         self.light_up(change.touched(), cx);
-        self.history.commit(None, change);
+        if let Some(change) = self.join_grown_step(rail, Some(change)) {
+            self.history.commit(None, change);
+        }
     }
 
     /// SRV-183: on a server board, a session's changes are its starter's

@@ -1559,6 +1559,8 @@ impl Render for BoardCanvas {
         let ink_dock = (!read_only).then(|| self.render_ink_dock(window, cx));
         // SHAPE-063: the menu of shapes, over the board's surface.
         let shape_menu = self.render_shape_menu(window, cx);
+        // RAIL-190: `Next after <rail>` at the end of an arrow out of a rail.
+        let grow_menu = self.render_grow_menu(window, cx);
         // SHAPE-070, LINK-030: the bar over the selected shape or link.
         let shape_bar = self.render_shape_bar(window, cx);
         // SEL-001, ASK-020: the bar over what else is picked.
@@ -1654,6 +1656,7 @@ impl Render for BoardCanvas {
             .children(rail_pills)
             .children(add_bar)
             .children(shape_menu)
+            .children(grow_menu)
             .children(read_only_cover)
             .children(following)
             .child(pill)

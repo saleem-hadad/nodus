@@ -60,7 +60,12 @@
 //!                                                  lanes: [{rail, name, text, focused, error,
 //!                                                  drafting, guesses ("coming" | [{label,
 //!                                                  sentence}] | null), boxes: [{part: field |
-//!                                                  guess, x, y, w, h}]}] (RAIL-174's that ask)}
+//!                                                  guess, x, y, w, h}]}] (RAIL-174's that ask),
+//!                                                  grow: {rail, end, making, describe, guesses,
+//!                                                  hot, field: {text, focused} | null, menu: {x,
+//!                                                  y, w, h}, rows: [{part: guess:<i> | thinking |
+//!                                                  describe | empty | field, x, y, w, h}]} | null
+//!                                                  (RAIL-190's menu)}
 //! {"cmd":"pick","label":"Restore to board"}       the open context menu's row or tile, chosen
 //! {"cmd":"wait","ms":300}
 //! {"cmd":"idle"}                                    until the window stops drawing

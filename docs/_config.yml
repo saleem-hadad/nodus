@@ -1,4 +1,0 @@
-# GitHub Pages builds the site from docs/. The behavior specs live here too
-# but aren't pages: their text has `{{`, which Jekyll's Liquid can't parse.
-exclude:
-  - specs

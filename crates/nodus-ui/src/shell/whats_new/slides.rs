@@ -24,6 +24,13 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
+        version: "1.0.58",
+        title: "Attach pictures and files",
+        text: "Drop or paste pictures and files into a chat or the prompt bar to send them to Claude.",
+        light: shot!("1.0.58-attach-light"),
+        dark: shot!("1.0.58-attach-dark"),
+    },
+    Slide {
         version: "1.0.57",
         title: "Server rails keep going",
         text: "After a server update, rails keep going. If nodus-host must restart first, they say so.",

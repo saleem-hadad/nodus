@@ -24,6 +24,13 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
+        version: "1.0.57",
+        title: "Server rails keep going",
+        text: "After a server update, rails keep going. If nodus-host must restart first, they say so.",
+        light: shot!("1.0.57-host-restart-light"),
+        dark: shot!("1.0.57-host-restart-dark"),
+    },
+    Slide {
         version: "1.0.56",
         title: "Set up a rail in a line",
         text: "Click one of Claude’s guesses or say what it does. It then explains itself in a sentence.",

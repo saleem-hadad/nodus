@@ -24,6 +24,13 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
+        version: "1.0.55",
+        title: "Add tickets faster",
+        text: "Click + Add ticket under a rail and say what needs doing. Claude prepares it.",
+        light: shot!("1.0.55-add-bar-light"),
+        dark: shot!("1.0.55-add-bar-dark"),
+    },
+    Slide {
         version: "1.0.54",
         title: "Mention a rail",
         text: "Type @ and a rail’s name in a chat or the prompt bar to hand that rail the work.",

@@ -309,7 +309,7 @@ pub struct ChatView {
     /// What the last send or queue couldn't do.
     pub(crate) error: Option<String>,
     /// The pictures and files the next message carries (CHAT-063).
-    pub(crate) attached: super::attach::Attached,
+    pub(crate) attached: crate::components::attach::Attached,
     pub(crate) sending: bool,
     /// The API error whose `Continue` was pressed, which offers it once (CHAT-053).
     pub(crate) continued: Option<String>,
@@ -429,7 +429,7 @@ impl ChatView {
             in_card,
             terminal_enabled: true,
             error: None,
-            attached: super::attach::Attached::default(),
+            attached: crate::components::attach::Attached::default(),
             sending: false,
             continued: None,
             pending: None,

@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use super::look;
 use super::view::{ChatView, RowKind};
+use crate::components::attach;
 use crate::components::icon::{Icon, icon};
 use crate::theme::motion;
 use crate::theme::tokens::Tokens;
@@ -411,15 +412,16 @@ impl ChatView {
         for (n, attachment) in attachments.iter().enumerate() {
             let id = ("chat-carried", i * 100 + n);
             row = match attachment {
-                nodus_domain::CaptureAttachment::Image(image) => row.child(self.picture_chip(
+                nodus_domain::CaptureAttachment::Image(image) => row.child(attach::picture_chip(
                     id,
                     gpui::ImageSource::from(std::path::PathBuf::from(&image.path)),
                     &image.path,
                     64.,
+                    self.scale,
                     t,
                 )),
                 nodus_domain::CaptureAttachment::File(file) => {
-                    row.child(self.file_chip(id, &file.name, &file.path, t).pr(self.px(10.)))
+                    row.child(attach::file_chip(id, &file.name, &file.path, self.scale, t).pr(self.px(10.)))
                 }
                 _ => row,
             };

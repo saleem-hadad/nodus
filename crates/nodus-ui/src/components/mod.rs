@@ -3,6 +3,7 @@
 //! ColorSwatches, SplitButton, FolderIcon, UsageStats, RunningCount).
 
 pub mod ambient;
+pub mod attach;
 pub mod button;
 pub mod clock_ring;
 pub mod color_swatches;

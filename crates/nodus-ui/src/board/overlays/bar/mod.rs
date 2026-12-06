@@ -2,8 +2,9 @@
 //! said starts a session; `/view` and `/note` make those instead; with one
 //! session selected it's sent into that session, and with more selected
 //! they go to the new session as context, as do the rails mentioned with
-//! `@` (BAR-043: the composer's picker and chips, `components::mention`).
-//! This file holds its state and what it does; `view.rs` draws it,
+//! `@` (BAR-043: the composer's picker and chips, `components::mention`),
+//! and the pictures and files dropped on it or pasted (BAR-046: the
+//! composer's chips, `components::attach`). This file holds its state and what it does; `view.rs` draws it,
 //! `popovers.rs` the slash menu, the `@` picker and the colour picker. The
 //! board's side (`submit_from_bar`, `bar_into`, `bar_context_count`) is in
 //! `board/bar.rs`.
@@ -23,6 +24,7 @@ use nodus_domain::{BoardSnapshot, FolderColor, js};
 use crate::board::bar::Submission;
 use crate::board::canvas::BoardCanvas;
 use crate::board::layout::card_title;
+use crate::components::attach::{self, Attached, Attaches};
 use crate::components::mention::{MentionMenu, Mentions, content};
 
 /// What's open above the pill: the slash menu with its commands and the
@@ -81,6 +83,10 @@ pub(crate) struct Bar {
     pub placeholder: String,
     /// The mic's phase isn't idle (BAR-004), as of this frame.
     pub voice_busy: bool,
+    /// The pictures and files the next session prompt carries (BAR-046).
+    pub attached: Attached,
+    /// The pill's box, as last drawn (for the driver's `bar`).
+    pub pill_area: Option<gpui::Bounds<gpui::Pixels>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -111,6 +117,8 @@ impl Default for Bar {
             setting: false,
             placeholder: String::new(),
             voice_busy: false,
+            attached: Attached::default(),
+            pill_area: None,
             _subscriptions: Vec::new(),
         }
     }
@@ -135,6 +143,18 @@ impl Mentions for BoardCanvas {
 
     fn mention_board<'a>(&'a self, _: &'a gpui::App) -> Option<&'a BoardSnapshot> {
         self.board.as_ref()
+    }
+}
+
+/// BAR-046: the bar's field takes pictures and files as the composer does;
+/// what was left out (16 CHAT-066) shows as the toast.
+impl Attaches for BoardCanvas {
+    fn attached(&mut self) -> &mut Attached {
+        &mut self.overlays.bar.attached
+    }
+
+    fn left_out(&mut self, notice: String, cx: &mut Context<'_, Self>) {
+        self.show_toast(notice, cx);
     }
 }
 
@@ -267,6 +287,77 @@ impl BoardCanvas {
             || self.bar_sends_into().is_some()
             || self.overlays.bar.voice_busy
             || self.bar_context_count() > 0
+            || !bar.attached.is_empty()
+    }
+
+    /// BAR-046: the bar takes pictures and files while it would start a
+    /// session or send into one, on a board on this computer: a server's
+    /// Claude couldn't read the paths (16 CHAT-072).
+    pub(crate) fn bar_takes_attachments(&self, cx: &gpui::App) -> bool {
+        self.overlays.bar.target.is_none() && !self.on_server(cx)
+    }
+
+    /// BAR-046: files dropped on the bar, attached; the field takes the
+    /// keyboard.
+    pub(crate) fn bar_attach_dropped(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.bar_takes_attachments(cx) {
+            return;
+        }
+        let nodus = self.state.read(cx).nodus.clone();
+        if attach::attach_dropped(nodus, paths, cx) {
+            self.bar_focus_field(window, cx);
+        }
+    }
+
+    /// BAR-046: ⌘V in the field with files or a picture on the clipboard
+    /// attaches them; anything else pastes as text. True when it attached.
+    pub(crate) fn bar_paste_attachments(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        if !self.bar_takes_attachments(cx) {
+            return false;
+        }
+        let nodus = self.state.read(cx).nodus.clone();
+        attach::attach_pasted(nodus, cx)
+    }
+
+    /// The driver's `bar`: the prompt bar as last drawn, in points: its
+    /// words, token, the session it sends into, whether it's open and has
+    /// the keyboard, whether it takes attachments, its chips (BAR-046), the
+    /// pill's box and the toast over it.
+    pub(crate) fn bar_report(&self, cx: &gpui::App) -> serde_json::Value {
+        let bar = &self.overlays.bar;
+        let pill = bar.pill_area.map(|b| {
+            serde_json::json!({
+                "x": f32::from(b.origin.x), "y": f32::from(b.origin.y),
+                "w": f32::from(b.size.width), "h": f32::from(b.size.height),
+            })
+        });
+        serde_json::json!({
+            "text": bar.text,
+            "target": bar.target.map(|t| match t {
+                Target::View => "view",
+                Target::Note => "note",
+            }),
+            "into": self.bar_sends_into().map(|i| i.session_id),
+            "open": self.bar_open(),
+            "focused": bar.focused,
+            "sending": bar.sending,
+            "takes": self.bar_takes_attachments(cx),
+            "attached": bar.attached.items(),
+            "pill": pill,
+            "toast": self.toast.as_ref().map(|t| t.message.clone()),
+        })
+    }
+
+    /// BAR-046: a chip's × takes it off.
+    pub(crate) fn bar_detach(&mut self, index: usize, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.overlays.bar.attached.remove(index);
+        self.bar_focus_field(window, cx);
+        cx.notify();
     }
 
     /// BAR-017: a command picked from the menu.
@@ -399,18 +490,25 @@ impl BoardCanvas {
         }
     }
 
-    /// BAR-009…BAR-012: Return.
+    /// BAR-009…BAR-012: Return. BAR-047: what's attached goes with a
+    /// session's prompt, with no words too.
     pub(crate) fn bar_submit(&mut self, cx: &mut Context<'_, Self>) {
         let words = js::trim(&self.overlays.bar.text).to_owned();
         let menu_open = !self.bar_commands().is_empty();
-        if words.is_empty()
+        let target = self.overlays.bar.target;
+        let attachments = match target {
+            None => self.overlays.bar.attached.items().to_vec(),
+            Some(_) => Vec::new(),
+        };
+        if (words.is_empty() && attachments.is_empty())
             || self.bar_phase(cx) != nodus_voice::controller::Phase::Idle
             || self.overlays.bar.sending
             || menu_open
         {
             return;
         }
-        let submission = match self.overlays.bar.target {
+        let carried = !attachments.is_empty();
+        let submission = match target {
             Some(Target::View) => Submission::View { text: words },
             Some(Target::Note) => Submission::Note {
                 text: words,
@@ -424,8 +522,13 @@ impl BoardCanvas {
                         session_id: into.session_id,
                         text: words,
                         mentions,
+                        attachments,
                     },
-                    None => Submission::Session { text: words, mentions },
+                    None => Submission::Session {
+                        text: words,
+                        mentions,
+                        attachments,
+                    },
                 }
             }
         };
@@ -444,6 +547,10 @@ impl BoardCanvas {
                     c.overlays.bar.target = None;
                     c.overlays.bar.picking = false;
                     c.overlays.bar.clear_pending = true;
+                    // BAR-047: the chips went with it.
+                    if carried {
+                        c.overlays.bar.attached.take();
+                    }
                 }
                 cx.notify();
             });

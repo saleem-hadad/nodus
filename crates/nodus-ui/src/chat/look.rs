@@ -333,7 +333,7 @@ pub(crate) fn field_bg(t: &Tokens) -> Rgba {
 /// The composer while files are dragged over the chat (CHAT-064): its field
 /// washed with the accent.
 pub(crate) fn drop_wash(t: &Tokens) -> Rgba {
-    ai::lerp(field_bg(t), t.accent, if t.dark { 0.16 } else { 0.08 })
+    crate::components::attach::drop_wash(field_bg(t), t)
 }
 
 /// The purple of code's keywords and of searches (CHAT-047), the page

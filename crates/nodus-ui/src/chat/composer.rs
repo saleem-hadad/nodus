@@ -204,7 +204,15 @@ impl ChatView {
             .children(light)
             .children(attached)
             .child(row.when(chips, |d| d.pl(self.px(8.))))
-            .when(takes, |d| d.child(self.drop_hint(&t, group)))
+            .when(takes, |d| {
+                d.child(crate::components::attach::drop_hint(
+                    group,
+                    RADIUS - 1.,
+                    look::drop_wash(&t),
+                    self.scale,
+                    &t,
+                ))
+            })
             .children(menu)
             .children(picker);
         let side = if self.in_card { 10. } else { 24. };
@@ -500,32 +508,6 @@ impl ChatView {
                 let now = e.modifiers().platform || e.modifiers().control;
                 let _ = me.update(cx, |this, cx| this.submit(now, window, cx));
             })
-            .into_any_element()
-    }
-
-    /// CHAT-064: over the field while files are dragged over the chat, the
-    /// word that it takes them.
-    fn drop_hint(&self, t: &Tokens, group: SharedString) -> AnyElement {
-        let accent = t.accent;
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .rounded(self.px(RADIUS - 1.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(self.px(6.))
-            .bg(look::drop_wash(t))
-            .text_size(self.px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(accent)
-            .opacity(0.)
-            .group(SharedString::from(format!("{group}-hint")))
-            .group_drag_over::<ExternalPaths>(group, |s| s.opacity(1.))
-            .child(icon(Icon::Plus, 14. * self.scale, 2., accent))
-            .child("Drop to attach")
             .into_any_element()
     }
 

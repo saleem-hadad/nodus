@@ -301,6 +301,31 @@ impl ViewCommand {
     }
 }
 
+impl BoardRail {
+    /// SRV-227, RAIL-025: the ids of its tickets that would start now but
+    /// for a host of another protocol in the server's way, asked to stop
+    /// and not gone yet: `waitsForHost`. The server sets it at each step,
+    /// so its footer and those tickets' cards say they wait for `nodus-host`
+    /// to restart.
+    pub fn waits_for_host(&self) -> Vec<String> {
+        read(&self.extra, "waitsForHost").unwrap_or_default()
+    }
+
+    /// Whether this ticket is one of them.
+    pub fn holds_for_host(&self, ticket_id: &str) -> bool {
+        self.extra
+            .get("waitsForHost")
+            .and_then(Value::as_array)
+            .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(ticket_id)))
+    }
+
+    /// Records them; none takes the key away.
+    pub fn set_waits_for_host(&mut self, ticket_ids: &[String]) {
+        let ids = (!ticket_ids.is_empty()).then_some(ticket_ids);
+        write(&mut self.extra, "waitsForHost", ids.as_ref());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,6 +492,25 @@ mod tests {
         );
         cmd.set_approved_by(None);
         assert_eq!(cmd.approved_by(), None);
+    }
+
+    /// SRV-227, RAIL-025
+    #[test]
+    fn a_rail_keeps_the_tickets_that_wait_for_the_host() {
+        let mut rail = BoardRail::new("r1", "Build", 0.0, 0.0, 1.0);
+        assert!(rail.waits_for_host().is_empty());
+        rail.set_waits_for_host(&["t1".into(), "t2".into()]);
+        assert_eq!(rail.waits_for_host(), ["t1", "t2"]);
+        assert!(rail.holds_for_host("t2"));
+        assert!(!rail.holds_for_host("t3"));
+        assert!(
+            crate::json::to_string(&rail)
+                .unwrap()
+                .ends_with(r#""createdAt":1,"waitsForHost":["t1","t2"]}"#)
+        );
+        rail.set_waits_for_host(&[]);
+        assert!(!rail.holds_for_host("t1"));
+        assert!(!crate::json::to_string(&rail).unwrap().contains("waitsForHost"));
     }
 
     #[test]

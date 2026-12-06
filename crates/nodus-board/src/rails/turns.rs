@@ -4,6 +4,8 @@
 //! failed; and rails pausing at the usage limit and going on (RAIL-090…
 //! RAIL-093). The core decides when, as it steps the rails.
 
+use std::collections::HashMap;
+
 use nodus_domain::js::{slice_utf16, trim};
 use nodus_domain::{
     BoardRail, BoardTicket, CreateSessionOptions, CreatedBy as _, PauseWhy, RailEventKind, RailPause, Rect,
@@ -476,5 +478,28 @@ impl Board {
             self.rails_changed(project_id);
         }
         lifted
+    }
+
+    /// SRV-227, RAIL-025: records on each of a board's rails the tickets
+    /// that wait only for a host of another protocol to go (`held`, by
+    /// rail id), and takes it off the rest. Nothing is written while it's
+    /// as it was, as on a board that never waited.
+    pub fn wait_for_host(&self, project_id: &str, held: &HashMap<String, Vec<String>>) {
+        let held_on = |rail: &BoardRail| held.get(&rail.id).cloned().unwrap_or_default();
+        let differs = self.store.read(|state| {
+            state
+                .board(project_id)
+                .is_some_and(|b| b.rails.values().any(|r| r.waits_for_host() != held_on(r)))
+        });
+        if !differs {
+            return;
+        }
+        self.store.update(|state| {
+            for rail in state.board_mut(project_id).rails.values_mut() {
+                let ids = held_on(rail);
+                rail.set_waits_for_host(&ids);
+            }
+        });
+        self.rails_changed(project_id);
     }
 }

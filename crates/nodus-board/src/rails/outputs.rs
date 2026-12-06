@@ -411,6 +411,24 @@ pub fn paused_lines(pause: &RailPause, now: f64) -> Vec<String> {
     }
 }
 
+/// RAIL-025, TICKET-020, SRV-227: what a server rail's footer and its
+/// ready tickets' cards say while those tickets wait only for a host of
+/// another protocol to go.
+pub const WAITING_FOR_HOST: &str = "Waiting for nodus-host to restart";
+
+/// RAIL-025: that footer in the ways it may be said, longest first, for a
+/// lane too narrow for the first.
+pub const WAITING_FOR_HOST_LINES: [&str; 2] = [WAITING_FOR_HOST, "Waiting for nodus-host"];
+
+/// RAIL-025: that footer's tooltip, what to do, then a blank line and the
+/// counts it stands in for.
+pub fn waiting_for_host_tip(counts: &str) -> String {
+    format!(
+        "The server’s session host is from another version and hasn’t stopped yet, so no ticket starts. \
+         Restart nodus-host on the server (sudo systemctl restart nodus-host), or wait until its sessions end.\n\n{counts}"
+    )
+}
+
 /// RAIL-091: when a rail goes on: `2:00` today, `tomorrow 2:00`, else
 /// `Tue 2:00`.
 pub fn goes_on_at<Tz: TimeZone>(until: &DateTime<Tz>, now: &DateTime<Tz>) -> String {

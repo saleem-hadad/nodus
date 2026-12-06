@@ -1823,8 +1823,15 @@ async fn a_stale_host_of_this_protocol_takes_tickets_and_goes_once_idle() {
         ticket(b, &first.id).filter(|t| t.status == TicketStatus::Done)
     })
     .await;
-    // Alice's card keeps it busy: it isn't asked to stop.
+    // Alice's card keeps it busy: it isn't asked to stop. Nothing waits
+    // for it, so the rail never says it does (RAIL-025).
     assert!(!proxy.heard("shutdown"));
+    assert_eq!(
+        rail(&board(&alice, &project).await, &build.id)
+            .unwrap()
+            .waits_for_host(),
+        Vec::<String>::new()
+    );
 
     // Its last session ends: it's asked to stop, and goes.
     let _: Value = call(&alice, Request::SessionKill { session_id: mine }).await;
@@ -1893,6 +1900,92 @@ async fn the_rails_wait_while_a_host_of_another_protocol_is_in_the_way() {
         ticket(b, &next.id).filter(|t| t.status == TicketStatus::Done)
     })
     .await;
+    let card = tokio::time::timeout(WAIT, opening).await.unwrap().unwrap();
+    world.started(&card.node.session_id, 1).await;
+}
+
+/// SRV-227, RAIL-025, TICKET-020: while a host of another protocol is in
+/// the way, a rail records the ready tickets held only by it, so its footer
+/// and their cards say they wait for `nodus-host` to restart. Not a ticket
+/// that waits for a need, nor one on a paused rail, nor any while the host
+/// speaks this protocol. Once it's gone, the record goes and the ticket
+/// starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rail_says_when_its_tickets_wait_for_the_host_to_restart() {
+    let world = World::new(&[("Alpha", "tok-alpha")]).await;
+    let _host = world.host();
+    let proxy = HostProxy::start(&world.proxy_socket(), &world.socket(), Posing::Itself);
+    let server = world.serve_with("127.0.0.1:0", &world.proxy_socket());
+    let (alice, _a) = server.connect(ALICE_TOKEN).await;
+    let (bob, _b) = server.connect(BOB_TOKEN).await;
+    let project = world.shop(&alice).await;
+    let build = new_rail(&alice, &project, 0.0).await;
+    let review = new_rail(&alice, &project, 700.0).await;
+    let _: BoardRail = call(
+        &alice,
+        Request::RailsChange {
+            project_id: project.id.clone(),
+            rail_id: review.id.clone(),
+            patch: json!({ "paused": true }),
+        },
+    )
+    .await;
+    let waits = |b: &BoardSnapshot, r: &BoardRail| rail(b, &r.id).unwrap().waits_for_host();
+
+    // The host speaks this protocol: a ticket starts, and nothing's said.
+    let first = add_ticket(&alice, &project, &build, "First step", &[]).await;
+    let session = session_of(&alice, &project, &first.id).await;
+    world.started(&session, 1).await;
+    let done = board_until(&alice, &project, |b| {
+        ticket(b, &first.id)
+            .filter(|t| t.status == TicketStatus::Done)
+            .map(|_| b.clone())
+    })
+    .await;
+    assert!(waits(&done, &build).is_empty());
+
+    // One of another protocol takes its place, and stays when asked to stop.
+    proxy.pose(Posing::OtherProtocol);
+    proxy.cut();
+    let opening = tokio::spawn({
+        let project_id = project.id.clone();
+        async move {
+            let card: SessionCard = call(
+                &bob,
+                Request::SessionCreate {
+                    project_id,
+                    opts: serde_json::from_value(json!({ "x": 0, "y": 900, "name": "Bob's" })).unwrap(),
+                },
+            )
+            .await;
+            card
+        }
+    });
+    eventually(|| proxy.heard("shutdown").then_some(())).await;
+
+    // The ready ticket is recorded; the one after it, and the paused
+    // rail's, wait for more than the host.
+    let next = add_ticket(&alice, &project, &build, "Second step", &[]).await;
+    let after = add_ticket(&alice, &project, &build, "Third step", &[&next.id]).await;
+    let _paused = add_ticket(&alice, &project, &review, "Look at it", &[]).await;
+    let held = board_until(&alice, &project, |b| (!waits(b, &build).is_empty()).then(|| b.clone())).await;
+    // A step or two more go by, and it's still just that one.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let held_on = board(&alice, &project).await;
+    for b in [&held, &held_on] {
+        assert_eq!(waits(b, &build), std::slice::from_ref(&next.id));
+        assert!(waits(b, &review).is_empty());
+        assert_eq!(ticket(b, &next.id).unwrap().status, TicketStatus::Waiting);
+        assert_eq!(ticket(b, &next.id).unwrap().latest_session(), None);
+    }
+    assert_eq!(ticket(&held_on, &after.id).unwrap().status, TicketStatus::Waiting);
+
+    // It goes, and the new host is up: the record goes, the ticket starts.
+    proxy.pose(Posing::Itself);
+    proxy.let_go();
+    let session = session_of(&alice, &project, &next.id).await;
+    world.started(&session, 1).await;
+    board_until(&alice, &project, |b| waits(b, &build).is_empty().then_some(())).await;
     let card = tokio::time::timeout(WAIT, opening).await.unwrap().unwrap();
     world.started(&card.node.session_id, 1).await;
 }
@@ -2221,6 +2314,86 @@ async fn live_server_for_apps() {
     }
     let prs = format!("LIVE prs={:?}", world.github.fake().prs);
     say(&prs);
+}
+
+/// SRV-227's wait, live (T-171), run by hand: `cargo test -p nodus-server
+/// --test rails live_server_with_a_host_in_the_way -- --ignored
+/// --nocapture`. A server on `127.0.0.1:$NODUS_LIVE_PORT` (7462 by
+/// default) that meets its host through a [`HostProxy`], with `acme/shop`
+/// and a `Building` rail whose first ticket is done. Then a host of another
+/// protocol takes the host's place and stays when asked to stop, and two
+/// tickets wait: one held only by it, the next for that one. It prints what
+/// `live_server_for_apps` prints. Once `<world>/let-go` appears, that host
+/// goes and the new one is up; it stops when `<world>/stop` appears, or
+/// after 30 minutes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "the live recipe: run by hand, for the app to connect to"]
+async fn live_server_with_a_host_in_the_way() {
+    let world = World::new(&[("Alpha", "tok-alpha")]).await;
+    let _host = world.host();
+    let proxy = HostProxy::start(&world.proxy_socket(), &world.socket(), Posing::Itself);
+    let port = std::env::var("NODUS_LIVE_PORT").unwrap_or_else(|_| "7462".into());
+    let server = world.serve_with(&format!("127.0.0.1:{port}"), &world.proxy_socket());
+    let (bob, _b) = server.connect(BOB_TOKEN).await;
+    let (opener, _o) = server.connect(BOB_TOKEN).await;
+    let project = world.shop(&bob).await;
+    let build = new_rail(&bob, &project, 0.0).await;
+    let _: Value = call(
+        &bob,
+        Request::RailsChange {
+            project_id: project.id.clone(),
+            rail_id: build.id.clone(),
+            patch: json!({ "name": "Building" }),
+        },
+    )
+    .await;
+    let first = add_ticket(&bob, &project, &build, "Add the orders page", &[]).await;
+    board_until(&bob, &project, |b| {
+        ticket(b, &first.id).filter(|t| t.status == TicketStatus::Done)
+    })
+    .await;
+
+    proxy.pose(Posing::OtherProtocol);
+    proxy.cut();
+    let _opening = tokio::spawn({
+        let project_id = project.id.clone();
+        async move {
+            let _: SessionCard = call(
+                &opener,
+                Request::SessionCreate {
+                    project_id,
+                    opts: serde_json::from_value(json!({ "x": 0, "y": 900, "name": "Bob's" })).unwrap(),
+                },
+            )
+            .await;
+        }
+    });
+    eventually(|| proxy.heard("shutdown").then_some(())).await;
+    let next = add_ticket(&bob, &project, &build, "Export orders as CSV", &[]).await;
+    let _after = add_ticket(&bob, &project, &build, "Email the export nightly", &[&next.id]).await;
+    board_until(&bob, &project, |b| {
+        (!rail(b, &build.id)?.waits_for_host().is_empty()).then_some(())
+    })
+    .await;
+    say(&format!(
+        "LIVE url={} alice={ALICE_TOKEN} bob={BOB_TOKEN} project={} world={}",
+        server.url,
+        project.name,
+        world.root().display()
+    ));
+    let stop = world.root().join("stop");
+    let let_go = world.root().join("let-go");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
+    let mut gone = false;
+    while !stop.exists() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if !gone && let_go.exists() {
+            proxy.pose(Posing::Itself);
+            proxy.let_go();
+            say("LIVE let go");
+            gone = true;
+        }
+    }
 }
 
 /// A line for whoever runs the live recipe.

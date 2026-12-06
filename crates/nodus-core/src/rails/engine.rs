@@ -6,7 +6,7 @@
 //! (RAIL-124). Steps never run two at once, and `Retry`, `Mark done` and
 //! `rails:change` wait for the one under way.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use nodus_board::BoardError;
@@ -302,11 +302,15 @@ impl Nodus {
     /// its pace leaves a place. A ticket is tried once a step.
     async fn start_ready(&self, project_id: &str) {
         // SRV-227: while a host of another protocol is in the way, nothing
-        // starts: the next ticket waits on its rail for the new host. A
+        // starts: the next ticket waits on its rail for the new host, as
+        // its rail's footer and its card say (RAIL-025, TICKET-020). A
         // stale host of this protocol takes them, and goes once it's idle.
         if self.inner.host.waits_for_other_protocol() {
+            let held = self.held_for_host(project_id);
+            self.inner.board.wait_for_host(project_id, &held);
             return;
         }
+        self.inner.board.wait_for_host(project_id, &HashMap::new());
         let mut tried: HashSet<String> = HashSet::new();
         loop {
             // TICKET-065: a rail whose draft runs starts none of its tickets.
@@ -343,6 +347,34 @@ impl Nodus {
                 RailProcessor::Fresh => self.start_fresh(project_id, &ticket).await,
             }
         }
+    }
+
+    /// SRV-227: what each rail would start now but for a host of another
+    /// protocol in the way, by rail id: what [`Self::start_ready`] would
+    /// try. A rail whose draft runs (TICKET-065) holds its tickets itself,
+    /// and while the pool has no account free (SRV-230) so does every rail
+    /// whose tickets take a session, so theirs wait for more than the host.
+    fn held_for_host(&self, project_id: &str) -> HashMap<String, Vec<String>> {
+        let drafting = self.inner.rails_drafting();
+        let no_account = matches!(self.inner.pool_state(), Some(PoolState::Limited { .. }));
+        self.inner.store.read(|state| {
+            let Some(b) = state.board(project_id) else {
+                return HashMap::new();
+            };
+            let tickets = Tickets::new(b.tickets.values());
+            b.rails
+                .values()
+                .filter(|rail| !drafting.contains(&rail.id))
+                .filter(|rail| !no_account || rail.processor == RailProcessor::None)
+                .filter_map(|rail| {
+                    let ready: Vec<String> = order::to_start(&tickets, rail, brain_on_board(b, rail))
+                        .into_iter()
+                        .map(|t| t.id.clone())
+                        .collect();
+                    (!ready.is_empty()).then(|| (rail.id.clone(), ready))
+                })
+                .collect()
+        })
     }
 
     /// RAIL-068: a ready ticket on a `session` rail, worked in the rail's

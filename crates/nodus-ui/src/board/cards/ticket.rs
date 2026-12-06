@@ -13,6 +13,7 @@ use gpui::{
 use lyon::tessellation::StrokeOptions;
 use nodus_board::rails::diagram::{CHIP_H, CHIP_W, PLACE_H, PLACE_W};
 use nodus_board::rails::order::{self, Tickets};
+use nodus_board::rails::outputs;
 use nodus_domain::{
     BoardNode, BoardRail, BoardTicket, CreatedBy, PauseWhy, RailMode, SessionStatus, SetupState, TicketSourceKind,
     TicketStatus, label,
@@ -293,9 +294,10 @@ pub fn url_label(ticket: &BoardTicket) -> String {
 }
 
 /// TICKET-020: what a ticket is doing: `Waiting for T-40` (`… and 2
-/// more`), `Waiting for the brain`, `Waiting for its turn`, `Working`
-/// (`Working · second try`), `Done`, `Needs you: <reason>`, or `Paused at
-/// the usage limit`; loose and waiting, [`NOT_ON_A_RAIL`] (TICKET-031).
+/// more`), `Waiting for the brain`, `Waiting for nodus-host to restart`
+/// (SRV-227), `Waiting for its turn`, `Working` (`Working · second try`),
+/// `Done`, `Needs you: <reason>`, or `Paused at the usage limit`; loose and
+/// waiting, [`NOT_ON_A_RAIL`] (TICKET-031).
 pub fn state_line(
     ticket: &BoardTicket,
     rail: Option<&BoardRail>,
@@ -315,6 +317,10 @@ pub fn state_line(
         TicketStatus::Working if ticket.tries >= 2 => ("Working · second try".to_owned(), Tone::Plain),
         TicketStatus::Working => ("Working".to_owned(), Tone::Plain),
         TicketStatus::Waiting if ticket.is_loose() => (NOT_ON_A_RAIL.to_owned(), Tone::Plain),
+        // SRV-227: ready, it waits only for the server's host to restart.
+        TicketStatus::Waiting if rail.is_some_and(|r| r.holds_for_host(&ticket.id)) => {
+            (outputs::WAITING_FOR_HOST.to_owned(), Tone::Plain)
+        }
         TicketStatus::Waiting => {
             let unmet = order::unmet_needs(tickets, ticket);
             if let Some(first) = unmet.first() {
@@ -1001,6 +1007,35 @@ mod tests {
             state_line(&stuck, None, &tickets, false),
             ("Needs you: Checks failed: the export test".to_owned(), Tone::NeedsYou)
         );
+    }
+
+    /// SRV-227: a ready ticket the server's rail holds for the host to
+    /// restart says so in place of `Waiting for its turn`; one waiting for
+    /// a need, or not held, says what it did.
+    #[test]
+    fn ticket_020_says_it_waits_for_the_host_to_restart() {
+        let a = ticket("a", 40, "code");
+        let b = BoardTicket {
+            needs: vec!["a".into()],
+            ..ticket("b", 41, "code")
+        };
+        let c = ticket("c", 42, "code");
+        let all = [a.clone(), b.clone(), c.clone()];
+        let tickets = Tickets::new(&all);
+        let mut rail = BoardRail::new("code", "Code", 0.0, 0.0, 1.0);
+        assert_eq!(state_line(&a, Some(&rail), &tickets, false).0, "Waiting for its turn");
+        rail.set_waits_for_host(&["a".into()]);
+        assert_eq!(
+            state_line(&a, Some(&rail), &tickets, false),
+            ("Waiting for nodus-host to restart".to_owned(), Tone::Plain)
+        );
+        assert_eq!(state_line(&b, Some(&rail), &tickets, false).0, "Waiting for T-40");
+        assert_eq!(state_line(&c, Some(&rail), &tickets, false).0, "Waiting for its turn");
+        let working = BoardTicket {
+            status: TicketStatus::Working,
+            ..a.clone()
+        };
+        assert_eq!(state_line(&working, Some(&rail), &tickets, false).0, "Working");
     }
 
     #[test]

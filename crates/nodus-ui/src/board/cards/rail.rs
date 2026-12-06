@@ -57,6 +57,8 @@ const ARROW_BEND: f64 = 6.0;
 pub const CARD_W: f32 = 320.0;
 /// RAIL-025: the footer line's font size.
 const FOOTER_SIZE: f32 = 11.0;
+/// RAIL-025, SRV-227: how wide the restart wait's tooltip wraps.
+const HOST_TIP_W: f32 = 300.0;
 /// TICKET-066: a preparing chip's corners, and its entrance.
 const PREP_RADIUS: f32 = 8.0;
 const PREP_IN_MS: u64 = 300;
@@ -1534,6 +1536,16 @@ fn footer(
             let pick = said.iter().position(|s| fits(s)).unwrap_or(said.len() - 1);
             let text = said.into_iter().nth(pick).unwrap_or_default();
             line.child(cut(text)).tooltip(native_tooltip(counts_text.into()))
+        }
+        // SRV-227: its ready tickets wait only for a host of another
+        // protocol to go; the tooltip says what to do, then the counts.
+        None if !rail.waits_for_host().is_empty() => {
+            let said = outputs::WAITING_FOR_HOST_LINES;
+            let text = said.iter().find(|s| fits(s)).unwrap_or(&said[said.len() - 1]);
+            let tip = outputs::waiting_for_host_tip(&outputs::footer_text(&counts, moves_on));
+            line.text_color(t.status_waiting)
+                .child(cut((*text).to_owned()))
+                .tooltip(native_tooltip_within(tip.into(), HOST_TIP_W))
         }
         None => {
             let said = outputs::footer_lines(&counts, moves_on);

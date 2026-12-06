@@ -109,10 +109,16 @@ impl BoardCanvas {
             self.overlays.ink.picker = None;
             cx.notify();
         }
+        let on_board = self.overlays.ink.hitbox.as_ref().is_some_and(|h| h.is_hovered(window));
+        // RAIL-192: the arrow out's menu, and its arrow, go on a press
+        // anywhere else; on the board, the press does nothing more.
+        if self.grow_pressed_away(e.position, cx) && on_board {
+            self.ink_take(window, cx);
+            return;
+        }
         if e.button != MouseButton::Left || self.space {
             return;
         }
-        let on_board = self.overlays.ink.hitbox.as_ref().is_some_and(|h| h.is_hovered(window));
         // SHAPE-070: the bar's pop-out goes on a press on the board.
         if on_board && self.overlays.ink.bar_pop.take().is_some() {
             cx.notify();
@@ -227,6 +233,7 @@ impl BoardCanvas {
                     target: None,
                     zoom,
                     into: false,
+                    grows: false,
                 });
             }
             InkTool::Eraser => {
@@ -261,10 +268,13 @@ impl BoardCanvas {
 
     /// RAIL-024: a press on a rail's port draws a link as the Arrow tool
     /// does: from the rail, or with `into` (its left port) into it.
+    /// RAIL-190: one from its right port (`grows`) can grow the next rail,
+    /// whose guesses are asked for at once.
     pub(crate) fn ink_link_from_port(
         &mut self,
         rail: &str,
         into: bool,
+        grows: bool,
         at: GPoint<Pixels>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -274,6 +284,11 @@ impl BoardCanvas {
         }
         self.ink_take(window, cx);
         self.close_menu(cx);
+        // RAIL-193: not where a server can't set rails up.
+        let grows = grows && !into && !self.rails_locked() && !self.rail_setup_off;
+        if grows {
+            self.ask_next_guesses(rail, cx);
+        }
         let p = self.ink_point(at);
         self.overlays.ink.gesture = Some(InkGesture::Link {
             from: LinkEnd {
@@ -286,6 +301,7 @@ impl BoardCanvas {
             target: None,
             zoom: self.viewport.zoom,
             into,
+            grows,
         });
         cx.notify();
     }
@@ -581,10 +597,21 @@ impl BoardCanvas {
                 target,
                 zoom,
                 into,
+                grows,
             } => {
                 // LINK-011: a slip, unless it reached something to hold.
                 if target.is_none() && distance(start, end) * zoom < shapes::MIN_LINK_PX {
                     cx.notify();
+                    return;
+                }
+                // RAIL-190: from a rail's right port and let go on nothing,
+                // it stays where it ends and `Next after` opens there.
+                if grows
+                    && target.is_none()
+                    && let Some(rail) = from.node.clone()
+                {
+                    let color = self.overlays.ink.shape_color();
+                    self.open_grow(rail, end, color, cx);
                     return;
                 }
                 let loose = LinkEnd {

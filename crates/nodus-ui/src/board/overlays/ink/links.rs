@@ -163,9 +163,23 @@ impl BoardCanvas {
                 target,
                 moved: true,
                 ..
-            }) => Some((LinkEnd::on(from.clone()), end, target, false)),
+            }) => Some((
+                LinkEnd::on(from.clone()),
+                *end,
+                target.clone(),
+                false,
+                ink.shape_color(),
+            )),
             _ => None,
         };
+        // RAIL-190: one out of a rail let go on nothing stays where it
+        // ended, its end loose, while its menu is up.
+        let held = self
+            .rails
+            .grow
+            .menu
+            .as_ref()
+            .map(|g| (LinkEnd::on(g.rail.clone()), g.end, None, false, g.color));
         let drawn = match &ink.gesture {
             Some(InkGesture::Link {
                 from,
@@ -173,10 +187,10 @@ impl BoardCanvas {
                 target: over,
                 into,
                 ..
-            }) => Some((from.clone(), end, over, *into)),
-            _ => from_edge,
+            }) => Some((from.clone(), *end, over.clone(), *into, ink.shape_color())),
+            _ => from_edge.or(held),
         };
-        if let Some((from, end, over, into)) = drawn {
+        if let Some((from, end, over, into, color)) = drawn {
             let loose = LinkEnd {
                 node: over.clone(),
                 x: end[0],
@@ -188,7 +202,7 @@ impl BoardCanvas {
                 id: String::new(),
                 from,
                 to,
-                color: ink.shape_color(),
+                color,
                 label: String::new(),
                 by: None,
                 transfer: None,

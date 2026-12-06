@@ -396,6 +396,8 @@ pub(crate) struct RailsUi {
     pub lanes: super::rail_lane::Lanes,
     /// Each lane's field and guesses as last drawn, for the driver.
     pub lane_boxes: Vec<super::rail_lane::LaneBox>,
+    /// RAIL-190…RAIL-192: the arrow out of a rail and its menu.
+    pub grow: super::rail_grow::Growing,
 }
 
 impl RailsUi {
@@ -1508,7 +1510,7 @@ impl BoardCanvas {
 
     /// The driver's `rails-ui` (automation.rs), in window points: the pills
     /// as last drawn, the add bar and where it goes, each chip on its rail,
-    /// and the ticket card's draft.
+    /// the ticket card's draft, the lanes that ask and the arrow out's menu.
     pub(crate) fn rails_report(&self, window: &Window, cx: &gpui::App) -> serde_json::Value {
         use serde_json::json;
         let (ox, oy) = (f32::from(self.bounds.origin.x), f32::from(self.bounds.origin.y));
@@ -1567,7 +1569,8 @@ impl BoardCanvas {
             |d| json!({ "heading": d.heading(), "title": d.title, "brief": d.brief, "error": d.error, "chip": d.chip }),
         );
         let lanes = self.lanes_report(window, cx);
-        json!({ "pills": pills, "bar": bar, "chips": chips, "card": card, "kept": self.rails.kept, "lanes": lanes })
+        let grow = self.grow_report(window, cx);
+        json!({ "pills": pills, "bar": bar, "chips": chips, "card": card, "kept": self.rails.kept, "lanes": lanes, "grow": grow })
     }
 
     /// TICKET-010: the pointer moved: the rail it's over, or the pill it's

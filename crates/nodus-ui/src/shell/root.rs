@@ -227,6 +227,11 @@ impl Shell {
         if let Some(board) = self.board.clone() {
             let board_focus = board.read(cx).focus.clone();
             let typing = window.focused(cx).is_some_and(|f| f != self.focus && f != board_focus);
+            // RAIL-190: the arrow out's menu takes ↑, ↓, Return and Esc first.
+            if !typing && board.update(cx, |b, cx| b.grow_key(e, window, cx)) {
+                cx.stop_propagation();
+                return;
+            }
             if board.update(cx, |b, cx| b.on_key_down(e, typing, cx)) {
                 cx.stop_propagation();
                 return;

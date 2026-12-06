@@ -49,6 +49,23 @@ pub trait CaptureHandlers: Send + Sync {
     fn open_card(&self, request: OpenCardRequest);
     /// Brings the board window up and opens its Settings (`menu: settings`).
     fn open_settings(&self);
+    /// A server project's board, to find room on (CAP-133, CAP-179): as its
+    /// server has it now, else as it last did (18 SRV-028), with this
+    /// person's own view of it (SRV-164). None while it was never read.
+    fn server_board(&self, project_id: &str) -> BoxFuture<'_, Option<BoardState>>;
+    /// A capture's screenshots, copied images and files for a server
+    /// project, uploaded to its server one by one, with the paths there in
+    /// place of the ones here; tabs and copied text as they are (18
+    /// SRV-253, CAP-179). The error says why, in the server's words or the
+    /// app's.
+    fn upload(
+        &self,
+        project_id: &str,
+        attachments: Vec<CaptureAttachment>,
+    ) -> BoxFuture<'_, Result<Vec<CaptureAttachment>, String>>;
+    /// `board:save-note` on a server project's board (CAP-179). The error
+    /// is shown as it is.
+    fn save_note(&self, project_id: &str, note: BoardNote) -> BoxFuture<'_, Result<(), String>>;
 }
 
 /// Why a capture wasn't made. The text is what the panel shows.
@@ -63,6 +80,10 @@ pub enum SubmitError {
     UnknownProject(String),
     #[error("That session is no longer on the board")]
     NotOnBoard,
+    /// A server project's attachments didn't all go up (CAP-179), so
+    /// nothing was made.
+    #[error("Couldn’t send the attachments: {0}")]
+    NotUploaded(String),
     /// From the board or the views: shown as it is.
     #[error("{0}")]
     Failed(String),
@@ -220,7 +241,9 @@ pub struct Maker<'a> {
 impl Maker<'_> {
     /// `capture:submit` (CAP-125…CAP-130, CAP-132): checks what came, makes
     /// it, remembers it for the recents, tells an open board, and answers the
-    /// receipt. What fails part-way leaves nothing behind.
+    /// receipt. What fails part-way leaves nothing behind. On a server
+    /// project it's made through its server, with what's attached uploaded
+    /// there first (CAP-179).
     pub async fn submit(&self, raw: &Value) -> Result<CaptureReceipt, SubmitError> {
         let field = |name: &str| raw.get(name);
         let text = str_of(field("text"), MAX_TEXT_CHARS);
@@ -237,8 +260,24 @@ impl Maker<'_> {
             .store
             .read(|state| state.project(project_id).ok().cloned())
             .ok_or_else(|| SubmitError::UnknownProject(js_string(field("projectId"))))?;
-        let board = self.board(&project.id);
-        let attachments = clean_attachments(field("attachments").unwrap_or(&Value::Null));
+        let on_server = project.server.is_some();
+        let mut attachments = clean_attachments(field("attachments").unwrap_or(&Value::Null));
+        let board = if on_server {
+            // CAP-179: the server's board; and nothing goes up for a session
+            // that's gone.
+            let board = self.handlers.server_board(&project.id).await.unwrap_or_default();
+            if kind == CaptureKind::Into && !self.on_board(&project.id, &str_of(field("sessionId"), 100)) {
+                return Err(SubmitError::NotOnBoard);
+            }
+            attachments = self
+                .handlers
+                .upload(&project.id, attachments)
+                .await
+                .map_err(SubmitError::NotUploaded)?;
+            board
+        } else {
+            self.board(&project.id)
+        };
         let prompt = with_screen(&text, &attachments);
         let window = self.handlers.window_size().unwrap_or(DEFAULT_WINDOW);
         let mut receipt = CaptureReceipt {
@@ -295,19 +334,19 @@ impl Maker<'_> {
                     created_at: (self.now)(),
                     extra: Default::default(),
                 };
-                self.store.update(|state| {
-                    state.board_mut(&project.id).notes.insert(note.id.clone(), note);
-                });
+                // The session is made, so a note that isn't kept doesn't undo it.
+                if let Err(err) = self.put_note(&project.id, on_server, note).await {
+                    tracing::warn!(
+                        "[capture] the note on a new session in {} wasn't kept: {err}",
+                        project.id
+                    );
+                }
                 receipt.session_id = Some(session_id);
             }
             // CAP-127
             CaptureKind::Into => {
                 let session_id = str_of(field("sessionId"), 100);
-                let on_board = !session_id.is_empty()
-                    && self
-                        .store
-                        .read(|state| session_info(state, &project.id, &session_id, self.sessions).is_some());
-                if !on_board {
+                if !self.on_board(&project.id, &session_id) {
                     return Err(SubmitError::NotOnBoard);
                 }
                 self.handlers
@@ -337,9 +376,9 @@ impl Maker<'_> {
                     extra: Default::default(),
                 };
                 receipt.note_id = Some(note.id.clone());
-                self.store.update(|state| {
-                    state.board_mut(&project.id).notes.insert(note.id.clone(), note);
-                });
+                self.put_note(&project.id, on_server, note)
+                    .await
+                    .map_err(SubmitError::Failed)?;
             }
             // CAP-129
             CaptureKind::View => {
@@ -360,6 +399,26 @@ impl Maker<'_> {
             project_id: project.id.clone(),
         });
         Ok(receipt)
+    }
+
+    /// CAP-127's session check, for a session id as it came.
+    fn on_board(&self, project_id: &str, session_id: &str) -> bool {
+        !session_id.is_empty()
+            && self
+                .store
+                .read(|state| session_info(state, project_id, session_id, self.sessions).is_some())
+    }
+
+    /// A note onto the project's board: saved here, or on a server's board
+    /// through its server (CAP-179).
+    async fn put_note(&self, project_id: &str, on_server: bool, note: BoardNote) -> Result<(), String> {
+        if on_server {
+            return self.handlers.save_note(project_id, note).await;
+        }
+        self.store.update(|state| {
+            state.board_mut(project_id).notes.insert(note.id.clone(), note);
+        });
+        Ok(())
     }
 
     /// `getBoard(id)`: the project's board, made empty first if it has none.

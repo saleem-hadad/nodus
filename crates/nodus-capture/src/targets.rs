@@ -6,10 +6,11 @@
 use std::collections::HashSet;
 
 use nodus_domain::{
-    CaptureKind, CaptureProject, CaptureReceipt, CaptureRecent, CaptureSession, CaptureTargets, SessionKind,
-    SessionMeta, SessionStatus,
+    BoardNode, CaptureKind, CaptureProject, CaptureReceipt, CaptureRecent, CaptureServer, CaptureSession,
+    CaptureTargets, FEATURE_ATTACHMENTS, Project, ServerInfo, ServerState, SessionCard, SessionKind, SessionMeta,
+    SessionStatus,
 };
-use nodus_store::{CaptureRecord, State};
+use nodus_store::{CaptureRecord, ServerRecord, State};
 
 /// How many captures are remembered for the recents (CAP-155).
 pub const MAX_RECORDS: usize = 20;
@@ -28,6 +29,13 @@ pub trait CaptureSessions: Send + Sync {
     /// `readSession(sessionId, transcriptPath(repoPath, sessionId))?.meta`:
     /// what its transcript says, if it has one.
     fn meta(&self, repo_path: &str, session_id: &str) -> Option<SessionMeta>;
+    /// A server project's cards (18 SRV-160), as its board's last snapshot
+    /// has them (SRV-028), each with its status as the server last said:
+    /// none before its board was first read (CAP-178).
+    fn server_cards(&self, project_id: &str) -> Vec<SessionCard>;
+    /// A server as its connection has it now: whether it's connected, and
+    /// what its hello said (18 SRV-222). None once the app is going.
+    fn server(&self, record: &ServerRecord) -> Option<ServerInfo>;
 }
 
 /// A string JavaScript reads as true.
@@ -37,7 +45,8 @@ fn set(value: Option<&str>) -> bool {
 
 /// The session check (`sessionInfo`, CAP-148): a Claude session on the
 /// project's board, not archived, not a terminal, an action run or a view's
-/// brain; with its title, status and when it was last active.
+/// brain; with its title, status and when it was last active. On a server
+/// project's board, a card of its last snapshot (CAP-178).
 pub fn session_info(
     state: &State,
     project_id: &str,
@@ -45,16 +54,53 @@ pub fn session_info(
     sessions: &dyn CaptureSessions,
 ) -> Option<CaptureSession> {
     let project = state.project(project_id).ok()?;
+    if project.server.is_some() {
+        let card = sessions
+            .server_cards(project_id)
+            .into_iter()
+            .find(|card| card.node.session_id == session_id)?;
+        return card_info(state, project_id, &card);
+    }
     let node = state.board(project_id)?.nodes.get(session_id)?;
-    if node.archived
-        || node.kind == Some(SessionKind::Terminal)
-        || set(node.run_of.as_deref())
-        || set(node.view_of.as_deref())
-        || node.off_board()
-    {
+    if !passes(node) {
         return None;
     }
     let meta = sessions.meta(&project.repo_path, session_id);
+    Some(listed(
+        state,
+        project_id,
+        node,
+        meta,
+        sessions.status(session_id),
+        sessions.is_live(session_id),
+    ))
+}
+
+/// CAP-148's check of the card itself.
+fn passes(node: &BoardNode) -> bool {
+    !(node.archived
+        || node.kind == Some(SessionKind::Terminal)
+        || set(node.run_of.as_deref())
+        || set(node.view_of.as_deref())
+        || node.off_board())
+}
+
+/// A server board's card through the session check (CAP-148, CAP-178), as
+/// the server gave it.
+fn card_info(state: &State, project_id: &str, card: &SessionCard) -> Option<CaptureSession> {
+    passes(&card.node).then(|| listed(state, project_id, &card.node, card.meta.clone(), card.status, card.live))
+}
+
+/// A session that passed the session check, as the panel lists it.
+fn listed(
+    state: &State,
+    project_id: &str,
+    node: &BoardNode,
+    meta: Option<SessionMeta>,
+    status: SessionStatus,
+    live: bool,
+) -> CaptureSession {
+    let session_id = node.session_id.as_str();
     // Until Claude names a session started here, it goes by what was captured.
     let captured = state
         .captures
@@ -67,13 +113,33 @@ pub fn session_info(
         .flatten()
         .find(|t| !t.is_empty())
         .unwrap_or("Untitled session");
-    Some(CaptureSession {
+    CaptureSession {
         project_id: project_id.to_owned(),
         session_id: session_id.to_owned(),
         title: title.to_owned(),
-        status: sessions.status(session_id),
-        live: sessions.is_live(session_id),
+        status,
+        live,
         updated_at: meta.map_or(node.created_at, |m| m.updated_at),
+    }
+}
+
+/// A server project's server as the panel marks it (CAP-178): connected or
+/// not, and whether it takes attachments. One no longer in the list is
+/// neither. None for a local project.
+pub fn capture_server(state: &State, project: &Project, sessions: &dyn CaptureSessions) -> Option<CaptureServer> {
+    let server_id = project.server.as_deref()?;
+    let info = state.server(server_id).and_then(|record| sessions.server(record));
+    Some(match info {
+        Some(info) => CaptureServer {
+            online: info.state == ServerState::Connected,
+            attachments: info.has(FEATURE_ATTACHMENTS),
+            name: info.name,
+        },
+        None => CaptureServer {
+            name: String::new(),
+            online: false,
+            attachments: false,
+        },
     })
 }
 
@@ -146,7 +212,7 @@ pub fn default_project(state: &State, ids: &HashSet<&str>, last_board: Option<&s
     // A stable sort, newest first, with no openedAt as 0.
     let mut projects: Vec<_> = state.projects.iter().filter(|p| ids.contains(p.id.as_str())).collect();
     projects.sort_by(|a, b| {
-        let at = |p: &&nodus_domain::Project| p.opened_at.unwrap_or(0.0);
+        let at = |p: &&Project| p.opened_at.unwrap_or(0.0);
         at(b).partial_cmp(&at(a)).unwrap_or(std::cmp::Ordering::Equal)
     });
     let opened = projects.first();
@@ -175,17 +241,18 @@ pub fn missing_boards(state: &State) -> Vec<String> {
 
 /// `capture:targets` (CAP-149): the projects that aren't archived, in
 /// state.json's order; their sessions, most recently active first; the
-/// recents that still resolve; and the default project. Server projects
-/// aren't among them until captures can be uploaded to their servers
-/// (SRV-163).
+/// recents that still resolve; and the default project. A server project's
+/// sessions are its board's last snapshot's, and its server is marked
+/// (CAP-178).
 pub fn targets(state: &State, last_board: Option<&str>, sessions: &dyn CaptureSessions) -> CaptureTargets {
-    let projects: Vec<_> = state
-        .projects
-        .iter()
-        .filter(|p| p.archived != Some(true) && p.server.is_none())
-        .collect();
+    let projects: Vec<_> = state.projects.iter().filter(|p| p.archived != Some(true)).collect();
     let mut found = Vec::new();
     for project in &projects {
+        if project.server.is_some() {
+            let cards = sessions.server_cards(&project.id);
+            found.extend(cards.iter().filter_map(|card| card_info(state, &project.id, card)));
+            continue;
+        }
         let Some(board) = state.board(&project.id) else {
             continue;
         };
@@ -215,11 +282,36 @@ pub fn targets(state: &State, last_board: Option<&str>, sessions: &dyn CaptureSe
                 id: p.id.clone(),
                 name: p.name.clone(),
                 color: p.color,
+                server: capture_server(state, p, sessions),
             })
             .collect(),
         sessions: found,
         recents,
         default_project_id: default_project(state, &ids, last_board),
+    }
+}
+
+/// What Claude's guess reads of the targets (CAP-067): the local projects
+/// and their sessions, and the default when it's one of them. It doesn't
+/// pick server projects yet; they're picked in the menu (CAP-178).
+pub fn for_guess(targets: &CaptureTargets) -> CaptureTargets {
+    let projects: Vec<CaptureProject> = targets
+        .projects
+        .iter()
+        .filter(|p| p.server.is_none())
+        .cloned()
+        .collect();
+    let local = |id: &str| projects.iter().any(|p| p.id == id);
+    CaptureTargets {
+        sessions: targets
+            .sessions
+            .iter()
+            .filter(|s| local(&s.project_id))
+            .cloned()
+            .collect(),
+        recents: targets.recents.clone(),
+        default_project_id: targets.default_project_id.clone().filter(|id| local(id)),
+        projects,
     }
 }
 

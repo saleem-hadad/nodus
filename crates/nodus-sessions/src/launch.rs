@@ -23,6 +23,11 @@ pub const DEFAULT_COLS: f64 = 120.0;
 pub const DEFAULT_ROWS: f64 = 36.0;
 /// How long after a prompt is pasted into a live session Return is sent (SESS-144).
 pub const SEND_RETURN_DELAY: Duration = Duration::from_millis(200);
+/// How long Claude Code gets to read the pictures pasted ahead of a
+/// prompt's text before the text follows (spec 16 CHAT-068). It reads and
+/// resizes each one on its own time, and a Return that comes before they're
+/// in would send the words without them.
+pub const IMAGES_PASTE_DELAY: Duration = Duration::from_millis(600);
 
 /// How much Claude Code asks before acting (SESS-122).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

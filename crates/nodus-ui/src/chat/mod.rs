@@ -6,6 +6,7 @@
 //! expanded, on a local board and a server's alike; a shell card keeps its
 //! terminal ([`shows_chat`]).
 
+mod attach;
 mod composer;
 mod consult;
 mod entries;

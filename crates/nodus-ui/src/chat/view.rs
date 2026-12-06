@@ -264,7 +264,7 @@ pub struct ChatView {
     pub(crate) terminal: Entity<TerminalHost>,
     log: Option<Arc<Mutex<ChatLog>>>,
     /// The transcript is its server's, asked for with `session:chat` (SRV-166).
-    remote: bool,
+    pub(crate) remote: bool,
     pub(crate) entries: Arc<[ChatEntry]>,
     pub(crate) loaded: bool,
     pub(crate) rows: Vec<Row>,
@@ -308,6 +308,8 @@ pub struct ChatView {
     pub(crate) terminal_enabled: bool,
     /// What the last send or queue couldn't do.
     pub(crate) error: Option<String>,
+    /// The pictures and files the next message carries (CHAT-063).
+    pub(crate) attached: super::attach::Attached,
     pub(crate) sending: bool,
     /// The API error whose `Continue` was pressed, which offers it once (CHAT-053).
     pub(crate) continued: Option<String>,
@@ -427,6 +429,7 @@ impl ChatView {
             in_card,
             terminal_enabled: true,
             error: None,
+            attached: super::attach::Attached::default(),
             sending: false,
             continued: None,
             pending: None,
@@ -730,9 +733,10 @@ impl ChatView {
         let queue = self.queue(cx);
         let live = self.card(cx).is_some_and(|c| c.live);
         if queue.is_empty() && !self.last_queue.is_empty() && !live {
+            // CHAT-070: with what they carried.
             let left = std::mem::take(&mut self.last_queue)
                 .into_iter()
-                .map(|p| Composed::from_message(&p.text))
+                .map(|p| self.give_back(&p.text))
                 .fold(Composed::default(), |all, p| all.join("\n\n", p));
             let pending = self.pending.take().unwrap_or_default();
             self.pending = Some(pending.join("\n\n", left));
@@ -815,11 +819,12 @@ impl ChatView {
     /// - An idle session gets them typed; one that isn't running resumes with them.
     ///
     /// CHAT-059: what each `@` mention stands for goes ahead of the words,
-    /// unless they're a slash command, which goes as typed.
+    /// unless they're a slash command, which goes as typed. CHAT-067: what's
+    /// attached follows them, and goes with nothing typed too.
     pub(crate) fn submit(&mut self, now: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
         let composed = self.mention_composed(cx);
         let text = composed.text.trim().to_owned();
-        if text.is_empty() {
+        if text.is_empty() && self.attached.is_empty() {
             return;
         }
         let message = if text.starts_with('/') {
@@ -828,6 +833,7 @@ impl ChatView {
             let mentions: Vec<Mention> = composed.mentions.into_iter().map(|(_, m)| m).collect();
             self.mention_message(&text, &mentions, cx)
         };
+        let message = nodus_domain::attached_message(&message, &self.attached.take());
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
         self.deliver(message, now, cx);
     }
@@ -847,7 +853,7 @@ impl ChatView {
         // CHAT-033: words typed into a dialog would answer it; they wait in
         // the queue while Claude works, else in the composer.
         if self.dialog && (now || !self.busy(cx)) {
-            self.pending = Some(Composed::from_message(&text));
+            self.pending = Some(self.give_back(&text));
             self.error = Some("Claude is asking something in the terminal below. Answer it first.".into());
             cx.notify();
             return;
@@ -980,8 +986,10 @@ impl ChatView {
     /// CHAT-021: back into the composer to change it.
     pub(crate) fn edit_queued(&mut self, id: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
         if let Some(item) = self.unqueue(id, cx) {
-            // CHAT-062: its mentions come back as chips.
-            self.put_composed(&Composed::from_message(&item.text), true, window, cx);
+            // CHAT-062: its mentions come back as chips; CHAT-070: and what
+            // it carried.
+            let composed = self.give_back(&item.text);
+            self.put_composed(&composed, true, window, cx);
             self.focus_composer(window, cx);
         }
     }
@@ -1079,6 +1087,14 @@ impl Render for ChatView {
         div()
             .id(("chat", cx.entity_id()))
             .track_focus(&self.focus)
+            // CHAT-064: files dropped on the chat or its composer are
+            // attached (the docked terminal takes its own, TERM-032).
+            .group(self.drop_group(cx))
+            .when(self.takes_attachments(), |d| {
+                d.on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                    this.attach_dropped(paths.paths(), window, cx);
+                }))
+            })
             .relative()
             .size_full()
             .flex()

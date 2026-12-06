@@ -330,6 +330,12 @@ pub(crate) fn field_bg(t: &Tokens) -> Rgba {
     if t.dark { hex(0x323236) } else { t.bg_elevated }
 }
 
+/// The composer while files are dragged over the chat (CHAT-064): its field
+/// washed with the accent.
+pub(crate) fn drop_wash(t: &Tokens) -> Rgba {
+    ai::lerp(field_bg(t), t.accent, if t.dark { 0.16 } else { 0.08 })
+}
+
 /// The purple of code's keywords and of searches (CHAT-047), the page
 /// theme's `--nodus-purple`; not Claude's sparkle.
 pub(crate) fn purple(t: &Tokens) -> Rgba {

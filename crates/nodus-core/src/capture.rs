@@ -25,9 +25,9 @@ use nodus_capture::{
     Permissions, RunningHook, Screen, Screenshot,
 };
 use nodus_domain::{
-    BubbleGuess, CaptureAttachment, CaptureContext, CaptureGuess, CaptureReceipt, CaptureShortcut, CaptureSubmission,
-    CaptureTargets, CreateSessionOptions, CreateViewOptions, Event, EventSink, MenuCommand, OpenCardRequest, Rect,
-    SessionMeta, SessionStatus, TabAttachment,
+    Attaching, BubbleGuess, CaptureAttachment, CaptureContext, CaptureGuess, CaptureReceipt, CaptureShortcut,
+    CaptureSubmission, CaptureTargets, CreateSessionOptions, CreateViewOptions, Event, EventSink, MenuCommand,
+    OpenCardRequest, Rect, SessionMeta, SessionStatus, TabAttachment,
 };
 use nodus_platform::runner::{Program, Runner};
 use nodus_platform::{ClaudeNotFound, Env};
@@ -626,6 +626,29 @@ impl CaptureApi<'_> {
     pub async fn clipboard(&self) -> Option<CaptureAttachment> {
         let capture = self.service();
         self.run(None, async move { capture.clipboard() }).await
+    }
+
+    /// Spec 16 CHAT-064: files dropped on a session's chat, attached. Its
+    /// pictures are read, copied and made small off the core's threads.
+    pub async fn attach_dropped(&self, paths: Vec<String>) -> Attaching {
+        let capture = self.service();
+        self.run(Attaching::default(), async move {
+            tokio::task::spawn_blocking(move || capture.attach_dropped(&paths))
+                .await
+                .unwrap_or_default()
+        })
+        .await
+    }
+
+    /// Spec 16 CHAT-065: a picture pasted into a session's chat, attached.
+    pub async fn attach_pasted(&self, bytes: Vec<u8>) -> Attaching {
+        let capture = self.service();
+        self.run(Attaching::default(), async move {
+            tokio::task::spawn_blocking(move || capture.attach_pasted(&bytes))
+                .await
+                .unwrap_or_default()
+        })
+        .await
     }
 
     /// `capture:hide` (CAP-160), fire and forget.

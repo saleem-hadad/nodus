@@ -648,10 +648,28 @@ impl HostClient {
 
     /// Sends a prompt to a running Claude session: typed in as a paste, so
     /// its lines don't send it early, then Return 200 ms later (HOST-122).
+    ///
+    /// Spec 16 CHAT-068: the pictures attached to it that are there are
+    /// pasted first, on their own, which Claude Code takes as images; the
+    /// text follows once it has read them.
     pub fn send_prompt(&self, session_id: &str, text: &str) {
-        self.write(session_id, &launch::bracketed_paste(text));
-        let (client, session_id) = (self.clone(), session_id.to_owned());
+        let images: Vec<String> = nodus_domain::attached_images(text)
+            .into_iter()
+            .filter(|path| std::path::Path::new(path).is_file())
+            .collect();
+        let (client, session_id, text) = (self.clone(), session_id.to_owned(), text.to_owned());
+        if images.is_empty() {
+            self.write(&session_id, &launch::bracketed_paste(&text));
+            tokio::spawn(async move {
+                tokio::time::sleep(launch::SEND_RETURN_DELAY).await;
+                client.write(&session_id, "\r");
+            });
+            return;
+        }
+        self.write(&session_id, &launch::bracketed_paste(&images.join("\n")));
         tokio::spawn(async move {
+            tokio::time::sleep(launch::IMAGES_PASTE_DELAY).await;
+            client.write(&session_id, &launch::bracketed_paste(&text));
             tokio::time::sleep(launch::SEND_RETURN_DELAY).await;
             client.write(&session_id, "\r");
         });

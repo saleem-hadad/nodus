@@ -162,7 +162,7 @@ Rule 4 of the plan applies throughout: the Rust host and client must be **wire-c
 - HOST-119 **Snapshot.** `snapshot(sessionId)` first emits anything pending as `ev:pty-data`, then returns the whole buffer joined; `''` for a session that isn't live; everything emitted before it returns is part of it.
 - HOST-120 **Exit.** On `exit` the app emits any pending output, stops tracking the session, ends its process in the status machine (which may emit `ev:status` and `ev:usage`), emits `ev:pty-exit(sessionId, exitCode)`, then resolves every `kill` waiting on it (waiters resolve even for a session it wasn't tracking).
 - HOST-121 **Write.** `write` does nothing for a session that isn't live; otherwise it passes the data to the keystroke rules (HOST-160) first, then sends `write`.
-- HOST-122 **Send prompt.** `sendPrompt(sessionId, text)` writes `\x1b[200~` + text + `\x1b[201~`, then writes `\r` 200 ms later.
+- HOST-122 **Send prompt.** `sendPrompt(sessionId, text)` writes `\x1b[200~` + text + `\x1b[201~`, then writes `\r` 200 ms later. A text carrying attached pictures pastes them first (16 CHAT-068).
 - HOST-123 **Resize.** `resize` does nothing for a session that isn't live or a non-finite size; otherwise it sends `cols` = max(20, floor(cols)) and `rows` = max(5, floor(rows)).
 - HOST-124 **Kill.** `kill` resolves at once for a session that isn't live; otherwise it sends `kill` and resolves when the session exits or after 4000 ms, whichever comes first.
 - HOST-125 **Kill a project.** `killProject(projectId)` kills every live session of that project without waiting.

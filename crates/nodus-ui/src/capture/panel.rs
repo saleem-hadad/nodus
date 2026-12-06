@@ -979,7 +979,7 @@ fn end_position(text: &str) -> gpui::component::input::Position {
 }
 
 /// A thumbnail's `data:image/png;base64,…`, ready to draw (BGRA).
-pub(super) fn decode_thumb(url: &str) -> Option<Arc<RenderImage>> {
+pub(crate) fn decode_thumb(url: &str) -> Option<Arc<RenderImage>> {
     let data = url.split_once("base64,")?.1;
     let bytes = base64_decode(data)?;
     let mut image = image::load_from_memory(&bytes).ok()?.to_rgba8();

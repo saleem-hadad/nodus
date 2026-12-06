@@ -343,18 +343,30 @@ impl ChatView {
         } else {
             None
         };
-        let inner = match answers {
-            Some(answers) => self.answers_card(answers, t),
-            None => div()
-                .text_size(self.px(13.5))
-                .line_height(self.px(20.))
-                // DOC-085: an ask from a doc, drawn short; CHAT-062: a message
-                // with mentions, as typed.
-                .child(SharedString::from(
-                    nodus_domain::shown_ask(text)
-                        .unwrap_or_else(|| nodus_board::mention::Composed::shown(text).to_owned()),
-                ))
-                .into_any_element(),
+        // CHAT-069: what the message carried shows as chips over its words.
+        let shown = answers.is_none().then(|| nodus_domain::shown_message(text));
+        let carried = shown
+            .as_ref()
+            .filter(|s| !s.attachments.is_empty())
+            .map(|s| self.carried_chips(i, &s.attachments, t));
+        let inner = match (answers, &shown) {
+            (Some(answers), _) => Some(self.answers_card(answers, t)),
+            // Only pictures or files: no bubble.
+            (None, Some(shown)) if shown.words.trim().is_empty() => None,
+            (None, shown) => {
+                let words = shown.as_ref().map_or(text.as_str(), |s| s.words.as_str());
+                Some(
+                    div()
+                        .text_size(self.px(13.5))
+                        .line_height(self.px(20.))
+                        // DOC-085: an ask from a doc, drawn short; CHAT-062: a
+                        // message with mentions, as typed.
+                        .child(SharedString::from(nodus_domain::shown_ask(words).unwrap_or_else(
+                            || nodus_board::mention::Composed::shown(words).to_owned(),
+                        )))
+                        .into_any_element(),
+                )
+            }
         };
         div()
             .w_full()
@@ -371,17 +383,48 @@ impl ChatView {
                         .child(how),
                 )
             })
-            .child(
-                div()
-                    .max_w(relative(0.82))
-                    .px(self.px(14.))
-                    .py(self.px(9.))
-                    .rounded(self.px(18.))
-                    .rounded_br(self.px(6.))
-                    .bg(look::your_bubble(t))
-                    .child(inner),
-            )
+            .children(carried)
+            .when_some(inner, |d, inner| {
+                d.child(
+                    div()
+                        .max_w(relative(0.82))
+                        .px(self.px(14.))
+                        .py(self.px(9.))
+                        .rounded(self.px(18.))
+                        .rounded_br(self.px(6.))
+                        .bg(look::your_bubble(t))
+                        .child(inner),
+                )
+            })
             .into_any_element()
+    }
+
+    /// CHAT-069: a sent message's pictures (from their copies in
+    /// `captures/`) and files, right-aligned over its bubble.
+    fn carried_chips(&self, i: usize, attachments: &[nodus_domain::CaptureAttachment], t: &Tokens) -> AnyElement {
+        let mut row = div()
+            .max_w(relative(0.82))
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap(self.px(6.));
+        for (n, attachment) in attachments.iter().enumerate() {
+            let id = ("chat-carried", i * 100 + n);
+            row = match attachment {
+                nodus_domain::CaptureAttachment::Image(image) => row.child(self.picture_chip(
+                    id,
+                    gpui::ImageSource::from(std::path::PathBuf::from(&image.path)),
+                    &image.path,
+                    64.,
+                    t,
+                )),
+                nodus_domain::CaptureAttachment::File(file) => {
+                    row.child(self.file_chip(id, &file.name, &file.path, t).pr(self.px(10.)))
+                }
+                _ => row,
+            };
+        }
+        row.into_any_element()
     }
 
     /// COORD-052: a board report's events, or a coordinator's message, as

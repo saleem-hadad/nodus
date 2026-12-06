@@ -13,7 +13,9 @@
 //! {"cmd":"terminal","action":"type","session":"<id>","text":"…"}   typed into the terminal
 //! {"cmd":"terminal","action":"route"}                              what's open (windows, search, find, cards, views,
 //!                                                                  the focused pane's keyboard: composer | terminal | null,
-//!                                                                  each expanded card's, whether the board has the keys)
+//!                                                                  each expanded card's (with its chat's chips, `attached`,
+//!                                                                  and the line over its composer, `error`), whether the
+//!                                                                  board has the keys)
 //! {"cmd":"terminal","action":"save-nodes","project":"<id>","patches":[…]}   changed from outside, then board-changed
 //! {"cmd":"terminal","action":"run-finished","run":{"projectId":…,"sessionId":…,"actionName":…}}
 //! {"cmd":"terminal","action":"remove-view","view":"<id>"}          the store's removeView
@@ -300,7 +302,14 @@ pub async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
                             .iter()
                             .filter_map(|id| {
                                 let (keyboard, composer) = super::card::card_keyboard(id, window, cx)?;
-                                Some(json!({ "id": id, "keyboard": keyboard, "composer": composer }))
+                                // CHAT-063, CHAT-066: its chips and the line over them.
+                                let chat = super::card::card_chat(id, cx);
+                                let attached = chat.as_ref().map(|c| c.read(cx).attached.items().to_vec());
+                                let error = chat.as_ref().and_then(|c| c.read(cx).error.clone());
+                                Some(json!({
+                                    "id": id, "keyboard": keyboard, "composer": composer,
+                                    "attached": attached, "error": error,
+                                }))
                             })
                             .collect();
                         Some((expanded, !typing))

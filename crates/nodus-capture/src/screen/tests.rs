@@ -468,6 +468,137 @@ fn describes_files_and_folders() {
     assert_eq!(describe_dropped(&dropped).len(), 1);
 }
 
+fn encoded(image: &DynamicImage, format: ImageFormat) -> Vec<u8> {
+    let mut out = Cursor::new(Vec::new());
+    image.write_to(&mut out, format).unwrap();
+    out.into_inner()
+}
+
+/// A kept picture: in captures/, under a new UUID, with this extension.
+fn kept_in_captures(image: &ImageAttachment, user_data: &Path, ext: &str) -> Vec<u8> {
+    let path = Path::new(&image.path);
+    assert_eq!(path.parent().unwrap(), user_data.join("captures"));
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let stem = name.strip_suffix(&format!(".{ext}")).expect(ext);
+    assert!(uuid::Uuid::parse_str(stem).is_ok(), "{name}");
+    fs::read(path).unwrap()
+}
+
+/// CHAT-064: dropped on a session's chat, pictures are copied into
+/// captures/ (as they are, or as PNG), and files and folders stay put.
+#[test]
+fn chat_064_dropped_pictures_are_copied_and_files_stay_where_they_are() {
+    let user_data = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let shot = dir.path().join("Shot 1.PNG");
+    let png = png_of(&picture(400, 200));
+    fs::write(&shot, &png).unwrap();
+    let photo = dir.path().join("photo.jpeg");
+    let jpeg = encoded(&picture(30, 20), ImageFormat::Jpeg);
+    fs::write(&photo, &jpeg).unwrap();
+    let scan = dir.path().join("scan.tiff");
+    fs::write(&scan, encoded(&picture(12, 8), ImageFormat::Tiff)).unwrap();
+    let fake = dir.path().join("fake.png");
+    fs::write(&fake, b"not a picture").unwrap();
+    let log = dir.path().join("checkout.log");
+    fs::write(&log, b"twelve bytes").unwrap();
+    let folder = dir.path().join("logs");
+    fs::create_dir(&folder).unwrap();
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    let paths = [
+        path(&shot),
+        path(&photo),
+        path(&scan),
+        path(&fake),
+        path(&log),
+        path(&folder),
+        "relative.png".into(),
+        path(&dir.path().join("gone.png")),
+    ];
+    let attached = attach_dropped(&paths, user_data.path());
+    assert!(attached.too_big.is_empty());
+    let [
+        CaptureAttachment::Image(a),
+        CaptureAttachment::Image(b),
+        CaptureAttachment::Image(c),
+        CaptureAttachment::File(d),
+        CaptureAttachment::File(e),
+        CaptureAttachment::File(f),
+    ] = attached.attachments.as_slice()
+    else {
+        panic!("{:?}", attached.attachments)
+    };
+    // Claude Code's own formats are copied byte for byte.
+    assert_eq!(kept_in_captures(a, user_data.path(), "png"), png);
+    assert_eq!(thumb_size(&a.thumb), (360, 180));
+    assert_eq!(a.copied, None);
+    assert_eq!(kept_in_captures(b, user_data.path(), "jpg"), jpeg);
+    // A TIFF becomes a PNG, which Claude Code reads.
+    let tiff_kept = kept_in_captures(c, user_data.path(), "png");
+    assert_eq!(image::guess_format(&tiff_kept).unwrap(), ImageFormat::Png);
+    // Not really a picture: a file. Files and folders by their own path.
+    assert_eq!((d.path.as_str(), d.size), (paths[3].as_str(), 13));
+    assert_eq!((e.name.as_str(), e.size), ("checkout.log", 12));
+    assert_eq!((f.name.as_str(), f.size), ("logs", 0));
+    // The original can go: the copy stays.
+    fs::remove_file(&shot).unwrap();
+    assert!(Path::new(&a.path).exists());
+}
+
+/// CHAT-066: a picture over 20 MB isn't attached, and says so by name.
+#[test]
+fn chat_066_a_picture_too_big_is_left_out() {
+    let user_data = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let huge = dir.path().join("huge.png");
+    let file = fs::File::create(&huge).unwrap();
+    file.set_len(MAX_PICTURE_BYTES + 1).unwrap();
+    let notes = dir.path().join("notes.md");
+    fs::write(&notes, b"# hi").unwrap();
+    let paths = [
+        huge.to_string_lossy().into_owned(),
+        notes.to_string_lossy().into_owned(),
+    ];
+    let attached = attach_dropped(&paths, user_data.path());
+    assert_eq!(attached.too_big, vec!["huge.png".to_owned()]);
+    assert_eq!(attached.attachments.len(), 1);
+    // A big file that isn't a picture goes by path: its size doesn't matter.
+    let big_log = dir.path().join("big.log");
+    fs::File::create(&big_log)
+        .unwrap()
+        .set_len(MAX_PICTURE_BYTES + 1)
+        .unwrap();
+    let attached = attach_dropped(&[big_log.to_string_lossy().into_owned()], user_data.path());
+    assert!(attached.too_big.is_empty());
+    assert!(matches!(&attached.attachments[..], [CaptureAttachment::File(f)] if f.size == MAX_PICTURE_BYTES + 1));
+    // Pasted, likewise.
+    let pasted = attach_pasted(&vec![0; MAX_PICTURE_BYTES as usize + 1], user_data.path());
+    assert_eq!(pasted.too_big, vec!["The pasted image".to_owned()]);
+    assert!(pasted.attachments.is_empty());
+}
+
+/// CHAT-065: a pasted picture is saved in captures/, marked copied.
+#[test]
+fn chat_065_a_pasted_picture_is_saved_in_captures() {
+    let user_data = tempfile::tempdir().unwrap();
+    let png = png_of(&picture(40, 30));
+    let pasted = attach_pasted(&png, user_data.path());
+    let [CaptureAttachment::Image(image)] = pasted.attachments.as_slice() else {
+        panic!("{pasted:?}")
+    };
+    assert_eq!(image.copied, Some(true));
+    assert_eq!(thumb_size(&image.thumb), (40, 30));
+    assert_eq!(kept_in_captures(image, user_data.path(), "png"), png);
+    // macOS hands over a TIFF: kept as PNG.
+    let tiff = attach_pasted(&encoded(&picture(10, 10), ImageFormat::Tiff), user_data.path());
+    let [CaptureAttachment::Image(image)] = tiff.attachments.as_slice() else {
+        panic!("{tiff:?}")
+    };
+    kept_in_captures(image, user_data.path(), "png");
+    // Not a picture: nothing.
+    assert_eq!(attach_pasted(b"hello", user_data.path()), Attaching::default());
+}
+
 #[test]
 fn paths_read_as_node_reads_them() {
     assert_eq!(basename("/a/b/c.txt"), "c.txt");

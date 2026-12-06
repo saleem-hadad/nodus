@@ -547,6 +547,17 @@ impl Capture {
         screen::take_clipboard(self.deps.screen.clipboard(), &self.deps.user_data)
     }
 
+    /// Files dropped on a session's chat (spec 16 CHAT-064), pictures
+    /// copied into `captures/` as the panel keeps its own.
+    pub fn attach_dropped(&self, paths: &[String]) -> nodus_domain::Attaching {
+        screen::attach_dropped(paths, &self.deps.user_data)
+    }
+
+    /// A picture pasted into a session's chat (spec 16 CHAT-065).
+    pub fn attach_pasted(&self, bytes: &[u8]) -> nodus_domain::Attaching {
+        screen::attach_pasted(bytes, &self.deps.user_data)
+    }
+
     /// `capture:hide` (CAP-160).
     pub fn hide(&self) {
         self.hide_panel();

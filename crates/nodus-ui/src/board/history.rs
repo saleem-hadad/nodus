@@ -133,6 +133,33 @@ impl BoardCanvas {
         out
     }
 
+    /// 23 RAIL-186, BOARD-191: `f` changes the rail `id` from its menus or
+    /// its sentence (who works the tickets, the pace, the job, the brain):
+    /// one step, which ⌘Z takes back through `rails:change`. A rail's
+    /// settings aren't in [`Change::between`]'s steps, which leave what
+    /// runs (a brain setting the pace) out.
+    pub(crate) fn rail_step(
+        &mut self,
+        id: &str,
+        cx: &mut Context<'_, Self>,
+        f: impl FnOnce(&mut Self, &mut Context<'_, Self>),
+    ) {
+        let rail = |c: &Self, cx: &App| c.stored(cx).and_then(|b| b.rails.iter().find(|r| r.id == id)).cloned();
+        let before = rail(self, cx);
+        f(self, cx);
+        if let (Some(before), Some(after)) = (before, rail(self, cx))
+            && before != after
+        {
+            self.history.commit(
+                None,
+                Change {
+                    rails: vec![(Some(before), Some(after))],
+                    ..Change::default()
+                },
+            );
+        }
+    }
+
     /// BOARD-192: `f` writes in the thing `key` (a note, a frame's name):
     /// one step with what's written in it until writing in it ends
     /// ([`BoardCanvas::set_renaming`]).

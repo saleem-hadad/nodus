@@ -65,7 +65,12 @@
 //!                                                  hot, field: {text, focused} | null, menu: {x,
 //!                                                  y, w, h}, rows: [{part: guess:<i> | thinking |
 //!                                                  describe | empty | field, x, y, w, h}]} | null
-//!                                                  (RAIL-190's menu)}
+//!                                                  (RAIL-190's menu), sentences: [{rail, name,
+//!                                                  text, shows: lane | tooltip | none, hovered,
+//!                                                  parts: [{part: who | pace | does | order |
+//!                                                  rail | told, bit, text, link, x, y, w, h}]}]
+//!                                                  (RAIL-187's, parts as drawn in the lane), job:
+//!                                                  the rail whose What it does… is up | null}
 //! {"cmd":"pick","label":"Restore to board"}       the open context menu's row or tile, chosen
 //! {"cmd":"wait","ms":300}
 //! {"cmd":"idle"}                                    until the window stops drawing

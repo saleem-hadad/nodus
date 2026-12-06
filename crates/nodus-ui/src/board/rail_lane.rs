@@ -333,6 +333,9 @@ impl BoardCanvas {
                     cx,
                 );
                 self.draft_landed(rail, setup.change, cx);
+                // RAIL-177: the rail's sentence takes the lane's place, its
+                // words easing in.
+                self.rails.sentence.easing.insert(rail.to_owned(), Instant::now());
                 for why in setup.failed {
                     self.show_toast(why, cx);
                 }
@@ -378,6 +381,7 @@ impl BoardCanvas {
     /// the board if their field had it.
     pub(crate) fn settle_lanes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.rails.lane_boxes.clear();
+        self.rails.sentence.boxes.clear();
         let Some(board) = self.board.clone() else {
             return;
         };

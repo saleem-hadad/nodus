@@ -398,6 +398,8 @@ pub(crate) struct RailsUi {
     pub lane_boxes: Vec<super::rail_lane::LaneBox>,
     /// RAIL-190…RAIL-192: the arrow out of a rail and its menu.
     pub grow: super::rail_grow::Growing,
+    /// RAIL-187…RAIL-189: the sentences set-up rails explain themselves in.
+    pub sentence: super::rail_sentence::Sentences,
 }
 
 impl RailsUi {
@@ -1032,40 +1034,7 @@ impl BoardCanvas {
             }));
         }
         items.push(MenuItem::Separator);
-        // RAIL-030, RAIL-120, RAIL-127, RAIL-129: its brain.
-        match rail.mode {
-            RailMode::Simple => {
-                let id = id.clone();
-                items.push(item(me, "Give it a brain", Icon::Sparkles, move |c, cx| {
-                    c.set_rail_mode(&id, RailMode::Brain, cx);
-                }));
-            }
-            RailMode::Brain => {
-                {
-                    let id = id.clone();
-                    items.push(disabled(
-                        item(me, "Open its brain", Icon::Bot, move |c, cx| c.open_rail_brain(&id, cx)),
-                        rail.brain_id.is_none(),
-                    ));
-                }
-                let id = id.clone();
-                items.push(MenuItem::Item {
-                    label: "Make it simple".into(),
-                    icon: None,
-                    hint: None,
-                    danger: false,
-                    disabled: false,
-                    on_select: {
-                        let me = me.clone();
-                        Rc::new(move |_, cx| {
-                            if let Some(canvas) = me.upgrade() {
-                                canvas.update(cx, |c, cx| c.set_rail_mode(&id, RailMode::Simple, cx));
-                            }
-                        })
-                    },
-                });
-            }
-        }
+        items.extend(Self::brain_items(rail, me));
         // RAIL-030, RAIL-093, RAIL-094: `Pause`; `Go on` from the user's
         // pause, `Go on now` from the usage limit's.
         let (label, icon, paused) = match rail.paused.as_ref().map(|p| p.why) {
@@ -1089,30 +1058,77 @@ impl BoardCanvas {
         items
     }
 
+    /// RAIL-030, RAIL-120, RAIL-127, RAIL-129: a rail's brain rows, in its
+    /// menu and from the order in its sentence (RAIL-189): `Give it a
+    /// brain` on a simple rail; `Open its brain`, off while its brain
+    /// starts, and `Make it simple` on one with a brain.
+    pub(crate) fn brain_items(rail: &BoardRail, me: &WeakEntity<BoardCanvas>) -> Vec<MenuItem> {
+        let id = rail.id.clone();
+        match rail.mode {
+            RailMode::Simple => vec![item(me, "Give it a brain", Icon::Sparkles, move |c, cx| {
+                c.set_rail_mode(&id, RailMode::Brain, cx);
+            })],
+            RailMode::Brain => {
+                let open = {
+                    let id = id.clone();
+                    disabled(
+                        item(me, "Open its brain", Icon::Bot, move |c, cx| c.open_rail_brain(&id, cx)),
+                        rail.brain_id.is_none(),
+                    )
+                };
+                let simple = MenuItem::Item {
+                    label: "Make it simple".into(),
+                    icon: None,
+                    hint: None,
+                    danger: false,
+                    disabled: false,
+                    on_select: {
+                        let me = me.clone();
+                        Rc::new(move |_, cx| {
+                            if let Some(canvas) = me.upgrade() {
+                                canvas.update(cx, |c, cx| c.set_rail_mode(&id, RailMode::Simple, cx));
+                            }
+                        })
+                    },
+                };
+                vec![open, simple]
+            }
+        }
+    }
+
     /// RAIL-023: the pace button's menu, at a window point.
     pub(crate) fn open_pace_menu(&mut self, id: &str, at: GPoint<Pixels>, cx: &mut Context<'_, Self>) {
         if self.rails_locked() {
             return;
         }
-        let Some(rail) = self.rail(id).cloned() else { return };
         let me = cx.entity().downgrade();
+        let items = self.pace_items(id, &me);
+        if !items.is_empty() {
+            self.open_menu(at, items, cx);
+        }
+    }
+
+    /// RAIL-023: the paces, ticked, then who works its tickets: the pace
+    /// button's menu, and who works them and the pace in its sentence
+    /// (RAIL-189). A pick is a step for ⌘Z (RAIL-186).
+    pub(crate) fn pace_items(&self, id: &str, me: &WeakEntity<BoardCanvas>) -> Vec<MenuItem> {
+        let Some(rail) = self.rail(id) else {
+            return Vec::new();
+        };
         let mut items = Vec::new();
         if rail.processor == RailProcessor::Fresh {
             for pace in PACES {
                 let id = id.to_owned();
                 items.push(choice(
-                    &me,
+                    me,
                     format!("{pace} at a time"),
                     rail.pace == pace,
                     move |c, cx| {
-                        c.change_rail(
-                            &id,
-                            RailPatch {
-                                pace: Some(f64::from(pace)),
-                                ..RailPatch::default()
-                            },
-                            cx,
-                        );
+                        let patch = RailPatch {
+                            pace: Some(f64::from(pace)),
+                            ..RailPatch::default()
+                        };
+                        c.rail_step(&id, cx, |c, cx| c.change_rail(&id, patch, cx));
                     },
                 ));
             }
@@ -1124,33 +1140,31 @@ impl BoardCanvas {
         for (processor, label) in PROCESSORS {
             let id = id.to_owned();
             items.push(choice(
-                &me,
+                me,
                 label.to_owned(),
                 rail.processor == processor,
                 move |c, cx| {
-                    c.change_rail(
-                        &id,
-                        RailPatch {
-                            processor: Some(processor),
-                            ..RailPatch::default()
-                        },
-                        cx,
-                    );
+                    let patch = RailPatch {
+                        processor: Some(processor),
+                        ..RailPatch::default()
+                    };
+                    c.rail_step(&id, cx, |c, cx| c.change_rail(&id, patch, cx));
                 },
             ));
         }
-        self.open_menu(at, items, cx);
+        items
     }
 
-    /// RAIL-120, RAIL-129: `Give it a brain` and `Make it simple`. Giving
-    /// it one waits for its brain to start; one that can't leaves the rail
-    /// simple and says why (the board comes back as the core has it).
+    /// RAIL-120, RAIL-129: `Give it a brain` and `Make it simple`, a step
+    /// for ⌘Z (RAIL-186). Giving it one waits for its brain to start; one
+    /// that can't leaves the rail simple and says why (the board comes
+    /// back as the core has it).
     fn set_rail_mode(&mut self, id: &str, mode: RailMode, cx: &mut Context<'_, Self>) {
         let patch = RailPatch {
             mode: Some(mode),
             ..RailPatch::default()
         };
-        self.change_rail(id, patch, cx);
+        self.rail_step(id, cx, |c, cx| c.change_rail(id, patch, cx));
     }
 
     /// RAIL-127: a rail's brain in the session window, as `Open its brain`
@@ -1510,7 +1524,8 @@ impl BoardCanvas {
 
     /// The driver's `rails-ui` (automation.rs), in window points: the pills
     /// as last drawn, the add bar and where it goes, each chip on its rail,
-    /// the ticket card's draft, the lanes that ask and the arrow out's menu.
+    /// the ticket card's draft, the lanes that ask, the arrow out's menu
+    /// and the rails' sentences.
     pub(crate) fn rails_report(&self, window: &Window, cx: &gpui::App) -> serde_json::Value {
         use serde_json::json;
         let (ox, oy) = (f32::from(self.bounds.origin.x), f32::from(self.bounds.origin.y));
@@ -1570,7 +1585,8 @@ impl BoardCanvas {
         );
         let lanes = self.lanes_report(window, cx);
         let grow = self.grow_report(window, cx);
-        json!({ "pills": pills, "bar": bar, "chips": chips, "card": card, "kept": self.rails.kept, "lanes": lanes, "grow": grow })
+        let sentences = self.sentences_report();
+        json!({ "pills": pills, "bar": bar, "chips": chips, "card": card, "kept": self.rails.kept, "lanes": lanes, "grow": grow, "sentences": sentences, "job": self.rails.job })
     }
 
     /// TICKET-010: the pointer moved: the rail it's over, or the pill it's
@@ -2145,6 +2161,29 @@ impl BoardCanvas {
             Some(Transfer::Copy) => Transfer::Move,
             None => return,
         };
+        self.set_transfer(link_id, next, cx);
+    }
+
+    /// RAIL-102: an arrow between rails set to move or copy, from its chip
+    /// or from `Moves` and `Copies` in a rail's sentence (RAIL-189): shown
+    /// at once, and a step for ⌘Z (BOARD-191).
+    pub(crate) fn set_transfer(&mut self, link_id: &str, next: Transfer, cx: &mut Context<'_, Self>) {
+        let Some(board) = self.board.as_ref() else { return };
+        let Some(link) = board.links.iter().find(|l| l.id == link_id) else {
+            return;
+        };
+        if transfer_of(board, link).is_none() || link.transfer == Some(next) {
+            return;
+        }
+        let mut change = nodus_board::drawing::Change::default();
+        change.link(
+            Some(link.clone()),
+            Some(nodus_domain::BoardLink {
+                transfer: Some(next),
+                ..link.clone()
+            }),
+        );
+        self.history.commit(None, change);
         for board in [self.board.as_mut(), self.source.as_mut()].into_iter().flatten() {
             if let Some(l) = board.links.iter_mut().find(|l| l.id == link_id) {
                 l.transfer = Some(next);

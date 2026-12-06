@@ -768,12 +768,21 @@ curl -s -m 10 -X POST -H "Authorization: token $GH_TOKEN" -H 'Content-Type: appl
         )
     }
 
+    /// Where `serve` meets the host through a [`HostProxy`].
+    fn proxy_socket(&self) -> String {
+        self.root().join("sock/proxy.sock").to_string_lossy().into_owned()
+    }
+
     /// `serve`, connected to that host, once it's listening; on `bind`.
     fn serve_on(&self, bind: &str) -> Server {
+        self.serve_with(bind, &self.socket())
+    }
+
+    /// `serve`, connected to the host at `socket`, once it's listening.
+    fn serve_with(&self, bind: &str, socket: &str) -> Server {
         let run = self.root().join("run");
         let run = run.to_string_lossy();
-        let socket = self.socket();
-        let args = ["serve", "--bind", bind, "--run-home", &run, "--host-socket", &socket];
+        let args = ["serve", "--bind", bind, "--run-home", &run, "--host-socket", socket];
         let mut child = self
             .command(&args)
             .stdout(Stdio::piped())
@@ -927,10 +936,186 @@ fn sha256_hex(text: &str) -> String {
 /// The session host, stopped when the test ends.
 struct Host(Child);
 
+impl Host {
+    /// Waits for it to go by itself, as a host asked to stop does.
+    fn gone(&mut self) {
+        let deadline = std::time::Instant::now() + WAIT;
+        while self.0.try_wait().unwrap().is_none() {
+            assert!(std::time::Instant::now() < deadline, "the host didn't go");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 impl Drop for Host {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+/// What the host behind a [`HostProxy`] says it is.
+#[derive(Clone, Copy, PartialEq)]
+enum Posing {
+    /// Just what it is.
+    Itself,
+    /// The host an update left on the older version: its welcome says so.
+    OlderVersion,
+    /// A host of another protocol, which isn't the real one at all: it
+    /// welcomes with protocol 1 and, asked to stop, stays until let go.
+    OtherProtocol,
+}
+
+/// A socket in front of the real session host, where `serve` connects:
+/// each connection goes through to the host, but its welcome says what the
+/// test has it pose as. It keeps the type of each message `serve` sends.
+struct HostProxy {
+    posing: Arc<Mutex<Posing>>,
+    heard: Arc<Mutex<Vec<String>>>,
+    cut: tokio::sync::watch::Sender<u32>,
+    let_go: tokio::sync::watch::Sender<bool>,
+}
+
+impl HostProxy {
+    fn start(at: &str, host: &str, posing: Posing) -> Self {
+        let listener = tokio::net::UnixListener::bind(at).unwrap();
+        let proxy = Self {
+            posing: Arc::new(Mutex::new(posing)),
+            heard: Arc::default(),
+            cut: tokio::sync::watch::channel(0).0,
+            let_go: tokio::sync::watch::channel(false).0,
+        };
+        let (posing, heard, cut, let_go) = (
+            Arc::clone(&proxy.posing),
+            Arc::clone(&proxy.heard),
+            proxy.cut.clone(),
+            proxy.let_go.clone(),
+        );
+        let host = PathBuf::from(host);
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let posing = *posing.lock().unwrap();
+                let heard = Arc::clone(&heard);
+                let mut cut = cut.subscribe();
+                let mut let_go = let_go.subscribe();
+                let host = host.clone();
+                tokio::spawn(async move {
+                    if posing == Posing::OtherProtocol {
+                        tokio::select! {
+                            () = another_protocol(client, &heard, &mut let_go) => {}
+                            _ = cut.changed() => {}
+                        }
+                    } else if let Ok(stream) = tokio::net::UnixStream::connect(&host).await {
+                        tokio::select! {
+                            () = pass(client, stream, posing == Posing::OlderVersion, &heard) => {}
+                            _ = cut.changed() => {}
+                        }
+                    }
+                });
+            }
+        });
+        proxy
+    }
+
+    /// What the next connection poses as.
+    fn pose(&self, posing: Posing) {
+        *self.posing.lock().unwrap() = posing;
+    }
+
+    /// Drops the connection under way, as a host that went would.
+    fn cut(&self) {
+        self.cut.send_modify(|n| *n += 1);
+    }
+
+    /// Lets a host of another protocol that was asked to stop go.
+    fn let_go(&self) {
+        self.let_go.send_replace(true);
+    }
+
+    /// Whether `serve` has sent a message of this type.
+    fn heard(&self, kind: &str) -> bool {
+        self.heard.lock().unwrap().iter().any(|k| k == kind)
+    }
+}
+
+/// `serve`'s connection, through to the host's, the welcome saying an
+/// older version when `older`.
+async fn pass(client: tokio::net::UnixStream, host: tokio::net::UnixStream, older: bool, heard: &Mutex<Vec<String>>) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+    let (mut from_serve, mut to_serve) = client.into_split();
+    let (from_host, mut to_host) = host.into_split();
+    let up = async {
+        let mut reader = nodus_host_proto::MessageReader::new();
+        let mut buffer = vec![0u8; 65536];
+        loop {
+            let n = from_serve.read(&mut buffer).await.unwrap_or(0);
+            if n == 0 {
+                return;
+            }
+            for msg in reader.feed(&buffer[..n]) {
+                heard
+                    .lock()
+                    .unwrap()
+                    .push(msg["type"].as_str().unwrap_or_default().to_owned());
+            }
+            if to_host.write_all(&buffer[..n]).await.is_err() {
+                return;
+            }
+        }
+    };
+    let down = async {
+        let mut lines = tokio::io::BufReader::new(from_host).lines();
+        let mut first = true;
+        while let Ok(Some(mut line)) = lines.next_line().await {
+            if std::mem::take(&mut first) && older {
+                let mut welcome: Value = serde_json::from_str(&line).unwrap();
+                welcome["version"] = json!("1.0.0");
+                line = welcome.to_string();
+            }
+            line.push('\n');
+            if to_serve.write_all(line.as_bytes()).await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        () = up => {}
+        () = down => {}
+    }
+}
+
+/// A host of another protocol: it welcomes with protocol 1 and, asked to
+/// stop, stays until let go.
+async fn another_protocol(
+    client: tokio::net::UnixStream,
+    heard: &Mutex<Vec<String>>,
+    let_go: &mut tokio::sync::watch::Receiver<bool>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut from_serve, mut to_serve) = client.into_split();
+    let mut reader = nodus_host_proto::MessageReader::new();
+    let mut buffer = vec![0u8; 4096];
+    loop {
+        let n = from_serve.read(&mut buffer).await.unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        for msg in reader.feed(&buffer[..n]) {
+            let kind = msg["type"].as_str().unwrap_or_default().to_owned();
+            heard.lock().unwrap().push(kind.clone());
+            match kind.as_str() {
+                "hello" => {
+                    let welcome =
+                        json!({"type": "welcome", "protocol": 1, "hookPort": 1, "hookToken": "t", "sessions": []});
+                    let _ = to_serve.write_all((welcome.to_string() + "\n").as_bytes()).await;
+                }
+                "shutdown" => {
+                    let _ = let_go.wait_for(|go| *go).await;
+                    return;
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -1598,6 +1783,118 @@ async fn serve_restarted_mid_ticket_picks_the_ticket_up() {
     .await;
     assert_eq!(done.results.summary.as_deref(), Some("Did it"));
     assert_eq!(world.starts(&session), 1);
+}
+
+/// SRV-227, SRV-004: Update Server leaves the host on the older version,
+/// busy with a member's card that stays open. It speaks this protocol, so
+/// the rails' next ticket starts in it all the same. Once it runs nothing
+/// it's asked to stop, as before, and the next ticket runs in the new
+/// binary's host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stale_host_of_this_protocol_takes_tickets_and_goes_once_idle() {
+    let world = World::new(&[("Alpha", "tok-alpha")]).await;
+    let mut old_host = world.host();
+    let server = world.serve();
+    let (alice, _a) = server.connect(ALICE_TOKEN).await;
+    let project = world.shop(&alice).await;
+    let build = new_rail(&alice, &project, 0.0).await;
+    // A card of Alice's, open at its prompt, as cards stay.
+    let card: SessionCard = call(
+        &alice,
+        Request::SessionCreate {
+            project_id: project.id.clone(),
+            opts: serde_json::from_value(json!({ "x": 0, "y": 900, "name": "Mine" })).unwrap(),
+        },
+    )
+    .await;
+    let mine = card.node.session_id;
+    world.started(&mine, 1).await;
+    alice.close();
+    server.stop();
+
+    // The updated `serve` meets the host on the older version.
+    let proxy = HostProxy::start(&world.proxy_socket(), &world.socket(), Posing::OlderVersion);
+    let server = world.serve_with("127.0.0.1:0", &world.proxy_socket());
+    let (alice, _a) = server.connect(ALICE_TOKEN).await;
+    let first = add_ticket(&alice, &project, &build, "First step", &[]).await;
+    let session = session_of(&alice, &project, &first.id).await;
+    world.started(&session, 1).await;
+    board_until(&alice, &project, |b| {
+        ticket(b, &first.id).filter(|t| t.status == TicketStatus::Done)
+    })
+    .await;
+    // Alice's card keeps it busy: it isn't asked to stop.
+    assert!(!proxy.heard("shutdown"));
+
+    // Its last session ends: it's asked to stop, and goes.
+    let _: Value = call(&alice, Request::SessionKill { session_id: mine }).await;
+    eventually(|| proxy.heard("shutdown").then_some(())).await;
+    old_host.gone();
+    // systemd starts the new binary's, which the next ticket runs in.
+    proxy.pose(Posing::Itself);
+    let _new_host = world.host();
+    let second = add_ticket(&alice, &project, &build, "Second step", &[]).await;
+    let session = session_of(&alice, &project, &second.id).await;
+    world.started(&session, 1).await;
+    board_until(&alice, &project, |b| {
+        ticket(b, &second.id).filter(|t| t.status == TicketStatus::Done)
+    })
+    .await;
+}
+
+/// SRV-227: while a host of another protocol is in the way, asked to stop
+/// and not gone yet, the rails start nothing: the next ticket waits on its
+/// rail, and starts once the new host is up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_rails_wait_while_a_host_of_another_protocol_is_in_the_way() {
+    let world = World::new(&[("Alpha", "tok-alpha")]).await;
+    let _host = world.host();
+    let proxy = HostProxy::start(&world.proxy_socket(), &world.socket(), Posing::Itself);
+    let server = world.serve_with("127.0.0.1:0", &world.proxy_socket());
+    let (alice, _a) = server.connect(ALICE_TOKEN).await;
+    let (bob, _b) = server.connect(BOB_TOKEN).await;
+    let project = world.shop(&alice).await;
+    let build = new_rail(&alice, &project, 0.0).await;
+
+    // The host goes, and one of another protocol is up in its place. Bob
+    // opens a card, so `serve` meets it and asks it to stop; it stays.
+    proxy.pose(Posing::OtherProtocol);
+    proxy.cut();
+    let opening = tokio::spawn({
+        let project_id = project.id.clone();
+        async move {
+            let card: SessionCard = call(
+                &bob,
+                Request::SessionCreate {
+                    project_id,
+                    opts: serde_json::from_value(json!({ "x": 0, "y": 900, "name": "Bob's" })).unwrap(),
+                },
+            )
+            .await;
+            card
+        }
+    });
+    eventually(|| proxy.heard("shutdown").then_some(())).await;
+
+    // A step or two go by: the next ticket waits on its rail.
+    let next = add_ticket(&alice, &project, &build, "First step", &[]).await;
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    let waiting = ticket(&board(&alice, &project).await, &next.id).unwrap();
+    assert_eq!(waiting.status, TicketStatus::Waiting);
+    assert_eq!(waiting.latest_session(), None);
+
+    // It goes, and the new host is up: the ticket starts there, and so
+    // does Bob's card.
+    proxy.pose(Posing::Itself);
+    proxy.let_go();
+    let session = session_of(&alice, &project, &next.id).await;
+    world.started(&session, 1).await;
+    board_until(&alice, &project, |b| {
+        ticket(b, &next.id).filter(|t| t.status == TicketStatus::Done)
+    })
+    .await;
+    let card = tokio::time::timeout(WAIT, opening).await.unwrap().unwrap();
+    world.started(&card.node.session_id, 1).await;
 }
 
 /// SRV-222, RAIL-160: an app sends a server board's rail commands to its

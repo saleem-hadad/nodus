@@ -212,13 +212,15 @@ async fn a_dropped_run_stops() {
 }
 
 /// A host on another protocol is asked to stop, nobody is asked about its
-/// sessions, and the new one is waited for.
+/// sessions, and the new one is waited for. Till it's gone, the rails wait
+/// too (SRV-227).
 #[tokio::test]
 async fn waits_through_a_host_on_another_protocol() {
     let world = World::new();
     std::fs::create_dir_all(world.socket.parent().unwrap()).unwrap();
     let old = UnixListener::bind(&world.socket).unwrap();
     let socket = world.socket.clone();
+    let client = world.client.clone();
     let old_host = tokio::spawn(async move {
         let (mut stream, _) = old.accept().await.unwrap();
         let mut reader = MessageReader::new();
@@ -236,6 +238,7 @@ async fn waits_through_a_host_on_another_protocol() {
                         json!({"type": "welcome", "protocol": 1, "hookPort": 1, "hookToken": "t", "sessions": []});
                     stream.write_all((welcome.to_string() + "\n").as_bytes()).await.unwrap();
                 } else if msg["type"] == "shutdown" {
+                    assert!(client.waits_for_other_protocol());
                     // It goes, and its socket with it, as systemd brings up the new one.
                     drop(old);
                     std::fs::remove_file(&socket).unwrap();
@@ -252,6 +255,7 @@ async fn waits_through_a_host_on_another_protocol() {
     let output = tokio::time::timeout(TIMEOUT, run).await.unwrap().unwrap().unwrap();
     assert_eq!(output.stdout_text(), "new\n");
     assert_eq!(world.asked.0.load(Ordering::SeqCst), 0);
+    assert!(!world.client.waits_for_other_protocol());
 }
 
 /// What a scripted host heard, and its way to say more.
@@ -353,7 +357,8 @@ async fn an_idle_host_of_another_version_is_started_again() {
 
 /// SRV-004: one still running sessions keeps them, and is used, until the
 /// last has ended: then it's asked to stop, and what comes next waits for
-/// the new binary's.
+/// the new binary's. It speaks this protocol, so the rails don't wait for
+/// it (SRV-227).
 #[tokio::test]
 async fn a_busy_host_of_another_version_goes_once_its_sessions_end() {
     let world = World::new();
@@ -367,6 +372,7 @@ async fn a_busy_host_of_another_version_goes_once_its_sessions_end() {
     assert_eq!(old.next().await, "hello");
     assert_eq!(old.next().await, "exec");
     assert_eq!(world.client.live_session_ids(), ["s1", "s2"]);
+    assert!(!world.client.waits_for_other_protocol());
 
     old.say
         .send(json!({"type": "exit", "sessionId": "s1", "exitCode": 0}))

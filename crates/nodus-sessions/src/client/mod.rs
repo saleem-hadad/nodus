@@ -201,7 +201,12 @@ struct State {
     sizes: HashMap<String, (f64, f64)>,
     /// SRV-004: the standalone host runs another version, as an update
     /// leaves it, and goes once it runs nothing ([`Inner::retire_if_idle`]).
+    /// It speaks this protocol, so it takes new sessions till then, the
+    /// rails' too (SRV-227).
     stale_host: bool,
+    /// SRV-227: a standalone host of another protocol was asked to stop and
+    /// hasn't gone yet.
+    other_protocol: bool,
     /// A host of another version was asked to go once already: one that
     /// still says another version after that is kept, not stopped again.
     restarted_host: bool,
@@ -308,11 +313,14 @@ impl HostClient {
         self.inner.lock().running.keys().cloned().collect()
     }
 
-    /// SRV-004: whether the standalone host runs another version, and goes
-    /// once it runs nothing, for the new binary's to start.
-    pub fn waits_to_retire(&self) -> bool {
-        let state = self.inner.lock();
-        state.stale_host || state.retiring.is_some()
+    /// SRV-227: whether a standalone host of another protocol is in the
+    /// way, asked to stop and not gone yet, so nothing can start in a host
+    /// until the new binary's is up. One of another version that speaks
+    /// this protocol isn't waited for: it takes new sessions until it runs
+    /// none, then goes ([`Inner::retire_if_idle`]), and what comes next
+    /// connects to the new one.
+    pub fn waits_for_other_protocol(&self) -> bool {
+        self.inner.lock().other_protocol
     }
 
     /// Whether the connected host relays the board tools (HOST-107).
@@ -789,6 +797,7 @@ impl Inner {
                     Ok((false, other)) => {
                         other.write(encode(&ClientMessage::Shutdown));
                         other.closed().await;
+                        self.lock().other_protocol = false;
                     }
                     Err(err) if !wait => return Err(err),
                     Err(err) => tracing::warn!("[host] {err}, trying again"),
@@ -1308,6 +1317,10 @@ impl Reader for Inner {
         let tokens = msg.get("sessionTokens").and_then(Value::as_bool) == Some(true);
         let old_for_a_server = self.wiring.server.is_some() && !tokens;
         if !welcome || msg.get("protocol").and_then(Value::as_f64) != Some(f64::from(PROTOCOL)) || old_for_a_server {
+            // SRV-227: the rails wait until it's gone.
+            if self.standalone {
+                self.lock().other_protocol = true;
+            }
             let _ = greeting.send(Ok(false));
             return true;
         }

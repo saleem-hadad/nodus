@@ -301,9 +301,10 @@ impl Nodus {
     /// board's rails, oldest rails first, each rail's oldest first, while
     /// its pace leaves a place. A ticket is tried once a step.
     async fn start_ready(&self, project_id: &str) {
-        // SRV-227: while a server waits to start a host of another version
-        // again, nothing starts, so the host can come idle.
-        if self.inner.host.waits_to_retire() {
+        // SRV-227: while a host of another protocol is in the way, nothing
+        // starts: the next ticket waits on its rail for the new host. A
+        // stale host of this protocol takes them, and goes once it's idle.
+        if self.inner.host.waits_for_other_protocol() {
             return;
         }
         let mut tried: HashSet<String> = HashSet::new();

@@ -577,6 +577,33 @@ fn chat_066_a_picture_too_big_is_left_out() {
     assert!(pasted.attachments.is_empty());
 }
 
+/// 18 SRV-253: for a server's session, folders and files over what a
+/// server takes are left out by name; pictures and other files stay.
+#[test]
+fn srv_253_folders_and_files_too_big_to_send_are_left_out() {
+    let user_data = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("shot.png");
+    fs::write(&png, png_of(&picture(8, 8))).unwrap();
+    let notes = dir.path().join("notes.md");
+    fs::write(&notes, b"# hi").unwrap();
+    let big = dir.path().join("big.log");
+    fs::File::create(&big).unwrap().set_len(101).unwrap();
+    let folder = dir.path().join("src");
+    fs::create_dir(&folder).unwrap();
+    let paths: Vec<String> = [&png, &notes, &big, &folder]
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let came = for_server(attach_dropped(&paths, user_data.path()), 100);
+    assert_eq!(came.folders, vec!["src".to_owned()]);
+    assert_eq!(came.too_big_to_send, vec!["big.log".to_owned()]);
+    assert!(
+        matches!(&came.attachments[..], [CaptureAttachment::Image(_), CaptureAttachment::File(f)] if f.name == "notes.md"),
+        "{came:?}"
+    );
+}
+
 /// CHAT-065: a pasted picture is saved in captures/, marked copied.
 #[test]
 fn chat_065_a_pasted_picture_is_saved_in_captures() {

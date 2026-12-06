@@ -11,7 +11,7 @@ use nodus_board::mention::Composed;
 use nodus_domain::Attaching;
 
 use super::view::ChatView;
-use crate::components::attach::{self as attach, Attached, Attaches};
+use crate::components::attach::{self as attach, Attached, Attaches, Destination};
 use crate::theme::tokens::Tokens;
 
 /// The composer's attachments; what was left out shows on the line over it.
@@ -39,10 +39,16 @@ pub(crate) fn one_line(message: &str) -> String {
 }
 
 impl ChatView {
-    /// CHAT-072: only a session on this computer takes attachments: a
-    /// server's Claude couldn't read the paths.
-    pub(crate) fn takes_attachments(&self) -> bool {
-        !self.remote
+    /// CHAT-072, 18 SRV-252: where what's attached goes: read by path here,
+    /// or uploaded to the board's server when it takes them.
+    pub(crate) fn destination(&self, cx: &gpui::App) -> Destination {
+        Destination::of(self.state.read(cx), &self.project_id)
+    }
+
+    /// CHAT-072: a session on this computer takes attachments, and one on
+    /// a server that takes them (SRV-252).
+    pub(crate) fn takes_attachments(&self, cx: &gpui::App) -> bool {
+        self.destination(cx).takes()
     }
 
     /// The chat's group, which a drag of files over it lights the composer by
@@ -51,25 +57,38 @@ impl ChatView {
         SharedString::from(format!("chat-drop-{}", cx.entity_id()))
     }
 
-    /// CHAT-064: files dropped on the chat or the composer.
+    /// CHAT-064: files dropped on the chat or the composer. On a server
+    /// that takes none, the line over the composer says so (SRV-252), and
+    /// the field takes the keyboard for the words.
     pub(crate) fn attach_dropped(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !self.takes_attachments() {
+        let to = self.destination(cx);
+        if let Destination::Refused(why) = to {
+            self.error = Some(why.to_owned());
+            self.focus_composer(window, cx);
+            cx.notify();
             return;
         }
         let nodus = self.state.read(cx).nodus.clone();
-        if attach::attach_dropped(nodus, paths, cx) {
+        if attach::attach_dropped(nodus, paths, to, cx) {
             self.focus_composer(window, cx);
         }
     }
 
     /// CHAT-065: ⌘V with files or a picture on the clipboard attaches them;
-    /// anything else pastes as text. True when it attached.
+    /// anything else pastes as text. True when it attached, or when a
+    /// server that takes none was said to (SRV-252).
     pub(crate) fn paste_attachments(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> bool {
-        if !self.takes_attachments() {
-            return false;
+        let to = self.destination(cx);
+        if let Destination::Refused(why) = to {
+            if !attach::clipboard_attaches(cx) {
+                return false;
+            }
+            self.error = Some(why.to_owned());
+            cx.notify();
+            return true;
         }
         let nodus = self.state.read(cx).nodus.clone();
-        attach::attach_pasted(nodus, cx)
+        attach::attach_pasted(nodus, to, cx)
     }
 
     /// CHAT-063: a chip's × takes it off.
@@ -87,7 +106,7 @@ impl ChatView {
         if !attachments.is_empty() {
             let came = Attaching {
                 attachments,
-                too_big: Vec::new(),
+                ..Attaching::default()
             };
             if let Some(notice) = self.attached.admit(came) {
                 self.error = Some(notice);

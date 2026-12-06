@@ -252,13 +252,16 @@ impl BoardCanvas {
                 }
             }))
             // BAR-046: files dropped on the pill are attached; dragged over
-            // it, they light it and its field says it takes them.
+            // it, they light it and its field says it takes them. On a
+            // server's board that takes none, the toast says so (BAR-049).
             .when(takes, |d| {
                 d.group(DROP_GROUP)
                     .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(wash).shadow(lit.clone()))
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                        this.bar_attach_dropped(paths.paths(), window, cx);
-                    }))
+            })
+            .when(target.is_none(), |d| {
+                d.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                    this.bar_attach_dropped(paths.paths(), window, cx);
+                }))
             })
             .child(crate::board::overlays::bounds_probe(cx.entity().downgrade(), |c, b| {
                 c.overlays.bar.pill_area = Some(b);

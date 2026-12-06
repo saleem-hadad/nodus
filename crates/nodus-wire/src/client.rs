@@ -271,6 +271,20 @@ pub async fn upload(address: &str, token: &str, name: &str, bytes: &[u8]) -> Res
     serde_json::from_slice(&answer.body).map_err(|err| ConnectError::Protocol(err.to_string()))
 }
 
+/// `PUT /api/attachments` (SRV-251): a message's picture or file kept on
+/// the server under its name, made safe, in a folder of its own. Fails with
+/// the server's words for why (413 over [`crate::MAX_UPLOAD`]), or the
+/// status alone.
+pub async fn attach(address: &str, token: &str, name: &str, bytes: &[u8]) -> Result<crate::Upload, ConnectError> {
+    let target = format!("{}?name={}", crate::ATTACHMENTS_PATH, crate::files::encode_name(name));
+    let answer = http(address, "PUT", &target, Some(token), Some((OCTET_STREAM, bytes))).await?;
+    let body = answer.text();
+    if answer.status != 200 {
+        return Err(answered(answer.status, &body));
+    }
+    nodus_domain::json::from_str(&body).map_err(|err| ConnectError::Protocol(err.to_string()))
+}
+
 /// `GET /api/files/<id>` (SRV-163): an upload, a board picture or a view's
 /// page, whatever the status.
 pub async fn download(address: &str, token: &str, id: &str) -> Result<FileBody, ConnectError> {

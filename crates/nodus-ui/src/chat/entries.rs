@@ -349,7 +349,7 @@ impl ChatView {
         let carried = shown
             .as_ref()
             .filter(|s| !s.attachments.is_empty())
-            .map(|s| self.carried_chips(i, &s.attachments, t));
+            .map(|s| self.carried_chips(i, &s.attachments, t, cx));
         let inner = match (answers, &shown) {
             (Some(answers), _) => Some(self.answers_card(answers, t)),
             // Only pictures or files: no bubble.
@@ -401,8 +401,16 @@ impl ChatView {
     }
 
     /// CHAT-069: a sent message's pictures (from their copies in
-    /// `captures/`) and files, right-aligned over its bubble.
-    fn carried_chips(&self, i: usize, attachments: &[nodus_domain::CaptureAttachment], t: &Tokens) -> AnyElement {
+    /// `captures/`, the one kept here for a picture sent to a server, 18
+    /// SRV-253) and files, right-aligned over its bubble.
+    fn carried_chips(
+        &self,
+        i: usize,
+        attachments: &[nodus_domain::CaptureAttachment],
+        t: &Tokens,
+        cx: &gpui::App,
+    ) -> AnyElement {
+        let sessions = self.state.read(cx).nodus.sessions();
         let mut row = div()
             .max_w(relative(0.82))
             .flex()
@@ -414,7 +422,11 @@ impl ChatView {
             row = match attachment {
                 nodus_domain::CaptureAttachment::Image(image) => row.child(attach::picture_chip(
                     id,
-                    gpui::ImageSource::from(std::path::PathBuf::from(&image.path)),
+                    gpui::ImageSource::from(std::path::PathBuf::from(
+                        sessions
+                            .attached_here(&image.path)
+                            .unwrap_or_else(|| image.path.clone()),
+                    )),
                     &image.path,
                     64.,
                     self.scale,

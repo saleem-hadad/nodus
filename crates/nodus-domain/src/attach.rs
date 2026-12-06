@@ -24,6 +24,12 @@ pub struct Attaching {
     pub attachments: Vec<CaptureAttachment>,
     /// The names of pictures left out for being over [`MAX_PICTURE_BYTES`].
     pub too_big: Vec<String>,
+    /// For a server's session (18 SRV-253): the names of folders left out,
+    /// which can't be uploaded.
+    pub folders: Vec<String>,
+    /// For a server's session: the names of files left out for being over
+    /// what a server takes.
+    pub too_big_to_send: Vec<String>,
 }
 
 /// A message's words with what's attached after them (CHAT-067): a blank

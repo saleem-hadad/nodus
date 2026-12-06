@@ -8,6 +8,10 @@
 //! regular files the server wrote itself are given back: the uploads
 //! folder is one its sessions can read (SRV-163), so a link there, or a
 //! file in the place of one, is never followed or served.
+//!
+//! `PUT /api/attachments` keeps a message's picture or file (SRV-250,
+//! SRV-251) in that folder too, under `attachments/<uuid>/<name>`, for its
+//! sessions' Claude to read by path; it's never served back.
 
 use std::path::{Path, PathBuf};
 
@@ -15,8 +19,8 @@ use http_body_util::{BodyExt as _, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{CONTENT_LENGTH, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
-use nodus_wire::files::{file_id_ok, is_uuid, name_from_query, upload_ext};
-use nodus_wire::{FILES_PATH, MAX_UPLOAD, UPLOADS_PATH, Upload};
+use nodus_wire::files::{ATTACHMENTS_DIR, attachment_name, file_id_ok, is_uuid, name_from_query, upload_ext};
+use nodus_wire::{ATTACHMENTS_PATH, FILES_PATH, HttpError, MAX_UPLOAD, TOO_BIG, UPLOADS_PATH, Upload};
 
 use crate::auth::{SetupUse, Who};
 use crate::net::bearer;
@@ -26,7 +30,7 @@ type Reply = Response<Full<Bytes>>;
 
 /// Whether a path is one of the files' routes.
 pub(crate) fn handles(path: &str) -> bool {
-    path == UPLOADS_PATH || path.starts_with(FILES_PATH)
+    path == UPLOADS_PATH || path == ATTACHMENTS_PATH || path.starts_with(FILES_PATH)
 }
 
 /// A request on one of the files' routes, once its `Host` was checked:
@@ -41,6 +45,7 @@ pub(crate) async fn route(server: &Server, req: Request<Incoming>) -> Reply {
     }
     let path = req.uri().path().to_owned();
     match (req.method(), path.strip_prefix(FILES_PATH)) {
+        (&Method::PUT, None) if path == ATTACHMENTS_PATH => attach(server, req).await,
         (&Method::PUT, None) => upload(server, req).await,
         (&Method::GET, Some(id)) => download(server, id).await,
         _ => status(StatusCode::NOT_FOUND),
@@ -64,32 +69,55 @@ pub(crate) fn uploads_dir(data: &Path) -> PathBuf {
 #[cfg(unix)]
 const UPLOAD_MODE: u32 = 0o640;
 
-/// `PUT /api/uploads?name=<name>`: the body kept as `<uuid>[.<ext>]`, the
-/// name only a label. Over [`MAX_UPLOAD`] it's refused with 413, by its
-/// Content-Length when it says, else as soon as the body passes it.
-async fn upload(server: &Server, req: Request<Incoming>) -> Reply {
+/// An attachment's folder's mode, at least (SRV-250): its group may go in
+/// and read. It's ORed in, so the setgid bit it took from the uploads
+/// folder, which gives it that folder's group, stays.
+#[cfg(unix)]
+const ATTACHMENT_DIR_MODE: u32 = 0o750;
+
+/// Why an upload's body wasn't read.
+enum Unread {
+    TooBig,
+    Broken,
+}
+
+/// The name a files route was given, and its body: refused over
+/// [`MAX_UPLOAD`] by its Content-Length when it says, else as soon as the
+/// body passes it.
+async fn read_upload(req: Request<Incoming>) -> Result<(String, Vec<u8>), Unread> {
     let declared = req
         .headers()
         .get(CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
     if declared.is_some_and(|len| len > MAX_UPLOAD) {
-        return status(StatusCode::PAYLOAD_TOO_LARGE);
+        return Err(Unread::TooBig);
     }
     let name = req.uri().query().and_then(name_from_query).unwrap_or_default();
     let mut body = req.into_body();
     let mut bytes = Vec::new();
     while let Some(frame) = body.frame().await {
         let Ok(frame) = frame else {
-            return status(StatusCode::BAD_REQUEST);
+            return Err(Unread::Broken);
         };
         if let Some(data) = frame.data_ref() {
             if bytes.len() as u64 + data.len() as u64 > MAX_UPLOAD {
-                return status(StatusCode::PAYLOAD_TOO_LARGE);
+                return Err(Unread::TooBig);
             }
             bytes.extend_from_slice(data);
         }
     }
+    Ok((name, bytes))
+}
+
+/// `PUT /api/uploads?name=<name>`: the body kept as `<uuid>[.<ext>]`, the
+/// name only a label. Over [`MAX_UPLOAD`] it's refused with 413.
+async fn upload(server: &Server, req: Request<Incoming>) -> Reply {
+    let (name, bytes) = match read_upload(req).await {
+        Ok(read) => read,
+        Err(Unread::TooBig) => return status(StatusCode::PAYLOAD_TOO_LARGE),
+        Err(Unread::Broken) => return status(StatusCode::BAD_REQUEST),
+    };
     let id = match upload_ext(&name) {
         Some(ext) => format!("{}.{ext}", uuid::Uuid::new_v4()),
         None => uuid::Uuid::new_v4().to_string(),
@@ -116,6 +144,72 @@ async fn upload(server: &Server, req: Request<Incoming>) -> Reply {
         .headers_mut()
         .insert("Content-Type", HeaderValue::from_static("application/json"));
     reply
+}
+
+/// `PUT /api/attachments?name=<name>` (SRV-251): a message's picture or
+/// file, kept as `<uploads>/attachments/<uuid>/<name>` with its name made
+/// safe, for a session's Claude to read by the path it answers. Over
+/// [`MAX_UPLOAD`] it's refused with 413 and [`TOO_BIG`].
+async fn attach(server: &Server, req: Request<Incoming>) -> Reply {
+    let (name, bytes) = match read_upload(req).await {
+        Ok(read) => read,
+        Err(Unread::TooBig) => return said(StatusCode::PAYLOAD_TOO_LARGE, TOO_BIG),
+        Err(Unread::Broken) => return said(StatusCode::BAD_REQUEST, "The file didn’t all arrive"),
+    };
+    let name = attachment_name(&name);
+    let id = uuid::Uuid::new_v4().to_string();
+    let size = bytes.len() as u64;
+    let kept = {
+        let (uploads, id, name) = (server.uploads.clone(), id.clone(), name.clone());
+        tokio::task::spawn_blocking(move || keep_attachment(&uploads, &id, &name, &bytes))
+    };
+    let file = match kept.await {
+        Ok(Ok(file)) => file,
+        Ok(Err(err)) => {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr().lock(), "nodus-server: attachment not kept: {err}");
+            return said(StatusCode::INTERNAL_SERVER_ERROR, "The server couldn’t keep the file");
+        }
+        Err(_) => return said(StatusCode::INTERNAL_SERVER_ERROR, "The server couldn’t keep the file"),
+    };
+    let attached = Upload {
+        id,
+        path: file.to_string_lossy().into_owned(),
+        name,
+        size,
+    };
+    let body = nodus_domain::json::to_string(&attached).unwrap_or_default();
+    let mut reply = Response::new(Full::new(Bytes::from(body)));
+    reply
+        .headers_mut()
+        .insert("Content-Type", HeaderValue::from_static("application/json"));
+    reply
+}
+
+/// Keeps an attachment as `<uploads>/attachments/<id>/<name>` (SRV-250):
+/// `attachments` a folder the server made itself, never a link; `<id>` a
+/// new folder its group may read; the file new, written as [`keep`] writes
+/// an upload. Gives the file's path.
+fn keep_attachment(uploads: &Path, id: &str, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let all = uploads.join(ATTACHMENTS_DIR);
+    std::fs::create_dir_all(&all)?;
+    let meta = std::fs::symlink_metadata(&all)?;
+    if !meta.is_dir() || !owned_by_me(&meta) {
+        return Err(std::io::Error::other("attachments isn't a folder the server made"));
+    }
+    let dir = all.join(id);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        std::fs::DirBuilder::new().mode(ATTACHMENT_DIR_MODE).create(&dir)?;
+        let mode = std::fs::metadata(&dir)?.permissions().mode();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode | ATTACHMENT_DIR_MODE))?;
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir(&dir)?;
+    let file = dir.join(name);
+    keep(&dir, &file, bytes)?;
+    Ok(file)
 }
 
 /// `GET /api/files/<id>`: an upload, else a board picture, else (for a bare
@@ -236,6 +330,20 @@ fn status(code: StatusCode) -> Reply {
     reply
 }
 
+/// A refusal that says why, as the other routes say it (`{ message }`).
+fn said(code: StatusCode, message: &str) -> Reply {
+    let body = nodus_domain::json::to_string(&HttpError {
+        message: message.to_owned(),
+    })
+    .unwrap_or_default();
+    let mut reply = Response::new(Full::new(Bytes::from(body)));
+    *reply.status_mut() = code;
+    reply
+        .headers_mut()
+        .insert("Content-Type", HeaderValue::from_static("application/json"));
+    reply
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,5 +393,29 @@ mod tests {
         .unwrap();
         assert!(keep(dir.path(), &next, b"x").is_err());
         assert!(!target.exists());
+    }
+
+    /// SRV-250
+    #[cfg(unix)]
+    #[test]
+    fn srv_250_an_attachment_gets_a_folder_its_group_may_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let uploads = tempfile::tempdir().unwrap();
+        let id = "0b9c41aa-1d2e-4f3a-8b4c-5d6e7f8a9b0c";
+        let file = keep_attachment(uploads.path(), id, "Q3 report.pdf", b"%PDF").unwrap();
+        assert_eq!(file, uploads.path().join("attachments").join(id).join("Q3 report.pdf"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"%PDF");
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o640);
+        assert_eq!(mode(file.parent().unwrap()) & 0o750, 0o750);
+        // A folder is never used twice.
+        assert!(keep_attachment(uploads.path(), id, "other.txt", b"x").is_err());
+
+        // `attachments` that isn't a folder the server made takes nothing.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let planted = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), planted.path().join("attachments")).unwrap();
+        assert!(keep_attachment(planted.path(), id, "a.txt", b"x").is_err());
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
     }
 }

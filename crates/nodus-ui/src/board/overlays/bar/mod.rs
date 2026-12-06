@@ -24,7 +24,7 @@ use nodus_domain::{BoardSnapshot, FolderColor, js};
 use crate::board::bar::Submission;
 use crate::board::canvas::BoardCanvas;
 use crate::board::layout::card_title;
-use crate::components::attach::{self, Attached, Attaches};
+use crate::components::attach::{self, Attached, Attaches, Destination};
 use crate::components::mention::{MentionMenu, Mentions, content};
 
 /// What's open above the pill: the slash menu with its commands and the
@@ -290,38 +290,59 @@ impl BoardCanvas {
             || !bar.attached.is_empty()
     }
 
+    /// BAR-046, BAR-049: where the bar's pictures and files go: read by path
+    /// on a board on this computer, uploaded on send on a server's board
+    /// that takes them (18 SRV-252).
+    pub(crate) fn bar_destination(&self, cx: &gpui::App) -> Destination {
+        Destination::of(self.state.read(cx), &self.project_id)
+    }
+
     /// BAR-046: the bar takes pictures and files while it would start a
-    /// session or send into one, on a board on this computer: a server's
-    /// Claude couldn't read the paths (16 CHAT-072).
+    /// session or send into one, where they can go (BAR-049).
     pub(crate) fn bar_takes_attachments(&self, cx: &gpui::App) -> bool {
-        self.overlays.bar.target.is_none() && !self.on_server(cx)
+        self.overlays.bar.target.is_none() && self.bar_destination(cx).takes()
     }
 
     /// BAR-046: files dropped on the bar, attached; the field takes the
-    /// keyboard.
+    /// keyboard. On a server that takes none, the toast says so (BAR-049).
     pub(crate) fn bar_attach_dropped(
         &mut self,
         paths: &[std::path::PathBuf],
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self.bar_takes_attachments(cx) {
+        if self.overlays.bar.target.is_some() {
+            return;
+        }
+        let to = self.bar_destination(cx);
+        if let Destination::Refused(why) = to {
+            self.show_toast(why.to_owned(), cx);
+            self.bar_focus_field(window, cx);
             return;
         }
         let nodus = self.state.read(cx).nodus.clone();
-        if attach::attach_dropped(nodus, paths, cx) {
+        if attach::attach_dropped(nodus, paths, to, cx) {
             self.bar_focus_field(window, cx);
         }
     }
 
     /// BAR-046: ⌘V in the field with files or a picture on the clipboard
-    /// attaches them; anything else pastes as text. True when it attached.
+    /// attaches them; anything else pastes as text. True when it attached,
+    /// or when a server that takes none was said to (BAR-049).
     pub(crate) fn bar_paste_attachments(&mut self, cx: &mut Context<'_, Self>) -> bool {
-        if !self.bar_takes_attachments(cx) {
+        if self.overlays.bar.target.is_some() {
             return false;
         }
+        let to = self.bar_destination(cx);
+        if let Destination::Refused(why) = to {
+            if !attach::clipboard_attaches(cx) {
+                return false;
+            }
+            self.show_toast(why.to_owned(), cx);
+            return true;
+        }
         let nodus = self.state.read(cx).nodus.clone();
-        attach::attach_pasted(nodus, cx)
+        attach::attach_pasted(nodus, to, cx)
     }
 
     /// The driver's `bar`: the prompt bar as last drawn, in points: its

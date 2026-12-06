@@ -53,7 +53,12 @@ pub const TOKEN_REFUSED: &str = "The server turned down this device's token";
 
 /// What an upload over [`MAX_UPLOAD`] fails with, before anything is sent
 /// (SRV-163).
-pub const TOO_BIG: &str = "Files over 50 MB can’t go to a server";
+pub use nodus_wire::TOO_BIG;
+
+/// What attaching to a message on the board of a server whose hello
+/// doesn't say `attachments` fails with, before anything is sent (SRV-252).
+pub const NO_ATTACHMENTS: &str =
+    "This server can’t take attachments yet. Update it in Settings → Servers, or send the words alone.";
 
 /// How long an upload may take, and a download.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
@@ -302,6 +307,37 @@ impl Remote {
         let sent = nodus_wire::client::upload(&self.shared.url, &self.shared.token, name, bytes);
         match tokio::time::timeout(UPLOAD_TIMEOUT, sent).await {
             Ok(Ok(upload)) => Ok(upload),
+            Ok(Err(err)) => Err(CallError::new(CHANNEL, err.to_string())),
+            Err(_) => Err(CallError::new(CHANNEL, TIMED_OUT)),
+        }
+    }
+
+    /// `PUT /api/attachments` (SRV-251): a message's picture or file, kept
+    /// on the server under `name` made safe; the answer's `path` is what
+    /// Claude is given. Nothing is sent to a server whose hello doesn't say
+    /// `attachments` ([`NO_ATTACHMENTS`], SRV-252), while it isn't connected
+    /// ([`OFFLINE`]), or over 50 MB ([`TOO_BIG`]); otherwise it fails in the
+    /// server's words.
+    pub async fn attach(&self, bytes: &[u8], name: &str) -> Result<Upload, CallError> {
+        const CHANNEL: &str = "files:attach";
+        let Some(hello) = self.status().hello else {
+            return Err(CallError::new(CHANNEL, OFFLINE));
+        };
+        if !hello.features.iter().any(|f| f == nodus_wire::ATTACHMENTS) {
+            return Err(CallError::new(CHANNEL, NO_ATTACHMENTS));
+        }
+        if bytes.len() as u64 > MAX_UPLOAD {
+            return Err(CallError::new(CHANNEL, TOO_BIG));
+        }
+        if !self.is_connected() {
+            return Err(CallError::new(CHANNEL, OFFLINE));
+        }
+        let sent = nodus_wire::client::attach(&self.shared.url, &self.shared.token, name, bytes);
+        match tokio::time::timeout(UPLOAD_TIMEOUT, sent).await {
+            Ok(Ok(attached)) => Ok(attached),
+            Ok(Err(ConnectError::Answered { status: 401, .. } | ConnectError::Refused(401))) => {
+                Err(CallError::new(CHANNEL, TOKEN_REFUSED))
+            }
             Ok(Err(err)) => Err(CallError::new(CHANNEL, err.to_string())),
             Err(_) => Err(CallError::new(CHANNEL, TIMED_OUT)),
         }

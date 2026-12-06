@@ -7,6 +7,10 @@
 //! The server picks every id: a UUID, with the extension of the name it was
 //! given. It serves only ids of that form, so a request can never name a
 //! path.
+//!
+//! A message's pictures and files (SRV-250…SRV-253) go up with
+//! `PUT /api/attachments` and keep their names, each in a folder of its own,
+//! for Claude to read by path; they're never served back.
 
 use serde::{Deserialize, Serialize};
 
@@ -18,8 +22,70 @@ pub const FILES_PATH: &str = "/api/files/";
 /// (a label only): answers [`Upload`].
 pub const UPLOADS_PATH: &str = "/api/uploads";
 
-/// The biggest upload, in bytes: anything bigger is refused (SRV-163).
+/// `PUT`, with a message's picture or file as the body and its name as
+/// `?name=<percent-encoded>` (SRV-251): answers [`Upload`], whose `path` is
+/// what Claude is given.
+pub const ATTACHMENTS_PATH: &str = "/api/attachments";
+
+/// The folder in the uploads folder where attachments are kept (SRV-250),
+/// each as `<uuid>/<name>`.
+pub const ATTACHMENTS_DIR: &str = "attachments";
+
+/// The biggest upload, in bytes: anything bigger is refused (SRV-163), an
+/// attachment too (SRV-251).
 pub const MAX_UPLOAD: u64 = 50 * 1024 * 1024;
+
+/// What an upload over [`MAX_UPLOAD`] is refused with, by the app before
+/// anything is sent and by the server (SRV-163, SRV-251).
+pub const TOO_BIG: &str = "Files over 50 MB can’t go to a server";
+
+/// The longest name an attachment is kept under, in bytes (SRV-251).
+const MAX_NAME: usize = 120;
+
+/// The name an attachment is kept under (SRV-251): the last part of the
+/// name it came with, with `/`, `\`, backticks (which would end the
+/// message's path, 16 CHAT-067) and control characters as `_`, spaces at
+/// its ends and dots at its start taken off, cut to [`MAX_NAME`] bytes
+/// keeping its extension; `attachment` when nothing's left.
+pub fn attachment_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = last
+        .chars()
+        .map(|c| if c == '`' || c.is_control() { '_' } else { c })
+        .collect();
+    let clean = clean.trim().trim_start_matches('.').trim_start();
+    if clean.is_empty() {
+        return "attachment".to_owned();
+    }
+    if clean.len() <= MAX_NAME {
+        return clean.to_owned();
+    }
+    let ext = clean
+        .rsplit_once('.')
+        .map(|(_, ext)| ext)
+        .filter(|ext| ext.len() <= 10 && !ext.is_empty());
+    let room = MAX_NAME - ext.map_or(0, |ext| ext.len() + 1);
+    let mut cut = room;
+    while !clean.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let stem = clean[..cut].trim_end();
+    match ext {
+        Some(ext) => format!("{stem}.{ext}"),
+        None => stem.to_owned(),
+    }
+}
+
+/// Whether `path` has the form of an attachment's path on a server,
+/// `/…/attachments/<uuid>/<name>` (SRV-253): one given back from the queue
+/// is there already, so it isn't uploaded again.
+pub fn is_attachment_path(path: &str) -> bool {
+    let mut parts = path.rsplit('/');
+    let (Some(name), Some(folder), Some(dir)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    path.starts_with('/') && !name.is_empty() && is_uuid(folder) && dir == ATTACHMENTS_DIR
+}
 
 /// What an upload became on the server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,5 +219,50 @@ mod tests {
         }
         assert_eq!(name_from_query("name=a+b").as_deref(), Some("a b"));
         assert_eq!(name_from_query("other=1"), None);
+    }
+
+    /// SRV-251
+    #[test]
+    fn srv_251_an_attachment_keeps_its_name_made_safe() {
+        for (came, kept) in [
+            ("Q3 report.pdf", "Q3 report.pdf"),
+            ("صورة.png", "صورة.png"),
+            ("/Users/sam/Desktop/notes.md", "notes.md"),
+            ("C:\\Users\\sam\\notes.md", "notes.md"),
+            ("../../etc/passwd", "passwd"),
+            ("..", "attachment"),
+            (".env", "env"),
+            ("  . hidden.txt ", "hidden.txt"),
+            ("a`b`.txt", "a_b_.txt"),
+            ("line\nbreak\t.txt", "line_break_.txt"),
+            ("", "attachment"),
+            ("/", "attachment"),
+        ] {
+            assert_eq!(attachment_name(came), kept, "{came:?}");
+        }
+        // Cut to 120 bytes, between characters, keeping the extension.
+        let long = format!("{}.pdf", "ü".repeat(100));
+        let kept = attachment_name(&long);
+        assert!(kept.len() <= 120 && kept.ends_with("ü.pdf"), "{kept}");
+        let kept = attachment_name(&"x".repeat(300));
+        assert_eq!(kept.len(), 120);
+    }
+
+    /// SRV-253
+    #[test]
+    fn srv_253_knows_a_path_already_on_a_server() {
+        let id = "0b9c41aa-1d2e-4f3a-8b4c-5d6e7f8a9b0c";
+        assert!(is_attachment_path(&format!(
+            "/srv/nodus/uploads/attachments/{id}/Q3 report.pdf"
+        )));
+        for not in [
+            format!("attachments/{id}/a.pdf"),
+            format!("/srv/nodus/uploads/attachments/{id}/"),
+            format!("/srv/nodus/uploads/{id}/a.pdf"),
+            "/Users/sam/attachments/notes/a.pdf".to_owned(),
+            "/Users/sam/Library/Application Support/Nodus/captures/1.png".to_owned(),
+        ] {
+            assert!(!is_attachment_path(&not), "{not}");
+        }
     }
 }

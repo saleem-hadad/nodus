@@ -120,6 +120,9 @@ pub use nodus_remote::GithubRepo;
 /// How often an app may say where it is on a server board (SRV-180).
 pub use nodus_remote::PRESENCE_EVERY;
 pub use nodus_remote::wire::call_socket::{CALL_FULL, CALL_LIMIT};
+/// What attaching on a server board that can't take it says (SRV-252), and
+/// a server that isn't connected (SRV-028).
+pub use nodus_remote::{NO_ATTACHMENTS, OFFLINE};
 /// What a mic implements and runs, for the window's mics (`VoiceApi::backend`).
 pub use nodus_voice::controller::{VoiceBackend, VoiceController};
 pub use notifications::Notifications;

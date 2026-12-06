@@ -181,7 +181,7 @@ impl ChatView {
         // CHAT-064: files dragged over the chat light the composer, which
         // says it takes them.
         let group = self.drop_group(cx);
-        let takes = self.takes_attachments();
+        let takes = self.takes_attachments(cx);
         let (accent, wash) = (t.accent, look::drop_wash(&t));
         let pill = div()
             .relative()

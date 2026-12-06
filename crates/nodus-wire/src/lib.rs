@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 pub use auth::*;
 pub use call::{CALLS, NOT_AVAILABLE, Request, SETUP_CALLS, Spot};
 pub use call_socket::{CALL_LIMIT, CALL_PATH, CallControl, CallReply};
-pub use files::{FILES_PATH, MAX_UPLOAD, UPLOADS_PATH, Upload};
+pub use files::{ATTACHMENTS_PATH, FILES_PATH, MAX_UPLOAD, TOO_BIG, UPLOADS_PATH, Upload};
 pub use frame::{Answer, CallError, CallFrame, Frame, FrameError};
 pub use pool::{ACCOUNT_FAILED, AccountState, ClaudeAccount, UsageWindow};
 pub use presence::{PRESENCE_EVERY, PRESENCE_TIMEOUT, PresenceFrame};
@@ -100,5 +100,9 @@ pub const COORDINATORS: &str = nodus_domain::FEATURE_COORDINATORS;
 /// `rails:draft-rail`, `rails:restore`).
 pub const RAIL_SETUP: &str = nodus_domain::FEATURE_RAIL_SETUP;
 
+/// SRV-252: a server takes a message's pictures and files, uploaded to
+/// [`ATTACHMENTS_PATH`] for its sessions to read.
+pub const ATTACHMENTS: &str = nodus_domain::FEATURE_ATTACHMENTS;
+
 /// What this version's server says it does, in its hello (SRV-222).
-pub const FEATURES: &[&str] = &[RAILS, COORDINATORS, RAIL_SETUP];
+pub const FEATURES: &[&str] = &[RAILS, COORDINATORS, RAIL_SETUP, ATTACHMENTS];

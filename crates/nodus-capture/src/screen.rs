@@ -522,6 +522,24 @@ pub fn attach_dropped(paths: &[String], user_data: &Path) -> Attaching {
     out
 }
 
+/// What of [`attach_dropped`]'s can go to a server's session (18 SRV-253),
+/// which gets each file uploaded: folders are left out, and files over
+/// `max` bytes, each named in what came.
+pub fn for_server(mut came: Attaching, max: u64) -> Attaching {
+    came.attachments.retain(|attachment| {
+        let CaptureAttachment::File(file) = attachment else {
+            return true;
+        };
+        match fs::metadata(&file.path) {
+            Ok(meta) if meta.is_dir() => came.folders.push(file.name.clone()),
+            Ok(meta) if meta.len() > max => came.too_big_to_send.push(file.name.clone()),
+            _ => return true,
+        }
+        false
+    });
+    came
+}
+
 /// A picture pasted into a session's chat (CHAT-065), copied into
 /// `captures/` as [`attach_dropped`] copies one; nothing when the bytes
 /// aren't a picture, and `too_big` past [`MAX_PICTURE_BYTES`].

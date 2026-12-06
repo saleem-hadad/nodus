@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use nodus_wire::client::{ConnectError, download, upload};
-use nodus_wire::{MAX_UPLOAD, Upload};
+use nodus_wire::client::{ConnectError, attach, download, upload};
+use nodus_wire::{MAX_UPLOAD, TOO_BIG, Upload};
 use serde_json::json;
 
 const TOKEN: &str = "a-dev-token";
@@ -238,6 +238,71 @@ async fn refuses_an_upload_over_50_mb() {
     );
     let kept = std::fs::read_dir(world.uploads()).map_or(0, Iterator::count);
     assert_eq!(kept, 0);
+}
+
+/// SRV-250, SRV-251: a message's picture and file are kept under their
+/// names, made safe, each in a new folder its group may read, in the
+/// uploads folder; the path answered is where they are.
+#[tokio::test]
+async fn srv_251_keeps_attachments_under_their_names_for_sessions_to_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let world = World::with_uploads_folder();
+    let picture = attach(&world.url(), TOKEN, "5f1c.png", b"\x89PNG one").await.unwrap();
+    let file = attach(&world.url(), TOKEN, "Q3 `report`.pdf", b"%PDF-1.7")
+        .await
+        .unwrap();
+    let again = attach(&world.url(), TOKEN, "5f1c.png", b"\x89PNG two").await.unwrap();
+    for (attached, name, bytes) in [
+        (&picture, "5f1c.png", &b"\x89PNG one"[..]),
+        (&file, "Q3 _report_.pdf", &b"%PDF-1.7"[..]),
+        (&again, "5f1c.png", &b"\x89PNG two"[..]),
+    ] {
+        let kept = world.uploads().join("attachments").join(&attached.id).join(name);
+        assert_eq!(PathBuf::from(&attached.path), kept);
+        assert_eq!(attached.name, name);
+        assert_eq!(attached.size, bytes.len() as u64);
+        assert_eq!(std::fs::read(&kept).unwrap(), bytes);
+        let mode = std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640, "{mode:o}");
+        let folder = std::fs::metadata(kept.parent().unwrap()).unwrap().permissions().mode();
+        assert_eq!(folder & 0o750, 0o750, "{folder:o}");
+        assert!(nodus_wire::files::is_attachment_path(&attached.path));
+    }
+    // The same name twice is two files: each has a folder of its own.
+    assert_ne!(picture.id, again.id);
+    assert!(!world.dir.path().join("data/uploads").exists());
+    // Never served back: only what the server names goes out.
+    let back = download(&world.url(), TOKEN, &picture.id).await.unwrap();
+    assert_eq!(back.status, 404);
+}
+
+/// SRV-251: over 50 MB is refused, saying why; no token or a wrong one is
+/// turned away, and nothing is kept.
+#[tokio::test]
+async fn srv_251_refuses_an_attachment_too_big_or_without_a_token() {
+    let world = World::new();
+    let host = format!("Host: 127.0.0.1:{}", world.port);
+    let mut stream = TcpStream::connect(("127.0.0.1", world.port)).unwrap();
+    write!(
+        stream,
+        "PUT /api/attachments?name=dump.sql HTTP/1.1\r\n{host}\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        MAX_UPLOAD + 1
+    )
+    .unwrap();
+    let mut answer = String::new();
+    let _ = stream.read_to_string(&mut answer);
+    assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
+    let said: serde_json::Value = serde_json::from_str(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(said["message"], TOO_BIG);
+
+    let wrong = attach(&world.url(), "not-the-token", "a.txt", b"x").await.unwrap_err();
+    assert!(matches!(wrong, ConnectError::Refused(401)), "{wrong:?}");
+    let none = world.raw(&format!(
+        "PUT /api/attachments?name=a.txt HTTP/1.1\r\n{host}\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx"
+    ));
+    assert!(none.contains(" 401"), "{none}");
+    assert!(!world.uploads().join("attachments").exists());
 }
 
 /// SRV-163: only ids the server issued, never a path.

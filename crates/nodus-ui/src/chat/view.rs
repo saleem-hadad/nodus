@@ -16,10 +16,11 @@ use gpui::{
 };
 use nodus_board::mention::{Composed, Mention};
 use nodus_core::ChatSource;
-use nodus_domain::{Answers, ChatEntry, QueuedPrompt, SessionCard, SessionStatus};
+use nodus_domain::{Answers, CaptureAttachment, ChatEntry, QueuedPrompt, SessionCard, SessionStatus};
 use nodus_transcripts::ChatLog;
 use serde_json::Value;
 
+use crate::components::attach::Destination;
 use crate::components::mention::Mentions as _;
 use crate::state::AppState;
 use crate::terminal::actions::card;
@@ -820,7 +821,8 @@ impl ChatView {
     ///
     /// CHAT-059: what each `@` mention stands for goes ahead of the words,
     /// unless they're a slash command, which goes as typed. CHAT-067: what's
-    /// attached follows them, and goes with nothing typed too.
+    /// attached follows them, and goes with nothing typed too; on a server's
+    /// board it's uploaded first (18 SRV-253).
     pub(crate) fn submit(&mut self, now: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
         let composed = self.mention_composed(cx);
         let text = composed.text.trim().to_owned();
@@ -833,9 +835,47 @@ impl ChatView {
             let mentions: Vec<Mention> = composed.mentions.into_iter().map(|(_, m)| m).collect();
             self.mention_message(&text, &mentions, cx)
         };
-        let message = nodus_domain::attached_message(&message, &self.attached.take());
+        let attachments = self.attached.take();
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
-        self.deliver(message, now, cx);
+        if self.destination(cx) == Destination::Server && !attachments.is_empty() {
+            self.upload_then_deliver(message, attachments, now, cx);
+            return;
+        }
+        self.deliver(nodus_domain::attached_message(&message, &attachments), now, cx);
+    }
+
+    /// 18 SRV-253: what's attached goes up to the board's server, then the
+    /// message goes with the paths there. If an upload fails nothing goes:
+    /// the words and the chips come back, and the line over the composer
+    /// says why.
+    fn upload_then_deliver(
+        &mut self,
+        words: String,
+        attachments: Vec<CaptureAttachment>,
+        now: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let nodus = self.state.read(cx).nodus.clone();
+        let project = self.project_id.clone();
+        self.error = None;
+        self.sending = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let ready = crate::components::attach::ready_to_send(nodus, project, attachments.clone()).await;
+            let _ = this.update(cx, |this, cx| {
+                this.sending = false;
+                match ready {
+                    Ok(ready) => this.deliver(nodus_domain::attached_message(&words, &ready), now, cx),
+                    Err(why) => {
+                        let message = nodus_domain::attached_message(&words, &attachments);
+                        this.pending = Some(this.give_back(&message));
+                        this.error = Some(why);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// Return (⌘Return when `now`): CHAT-058's `@` picker picks its row
@@ -1088,13 +1128,12 @@ impl Render for ChatView {
             .id(("chat", cx.entity_id()))
             .track_focus(&self.focus)
             // CHAT-064: files dropped on the chat or its composer are
-            // attached (the docked terminal takes its own, TERM-032).
+            // attached (the docked terminal takes its own, TERM-032); on a
+            // server that takes none, the composer says so (SRV-252).
             .group(self.drop_group(cx))
-            .when(self.takes_attachments(), |d| {
-                d.on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
-                    this.attach_dropped(paths.paths(), window, cx);
-                }))
-            })
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                this.attach_dropped(paths.paths(), window, cx);
+            }))
             .relative()
             .size_full()
             .flex()

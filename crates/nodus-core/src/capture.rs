@@ -23,12 +23,12 @@ use nodus_capture::hook::HookSink;
 use nodus_capture::service::{PANEL_H, PANEL_W};
 use nodus_capture::{
     Capture, CaptureDeps, CaptureHandlers, CaptureSessions, ClaudeEnv, Clipboard, FrontApp, KeyHook, PanelWindow,
-    Permissions, RunningHook, Screen, Screenshot,
+    Permissions, RunningHook, Screen, Screenshot, ServerBoard,
 };
 use nodus_domain::{
     Attaching, BoardNote, BoardSnapshot, BubbleGuess, CaptureAttachment, CaptureContext, CaptureGuess, CaptureReceipt,
     CaptureShortcut, CaptureSubmission, CaptureTargets, CreateSessionOptions, CreateViewOptions, Event, EventSink,
-    MenuCommand, OpenCardRequest, Rect, ServerInfo, SessionCard, SessionMeta, SessionStatus, TabAttachment,
+    MenuCommand, OpenCardRequest, Rect, ServerInfo, SessionMeta, SessionStatus, TabAttachment,
 };
 use nodus_platform::runner::{Program, Runner};
 use nodus_platform::{ClaudeNotFound, Env};
@@ -537,15 +537,12 @@ impl CaptureSessions for CoreCaptureSessions {
             .map(|found| found.meta)
     }
 
-    /// CAP-178: the board's last snapshot's cards, each with its status as
-    /// the server's events last had it.
-    fn server_cards(&self, project_id: &str) -> Vec<SessionCard> {
-        let Some(core) = self.0.upgrade() else {
-            return Vec::new();
-        };
-        let Some(board) = core.remotes.last_board(project_id) else {
-            return Vec::new();
-        };
+    /// CAP-178, CAP-150: the board's last snapshot, each card with its
+    /// status as the server's events last had it. Unlinking the project
+    /// forgets it.
+    fn server_board(&self, project_id: &str) -> Option<ServerBoard> {
+        let core = self.0.upgrade()?;
+        let board = core.remotes.last_board(project_id)?;
         let mut cards = board.cards;
         for card in &mut cards {
             if let Some((status, live)) = core.remotes.kept_status(&card.node.session_id) {
@@ -553,7 +550,11 @@ impl CaptureSessions for CoreCaptureSessions {
                 card.live = live;
             }
         }
-        cards
+        Some(ServerBoard {
+            cards,
+            notes: board.notes,
+            views: board.views,
+        })
     }
 
     fn server(&self, record: &ServerRecord) -> Option<ServerInfo> {
@@ -743,25 +744,30 @@ impl CaptureApi<'_> {
                 .collect()
         });
         let now = Instant::now();
-        let mut due = Vec::new();
-        {
-            let mut peeked = lock(&self.core().peeked);
-            for id in projects {
-                if peeked.get(&id).is_none_or(|at| now.duration_since(*at) >= PEEK_EVERY) {
-                    peeked.insert(id.clone(), now);
-                    due.push(id);
-                }
-            }
-        }
+        let due: Vec<String> = {
+            let peeked = lock(&self.core().peeked);
+            projects
+                .into_iter()
+                .filter(|id| peeked.get(id).is_none_or(|at| now.duration_since(*at) >= PEEK_EVERY))
+                .collect()
+        };
         for project_id in due {
-            if let Some(route) = self.nodus.route_project(&project_id) {
-                inner.runtime.spawn(async move {
-                    if let Err(err) = route.peek_board().await {
-                        tracing::debug!("[capture] board {project_id} not read: {}", err.message);
-                    }
-                });
-            }
+            self.peek(project_id);
         }
+    }
+
+    /// A server project's board read from its server in the background,
+    /// and not again for 10 s; nothing for a local project (CAP-178).
+    fn peek(&self, project_id: String) {
+        let Some(route) = self.nodus.route_project(&project_id) else {
+            return;
+        };
+        lock(&self.core().peeked).insert(project_id.clone(), Instant::now());
+        self.nodus.inner.runtime.spawn(async move {
+            if let Err(err) = route.peek_board().await {
+                tracing::debug!("[capture] board {project_id} not read: {}", err.message);
+            }
+        });
     }
 
     /// `capture:guess` (CAP-067): None when Claude can't say, or a newer
@@ -815,15 +821,22 @@ impl CaptureApi<'_> {
     }
 
     /// `capture:submit` (CAP-125…CAP-131): makes it on the board; the panel
-    /// rests with its receipt. Fails with the message the panel shows.
+    /// rests with its receipt. Fails with the message the panel shows. A
+    /// server board is read again at once, so what was made there resolves
+    /// as a recent by the panel's next ask (CAP-150).
     pub async fn submit(&self, submission: &CaptureSubmission) -> CommandResult<CaptureReceipt> {
         let capture = self.service();
         let raw = serde_json::to_value(submission).unwrap_or(Value::Null);
-        self.run(Err("Nodus is quitting".to_owned()), async move {
-            capture.submit(&raw).await.map_err(|err| err.to_string())
-        })
-        .await
-        .on("capture:submit")
+        let made = self
+            .run(Err("Nodus is quitting".to_owned()), async move {
+                capture.submit(&raw).await.map_err(|err| err.to_string())
+            })
+            .await
+            .on("capture:submit");
+        if let Ok(receipt) = &made {
+            self.peek(receipt.project_id.clone());
+        }
+        made
     }
 
     /// `capture:screenshot` (CAP-058): the panel set aside for a screenshot.

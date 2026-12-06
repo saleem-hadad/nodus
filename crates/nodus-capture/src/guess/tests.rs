@@ -2,7 +2,8 @@
 //! guess: the prompt's edges, and the process run against a stand-in `claude`.
 
 use nodus_domain::{
-    CaptureProject, CaptureSession, FileAttachment, FolderColor, ImageAttachment, TabAttachment, TextAttachment,
+    CaptureProject, CaptureServer, CaptureSession, FileAttachment, FolderColor, ImageAttachment, TabAttachment,
+    TextAttachment,
 };
 use serde_json::json;
 
@@ -281,6 +282,71 @@ fn build_guess_prompt_at_its_edges() {
         "\n\nA screenshot is attached.\nAn image the user copied is attached.\nCopied text is attached: line one line two\n\nThe capture:"
     ));
     assert!(!prompt.contains("/secret"));
+}
+
+/// CAP-075, CAP-178: server projects are listed with the local ones, each
+/// marked with its server, and can be the default; a server session is one
+/// to send into like any other.
+#[test]
+fn server_projects_are_weighed_with_the_local_ones() {
+    let mut with_servers = targets();
+    let server = |name: &str| {
+        Some(CaptureServer {
+            name: name.into(),
+            online: true,
+            attachments: true,
+        })
+    };
+    with_servers.projects.push(CaptureProject {
+        id: "s-shop".into(),
+        name: "shop".into(),
+        color: FolderColor::Green,
+        server: server("Team"),
+    });
+    with_servers.projects.push(CaptureProject {
+        id: "s-old".into(),
+        name: "old".into(),
+        color: FolderColor::Green,
+        server: server(""),
+    });
+    with_servers.sessions.push(session(
+        "s-shop",
+        "t-cart",
+        "Cart totals",
+        SessionStatus::Working,
+        5.0 * 60_000.0,
+    ));
+    with_servers.default_project_id = Some("s-shop".into());
+    let prompt = build_guess_prompt(
+        &GuessInput {
+            text: "and add tests for it",
+            attachments: &[],
+            app: None,
+            targets: &with_servers,
+        },
+        NOW,
+    );
+    assert!(prompt.starts_with("Projects (default: shop, s-shop):\n- project p-store: storefront\n"));
+    assert!(
+        prompt.contains(
+            "- project s-shop: shop (on the server Team)\n  - session t-cart: “Cart totals”, working, active 5 min ago\n- project s-old: old (on a server)\n  (no sessions)\n"
+        ),
+        "{prompt}"
+    );
+    assert_eq!(
+        read_guess(
+            &json!({ "kind": "into", "project": "p-store", "session": "t-cart", "reason": "r" }),
+            &with_servers
+        ),
+        Some(guess(CaptureKind::Into, "s-shop", Some("t-cart"), "r"))
+    );
+    assert_eq!(
+        read_guess(
+            &json!({ "kind": "note", "project": "s-old", "session": "", "reason": "r" }),
+            &with_servers
+        ),
+        Some(guess(CaptureKind::Note, "s-old", None, "r"))
+    );
 }
 
 /// CAP-069: the argv, element by element.

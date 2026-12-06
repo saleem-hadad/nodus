@@ -25,5 +25,5 @@ pub use hook::{HookEvent, KeyHook, RunningHook, SystemHook};
 pub use screen::{Clipboard, FrontApp, Screenshot, SystemClipboard};
 pub use service::{Capture, CaptureDeps, PanelWindow, Permissions, Screen, SystemPermissions, SystemScreen};
 pub use submit::{CaptureHandlers, SubmitError};
-pub use targets::CaptureSessions;
+pub use targets::{CaptureSessions, ServerBoard};
 pub use text::{TITLE_MAX, capture_kind, describe_attachments, fence, title_from, with_screen};

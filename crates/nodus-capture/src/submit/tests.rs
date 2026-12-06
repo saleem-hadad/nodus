@@ -8,6 +8,7 @@ use nodus_domain::{RecordingSink, Rect};
 use serde_json::json;
 
 use super::*;
+use crate::targets::ServerBoard;
 use crate::targets::tests::{FakeSessions, board, card, node, project};
 
 const NOW: f64 = 1_800_000_000_000.0;
@@ -725,12 +726,15 @@ async fn cap_179_notes_and_views_on_a_server_carry_its_paths() {
 #[tokio::test]
 async fn cap_179_into_a_server_session() {
     let mut s = Setup::new(&on_a_server());
-    s.sessions.server_cards.insert(
+    s.sessions.server_boards.insert(
         "s".into(),
-        vec![
-            card("t1", json!({ "live": true })),
-            card("shut", json!({ "archived": true })),
-        ],
+        ServerBoard {
+            cards: vec![
+                card("t1", json!({ "live": true })),
+                card("shut", json!({ "archived": true })),
+            ],
+            ..ServerBoard::default()
+        },
     );
     let image = json!([{ "kind": "image", "path": "/u/captures/shot.png", "copied": true }]);
     let err = s

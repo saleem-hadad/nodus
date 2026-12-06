@@ -49,6 +49,12 @@ impl Remotes {
             .is_some_and(|&(status, live)| live && matches!(status, SessionStatus::Working | SessionStatus::Waiting))
     }
 
+    /// A server session's status and whether it runs, as its card or the
+    /// server's events last had them.
+    pub(crate) fn kept_status(&self, session_id: &str) -> Option<(SessionStatus, bool)> {
+        lock(&self.statuses).get(session_id).copied()
+    }
+
     /// Keeps what a server's event says of a session's status or queue.
     pub(crate) fn heard(&self, event: &Event) {
         match event {

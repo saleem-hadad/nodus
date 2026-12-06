@@ -463,6 +463,7 @@ impl Capture {
             Some(opened) => opened,
             None => (None, self.targets_now()),
         };
+        let targets = targets::for_guess(&targets);
         let text = js::slice_utf16(text, 0, MAX_TEXT_CHARS);
         let attachments = clean_attachments(attachments);
         let input = GuessInput {

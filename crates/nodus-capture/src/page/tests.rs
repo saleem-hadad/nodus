@@ -33,6 +33,7 @@ fn targets(default: Option<&str>) -> CaptureTargets {
                 id: (*id).into(),
                 name: (*id).into(),
                 color: FolderColor::Blue,
+                server: None,
             })
             .collect(),
         sessions: vec![],

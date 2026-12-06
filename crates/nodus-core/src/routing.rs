@@ -214,6 +214,29 @@ impl Route {
         Ok(self.localize(snapshot, offline))
     }
 
+    /// A server board as its server has it now, kept as its last snapshot
+    /// (SRV-028) and its sessions remembered, without opening it: the
+    /// project's `openedAt` stays (07 CAP-151) and nothing is logged. For
+    /// floating capture (07 CAP-178, CAP-179).
+    pub(crate) async fn peek_board(&self) -> CommandResult<BoardSnapshot> {
+        let project_id = self.project_id();
+        let snapshot: BoardSnapshot = self
+            .call(Request::BoardLoad {
+                project_id: project_id.clone(),
+            })
+            .await?;
+        let remotes = &self.nodus.inner.remotes;
+        remotes.keep_board(&project_id, &snapshot, &self.nodus.inner.runtime);
+        remotes.keep_statuses(&snapshot.cards);
+        for card in &snapshot.cards {
+            self.remember(&card.node.session_id);
+        }
+        for brain in snapshot.views.iter().filter_map(|v| v.session_id.as_deref()) {
+            self.remember(brain);
+        }
+        Ok(snapshot)
+    }
+
     /// A server snapshot as this person sees it: the project as this app
     /// keeps it, with the server's name, colour and actions, opened now
     /// (SESS-078); their viewport and expanded cards (SRV-164).

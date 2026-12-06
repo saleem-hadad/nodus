@@ -8,7 +8,7 @@ use nodus_domain::{RecordingSink, Rect};
 use serde_json::json;
 
 use super::*;
-use crate::targets::tests::{FakeSessions, board, node, project};
+use crate::targets::tests::{FakeSessions, board, card, node, project};
 
 const NOW: f64 = 1_800_000_000_000.0;
 
@@ -20,6 +20,9 @@ pub(crate) enum Call {
     View(String, String, Point),
     OpenCard(OpenCardRequest),
     OpenSettings,
+    ServerBoard(String),
+    Upload(String, Vec<CaptureAttachment>),
+    SaveNote(String, BoardNote),
 }
 
 #[derive(Default)]
@@ -27,6 +30,10 @@ pub(crate) struct Handlers {
     calls: Mutex<Vec<Call>>,
     pub window: Option<(f64, f64)>,
     pub fail: Option<String>,
+    /// A server project's board, as the server gives it.
+    pub server_board: Option<BoardState>,
+    /// Why uploading to a server fails, when it does.
+    pub upload_fail: Option<String>,
 }
 
 impl Handlers {
@@ -71,6 +78,54 @@ impl CaptureHandlers for Handlers {
 
     fn open_settings(&self) {
         self.calls.lock().unwrap().push(Call::OpenSettings);
+    }
+
+    fn server_board(&self, project_id: &str) -> BoxFuture<'_, Option<BoardState>> {
+        self.calls.lock().unwrap().push(Call::ServerBoard(project_id.into()));
+        let board = self.server_board.clone();
+        Box::pin(async move { board })
+    }
+
+    fn upload(
+        &self,
+        project_id: &str,
+        attachments: Vec<CaptureAttachment>,
+    ) -> BoxFuture<'_, Result<Vec<CaptureAttachment>, String>> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(Call::Upload(project_id.into(), attachments.clone()));
+        let result = match &self.upload_fail {
+            Some(err) => Err(err.clone()),
+            None => Ok(attachments.into_iter().map(up_there).collect()),
+        };
+        Box::pin(async move { result })
+    }
+
+    fn save_note(&self, project_id: &str, note: BoardNote) -> BoxFuture<'_, Result<(), String>> {
+        self.answer(Call::SaveNote(project_id.into(), note), ())
+    }
+}
+
+/// What the fake server answers for an upload: the file, under
+/// `/srv/uploads/attachments/up/`.
+fn up_there(attachment: CaptureAttachment) -> CaptureAttachment {
+    let there = |path: &str| {
+        format!(
+            "/srv/uploads/attachments/up/{}",
+            path.rsplit('/').next().unwrap_or_default()
+        )
+    };
+    match attachment {
+        CaptureAttachment::Image(image) => CaptureAttachment::Image(ImageAttachment {
+            path: there(&image.path),
+            ..image
+        }),
+        CaptureAttachment::File(file) => CaptureAttachment::File(FileAttachment {
+            path: there(&file.path),
+            ..file
+        }),
+        other => other,
     }
 }
 
@@ -538,4 +593,202 @@ fn keeps_clear_of_cards_notes_and_views() {
             },
         ]
     );
+}
+
+/// A server project `s` on the server `srv1` beside the local `p`, with no
+/// board here (CAP-178).
+fn on_a_server() -> Value {
+    json!({
+        "projects": [project("p", "store", json!({})), project("s", "shop", json!({ "server": "srv1", "repoPath": "" }))],
+        "servers": [{ "id": "srv1", "url": "http://127.0.0.1:7465", "name": "Team" }],
+        "boards": seeded()["boards"].clone(),
+    })
+}
+
+/// The server's board for `s`: one card where a new one would go.
+fn the_servers_board() -> BoardState {
+    serde_json::from_value(board(
+        &[node("t1", json!({ "x": 1000, "y": 400 }))],
+        json!({ "viewport": { "x": 0, "y": 0, "zoom": 1 } }),
+    ))
+    .unwrap()
+}
+
+/// CAP-179: a session on a server project. Its screenshot goes up first,
+/// the new session starts with its path there, in a free spot on the
+/// server's board, and the note stuck on it goes on that board; nothing of
+/// it is kept here but the record.
+#[tokio::test]
+async fn cap_179_a_server_project_gets_it_through_its_server() {
+    let mut s = Setup::new(&on_a_server());
+    s.handlers.server_board = Some(the_servers_board());
+    let receipt = s
+        .submit(json!({
+            "text": "Why is this total wrong?",
+            "kind": "session",
+            "projectId": "s",
+            "attachments": [
+                { "kind": "image", "path": "/u/captures/shot.png", "thumb": "data:image/png;base64,AAAA" },
+                { "kind": "tab", "url": "https://shop.test/cart", "title": "Cart", "app": "Safari" },
+                { "kind": "text", "text": "Total: 9.99" },
+            ],
+        }))
+        .await
+        .unwrap();
+    let at = spot_on_board(
+        &the_servers_board(),
+        Size {
+            w: EXPANDED_W,
+            h: NEW_CARD_H,
+        },
+        DEFAULT_WINDOW,
+    );
+    let calls = s.handlers.calls();
+    assert_eq!(calls.len(), 4, "{calls:#?}");
+    assert_eq!(calls[0], Call::ServerBoard("s".into()));
+    let Call::Upload(project, sent) = &calls[1] else {
+        panic!("{calls:#?}")
+    };
+    assert_eq!((project.as_str(), sent.len()), ("s", 3));
+    assert!(matches!(&sent[0], CaptureAttachment::Image(i) if i.path == "/u/captures/shot.png"));
+    let Call::Create(project, opts) = &calls[2] else {
+        panic!("{calls:#?}")
+    };
+    assert_eq!((project.as_str(), opts.x, opts.y), ("s", at.x, at.y));
+    assert_eq!(
+        opts.initial_prompt.as_deref(),
+        Some(
+            "Why is this total wrong?\n\nFrom my screen as I wrote this:\n\n- A screenshot: /srv/uploads/attachments/up/shot.png\n- The Safari tab I had open: Cart (https://shop.test/cart)\n\nText I copied:\n```\nTotal: 9.99\n```"
+        )
+    );
+    assert_eq!((opts.expanded, opts.auto_mode), (Some(true), Some(true)));
+    let Call::SaveNote(project, note) = &calls[3] else {
+        panic!("{calls:#?}")
+    };
+    assert_eq!(
+        (
+            project.as_str(),
+            note.text.as_str(),
+            note.session_id.as_deref(),
+            note.x,
+            note.y
+        ),
+        ("s", "Why is this total wrong?", Some("new-session"), at.x, at.y)
+    );
+    assert_eq!(
+        (receipt.project_name.as_str(), receipt.session_id.as_deref()),
+        ("shop", Some("new-session"))
+    );
+    assert!(s.store.read(|st| st.board("s").is_none()));
+    assert_eq!(s.records(), 1);
+    assert_eq!(s.events.events(), vec![Event::BoardChanged { project_id: "s".into() }]);
+}
+
+/// CAP-179: a note and a view on a server project carry the server's paths
+/// too; the note goes on the server's board.
+#[tokio::test]
+async fn cap_179_notes_and_views_on_a_server_carry_its_paths() {
+    let mut s = Setup::new(&on_a_server());
+    s.handlers.server_board = Some(the_servers_board());
+    let file = json!([{ "kind": "file", "path": "/Users/me/Desktop/errors.log", "name": "errors.log", "size": 30 }]);
+    let receipt = s
+        .submit(json!({ "text": "idea: look into these", "kind": "note", "projectId": "s", "attachments": file }))
+        .await
+        .unwrap();
+    let prompt =
+        "idea: look into these\n\nFrom my screen as I wrote this:\n\n- A file: /srv/uploads/attachments/up/errors.log";
+    let Some(Call::SaveNote(_, note)) = s.handlers.calls().pop() else {
+        panic!("{:#?}", s.handlers.calls())
+    };
+    assert_eq!(
+        (note.text.as_str(), Some(note.id.as_str()), note.w, note.session_id),
+        (prompt, receipt.note_id.as_deref(), Some(fit_note(prompt).w), None)
+    );
+    s.submit(json!({ "text": "A table of these errors", "kind": "view", "projectId": "s", "attachments": file }))
+        .await
+        .unwrap();
+    let Some(Call::View(project, description, _)) = s.handlers.calls().pop() else {
+        panic!("{:#?}", s.handlers.calls())
+    };
+    assert_eq!(
+        (project.as_str(), description.as_str()),
+        (
+            "s",
+            "A table of these errors\n\nFrom my screen as I wrote this:\n\n- A file: /srv/uploads/attachments/up/errors.log"
+        )
+    );
+    assert!(s.store.read(|st| st.board("s").is_none()));
+}
+
+/// CAP-179: into a server session that passes the check on its board's
+/// snapshot; one that's gone fails before anything goes up.
+#[tokio::test]
+async fn cap_179_into_a_server_session() {
+    let mut s = Setup::new(&on_a_server());
+    s.sessions.server_cards.insert(
+        "s".into(),
+        vec![
+            card("t1", json!({ "live": true })),
+            card("shut", json!({ "archived": true })),
+        ],
+    );
+    let image = json!([{ "kind": "image", "path": "/u/captures/shot.png", "copied": true }]);
+    let err = s
+        .submit(
+            json!({ "text": "and this", "kind": "into", "projectId": "s", "sessionId": "shut", "attachments": image }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err, SubmitError::NotOnBoard);
+    assert_eq!(s.handlers.calls(), vec![Call::ServerBoard("s".into())]);
+    let receipt = s
+        .submit(
+            json!({ "text": "and this", "kind": "into", "projectId": "s", "sessionId": "t1", "attachments": image }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        s.handlers.calls().last(),
+        Some(&Call::Send(
+            "s".into(),
+            "t1".into(),
+            "and this\n\nFrom my screen as I wrote this:\n\n- An image I copied: /srv/uploads/attachments/up/shot.png"
+                .into()
+        ))
+    );
+    assert_eq!(receipt.session_id.as_deref(), Some("t1"));
+}
+
+/// CAP-180, 18 SRV-252: what's attached can't go to an older server, or
+/// one that isn't connected: nothing is made, and the line says why.
+#[tokio::test]
+async fn cap_180_nothing_is_made_when_the_attachments_cant_go_up() {
+    let mut s = Setup::new(&on_a_server());
+    s.handlers.upload_fail = Some(
+        "This server can’t take attachments yet. Update it in Settings → Servers, or send the words alone.".into(),
+    );
+    let err = s
+        .submit(json!({
+            "text": "Why?", "kind": "session", "projectId": "s",
+            "attachments": [{ "kind": "image", "path": "/u/captures/shot.png" }],
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Couldn’t send the attachments: This server can’t take attachments yet. Update it in Settings → Servers, or send the words alone."
+    );
+    assert_eq!(
+        s.handlers.calls()[1..],
+        [Call::Upload(
+            "s".into(),
+            vec![CaptureAttachment::Image(ImageAttachment {
+                path: "/u/captures/shot.png".into(),
+                thumb: String::new(),
+                copied: Some(false),
+            })]
+        )]
+    );
+    assert_eq!(s.records(), 0);
+    assert!(s.events.events().is_empty());
 }

@@ -3,7 +3,7 @@
 Added after 1.0.12; 0.9.4 had none of this. `nodus-server` runs the whole core (projects, boards, sessions, views, git, actions) on a Linux machine with no window. The desktop app connects to it over one WebSocket and shows the server projects each person picks beside their local ones. Every call about a server project goes to its server; everything else stays local. With no server added, none of this runs. Setting one up is in [`docs/server.md`](../server.md).
 
 Sources:
-- `crates/nodus-server/src/`: `serve.rs` (starting up, the core's config), `net.rs` (where it listens, the `Host` allowlist), `http.rs` (the routes), `socket.rs` (the WebSocket), `dispatch.rs`, `calls.rs` (answering calls), `auth.rs`, `setup.rs`, `store.rs`, `audit.rs` (members, devices, tokens, the setup code, the audit log), `manifest.rs`, `github.rs`, `app_key.rs` (the GitHub App), `hosting.rs`, `credential.rs` (sessions' tokens, installation tokens, git's credential helper, the `gh` shim), `pool.rs` (Claude accounts), `files.rs` (uploads and files), `presence.rs`, `terminals.rs` (working together), `call.rs` (board calls), `update.rs` (updating itself), `data.rs` (the data folder, the sessions' environment)
+- `crates/nodus-server/src/`: `serve.rs` (starting up, the core's config), `net.rs` (where it listens, the `Host` allowlist), `http.rs` (the routes), `socket.rs` (the WebSocket), `dispatch.rs`, `calls.rs` (answering calls), `auth.rs`, `setup.rs`, `store.rs`, `audit.rs` (members, devices, tokens, the setup code, the audit log), `manifest.rs`, `github.rs`, `app_key.rs` (the GitHub App), `hosting.rs`, `credential.rs` (sessions' tokens, installation tokens, git's credential helper, the `gh` shim), `pool.rs` (Claude accounts), `files.rs` (uploads, attachments and files), `presence.rs`, `terminals.rs` (working together), `call.rs` (board calls), `update.rs` (updating itself), `data.rs` (the data folder, the sessions' environment)
 - `crates/nodus-wire/src/` (`PROTOCOL`, the routes, frames and calls, presence frames, `call_socket.rs` for board calls; `client.rs`, the client under the app's)
 - `crates/nodus-remote/src/lib.rs` (the app's connection to one server)
 - `crates/nodus-core/src/hosting.rs` (what a server's core does differently), `routing.rs` (local core or server), `servers.rs`, `servers/` (the app's servers), `pool.rs` (checking a Claude token), `prompts.rs` (who sent a prompt)
@@ -54,7 +54,7 @@ The server reuses what the app already has: `nodus-core`'s headless config (`Nod
     - `audit.jsonl`, appended to and never rewritten (SRV-210);
     - `env`, the sessions' environment, which a person writes (SRV-141);
     - `board-images/` and `views/` as on a Mac, and `uploads/` when `serve` isn't given `--uploads` (one user, development and tests).
-  - **Uploads** go in `serve --uploads <folder>`, which the installer sets to `/srv/nodus/uploads` (2750, `nodus:nodus-run`), so sessions can read them and write nothing there. Each is written 0640 (SRV-163).
+  - **Uploads** go in `serve --uploads <folder>`, which the installer sets to `/srv/nodus/uploads` (2750, `nodus:nodus-run`), so sessions can read them and write nothing there. Each is written 0640 (SRV-163). A message's pictures and files are kept there too, as `attachments/<uuid>/<name>` (SRV-250).
   - **The sessions' data** is in `/home/nodus-run` (0750, group `nodus-run`): `projects/<slug>/main` (the clone), `projects/<slug>/worktrees/`, `projects/<slug>/saved/` and `projects/<slug>/setup-logs/` (SESS-206…SESS-212), and Claude Code's own `.claude/` and `.claude.json`, transcripts included.
 - **SRV-004** **The session host** runs as `nodus-run`, under its own unit, `nodus-host.service` (SRV-013); `serve` never starts it. `serve --host-socket /run/nodus/host.sock` connects to it (the folder 0750 and the socket 0660, both group `nodus-run`, which `nodus` belongs to) and retries every second until it's up.
   - Restarting or updating `serve` leaves sessions running, and the next `serve` adopts them.
@@ -133,9 +133,10 @@ The server reuses what the app already has: `nodus-core`'s headless config (`Nod
 | `POST /api/github/setup/nonce` | setup or device token | a single-use nonce, good for 10 minutes |
 | `GET /github/setup/start?nonce=…&owner=…`, `GET /github/setup/callback` | an unused nonce, then GitHub's code with that nonce as `state` | creating the GitHub App (SRV-062) |
 | `PUT /api/uploads?name=…`, `GET /api/files/<id>` | device token | uploads, board pictures and views' pages (SRV-163). Only ids the server issued are looked up. |
+| `PUT /api/attachments?name=…` | device token | a message's picture or file, kept for its session's Claude to read (SRV-251); never served back |
 
   - Tokens travel only in the `Authorization: Bearer` header, never in a query string or a cookie. That also stops a web page in someone's browser from opening the WebSocket as them.
-  - A request body is at most 64 KB, uploads aside.
+  - A request body is at most 64 KB, uploads and attachments aside.
 - **SRV-023** **The WebSocket.** JSON text frames, written as JavaScript writes them (`nodus_domain::json`). A frame over 4 MB closes the connection. There are three kinds:
   - Call, from the app: `{ "id": 7, "call": "board:load", "args": {…} }`. The answer is `{ "id": 7, "ok": … }` or `{ "id": 7, "err": { "channel", "message" } }`.
   - Event, from the server: `{ "ev": "pty-data", "p": {…} }`, named after the core's `ev:*` channels, plus the server's own: `server-notice` (SRV-042, SRV-103), `accounts-changed`, `presence` (SRV-180), `pty-size` (SRV-144), `server-update` (SRV-200) and `call` (SRV-192).
@@ -324,7 +325,7 @@ Sessions on a server run on Claude accounts its members add, from `claude setup-
 - **SRV-162** **In the grid,** server projects mix with local ones: the same groups, ordering, focus and rail. A server badge sits on the tile, its tooltip naming the server (UI-311), and a smaller one on the project's rail item, whose hint names the server (UI-340). While the server can't be reached, the badge dims and the tile opens the last board read-only (SRV-028).
 - **SRV-163** **Local paths don't cross.**
   - Reveal in Finder (Show in File Explorer) and the folder picker are hidden for server projects (UI-312).
-  - Files dropped on a server session's terminal and pictures added to a server board are uploaded first (`PUT /api/uploads`), and the server's path or name is typed or kept (TERM-112, SHAPE-041).
+  - Files dropped on a server session's terminal and pictures added to a server board are uploaded first (`PUT /api/uploads`), and the server's path or name is typed or kept (TERM-112, SHAPE-041). A message's pictures and files go their own way (`PUT /api/attachments`, SRV-250…SRV-253).
     - The server picks the stored name, a UUID with the original's extension; the original name is kept only as a label.
     - It keeps them in the `--uploads` folder (SRV-003), written 0640 so the session's user can read them through the group. Each is a new file, never one already there or a link in its place.
     - It gives back only regular files it wrote itself, opened without following a link: sessions can't write in that folder, and anything else found there is never served.
@@ -356,6 +357,25 @@ Sessions on a server run on Claude accounts its members add, from `claude setup-
   - The socket's end: `socket closed after <s> s[, code <code>][: <reason>]` when the server or the network ends it, `closing the socket` when the app does (Disconnect, quitting).
   - A board: `[remote] board <projectId>: first state (<ms> ms): <n> cards, <n> views`, once per connection (not on every reload), or `no state (<ms> ms): <why>`, with `; showing its last one, read-only` when it opens from its snapshot (SRV-028).
   - Each view page served from the server (SRV-163, VIEW-182): `[remote] view <viewId>: page (<ms> ms): <n> bytes`, or `no page (<ms> ms): <why>; showing the last page` (or `a 503`), where `<why>` is the server's status, the error, or `The server didn't answer in time` after 3 s.
+
+### A message's pictures and files
+
+Added after 1.0.57. A session's composer and the board's bottom bar take pictures and files (16 CHAT-063…CHAT-072, 11 BAR-046…BAR-049). On a local board Claude reads them by their path on the Mac; a server's session runs on the server, which can't, so they go there when the message is sent.
+
+- **SRV-250** **Where they go.** In the uploads folder (SRV-003: `/srv/nodus/uploads` on an installed server, `<data>/uploads` without `--uploads`), as `attachments/<uuid>/<name>`: a new folder for each, so a file keeps its own name and two of the same name don't meet.
+  - Sessions can read them and write nothing there: `attachments/` and each `<uuid>/` take the uploads folder's group through its setgid bit and are at least 0750, each file is 0640 (SRV-163's mode).
+  - `serve` writes `attachments/` only as a folder it made itself, never through a link, each `<uuid>/` and file new, a file written beside itself and renamed into place as an upload is.
+  - Not the session's worktree: `nodus` writes nothing of `nodus-run`'s (SRV-005), and a file there would be in the session's git status, for Claude to commit. The uploads folder holds them for every session on every board.
+  - They're kept as uploads are, never served back (`GET /api/files` looks up flat ids only) and never cleared.
+- **SRV-251** **`PUT /api/attachments?name=<name>`** (SRV-022), with a device token proved first (SRV-030): the body is the file, the name percent-encoded. It answers `Upload { id, path, name, size }`: `id` the folder's UUID, `path` the file's path on the server, which is what Claude is given, `name` the name it's kept under.
+  - The name is the last part of the name given (after any `/` or `\`), with backticks, which would end the path in the message's block (16 CHAT-067), and control characters as `_`, spaces at its ends and dots at its start taken off, cut to 120 bytes between characters keeping an extension of up to 10, and `attachment` when nothing's left (`nodus_wire::files::attachment_name`).
+  - Over 50 MB (`MAX_UPLOAD`, as SRV-163's) it's refused with 413 and `{ "message": "Files over 50 MB can’t go to a server" }`, by its `Content-Length` when it says, else as soon as the body passes it. A body that breaks off is 400 `The file didn’t all arrive`, a file it couldn't keep 500 `The server couldn’t keep the file`. Without a token it's 401, with a setup token 403, and nothing is kept.
+- **SRV-252** **Which servers take them.** The hello's `features` says `attachments` (SRV-222). The app uploads only to a server that says it. For a server that doesn't, as one from before, nothing is tried: `Remote::attach` refuses with `This server can’t take attachments yet. Update it in Settings → Servers, or send the words alone.` before it connects, and with `Not connected to the server` for a server that hasn't said hello since the app started. The composer and the bar then take no attachments and say so where a drop or a paste would have gone (16 CHAT-072, 11 BAR-049); the words go as ever.
+- **SRV-253** **On send** (CHAT-067, BAR-047), before the message goes, `SessionsApi::upload_attachments` takes what it carries for a session on a server's board, in order, one at a time: a picture from its copy in `captures/`, a file from its path, each read on this computer and sent with SRV-251's call under its own file name. The message is then written with the paths the server answered in place of the ones here; a local board's go as they are.
+  - A path already on a server, `/…/attachments/<uuid>/<name>` (`is_attachment_path`), as a message given back from the queue has (CHAT-070), goes as it is, not read or sent again.
+  - What can't go is left out when it's attached, not when it's sent: a folder (`Folders can’t go to a server, so <name> was left out.`) and a file over 50 MB (`<name> is over 50 MB, too big to send to a server.`), named as 16 CHAT-072 says (`nodus_capture::screen::for_server`). An upload over 50 MB is refused before anything is sent too, with `Files over 50 MB can’t go to a server`.
+  - The first upload that fails stops it, and nothing is sent: the composer gets its words and chips back, the bar keeps them, and each says `Couldn’t send the attachments: <why>`, the server's words or the app's (`Not connected to the server`, `The server turned down this device's token`, `The server didn't answer in time` after 120 s).
+  - The app remembers, while it runs, which copy here each picture sent to a server came from, so the sent message's chip shows its thumbnail (CHAT-069).
 
 ## 11 · Working together on a board
 
@@ -569,7 +589,7 @@ Built after 1.0.44 (T-64). Code and tests: 23's `On a Nodus server's board`.
   - Rails and tickets come in the snapshot (`board:load`, RAIL-005). Each app draws a ticket riding an arrow (RAIL-110) by comparing the board it had with the one it loads, as the canvas already does, so every member sees it go.
   - A ticket's session is a server session, so a click on the ticket opens it as any server card opens (`session:open`, and its chat through `session:chat`, SRV-166).
   - `PROTOCOL` stays 2: (a) adds calls and a hello field, and no event.
-- **SRV-222** **Which servers have rails.** `/api/hello` (SRV-022) gains `features`: words for what the server's core does on its boards beyond what `PROTOCOL` says. A server from before leaves it out, which reads as `[]`. (a) adds `rails`, and (b) adds `coordinators`. After 1.0.54, `rail-setup` says it sets rails up from one line (23 RAIL-193).
+- **SRV-222** **Which servers have rails.** `/api/hello` (SRV-022) gains `features`: words for what the server's core does on its boards beyond what `PROTOCOL` says. A server from before leaves it out, which reads as `[]`. (a) adds `rails`, and (b) adds `coordinators`. After 1.0.54, `rail-setup` says it sets rails up from one line (23 RAIL-193), and after 1.0.57 `attachments` says it takes a message's pictures and files (SRV-252).
   - On a server's board, an app offers the ways in to rails only while its server says `rails`: the `Rail` tile, `New rail here`, `New ticket here…`, a rail's pill and add bar (the add row before 1.0.54), dropping notes and sessions on a rail, and ▶.
   - While it doesn't, the app's own core refuses every rail command for that board without asking the server: `Rails aren’t on server boards yet. Update the server in Settings → Servers.` Settings → Servers offers **Update Server**, as for any older server (SRV-200).
   - An app from before (a) can still use a server that has rails, since `PROTOCOL` is the same. It draws the board's rails and tickets from the snapshot, since it knows them. It offers no way in and refuses every change in its own words (`Rails aren’t on server boards yet`). The server runs the rails all the same.
@@ -699,7 +719,8 @@ Built after 1.0.45 (T-65). Code and tests: 22's `On a Nodus server's board`.
   - `remote.rs`: an app core adding the server, linking a project and using it through its ordinary API, across a restart of `serve`; a card's chat read through `session:chat` as its transcript grows and is replaced, and its queue;
   - `auth.rs`, against a fake GitHub: claim, wizard, sign-in and a non-member refused; a renamed login with another id refused; a callback with a wrong, used or missing `state` refused; a revoked device's socket closed; setup tokens that stop working; the dev token only on loopback;
   - `github.rs`, with the host on its own socket as `nodus-host.service` runs it, so every git command runs there: two members' cards on their own branches, pushes through the fake GitHub with the right author, a removed dirty card leaving a patch and a bundle, the credential helper refusing another project's repository, requests without the session's own token refused, search in a worktree;
-  - `files.rs`: uploads and files, ids the server didn't issue refused;
+  - `files.rs`: uploads and files, ids the server didn't issue refused; attachments kept under their names made safe, readable by the folder's group, over 50 MB refused saying why, without a token turned away (SRV-251);
+  - `remote.rs` again: a picture and a file attached to a message on a server board uploaded, found at the paths the server session's Claude reads, a folder and a file over 50 MB left out, a path given back not sent again; and, through a front whose hello leaves `attachments` out, no upload tried and the words still going (SRV-252, SRV-253). Its ignored `live_server_for_apps` serves both for the app's driver;
   - `pool.rs`: usage, a `rate_limit` moving the session, a failed account's sessions moved, waiting across a restart, a faked `StopFailure` without the session's own token changing nothing;
   - `together.rs`: presence named by token and relayed at most 20 times a second, dropped after 10 s or on disconnect; the terminal following the last typist; each prompt's sender; who allowed a view's command; two people drawing at once;
   - `call.rs`: board calls (SRV-193), and app cores on stand-in voice units joining them (UI-344…UI-347);
@@ -716,6 +737,7 @@ What the design has that isn't built:
 - The pull request credit `Started by @login in Nodus` in PR bodies.
 - Removing a member doesn't suggest replacing the App key.
 - Removing a whole server project leaves its worktrees and saved work on disk.
+- Clearing old attachments (SRV-250) from the uploads folder, as a Mac clears `captures/` after 30 days (CAP-063).
 - The new tile showing a clone's progress: Add from GitHub shows `Cloning…` in its dialog.
 - The exact steps for revoking a `setup-token` on Claude's side.
 - Capture to a server project (CAP-149), and local sessions' board tools reaching server boards (TOOL-033).

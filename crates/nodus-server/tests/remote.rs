@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nodus_core::domain::{
-    BoardSnapshot, ChatEntry, CreateSessionOptions, Event, NodePatch, ProjectPatch, ServerState, SessionStatus,
-    Viewport,
+    BoardSnapshot, CaptureAttachment, ChatEntry, CreateSessionOptions, Event, FEATURE_ATTACHMENTS, FileAttachment,
+    NodePatch, ProjectPatch, ServerState, SessionStatus, Viewport, attached_message,
 };
 use nodus_core::{ChatSource, Delivery, EnvSource, HostLauncher, Nodus, NodusConfig, SafeStorage};
 use nodus_host_proto::HostPaths;
@@ -242,17 +242,20 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?}");
 }
 
-/// The stand-in `claude`: `--version` answers at once; otherwise it turns
-/// on bracketed paste, says it's ready and echoes every line it reads.
+/// The stand-in `claude`: `--version` answers at once; otherwise it keeps
+/// its arguments in `log/args.<session>`, turns on bracketed paste, says
+/// it's ready and echoes every line it reads, which it also keeps in
+/// `log/input.<session>`.
 fn write_stand_in(file: &Path, log: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let script = format!(
         r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "9.9.9 (Claude Code)"; exit 0; fi
 env > "{log}/env.$NODUS_SESSION"
+printf '%s\n' "$@" > "{log}/args.$NODUS_SESSION"
 printf '\033[?2004h'
 echo "stand-in ready"
-while IFS= read -r line; do echo "got: $line"; done
+while IFS= read -r line; do echo "got: $line"; printf '%s\n' "$line" >> "{log}/input.$NODUS_SESSION"; done
 "#,
         log = log.display()
     );
@@ -733,6 +736,280 @@ async fn a_server_projects_files_go_through_its_server() {
         .unwrap_err();
     assert_eq!(err.message, nodus_remote::OFFLINE);
     app.shutdown();
+}
+
+/// A picture: a 1×1 PNG.
+const PNG: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x04\x00\x00\x00\xb5\x1c\x0c\x02\x00\x00\x00\x0b\x49\x44\x41\x54\x78\xda\x63\x64\x60\x00\x00\x00\x06\x00\x02\x30\x81\xd0\x2f\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+
+/// SRV-250…SRV-253: a picture and a file attached to a message on a server
+/// board go up to the server when it's sent, and Claude is given the paths
+/// there, where they are; what can't go is left out, and over 50 MB is
+/// refused before anything is sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_messages_pictures_and_files_go_up_to_the_server_session() {
+    let world = World::new();
+    let server = world.serve();
+    let bare = world.bare_repo("shop");
+    world.add_project(&bare).await;
+    let app = world.app().await;
+    let mut heard = Heard::new(app.subscribe());
+    let added = within(app.servers().add(&world.url(), TOKEN)).await.unwrap();
+    heard.server_went(&added.id, ServerState::Connected, WAIT).await;
+    // SRV-252: its hello says it takes them.
+    let info = app.servers().status(&added.id).unwrap();
+    assert!(info.has(FEATURE_ATTACHMENTS), "{:?}", info.features);
+    let theirs = within(app.servers().projects(&added.id)).await.unwrap();
+    let project = within(app.servers().link(&added.id, &theirs[0].id)).await.unwrap();
+    within(app.board().load(&project.id)).await.unwrap();
+    let opts: CreateSessionOptions = serde_json::from_value(json!({ "x": 0, "y": 0, "name": "Look" })).unwrap();
+    let card = within(app.sessions().create(&project.id, &opts)).await.unwrap();
+    let id = card.node.session_id.clone();
+    let opened = within(app.sessions().open(&project.id, &id, 100.0, 30.0))
+        .await
+        .unwrap();
+    heard.output.entry(id.clone()).or_default().push_str(&opened.replay);
+    heard.printed(&id, "stand-in ready").await;
+
+    // Dropped on its chat: the picture is copied into captures/ as on a
+    // local board; a folder and a file over 50 MB can't go to a server.
+    let desk = world.root().join("apphome/Desktop");
+    std::fs::create_dir_all(desk.join("src")).unwrap();
+    std::fs::write(desk.join("shot.png"), PNG).unwrap();
+    std::fs::write(desk.join("Q3 report.md"), "# Q3\nUp 4%.\n").unwrap();
+    let dump = desk.join("dump.sql");
+    std::fs::File::create(&dump)
+        .unwrap()
+        .set_len(nodus_remote::MAX_UPLOAD + 1)
+        .unwrap();
+    let dropped: Vec<String> = ["shot.png", "Q3 report.md", "src", "dump.sql"]
+        .iter()
+        .map(|name| desk.join(name).to_string_lossy().into_owned())
+        .collect();
+    let came = within(app.capture().attach_dropped(dropped, true)).await;
+    assert_eq!(came.folders, ["src"]);
+    assert_eq!(came.too_big_to_send, ["dump.sql"]);
+    let [CaptureAttachment::Image(picture), CaptureAttachment::File(file)] = came.attachments.as_slice() else {
+        panic!("{came:?}")
+    };
+    assert!(
+        picture
+            .path
+            .starts_with(&*world.root().join("app/captures").to_string_lossy())
+    );
+
+    // Sent, they go up first, and the message carries the paths there.
+    let ready = within(app.sessions().upload_attachments(&project.id, came.attachments.clone()))
+        .await
+        .unwrap();
+    let [CaptureAttachment::Image(up_picture), CaptureAttachment::File(up_file)] = ready.as_slice() else {
+        panic!("{ready:?}")
+    };
+    let attachments = world.data().join("uploads/attachments");
+    for (there, here) in [(&up_picture.path, &picture.path), (&up_file.path, &file.path)] {
+        assert!(Path::new(there).starts_with(&attachments), "{there}");
+        assert_eq!(std::fs::read(there).unwrap(), std::fs::read(here).unwrap());
+    }
+    assert!(up_file.path.ends_with("/Q3 report.md"), "{}", up_file.path);
+    assert_eq!((up_file.name.as_str(), up_file.size), ("Q3 report.md", 12));
+    // The sent message's chip shows the copy here.
+    assert_eq!(
+        app.sessions().attached_here(&up_picture.path).as_deref(),
+        Some(picture.path.as_str())
+    );
+
+    let message = attached_message("What’s in these?", &ready);
+    within(app.sessions().send(&project.id, &id, &message)).await.unwrap();
+    // Claude is given the server's paths (16 CHAT-067, CHAT-068).
+    heard
+        .printed(&id, &format!("got: - An image: `{}`", up_picture.path))
+        .await;
+    heard.printed(&id, &format!("got: - A file: `{}`", up_file.path)).await;
+
+    // Given back from the queue (CHAT-070), what's there already isn't
+    // sent again.
+    let again = within(app.sessions().upload_attachments(&project.id, ready.clone()))
+        .await
+        .unwrap();
+    assert_eq!(again, ready);
+    assert_eq!(std::fs::read_dir(&attachments).unwrap().count(), 2);
+
+    // Over 50 MB is refused before anything is sent.
+    let big = CaptureAttachment::File(FileAttachment {
+        path: dump.to_string_lossy().into_owned(),
+        name: "dump.sql".into(),
+        size: nodus_remote::MAX_UPLOAD + 1,
+    });
+    let err = within(app.sessions().upload_attachments(&project.id, vec![big]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, nodus_remote::TOO_BIG);
+    assert_eq!(std::fs::read_dir(&attachments).unwrap().count(), 2);
+
+    app.shutdown();
+    server.stop();
+}
+
+/// SRV-252: a server whose hello doesn't say `attachments`, as one from
+/// before them, is sent none: no upload is tried, and the words still go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_server_is_sent_no_attachments() {
+    let world = World::new();
+    let server = world.serve();
+    let bare = world.bare_repo("shop");
+    world.add_project(&bare).await;
+    let front = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (before, asked) = hello_without_attachments(front, &world.url()).await;
+    let app = world.app().await;
+    let mut heard = Heard::new(app.subscribe());
+    let added = within(app.servers().add(&before, TOKEN)).await.unwrap();
+    heard.server_went(&added.id, ServerState::Connected, WAIT).await;
+    let info = app.servers().status(&added.id).unwrap();
+    assert!(info.version.is_some() && !info.has(FEATURE_ATTACHMENTS), "{info:?}");
+    let theirs = within(app.servers().projects(&added.id)).await.unwrap();
+    let project = within(app.servers().link(&added.id, &theirs[0].id)).await.unwrap();
+    within(app.board().load(&project.id)).await.unwrap();
+
+    let notes = world.root().join("apphome/notes.md");
+    std::fs::write(&notes, "# notes").unwrap();
+    let attached = vec![CaptureAttachment::File(FileAttachment {
+        path: notes.to_string_lossy().into_owned(),
+        name: "notes.md".into(),
+        size: 7,
+    })];
+    let err = within(app.sessions().upload_attachments(&project.id, attached))
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, nodus_remote::NO_ATTACHMENTS);
+    let asked = String::from_utf8_lossy(&asked.lock().unwrap()).into_owned();
+    assert!(asked.contains("GET /api/ws "), "{asked}");
+    assert!(!asked.contains("PUT "), "{asked}");
+    assert!(!world.data().join("uploads").exists());
+
+    // The words alone go as ever.
+    let opts: CreateSessionOptions = serde_json::from_value(json!({ "x": 0, "y": 0, "name": "Words" })).unwrap();
+    let card = within(app.sessions().create(&project.id, &opts)).await.unwrap();
+    let id = card.node.session_id.clone();
+    let opened = within(app.sessions().open(&project.id, &id, 100.0, 30.0))
+        .await
+        .unwrap();
+    heard.output.entry(id.clone()).or_default().push_str(&opened.replay);
+    heard.printed(&id, "stand-in ready").await;
+    within(app.sessions().send(&project.id, &id, "just the words"))
+        .await
+        .unwrap();
+    let got = |out: &String| out.lines().any(|l| l.contains("got: ") && l.contains("just the words"));
+    while !heard.output.get(&id).is_some_and(got) {
+        heard.next_within(WAIT).await;
+    }
+
+    app.shutdown();
+    server.stop();
+}
+
+/// The live recipe for attachments (T-178), run by hand: `cargo test -p
+/// nodus-server --test remote live_server_for_apps -- --ignored
+/// --nocapture`. The server on `127.0.0.1:$NODUS_LIVE_PORT` (7465 by
+/// default) with the board `shop`, and on the next port a front whose hello
+/// leaves `attachments` out, as an older server's does. It prints both
+/// addresses, the dev token for the app driver's `connect`, and the world,
+/// whose `log/input.<session>` keeps what each stand-in Claude read; it
+/// stops when `<world>/stop` appears, or after 30 minutes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "the live recipe: run by hand, for the app to connect to"]
+async fn live_server_for_apps() {
+    use std::io::Write as _;
+    let mut world = World::new();
+    world.port = std::env::var("NODUS_LIVE_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(7465);
+    let _server = world.serve();
+    let bare = world.bare_repo("shop");
+    world.add_project(&bare).await;
+    let front = tokio::net::TcpListener::bind(("127.0.0.1", world.port + 1))
+        .await
+        .unwrap();
+    let (before, _) = hello_without_attachments(front, &world.url()).await;
+    let _ = writeln!(
+        std::io::stdout().lock(),
+        "LIVE url={} before={before} token={TOKEN} world={}",
+        world.url(),
+        world.root().display()
+    );
+    let stop = world.root().join("stop");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
+    while !stop.exists() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// A front for `upstream` on `listener` that answers `GET /api/hello` as a
+/// server from before attachments would, without `attachments` in its
+/// features, and passes everything else on. Gives its address and every
+/// byte the app sent through it, a request after the proof on the same
+/// connection (SRV-030) included.
+async fn hello_without_attachments(listener: tokio::net::TcpListener, upstream: &str) -> (String, Arc<Mutex<Vec<u8>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = upstream.trim_start_matches("http://").to_owned();
+    let hello = hello(&format!("http://{upstream}")).await.unwrap();
+    let features: Vec<String> = hello
+        .features
+        .into_iter()
+        .filter(|f| f != FEATURE_ATTACHMENTS)
+        .collect();
+    let body = json!({
+        "name": hello.name, "version": hello.version, "protocol": hello.protocol,
+        "needsSetup": hello.needs_setup, "features": features
+    })
+    .to_string();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                continue;
+            };
+            let (upstream, body, seen) = (upstream.clone(), body.clone(), Arc::clone(&seen));
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                seen.lock().unwrap().extend_from_slice(&head);
+                if head.starts_with(b"GET /api/hello") {
+                    let answer = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(answer.as_bytes()).await;
+                    return;
+                }
+                let Ok(there) = tokio::net::TcpStream::connect(&upstream).await else {
+                    return;
+                };
+                let (mut from_app, mut to_app) = stream.into_split();
+                let (mut from_server, mut to_server) = there.into_split();
+                if to_server.write_all(&head).await.is_err() {
+                    return;
+                }
+                let back = tokio::spawn(async move { tokio::io::copy(&mut from_server, &mut to_app).await });
+                let mut chunk = vec![0u8; 16 * 1024];
+                while let Ok(n @ 1..) = from_app.read(&mut chunk).await {
+                    seen.lock().unwrap().extend_from_slice(&chunk[..n]);
+                    if to_server.write_all(&chunk[..n]).await.is_err() {
+                        break;
+                    }
+                }
+                back.abort();
+            });
+        }
+    });
+    (url, asked)
 }
 
 /// SRV-166, SRV-167: a server card's chat is read from its transcript on

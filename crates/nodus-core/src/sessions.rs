@@ -3,8 +3,8 @@
 //! `src/main/ipc.ts`).
 
 use nodus_domain::{
-    AgentInfo, ChatChunk, CreateSessionOptions, ModelSwitch, OpenSessionResult, QueuedPrompt, SessionCard,
-    SessionSearchHit, SessionStatus, SummaryResult, TranscriptMessage,
+    AgentInfo, CaptureAttachment, ChatChunk, CreateSessionOptions, FileAttachment, ImageAttachment, ModelSwitch,
+    OpenSessionResult, QueuedPrompt, SessionCard, SessionSearchHit, SessionStatus, SummaryResult, TranscriptMessage,
 };
 use nodus_remote::{NOT_AVAILABLE, Request};
 use nodus_sessions::launch;
@@ -410,6 +410,79 @@ impl SessionsApi<'_> {
             uploaded.push(route.upload(CHANNEL, bytes, &name).await?.path);
         }
         Ok(uploaded)
+    }
+
+    /// A message's pictures and files for a session on `project_id`'s board,
+    /// ready to write into it (16 CHAT-067, 18 SRV-253): a local project's
+    /// as they are; a server project's uploaded to its server, in order,
+    /// with its paths in place of the ones here. A picture goes from its
+    /// copy in `captures/`, a file from its path, each read here; one with
+    /// the form of a path on a server (given back from its queue) is there
+    /// already. The first that fails stops it, and nothing's sent: one over
+    /// 50 MB isn't even read, and to a server that doesn't take attachments
+    /// (`NO_ATTACHMENTS`) no upload is tried.
+    pub async fn upload_attachments(
+        &self,
+        project_id: &str,
+        attachments: Vec<CaptureAttachment>,
+    ) -> CommandResult<Vec<CaptureAttachment>> {
+        const CHANNEL: &str = "files:attach";
+        let Some(route) = self.nodus.route_project(project_id) else {
+            return Ok(attachments);
+        };
+        let nodus = self.nodus.clone();
+        self.nodus
+            .on_core(async move {
+                let mut ready = Vec::with_capacity(attachments.len());
+                for attachment in attachments {
+                    let here = match &attachment {
+                        CaptureAttachment::Image(image) => image.path.clone(),
+                        CaptureAttachment::File(file) => file.path.clone(),
+                        CaptureAttachment::Tab(_) | CaptureAttachment::Text(_) => {
+                            ready.push(attachment);
+                            continue;
+                        }
+                    };
+                    if nodus_remote::wire::files::is_attachment_path(&here) {
+                        ready.push(attachment);
+                        continue;
+                    }
+                    let path = std::path::Path::new(&here);
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let unread =
+                        |err: std::io::Error| CommandError::new(CHANNEL, format!("Couldn’t read {name}: {err}"));
+                    if tokio::fs::metadata(path).await.map_err(unread)?.len() > nodus_remote::MAX_UPLOAD {
+                        return Err(CommandError::new(CHANNEL, nodus_remote::TOO_BIG));
+                    }
+                    let bytes = tokio::fs::read(path).await.map_err(unread)?;
+                    let there = route.attach(CHANNEL, bytes, &name).await?;
+                    ready.push(match attachment {
+                        CaptureAttachment::Image(image) => {
+                            nodus.inner.remotes.remember_attached(&there.path, &here);
+                            CaptureAttachment::Image(ImageAttachment {
+                                path: there.path,
+                                ..image
+                            })
+                        }
+                        _ => CaptureAttachment::File(FileAttachment {
+                            path: there.path,
+                            name: there.name,
+                            size: there.size,
+                        }),
+                    });
+                }
+                Ok(ready)
+            })
+            .await
+    }
+
+    /// The copy here of a picture a message sent to a server carried, by
+    /// its path there (SRV-253): for its chip, while the app runs.
+    pub fn attached_here(&self, there: &str) -> Option<String> {
+        self.nodus.inner.remotes.attached_here(there)
     }
 
     /// `session:resize` (HOST-224, SESS-147), fire and forget: ignored unless

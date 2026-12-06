@@ -51,6 +51,25 @@ pub enum Submission {
     Note { text: String, color: FolderColor },
 }
 
+impl Submission {
+    /// The pictures and files it carries (BAR-047).
+    fn attachments(&self) -> &[CaptureAttachment] {
+        match self {
+            Self::Session { attachments, .. } | Self::Into { attachments, .. } => attachments,
+            Self::View { .. } | Self::Note { .. } => &[],
+        }
+    }
+
+    /// The same, carrying `ready` in place of what it carried: what was
+    /// uploaded to a server, by its paths there (18 SRV-253).
+    fn carrying(mut self, ready: Vec<CaptureAttachment>) -> Self {
+        if let Self::Session { attachments, .. } | Self::Into { attachments, .. } = &mut self {
+            *attachments = ready;
+        }
+        self
+    }
+}
+
 /// A session the merge dialog draws from (`{ sessionId, title }`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeSource {
@@ -486,7 +505,37 @@ impl BoardCanvas {
     }
 
     /// `submitFromBar`: true when the bar should clear (BOARD-133…BOARD-137).
+    /// On a server's board what's attached goes up to the server first, and
+    /// the words go with the paths there (18 SRV-253); when an upload
+    /// fails nothing goes, and the toast says why.
     pub fn submit_from_bar(&mut self, submission: Submission, cx: &mut Context<'_, Self>) -> Task<bool> {
+        let carried = submission.attachments().to_vec();
+        if carried.is_empty() || self.bar_destination(cx) != crate::components::attach::Destination::Server {
+            return self.submit_ready(submission, cx);
+        }
+        let nodus = self.state.read(cx).nodus.clone();
+        let project_id = self.project_id.clone();
+        cx.spawn(async move |this, cx| {
+            let ready = crate::components::attach::ready_to_send(nodus, project_id, carried).await;
+            let sent = this
+                .update(cx, |c, cx| match ready {
+                    Ok(ready) => Some(c.submit_ready(submission.carrying(ready), cx)),
+                    Err(why) => {
+                        c.show_toast(why, cx);
+                        None
+                    }
+                })
+                .ok()
+                .flatten();
+            match sent {
+                Some(sent) => sent.await,
+                None => false,
+            }
+        })
+    }
+
+    /// [`Self::submit_from_bar`] with what it carries ready to write in.
+    fn submit_ready(&mut self, submission: Submission, cx: &mut Context<'_, Self>) -> Task<bool> {
         match submission {
             // MODEL-022: on the model and effort the bar's chip names.
             Submission::Session {

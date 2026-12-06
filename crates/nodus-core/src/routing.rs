@@ -100,6 +100,21 @@ impl Route {
             .map_err(|err| CommandError::new(channel, err.message))
     }
 
+    /// `PUT /api/attachments` on the server (SRV-251): a message's picture
+    /// or file kept there under its name. Fails on `channel` with `Not
+    /// connected to the server`, the server lacking attachments (SRV-252),
+    /// or why the server refused it.
+    pub(crate) async fn attach(&self, channel: &'static str, bytes: Vec<u8>, name: &str) -> CommandResult<Upload> {
+        let Some(remote) = self.remote.clone() else {
+            return Err(CommandError::new(channel, OFFLINE));
+        };
+        let name = name.to_owned();
+        self.nodus
+            .on_core(async move { remote.attach(&bytes, &name).await })
+            .await
+            .map_err(|err| CommandError::new(channel, err.message))
+    }
+
     /// A call whose local command gives nothing back: a failure is logged,
     /// as the local one would only have logged it.
     pub(crate) async fn run(&self, request: Request) {

@@ -630,12 +630,21 @@ impl CaptureApi<'_> {
 
     /// Spec 16 CHAT-064: files dropped on a session's chat, attached. Its
     /// pictures are read, copied and made small off the core's threads.
-    pub async fn attach_dropped(&self, paths: Vec<String>) -> Attaching {
+    /// For a server's session (`to_server`), what can't be uploaded is left
+    /// out: folders, and files over 50 MB (18 SRV-253).
+    pub async fn attach_dropped(&self, paths: Vec<String>, to_server: bool) -> Attaching {
         let capture = self.service();
         self.run(Attaching::default(), async move {
-            tokio::task::spawn_blocking(move || capture.attach_dropped(&paths))
-                .await
-                .unwrap_or_default()
+            tokio::task::spawn_blocking(move || {
+                let came = capture.attach_dropped(&paths);
+                if to_server {
+                    nodus_capture::screen::for_server(came, nodus_remote::MAX_UPLOAD)
+                } else {
+                    came
+                }
+            })
+            .await
+            .unwrap_or_default()
         })
         .await
     }

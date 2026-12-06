@@ -64,6 +64,10 @@ pub const FEATURE_COORDINATORS: &str = "coordinators";
 /// line (`rails:suggest`, `rails:draft-rail`, `rails:restore`).
 pub const FEATURE_RAIL_SETUP: &str = "rail-setup";
 
+/// SRV-222, SRV-252: a server's hello says it takes a message's pictures
+/// and files (`PUT /api/attachments`).
+pub const FEATURE_ATTACHMENTS: &str = "attachments";
+
 impl ServerInfo {
     /// Whether its hello says it does `feature` (SRV-222).
     pub fn has(&self, feature: &str) -> bool {

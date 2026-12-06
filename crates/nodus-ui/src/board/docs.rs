@@ -670,15 +670,14 @@ impl BoardCanvas {
     }
 
     /// CHAT-064: the chat of the expanded Claude card at a flow point, which
-    /// takes files dropped on it in place of the board; none for a chat
-    /// that takes none (CHAT-072).
+    /// takes files dropped on it in place of the board, or says why it
+    /// can't (18 SRV-252).
     pub(crate) fn chat_at(&self, at: Point, cx: &gpui::App) -> Option<gpui::Entity<crate::chat::ChatView>> {
         let card = self.cards().get(self.node_at(at)?.card_index()?)?;
         if !super::layout::is_expanded(card) {
             return None;
         }
-        let chat = crate::terminal::card::card_chat(&card.node.session_id, cx)?;
-        chat.read(cx).takes_attachments().then_some(chat)
+        crate::terminal::card::card_chat(&card.node.session_id, cx)
     }
 
     /// SHAPE-008, DOC-070, DOC-071: files dropped from Finder (or Explorer)

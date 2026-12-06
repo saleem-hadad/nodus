@@ -397,6 +397,10 @@ pub(crate) struct Remotes {
     /// Server boards whose first state since their server connected has
     /// been logged (SRV-248); reloads after it aren't.
     logged: Mutex<HashSet<String>>,
+    /// Pictures attached to messages sent to a server this run, by their
+    /// path there: their copy here, which the sent message's chip shows
+    /// (SRV-253).
+    attached: Mutex<HashMap<String, String>>,
 }
 
 impl Remotes {
@@ -415,7 +419,18 @@ impl Remotes {
             queues: Mutex::default(),
             no_chat: Mutex::default(),
             logged: Mutex::default(),
+            attached: Mutex::default(),
         }
+    }
+
+    /// SRV-253: a picture sent to a server as `there`, kept here as `here`.
+    pub(crate) fn remember_attached(&self, there: &str, here: &str) {
+        lock(&self.attached).insert(there.to_owned(), here.to_owned());
+    }
+
+    /// SRV-253: the copy here of a picture sent to a server as `there`.
+    pub(crate) fn attached_here(&self, there: &str) -> Option<String> {
+        lock(&self.attached).get(there).cloned()
     }
 
     pub(crate) fn get(&self, server_id: &str) -> Option<Arc<Remote>> {

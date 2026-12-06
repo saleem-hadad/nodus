@@ -17,10 +17,11 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledImage as _, Window, div, img, px,
 };
 use nodus_core::Nodus;
-use nodus_domain::{Attaching, CaptureAttachment, MAX_ATTACHED};
+use nodus_domain::{Attaching, CaptureAttachment, FEATURE_ATTACHMENTS, MAX_ATTACHED};
 
 use crate::components::icon::{Icon, icon};
 use crate::components::tooltip::native_tooltip;
+use crate::state::AppState;
 use crate::theme::tokens::{Tokens, rgba};
 
 /// What's attached to a field's next message.
@@ -61,7 +62,12 @@ impl Attached {
             }
             self.items.push(attachment);
         }
-        left_out_notice(&came.too_big, left_out)
+        let notices = [
+            server_notice(&came.folders, &came.too_big_to_send),
+            left_out_notice(&came.too_big, left_out),
+        ];
+        let notices: Vec<String> = notices.into_iter().flatten().collect();
+        (!notices.is_empty()).then(|| notices.join(" "))
     }
 
     /// CHAT-063: a chip's ×.
@@ -105,6 +111,89 @@ fn left_out_notice(too_big: &[String], left_out: usize) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
+/// 18 SRV-253's words for what can't go to a server.
+fn server_notice(folders: &[String], too_big: &[String]) -> Option<String> {
+    let mut parts = Vec::new();
+    match folders {
+        [] => {}
+        [one] => parts.push(format!("Folders can’t go to a server, so {one} was left out.")),
+        many => parts.push(format!(
+            "Folders can’t go to a server, so {} were left out.",
+            many.len()
+        )),
+    }
+    match too_big {
+        [] => {}
+        [one] => parts.push(format!("{one} is over 50 MB, too big to send to a server.")),
+        many => parts.push(format!(
+            "{} files are over 50 MB, too big to send to a server.",
+            many.len()
+        )),
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+/// Where a field's pictures and files go (18 SRV-252): a session on this
+/// computer reads them by path; a server's gets them uploaded on send
+/// (SRV-253), when its hello says `attachments`. Otherwise the field takes
+/// none, and says why when some come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Destination {
+    Here,
+    Server,
+    Refused(&'static str),
+}
+
+impl Destination {
+    /// For a session on `project_id`'s board.
+    pub(crate) fn of(state: &AppState, project_id: &str) -> Self {
+        let Some(project) = state.projects.iter().find(|p| p.id == project_id) else {
+            return Self::Here;
+        };
+        if project.server.is_none() {
+            return Self::Here;
+        }
+        match state.server_of(project) {
+            Some(server) if server.has(FEATURE_ATTACHMENTS) => Self::Server,
+            // It said hello, without them: an older server.
+            Some(server) if server.version.is_some() => Self::Refused(nodus_core::NO_ATTACHMENTS),
+            _ => Self::Refused(nodus_core::OFFLINE),
+        }
+    }
+
+    pub(crate) fn takes(self) -> bool {
+        !matches!(self, Self::Refused(_))
+    }
+}
+
+/// SRV-253: what a message carries, ready to write into it: for a session
+/// on a server's board, uploaded there, with its paths there; otherwise as
+/// it is. Fails in words for the composer's line (the bar's toast).
+pub(crate) async fn ready_to_send(
+    nodus: Nodus,
+    project_id: String,
+    items: Vec<CaptureAttachment>,
+) -> Result<Vec<CaptureAttachment>, String> {
+    if items.is_empty() {
+        return Ok(items);
+    }
+    nodus
+        .sessions()
+        .upload_attachments(&project_id, items)
+        .await
+        .map_err(|err| format!("Couldn’t send the attachments: {}", err.message))
+}
+
+/// Whether the clipboard holds what ⌘V would attach (CHAT-065): files
+/// copied in Finder, or a picture.
+pub(crate) fn clipboard_attaches(cx: &App) -> bool {
+    cx.read_from_clipboard().is_some_and(|item| {
+        item.entries()
+            .iter()
+            .any(|entry| matches!(entry, ClipboardEntry::ExternalPaths(_) | ClipboardEntry::Image(_)))
+    })
+}
+
 /// A field that takes attachments: where they're held, and where CHAT-066's
 /// line about what was left out goes.
 pub(crate) trait Attaches: Sized + 'static {
@@ -121,8 +210,14 @@ fn admit<T: Attaches>(this: &mut T, came: Attaching, cx: &mut Context<'_, T>) {
 }
 
 /// CHAT-064: files dropped, attached once they're read (off the UI
-/// thread); the chips come then. False when none are paths.
-pub(crate) fn attach_dropped<T: Attaches>(nodus: Nodus, paths: &[PathBuf], cx: &mut Context<'_, T>) -> bool {
+/// thread); the chips come then. For a server's session what can't be
+/// uploaded is left out (SRV-253). False when none are paths.
+pub(crate) fn attach_dropped<T: Attaches>(
+    nodus: Nodus,
+    paths: &[PathBuf],
+    to: Destination,
+    cx: &mut Context<'_, T>,
+) -> bool {
     let paths: Vec<String> = paths
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
@@ -131,8 +226,9 @@ pub(crate) fn attach_dropped<T: Attaches>(nodus: Nodus, paths: &[PathBuf], cx: &
     if paths.is_empty() {
         return false;
     }
+    let to_server = to == Destination::Server;
     cx.spawn(async move |this, cx| {
-        let came = nodus.capture().attach_dropped(paths).await;
+        let came = nodus.capture().attach_dropped(paths, to_server).await;
         let _ = this.update(cx, |this, cx| admit(this, came, cx));
     })
     .detach();
@@ -142,7 +238,7 @@ pub(crate) fn attach_dropped<T: Attaches>(nodus: Nodus, paths: &[PathBuf], cx: &
 /// CHAT-065: ⌘V with files copied in Finder, or a picture, on the
 /// clipboard attaches them; anything else pastes as text. True when it
 /// attached.
-pub(crate) fn attach_pasted<T: Attaches>(nodus: Nodus, cx: &mut Context<'_, T>) -> bool {
+pub(crate) fn attach_pasted<T: Attaches>(nodus: Nodus, to: Destination, cx: &mut Context<'_, T>) -> bool {
     let Some(item) = cx.read_from_clipboard() else {
         return false;
     };
@@ -156,7 +252,7 @@ pub(crate) fn attach_pasted<T: Attaches>(nodus: Nodus, cx: &mut Context<'_, T>) 
         }
     }
     if !paths.is_empty() {
-        return attach_dropped(nodus, &paths, cx);
+        return attach_dropped(nodus, &paths, to, cx);
     }
     if pictures.is_empty() {
         return false;
@@ -384,7 +480,7 @@ mod tests {
     fn came(attachments: Vec<CaptureAttachment>) -> Attaching {
         Attaching {
             attachments,
-            too_big: Vec::new(),
+            ..Attaching::default()
         }
     }
 
@@ -428,8 +524,8 @@ mod tests {
             Some("A message takes up to 10 attachments, so 1 was left out.")
         );
         let big = Attaching {
-            attachments: Vec::new(),
             too_big: vec!["huge.png".into()],
+            ..Attaching::default()
         };
         assert_eq!(
             Attached::default().admit(big).as_deref(),
@@ -439,6 +535,32 @@ mod tests {
             left_out_notice(&["a.png".into(), "b.png".into()], 3).as_deref(),
             Some(
                 "2 pictures are over 20 MB, too big to attach. A message takes up to 10 attachments, so 3 were left out."
+            )
+        );
+    }
+
+    /// 18 SRV-253: for a server's session, folders and files over 50 MB
+    /// are left out, and the notice names them.
+    #[test]
+    fn srv_253_what_cant_go_to_a_server_is_named() {
+        let left = Attaching {
+            attachments: vec![file("/notes.md")],
+            folders: vec!["src".into()],
+            too_big_to_send: vec!["dump.sql".into()],
+            ..Attaching::default()
+        };
+        let mut attached = Attached::default();
+        assert_eq!(
+            attached.admit(left).as_deref(),
+            Some(
+                "Folders can’t go to a server, so src was left out. dump.sql is over 50 MB, too big to send to a server."
+            )
+        );
+        assert_eq!(attached.items(), [file("/notes.md")]);
+        assert_eq!(
+            server_notice(&["a".into(), "b".into()], &["c".into(), "d".into()]).as_deref(),
+            Some(
+                "Folders can’t go to a server, so 2 were left out. 2 files are over 50 MB, too big to send to a server."
             )
         );
     }

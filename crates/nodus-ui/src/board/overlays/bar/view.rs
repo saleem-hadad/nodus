@@ -1,14 +1,15 @@
 //! Drawing the bar (`sidekick.css`): the column bottom centre, what's
 //! stacked above the row, the pill with its token, field, hint and send
 //! button, and the mic beside it (BAR-001…BAR-008, BAR-013, BAR-019,
-//! BAR-035).
+//! BAR-035); the chips over the field and the drop on it (BAR-046).
 
 use gpui::component::Sizable as _;
-use gpui::component::input::{IndentInline, MoveDown, MoveUp, Textarea};
+use gpui::component::input::{IndentInline, MoveDown, MoveUp, Paste, Textarea};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, CursorStyle, Focusable as _, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Rgba, StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient, px,
+    AnyElement, Context, CursorStyle, ExternalPaths, Focusable as _, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Rgba, SharedString, StatefulInteractiveElement, Styled, Window, div, linear_color_stop,
+    linear_gradient, px,
 };
 use nodus_board::compose::Target;
 
@@ -16,6 +17,7 @@ use super::super::icons::{OvIcon, ov_icon};
 use super::super::{kbd, mix_layers, spinner};
 use crate::board::canvas::BoardCanvas;
 use crate::board::hud::rgba_mix;
+use crate::components::attach;
 use crate::components::folder_icon::folder_hues;
 use crate::components::frosted::frosted;
 use crate::components::icon::{Icon, icon};
@@ -32,6 +34,9 @@ pub(crate) fn view_hue(t: &Tokens) -> (Rgba, Rgba) {
         (rgba(175, 82, 222, 1.), rgba(137, 68, 171, 1.))
     }
 }
+
+/// The pill's group, which files dragged over it light it by (BAR-046).
+const DROP_GROUP: &str = "bar-drop";
 
 /// A note colour's front gradient (`FOLDER_HUES`), top to bottom.
 pub(crate) fn note_gradient(color: nodus_domain::FolderColor) -> gpui::Background {
@@ -158,8 +163,11 @@ impl BoardCanvas {
         let text_empty = self.overlays.bar.text.is_empty();
         let listening = self.bar_listening_in(cx);
         let idle = self.bar_phase(cx) == nodus_voice::controller::Phase::Idle;
-        let hint = text_empty && !has_token && self.bar_context_count() == 0 && !listening;
-        let can_send = !crate::board::overlays::trimmed_empty(&self.overlays.bar.text)
+        let has_chips = !self.overlays.bar.attached.is_empty();
+        let hint = text_empty && !has_token && self.bar_context_count() == 0 && !listening && !has_chips;
+        // BAR-047: what's attached goes with a session's prompt, words or not.
+        let carries = has_chips && target.is_none();
+        let can_send = (!crate::board::overlays::trimmed_empty(&self.overlays.bar.text) || carries)
             && idle
             && !self.overlays.bar.sending
             && self.bar_commands().is_empty();
@@ -169,6 +177,27 @@ impl BoardCanvas {
         let label = super::text::send_label(target, into.as_ref().map(|i| i.title.as_str()));
         let send = self.render_send(&t, can_send, &label, window, cx);
         let model = target.is_none().then(|| self.render_model_chip(&t, into.is_some(), cx));
+        // BAR-046: the chips over the field, dimmed while a view or note
+        // token is set (they wait for a session's prompt).
+        let me_chips = cx.entity().downgrade();
+        let chips = attach::chips(
+            &mut self.overlays.bar.attached,
+            "bar-attached",
+            1.,
+            &t,
+            move |i, window, cx| {
+                if let Some(c) = me_chips.upgrade() {
+                    c.update(cx, |c, cx| c.bar_detach(i, window, cx));
+                }
+            },
+        )
+        .map(|row| row.when(!carries, |d| d.opacity(0.45)));
+        let takes = self.bar_takes_attachments(cx);
+        let surface = rgba_mix(t.bg_elevated, 0.9);
+        let wash = attach::drop_wash(surface, &t);
+        // Its ring while files are dragged over it, as BAR-036's while recording.
+        let mut lit = shadow.clone();
+        lit.push(theme::tokens::ring(1.5, t.accent));
         div()
             .id("bar-pill")
             .relative()
@@ -176,14 +205,14 @@ impl BoardCanvas {
             .w(px(width))
             .min_h(px(48.))
             .flex()
-            .items_end()
-            .gap(px(8.))
+            .flex_col()
+            .gap(px(6.))
             .pt(px(7.))
             .pb(px(7.))
             .pr(px(7.))
-            .pl(px(if has_token { 8. } else { 18. }))
+            .pl(px(if has_token || has_chips { 8. } else { 18. }))
             .rounded(px(24.))
-            .map(|d| frosted(d, rgba_mix(t.bg_elevated, 0.9), 24., 1.8))
+            .map(|d| frosted(d, surface, 24., 1.8))
             .shadow(shadow)
             .cursor(CursorStyle::IBeam)
             .occlude()
@@ -215,59 +244,90 @@ impl BoardCanvas {
                     cx.stop_propagation();
                 }
             }))
-            .children(popover)
-            .children(token)
-            .when(listening, |d| d.child(self.render_bar_status(&t, window, cx)))
-            .child(
-                // Hidden while listening, keeping its value (BAR-037).
-                // XSmall's editor insets are 4px across and none down: taken
-                // back, so the text sits where 0.9.4's textarea puts it; and
-                // the 10px it keeps clear on the right, so it wraps there too.
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .ml(px(-4.))
-                    .mr(px(-14.))
-                    .when(listening, Styled::hidden)
-                    .child(
-                        Textarea::new(&field)
-                            // BAR-043: a mention is a chip.
-                            .token(crate::components::mention::chip(&t, 1.))
-                            .appearance(false)
-                            .xsmall()
-                            .text_size(px(14.))
-                            .line_height(px(20.))
-                            .py(px(7.))
-                            .px(px(0.)),
-                    )
-                    // BAR-005: misspelt words dotted, as Chromium's spellcheck.
-                    .children(
-                        self.overlays
-                            .bar
-                            .spell
-                            .as_ref()
-                            .map(|spell| crate::components::spellcheck::underlines(spell, &field, px(14.), 1.)),
-                    ),
-            )
-            .when(hint, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .self_center()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .text_size(TEXT_SM)
-                        .line_height(px(16.8))
-                        .text_color(t.text_tertiary)
-                        .whitespace_nowrap()
-                        .child(kbd(&t, "/"))
-                        .child("view or note"),
-                )
+            // BAR-046: ⌘V with a picture or files attaches them, before the
+            // field pastes text.
+            .capture_action(cx.listener(|this, _: &Paste, _, cx| {
+                if this.bar_paste_attachments(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            // BAR-046: files dropped on the pill are attached; dragged over
+            // it, they light it and its field says it takes them.
+            .when(takes, |d| {
+                d.group(DROP_GROUP)
+                    .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(wash).shadow(lit.clone()))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                        this.bar_attach_dropped(paths.paths(), window, cx);
+                    }))
             })
-            .children(model)
-            .child(send)
+            .child(crate::board::overlays::bounds_probe(cx.entity().downgrade(), |c, b| {
+                c.overlays.bar.pill_area = Some(b);
+            }))
+            .children(popover)
+            .children(chips)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_end()
+                    .gap(px(8.))
+                    .when(has_chips && !has_token, |d| d.pl(px(10.)))
+                    .children(token)
+                    .when(listening, |d| d.child(self.render_bar_status(&t, window, cx)))
+                    .child(
+                        // Hidden while listening, keeping its value (BAR-037).
+                        // XSmall's editor insets are 4px across and none down: taken
+                        // back, so the text sits where 0.9.4's textarea puts it; and
+                        // the 10px it keeps clear on the right, so it wraps there too.
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .ml(px(-4.))
+                            .mr(px(-14.))
+                            .when(listening, Styled::hidden)
+                            .child(
+                                Textarea::new(&field)
+                                    // BAR-043: a mention is a chip.
+                                    .token(crate::components::mention::chip(&t, 1.))
+                                    .appearance(false)
+                                    .xsmall()
+                                    .text_size(px(14.))
+                                    .line_height(px(20.))
+                                    .py(px(7.))
+                                    .px(px(0.)),
+                            )
+                            // BAR-005: misspelt words dotted, as Chromium's spellcheck.
+                            .children(
+                                self.overlays
+                                    .bar
+                                    .spell
+                                    .as_ref()
+                                    .map(|spell| crate::components::spellcheck::underlines(spell, &field, px(14.), 1.)),
+                            ),
+                    )
+                    .when(hint, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .self_center()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .text_size(TEXT_SM)
+                                .line_height(px(16.8))
+                                .text_color(t.text_tertiary)
+                                .whitespace_nowrap()
+                                .child(kbd(&t, "/"))
+                                .child("view or note"),
+                        )
+                    })
+                    .children(model)
+                    .child(send),
+            )
+            .when(takes, |d| {
+                d.child(attach::drop_hint(SharedString::from(DROP_GROUP), 24., wash, 1., &t))
+            })
             .into_any_element()
     }
 

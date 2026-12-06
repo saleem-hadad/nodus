@@ -10,8 +10,8 @@ use nodus_board::geometry::Point;
 use nodus_board::ink_draw::{fallback_width, stroke_box};
 use nodus_board::mention::{self, Mention};
 use nodus_domain::{
-    BoardNote, BubbleRoute, CreateSessionOptions, FolderColor, Rect, SessionEffort, SessionModel, SessionStatus,
-    ShapeKind, file_stem, js,
+    BoardNote, BubbleRoute, CaptureAttachment, CreateSessionOptions, FolderColor, Rect, SessionEffort, SessionModel,
+    SessionStatus, ShapeKind, attached_message, carried_words, file_stem, js,
 };
 
 use super::canvas::BoardCanvas;
@@ -30,14 +30,20 @@ const SPOT_AREA: (f64, f64) = (1400.0, 1000.0);
 #[derive(Debug, Clone, PartialEq)]
 pub enum Submission {
     /// A new Claude session on the text, with the selection and the rails
-    /// mentioned in it as context (BAR-044).
-    Session { text: String, mentions: Vec<Mention> },
+    /// mentioned in it as context (BAR-044), and the pictures and files
+    /// attached after it (BAR-047).
+    Session {
+        text: String,
+        mentions: Vec<Mention>,
+        attachments: Vec<CaptureAttachment>,
+    },
     /// The text, sent into a session on the board, with the rails mentioned
-    /// in it (BAR-044).
+    /// in it (BAR-044) and what's attached (BAR-047).
     Into {
         session_id: String,
         text: String,
         mentions: Vec<Mention>,
+        attachments: Vec<CaptureAttachment>,
     },
     /// A view made from the text.
     View { text: String },
@@ -143,6 +149,29 @@ pub(crate) enum Place {
 
 fn message(err: &nodus_core::CommandError) -> String {
     err.ipc_message()
+}
+
+/// BAR-025, BAR-027, BAR-044, BAR-047: a new session's first prompt from
+/// the bar, and its name: what's picked and the rails mentioned ahead of
+/// the words, the pictures and files attached after them (16 CHAT-067). It's
+/// named for the words' first line when there's context (else Claude names
+/// it), for what it carries when there are no words.
+fn first_prompt(
+    context: &[ContextItem],
+    mentioned: &[ContextItem],
+    text: &str,
+    attachments: &[CaptureAttachment],
+) -> (String, Option<String>) {
+    let prompt = attached_message(&with_context_and_mentions(context, mentioned, text), attachments);
+    let name = (!context.is_empty()).then(|| {
+        let first = text.split('\n').next().unwrap_or_default();
+        if js::trim(first).is_empty() && !attachments.is_empty() {
+            truncate(&carried_words(attachments), 64)
+        } else {
+            truncate(first, 64)
+        }
+    });
+    (prompt, name)
 }
 
 /// ASK-020: a thing the selection bar is over when it's selected: a card
@@ -460,21 +489,35 @@ impl BoardCanvas {
     pub fn submit_from_bar(&mut self, submission: Submission, cx: &mut Context<'_, Self>) -> Task<bool> {
         match submission {
             // MODEL-022: on the model and effort the bar's chip names.
-            Submission::Session { text, mentions } => {
+            Submission::Session {
+                text,
+                mentions,
+                attachments,
+            } => {
                 let choice = self.bar_model_choice(cx);
                 let mentioned = mention::context(self.board.as_ref(), &mentions);
-                self.start_bar_session(&text, &mentioned, Place::Default, choice.model, choice.effort, cx)
+                self.start_bar_session(
+                    &text,
+                    &mentioned,
+                    &attachments,
+                    Place::Default,
+                    choice.model,
+                    choice.effort,
+                    cx,
+                )
             }
             // BAR-042, ASK-016: what else is picked with it goes along;
-            // BAR-044: and the rails mentioned.
+            // BAR-044: and the rails mentioned; BAR-047: what's attached
+            // after it, the pictures typed in as pictures (16 CHAT-068).
             Submission::Into {
                 session_id,
                 text,
                 mentions,
+                attachments,
             } => {
                 let context = self.context_sent_into(&session_id, &self.state.read(cx).docs);
                 let mentioned = mention::context(self.board.as_ref(), &mentions);
-                let text = with_context_and_mentions(&context, &mentioned, &text);
+                let text = attached_message(&with_context_and_mentions(&context, &mentioned, &text), &attachments);
                 self.send_to_session(session_id, text, cx)
             }
             // BOARD-136.
@@ -504,9 +547,9 @@ impl BoardCanvas {
     ) -> Task<bool> {
         match route {
             Some(BubbleRoute::Session(model)) => {
-                self.start_bar_session(&text, &[], Place::Spot(at), Some(model), None, cx)
+                self.start_bar_session(&text, &[], &[], Place::Spot(at), Some(model), None, cx)
             }
-            None => self.start_bar_session(&text, &[], Place::Spot(at), None, None, cx),
+            None => self.start_bar_session(&text, &[], &[], Place::Spot(at), None, None, cx),
             Some(BubbleRoute::Note) => {
                 self.put_note(text, FolderColor::Yellow, at, false, cx);
                 Task::ready(true)
@@ -565,17 +608,20 @@ impl BoardCanvas {
     /// start. Beside the selection (ASK-031), its top left is where it was
     /// told; on the bubble's spot too, and the board stays where it is.
     /// `model` and `effort` are those it runs on. `mentioned` is what the
-    /// rails mentioned in the bar tell it (BAR-044).
+    /// rails mentioned in the bar tell it (BAR-044), `attachments` the
+    /// pictures and files dropped on it or pasted (BAR-047).
+    #[allow(clippy::too_many_arguments)]
     fn start_bar_session(
         &mut self,
         text: &str,
         mentioned: &[ContextItem],
+        attachments: &[CaptureAttachment],
         place: Place,
         model: Option<SessionModel>,
         effort: Option<SessionEffort>,
         cx: &mut Context<'_, Self>,
     ) -> Task<bool> {
-        let started = self.start_bar_card(text, mentioned, place, model, effort, None, cx);
+        let started = self.start_bar_card(text, mentioned, attachments, place, model, effort, None, cx);
         cx.spawn(async move |_, _| {
             started.await;
             true
@@ -591,6 +637,7 @@ impl BoardCanvas {
         &mut self,
         text: &str,
         mentioned: &[ContextItem],
+        attachments: &[CaptureAttachment],
         place: Place,
         model: Option<SessionModel>,
         effort: Option<SessionEffort>,
@@ -624,9 +671,11 @@ impl BoardCanvas {
             x: js::round(spot.x),
             y: js::round(spot.y),
         };
+        // BAR-047: the note keeps what's attached too, so nothing is lost
+        // when the session can't start (BAR-028).
         let note = BoardNote {
             id: uuid::Uuid::new_v4().to_string(),
-            text: text.to_owned(),
+            text: attached_message(text, attachments),
             color: FolderColor::Yellow,
             x: pos.x,
             y: pos.y,
@@ -639,13 +688,14 @@ impl BoardCanvas {
             created_at: crate::parity::now_ms(cx),
             extra: serde_json::Map::new(),
         };
+        // Its prompt opens with the context, so it's named for what was asked.
+        let (prompt, name) = first_prompt(&context, mentioned, text, attachments);
         let opts = CreateSessionOptions {
             x: pos.x,
             y: pos.y,
-            initial_prompt: Some(with_context_and_mentions(&context, mentioned, text)),
+            initial_prompt: Some(prompt),
             parents: (!sources.is_empty()).then(|| sources.iter().map(|c| c.node.session_id.clone()).collect()),
-            // Its prompt opens with the context, so it's named for what was asked.
-            name: (!context.is_empty()).then(|| truncate(text.split('\n').next().unwrap_or_default(), 64)),
+            name,
             expanded: Some(true),
             auto_mode: Some(true),
             model: model.map(|m| m.as_str().to_owned()),
@@ -884,6 +934,7 @@ impl BoardCanvas {
                     session_id,
                     text,
                     mentions: Vec::new(),
+                    attachments: Vec::new(),
                 },
                 cx,
             ),
@@ -893,7 +944,7 @@ impl BoardCanvas {
             }
             AskOutcome::Session { text, at } => {
                 let (model, effort) = self.settings_model(cx);
-                self.start_bar_session(&text, &[], Place::Beside { at, keep: false }, model, effort, cx)
+                self.start_bar_session(&text, &[], &[], Place::Beside { at, keep: false }, model, effort, cx)
             }
         }
     }
@@ -1145,6 +1196,65 @@ mod tests {
                 text: "tidy these".into(),
                 at: Point { x: 10.0, y: 20.0 }
             }
+        );
+    }
+
+    /// BAR-047: a bar prompt's picture and file reach the new session's
+    /// first prompt after its words, and after what's picked ahead of
+    /// them; with no words the block is the prompt, named for what it
+    /// carries. The block reads back as the composer's (16 CHAT-067), so
+    /// the chat shows it as chips and a live session gets the picture
+    /// pasted as one.
+    #[test]
+    fn bar_047_what_is_attached_reaches_the_first_prompt() {
+        use nodus_domain::{FileAttachment, ImageAttachment};
+        let image = CaptureAttachment::Image(ImageAttachment {
+            path: "/data/captures/5f1c.png".into(),
+            thumb: "data:image/png;base64,AA==".into(),
+            copied: None,
+        });
+        let file = CaptureAttachment::File(FileAttachment {
+            path: "/Users/me/Desktop/checkout-errors.log".into(),
+            name: "checkout-errors.log".into(),
+            size: 42,
+        });
+        let both = [image, file];
+        let block =
+            "Attached:\n- An image: `/data/captures/5f1c.png`\n- A file: `/Users/me/Desktop/checkout-errors.log`";
+
+        let (prompt, name) = first_prompt(&[], &[], "What's wrong in these?", &both);
+        assert_eq!(prompt, format!("What's wrong in these?\n\n{block}"));
+        assert_eq!(name, None, "no context: Claude names it");
+        assert_eq!(nodus_domain::attached_images(&prompt), ["/data/captures/5f1c.png"]);
+        let shown = nodus_domain::shown_message(&prompt);
+        assert_eq!(shown.words, "What's wrong in these?");
+        assert_eq!(shown.attachments.len(), 2);
+
+        // With a note picked: the context, the words, then the block.
+        let picked = [ContextItem::Note {
+            id: "n1".into(),
+            text: "Checkout total is wrong".into(),
+        }];
+        let (prompt, name) = first_prompt(&picked, &[], "Fix it", &both);
+        assert_eq!(
+            prompt,
+            format!("{}\n\n{block}", nodus_board::compose::with_context(&picked, "Fix it"))
+        );
+        assert_eq!(name.as_deref(), Some("Fix it"));
+
+        // Nothing typed.
+        let (prompt, name) = first_prompt(&picked, &[], "", &both);
+        assert!(prompt.ends_with(&format!("---\n\n{block}")), "{prompt}");
+        assert_eq!(name.as_deref(), Some("1 image, 1 file"));
+        assert_eq!(first_prompt(&[], &[], "", &both).0, block);
+
+        // Nothing attached: as before.
+        assert_eq!(
+            first_prompt(&picked, &[], "Fix it", &[]),
+            (
+                nodus_board::compose::with_context(&picked, "Fix it"),
+                Some("Fix it".to_owned())
+            )
         );
     }
 }

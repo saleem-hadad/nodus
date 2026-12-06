@@ -71,6 +71,10 @@
 //!                                                  rail | told, bit, text, link, x, y, w, h}]}]
 //!                                                  (RAIL-187's, parts as drawn in the lane), job:
 //!                                                  the rail whose What it does… is up | null}
+//! {"cmd":"bar"}                                   the board's prompt bar as last drawn (points):
+//!                                                  {text, target, into, open, focused, sending,
+//!                                                  takes, attached: [chips, BAR-046], pill: {x, y,
+//!                                                  w, h}, toast}
 //! {"cmd":"pick","label":"Restore to board"}       the open context menu's row or tile, chosen
 //! {"cmd":"wait","ms":300}
 //! {"cmd":"idle"}                                    until the window stops drawing
@@ -698,6 +702,12 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
         }
         // Spec 23 TICKET-010, TICKET-066, TICKET-067: rails' pills, the add
         // bar, the chips of tickets being prepared, the ticket card's draft.
+        "bar" => with_window(cx, |_, cx| {
+            let canvas = window::main_shell(cx).and_then(|s| s.read(cx).board().cloned());
+            canvas
+                .map(|c| c.read(cx).bar_report(cx))
+                .ok_or_else(|| "no board".to_owned())
+        })?,
         "rails-ui" => with_window(cx, |window, cx| {
             let canvas = window::main_shell(cx).and_then(|s| s.read(cx).board().cloned());
             canvas

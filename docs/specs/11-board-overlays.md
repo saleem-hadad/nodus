@@ -94,6 +94,13 @@ The theme follows `nativeTheme.themeSource` (System/Light/Dark, 01/08); the CSS 
 - **BAR-044** When the words start a session (BAR-011's `session`) or go into one (`into`), each rail mentioned goes as CHAT-059's item, with its id, job and open tickets (a rail deleted or renamed since it was picked goes as the words typed), added to the context the bar sends already: after what's selected (BAR-025, BAR-042, ASK-016), each thing once. A rail both selected and mentioned goes once, where the selection puts it, as the mention tells it (with its job and open tickets); the other rails mentioned follow the selection, in the order first mentioned. With nothing selected, the prompt is the composer's, under CHAT-059's head, so the session's chat and title show what was typed (CHAT-062); with something selected too, the head is `For context, I selected these on my board or mentioned them with @, each with its id (the one list_board gives and the Nodus board tools take):`. A mention isn't selection: it doesn't count in `contextCount` (BAR-024), name the session or clear the selection (BAR-027). The words keep each `@<name>` as typed, on the card's note too (BAR-027).
 - **BAR-045** In `/view` and `/note` the picker and the chips work too, but the words go as typed: a view's description (BAR-030) and a note's text (BAR-031) are kept as written, so no rail's context goes with them. What's said (BAR-039) goes after the words with their chips kept; a command typed out ahead of a chip (BAR-018) leaves it as its words. The selection bar's field (26 ASK-022) is its own field, not the bar's, so it has no `@`.
 
+**Pictures and files** (after 1.0.56; the session composer's, 16 CHAT-063…CHAT-072)
+
+- **BAR-046** The bar takes pictures and files as the session composer does: files and folders dropped from Finder (or Explorer) on the pill (16 CHAT-064), or ⌘V in its field with files or a picture on the clipboard (CHAT-065), show as CHAT-063's chips over the field, in the order they came, each with its × (`Remove`), and the field takes the keyboard. Pictures are copied into `captures/` and files go by their path, within CHAT-066's limits; what was left out shows as the toast (BAR-032) in CHAT-066's words. While files are dragged over the pill it gets a 1.5px accent ring (as BAR-036's red one) and `+ Drop to attach` covers it, on its surface washed with the accent (CHAT-064's 8% / 16%). The chips open the bar (BAR-004) and hide the `/ view or note` hint (BAR-007); with them the pill's left padding is 8px and the row under them keeps the field where it was. Only drops on the pill attach: a file dropped on the board itself does what it did (09's pictures, 24's docs, an expanded card's chat, CHAT-064). The code is shared with the composer, not copied: `components::attach` (the chips, the drop and the paste, the hint) and spec 16's `nodus-domain` `attach.rs` and `nodus-capture` `screen.rs`.
+- **BAR-047** On send, what's attached goes with the words as CHAT-067's block, after everything else: after the selection's context and the rails mentioned (BAR-025, BAR-042, BAR-044) in a new session's first prompt, and after them in the text sent into a session (BAR-029), which a running Claude gets as CHAT-068 says (the pictures pasted alone first). With chips and no words, Return and the send button send the block alone (BAR-010, BAR-013 don't hold it back then); a new session with context and no words is named for what it carries (`1 image, 1 file`, CHAT-071's words; BAR-027). The card's note (BAR-027, BAR-028) keeps the words and the block, so nothing attached is lost when the session can't start. Once the board answers `true` the chips go; on `false` they stay with the words (BAR-012).
+- **BAR-048** Pictures and files go with sessions only: while a `/view` or `/note` token is set (BAR-019), the pill takes no drops and ⌘V pastes text, chips already there show at 45% and stay for the next session prompt, and the view or note is made from the words alone (BAR-030, BAR-031). Clearing the token lights them up again.
+- **BAR-049** Local boards only: on a server's board (18) the bar takes no drops or pasted pictures, as a server's chat takes none (CHAT-072). The selection bar's field (26 ASK-022) is its own, not the bar's, so it takes none either.
+
 **Keyboard entry from the board**
 
 - **BAR-033** `/` on the board (no ⌘/Ctrl/Alt; Shift allowed, so layouts that type `/` with Shift work) focuses the field; if the field is empty and no target is set, it first puts `/` in it with the caret at the end — so the slash menu opens. Otherwise it only focuses. With something picked that the selection bar is over (or a lone shape's style bar), `/` goes to the selection bar's field instead (ASK-024). Ignored while a terminal modal, transcript preview, agent viewer, diff, context menu, confirm, merge, view dialog, action-rail overlay or search is open, or while a text field has focus (09's guard).
@@ -243,8 +250,8 @@ Changed after 1.0.46 (spec 26, ASK-020…ASK-039): the bar moved out of the prom
 
 ```
 Submission =
-  | { kind: 'session'; text; mentions }       // text = trimmed field text; mentions: the rails `@` mentioned in it (BAR-044)
-  | { kind: 'into'; sessionId; text; mentions }
+  | { kind: 'session'; text; mentions; attachments }   // text = trimmed field text; mentions: the rails `@` mentioned in it (BAR-044); attachments: the chips (BAR-047)
+  | { kind: 'into'; sessionId; text; mentions; attachments }
   | { kind: 'view'; text }
   | { kind: 'note'; text; color: FolderColor } // blue|purple|pink|red|orange|yellow|green|graphite
 ```
@@ -732,6 +739,10 @@ Risks:
 - [x] BAR-039 Transcript appended with a space, caret to end
 - [x] BAR-040 Voice notice above the row
 - [x] BAR-041 Bar state per board mount
+- [x] BAR-046 Pictures and files dropped on the pill or pasted: the composer's chips, drag light, hint; shared code
+- [x] BAR-047 Sent after the context and mentions, into a session or a new one's first prompt; block alone; name; note keeps it
+- [x] BAR-048 Sessions only: none with a /view or /note token, chips dimmed and kept
+- [x] BAR-049 Local boards only; the selection bar's field takes none
 - [x] SRCH-001 ⌘K open guards; closes preview first
 - [x] SRCH-002 Menu `Search Sessions…` closes terminal/preview
 - [x] SRCH-003 Close on Esc, ⌘K, backdrop, open, start

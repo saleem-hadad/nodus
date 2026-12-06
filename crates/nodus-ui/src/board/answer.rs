@@ -424,6 +424,7 @@ impl BoardCanvas {
                 let started = self.start_bar_card(
                     &run.text,
                     &[],
+                    &[],
                     Place::Beside { at: run.at, keep: true },
                     run.model,
                     run.effort,

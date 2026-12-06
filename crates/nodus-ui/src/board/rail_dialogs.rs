@@ -248,19 +248,17 @@ struct JobUi {
     _sub: Option<Subscription>,
 }
 
-/// RAIL-031: `Save`: the rail's job is what the field says.
+/// RAIL-031: `Save`: the rail's job is what the field says, a step for ⌘Z
+/// (RAIL-186).
 fn save_job(me: &WeakEntity<BoardCanvas>, field: &Entity<TextareaState>, id: &str, window: &mut Window, cx: &mut App) {
     let job = field.read(cx).value().to_string();
     if let Some(c) = me.upgrade() {
         c.update(cx, |c, cx| {
-            c.change_rail(
-                id,
-                nodus_board::rails::RailPatch {
-                    job: Some(js::trim(&job).to_owned()),
-                    ..Default::default()
-                },
-                cx,
-            );
+            let patch = nodus_board::rails::RailPatch {
+                job: Some(js::trim(&job).to_owned()),
+                ..Default::default()
+            };
+            c.rail_step(id, cx, |c, cx| c.change_rail(id, patch, cx));
         });
     }
     closer(me, |r| r.job = None)(window, cx);

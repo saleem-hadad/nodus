@@ -1,10 +1,13 @@
 //! What Nodus says to a ticket's session (RAIL-061, RAIL-068, RAIL-081,
 //! RAIL-084, RAIL-137) and to a card its rail's arrow points at (RAIL-105),
-//! why a try failed (RAIL-080), and the names a ticket's session and branch
-//! get (RAIL-060, RAIL-071).
+//! why a try failed (RAIL-080), the names a ticket's session and branch
+//! get (RAIL-060, RAIL-071), and the sentence a rail explains itself in
+//! (RAIL-187…RAIL-189).
 
 use nodus_domain::js::{slice_utf16, trim};
-use nodus_domain::{BoardRail, BoardTicket, TicketReport, branch_slug, parse_label};
+use nodus_domain::{
+    BoardLink, BoardRail, BoardTicket, RailMode, RailProcessor, TicketReport, Transfer, branch_slug, parse_label,
+};
 
 /// RAIL-060: a ticket's session's name, at most.
 const SESSION_NAME_MAX: usize = 60;
@@ -342,6 +345,238 @@ pub fn verdict(report: Option<&TicketReport>) -> Result<(), TryFailure> {
     }
 }
 
+/// RAIL-188: a card's title or a note's line in the sentence, at most.
+const TOLD_MAX: usize = 30;
+
+/// RAIL-188: a run of a rail's sentence: plain words, or a part (RAIL-189).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bit {
+    pub text: String,
+    pub part: Option<Part>,
+}
+
+/// RAIL-189: what a part of the sentence says, and so the menu it opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Part {
+    /// Who works the tickets (`A fresh session`): RAIL-023's menu.
+    Who,
+    /// The pace (`2 at a time`, `one at a time`): RAIL-023's menu too.
+    Pace,
+    /// What its session does with each (RAIL-172): RAIL-031's dialog.
+    Does,
+    /// The order, its brain's or the oldest first: RAIL-030's brain rows.
+    Order,
+    /// A rail its tickets come from or go to, by the link between them:
+    /// `Moves`, `Copies` and `Remove arrow`.
+    Rail { link: String },
+    /// A card or a note told when each is done, by the link to it:
+    /// `Remove arrow`.
+    Told { link: String },
+}
+
+/// What a link's other end is, for a rail's sentence (RAIL-188).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum End {
+    /// A rail, by its name.
+    Rail(String),
+    /// A Claude card its arrow tells (RAIL-105), by its title.
+    Card(String),
+    /// A free sticky note its arrow lists each on (RAIL-106), by its text.
+    Note(String),
+}
+
+/// RAIL-188: names and parts joined as a list: `A`, `A and B`, `A, B and C`.
+fn push_list(out: &mut Vec<Bit>, items: Vec<(String, Part)>, word: &str) {
+    let n = items.len();
+    for (i, (text, part)) in items.into_iter().enumerate() {
+        if i > 0 {
+            out.push(said(if i + 1 == n {
+                format!(" {word} ")
+            } else {
+                ", ".to_owned()
+            }));
+        }
+        out.push(Bit { text, part: Some(part) });
+    }
+}
+
+fn said(text: impl Into<String>) -> Bit {
+    Bit {
+        text: text.into(),
+        part: None,
+    }
+}
+
+fn part(text: impl Into<String>, part: Part) -> Bit {
+    Bit {
+        text: text.into(),
+        part: Some(part),
+    }
+}
+
+/// RAIL-188: a card's title or a note's first line in quotes, cut to 30
+/// units with `…`; a note with no words is `a sticky note`.
+fn quoted(text: &str) -> String {
+    let line = text.lines().map(trim).find(|l| !l.is_empty()).unwrap_or_default();
+    if line.is_empty() {
+        return "a sticky note".to_owned();
+    }
+    format!("“{}”", crate::merge::truncate(line, TOLD_MAX))
+}
+
+/// RAIL-187, RAIL-188: the sentence a rail explains itself in, written
+/// from its settings and its links (`links`, the board's, in any order),
+/// in up to four sentences: where its tickets come from, who works them
+/// and how, where they go, and the cards and notes told. `end` says what
+/// a link's other end is: none for anything else, which the sentence
+/// leaves out.
+pub fn sentence(rail: &BoardRail, links: &[BoardLink], end: impl Fn(&str) -> Option<End>) -> Vec<Bit> {
+    let mut sorted: Vec<&BoardLink> = links.iter().collect();
+    sorted.sort_by(|a, b| a.created_at.total_cmp(&b.created_at));
+    let other = |id: Option<&str>| id.filter(|id| *id != rail.id).map(str::to_owned);
+    // Each end once, by its oldest link.
+    let mut sources: Vec<(String, String)> = Vec::new();
+    let mut after: Vec<(String, String, Transfer)> = Vec::new();
+    let mut cards: Vec<(String, String)> = Vec::new();
+    let mut notes: Vec<(String, String)> = Vec::new();
+    for l in &sorted {
+        if l.to.node.as_deref() == Some(rail.id.as_str())
+            && let Some(from) = other(l.from.node.as_deref())
+            && let Some(End::Rail(_)) = end(&from)
+            && !sources.iter().any(|(_, n)| *n == from)
+        {
+            sources.push((l.id.clone(), from));
+            continue;
+        }
+        if l.from.node.as_deref() != Some(rail.id.as_str()) {
+            continue;
+        }
+        let Some(to) = other(l.to.node.as_deref()) else {
+            continue;
+        };
+        let taken = after.iter().any(|(_, t, _)| *t == to) || cards.iter().chain(&notes).any(|(_, t)| *t == to);
+        if taken {
+            continue;
+        }
+        match end(&to) {
+            Some(End::Rail(_)) => after.push((l.id.clone(), to, l.transfer.unwrap_or(Transfer::Move))),
+            Some(End::Card(_)) => cards.push((l.id.clone(), to)),
+            Some(End::Note(_)) => notes.push((l.id.clone(), to)),
+            None => {}
+        }
+    }
+    let name_of = |id: &str| match end(id) {
+        Some(End::Rail(name)) => name,
+        Some(End::Card(title)) => quoted(&title),
+        Some(End::Note(text)) => quoted(&text),
+        None => String::new(),
+    };
+    let rails = |items: &[(String, String)]| -> Vec<(String, Part)> {
+        items
+            .iter()
+            .map(|(link, id)| (name_of(id), Part::Rail { link: link.clone() }))
+            .collect()
+    };
+    let told = |items: &[(String, String)]| -> Vec<(String, Part)> {
+        items
+            .iter()
+            .map(|(link, id)| (name_of(id), Part::Told { link: link.clone() }))
+            .collect()
+    };
+
+    let mut out: Vec<Bit> = Vec::new();
+    // Where tickets come from.
+    if !sources.is_empty() {
+        out.push(said("Tickets come from "));
+        push_list(&mut out, rails(&sources), "and");
+        out.push(said(". "));
+    }
+    // Who works them, and how.
+    let order = match rail.mode {
+        RailMode::Simple => "oldest first",
+        RailMode::Brain => "as its brain plans them",
+    };
+    let does = rail
+        .does
+        .as_deref()
+        .map(|d| trim(d).trim_end_matches('.').trim_end())
+        .filter(|d| !d.is_empty());
+    let does = match (does, rail.job.as_deref().map(trim).filter(|j| !j.is_empty())) {
+        (Some(does), _) => does.to_owned(),
+        (None, Some(_)) => "works each ticket as its job says".to_owned(),
+        (None, None) => "does each ticket as it’s written".to_owned(),
+    };
+    match rail.processor {
+        RailProcessor::Fresh | RailProcessor::Session => {
+            let (who, pace) = if rail.processor == RailProcessor::Fresh {
+                ("A fresh session", format!("{} at a time", rail.pace))
+            } else {
+                ("One session", "one at a time".to_owned())
+            };
+            out.extend([
+                part(who, Part::Who),
+                said(" "),
+                part(does, Part::Does),
+                said(", "),
+                part(pace, Part::Pace),
+                said(", "),
+            ]);
+        }
+        RailProcessor::None => {
+            out.extend([
+                part("No session", Part::Who),
+                said(" works them: each passes straight on, "),
+            ]);
+        }
+    }
+    out.extend([part(order, Part::Order), said(".")]);
+    // Where they go.
+    match after.as_slice() {
+        [] => out.push(said(" Then they stay here, done.")),
+        [(link, to, transfer)] => {
+            out.push(said(match transfer {
+                Transfer::Move => " Then they move to ",
+                Transfer::Copy => " Then a copy goes to ",
+            }));
+            out.push(part(name_of(to), Part::Rail { link: link.clone() }));
+            out.push(said("."));
+        }
+        several => {
+            out.push(said(" Then each goes on to "));
+            let items: Vec<(String, String)> = several.iter().map(|(l, t, _)| (l.clone(), t.clone())).collect();
+            if rail.processor == RailProcessor::None {
+                push_list(&mut out, rails(&items), "and");
+                out.push(said("."));
+            } else {
+                push_list(&mut out, rails(&items), "or");
+                out.push(said(", as its session picks."));
+            }
+        }
+    }
+    // The cards and notes told.
+    if !cards.is_empty() {
+        out.push(said(" "));
+        let n = cards.len();
+        push_list(&mut out, told(&cards), "and");
+        out.push(said(if n == 1 {
+            " hears when each is done."
+        } else {
+            " hear when each is done."
+        }));
+    }
+    if !notes.is_empty() {
+        out.push(said(" Each is listed on "));
+        push_list(&mut out, told(&notes), "and");
+        out.push(said("."));
+    }
+    out
+}
+
+/// RAIL-187: the sentence as plain words, as the header's tooltip says it.
+pub fn plain(bits: &[Bit]) -> String {
+    bits.iter().map(|b| b.text.as_str()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -660,5 +895,254 @@ mod tests {
             ..t41()
         };
         assert_eq!(ticket_branch(&bare, false), "nodus/t-41");
+    }
+
+    // ---- the sentence (RAIL-187…RAIL-189) ----
+
+    fn link(id: &str, from: &str, to: &str, at: f64, transfer: Option<Transfer>) -> BoardLink {
+        BoardLink {
+            id: id.into(),
+            from: nodus_domain::LinkEnd::on(from),
+            to: nodus_domain::LinkEnd::on(to),
+            color: nodus_domain::InkColor::Graphite,
+            label: String::new(),
+            by: None,
+            transfer,
+            created_at: at,
+            style: Default::default(),
+            extra: serde_json::Map::new(),
+        }
+    }
+
+    /// What each id on the test board is: rails, `card…` a Claude card,
+    /// `note…` a note; anything else (a shape) isn't one of them.
+    fn ends(id: &str) -> Option<End> {
+        match id {
+            "building" => Some(End::Rail("Building".into())),
+            "fixer" => Some(End::Rail("Fixer".into())),
+            "review" => Some(End::Rail("Review".into())),
+            "release" => Some(End::Rail("Release".into())),
+            "docs" => Some(End::Rail("Docs".into())),
+            "card" => Some(End::Card("Release notes".into())),
+            "card2" => Some(End::Card("A very long title for a session card".into())),
+            "note" => Some(End::Note("\n  Shipped \nthis week".into())),
+            "empty-note" => Some(End::Note("  ".into())),
+            _ => None,
+        }
+    }
+
+    fn said_for(rail: &BoardRail, links: &[BoardLink]) -> String {
+        plain(&sentence(rail, links, ends))
+    }
+
+    fn reviews() -> BoardRail {
+        BoardRail {
+            pace: 1,
+            job: Some("Review the PR.".into()),
+            does: Some("reviews each PR, fixes what it finds and approves it".into()),
+            ..rail("review")
+        }
+    }
+
+    #[test]
+    fn rail_188_the_specs_example() {
+        let links = [
+            link("in", "building", "review", 1.0, Some(Transfer::Move)),
+            link("out", "review", "release", 2.0, Some(Transfer::Move)),
+        ];
+        assert_eq!(
+            said_for(&reviews(), &links),
+            "Tickets come from Building. A fresh session reviews each PR, fixes what it finds and approves it, 1 at a time, oldest first. Then they move to Release."
+        );
+    }
+
+    #[test]
+    fn rail_188_who_works_them_on_each_processor() {
+        let fresh = BoardRail { pace: 3, ..reviews() };
+        assert_eq!(
+            said_for(&fresh, &[]),
+            "A fresh session reviews each PR, fixes what it finds and approves it, 3 at a time, oldest first. Then they stay here, done."
+        );
+        let one = BoardRail {
+            processor: RailProcessor::Session,
+            ..fresh.clone()
+        };
+        assert_eq!(
+            said_for(&one, &[]),
+            "One session reviews each PR, fixes what it finds and approves it, one at a time, oldest first. Then they stay here, done."
+        );
+        let none = BoardRail {
+            processor: RailProcessor::None,
+            ..fresh
+        };
+        assert_eq!(
+            said_for(&none, &[]),
+            "No session works them: each passes straight on, oldest first. Then they stay here, done."
+        );
+    }
+
+    #[test]
+    fn rail_188_pace_one_and_more() {
+        for (pace, words) in [(1, "1 at a time"), (2, "2 at a time"), (8, "8 at a time")] {
+            let r = BoardRail { pace, ..reviews() };
+            assert!(
+                said_for(&r, &[]).contains(&format!("approves it, {words}, oldest first.")),
+                "{pace}"
+            );
+        }
+        // One session takes them one at a time, whatever the pace.
+        let one = BoardRail {
+            processor: RailProcessor::Session,
+            pace: 4,
+            ..reviews()
+        };
+        assert!(said_for(&one, &[]).contains(", one at a time, "));
+    }
+
+    #[test]
+    fn rail_188_with_and_without_a_brain() {
+        let brain = BoardRail {
+            mode: RailMode::Brain,
+            ..reviews()
+        };
+        assert!(said_for(&brain, &[]).contains("1 at a time, as its brain plans them. Then"));
+        assert!(said_for(&reviews(), &[]).contains("1 at a time, oldest first. Then"));
+        let none = BoardRail {
+            processor: RailProcessor::None,
+            mode: RailMode::Brain,
+            ..reviews()
+        };
+        assert!(
+            said_for(&none, &[])
+                .starts_with("No session works them: each passes straight on, as its brain plans them.")
+        );
+    }
+
+    #[test]
+    fn rail_188_what_it_does_with_a_does_a_job_or_neither() {
+        // A full stop at the end of `does` isn't said twice.
+        let dotted = BoardRail {
+            does: Some(" approves it. ".into()),
+            ..reviews()
+        };
+        assert!(said_for(&dotted, &[]).starts_with("A fresh session approves it, 1 at a time"));
+        let job = BoardRail {
+            does: None,
+            ..reviews()
+        };
+        assert!(said_for(&job, &[]).starts_with("A fresh session works each ticket as its job says, 1 at a time"));
+        let neither = BoardRail {
+            does: None,
+            job: None,
+            ..reviews()
+        };
+        assert!(said_for(&neither, &[]).starts_with("A fresh session does each ticket as it’s written, 1 at a time"));
+    }
+
+    #[test]
+    fn rail_188_no_arrows_one_arrow_several_arrows() {
+        let r = reviews();
+        assert!(said_for(&r, &[]).ends_with(" Then they stay here, done."));
+        // One: it moves, or a copy goes.
+        let moves = [link("a", "review", "release", 1.0, None)];
+        assert!(said_for(&r, &moves).ends_with(" Then they move to Release."));
+        let copies = [link("a", "review", "release", 1.0, Some(Transfer::Copy))];
+        assert!(said_for(&r, &copies).ends_with(" Then a copy goes to Release."));
+        // Several, oldest first: its session picks; a rail with none sends
+        // each to them all.
+        let several = [
+            link("b", "review", "building", 2.0, None),
+            link("a", "review", "fixer", 1.0, None),
+            link("c", "review", "docs", 3.0, Some(Transfer::Copy)),
+        ];
+        assert!(
+            said_for(&r, &several[..2]).ends_with(" Then each goes on to Fixer or Building, as its session picks.")
+        );
+        assert!(
+            said_for(&r, &several).ends_with(" Then each goes on to Fixer, Building or Docs, as its session picks.")
+        );
+        let none = BoardRail {
+            processor: RailProcessor::None,
+            ..reviews()
+        };
+        assert!(said_for(&none, &several[..2]).ends_with(" Then each goes on to Fixer and Building."));
+        // A second arrow to the same rail, or one to a shape, isn't said.
+        let doubled = [
+            link("a", "review", "release", 1.0, None),
+            link("b", "review", "release", 2.0, Some(Transfer::Copy)),
+            link("c", "review", "shape", 3.0, None),
+        ];
+        assert!(said_for(&r, &doubled).ends_with(" Then they move to Release."));
+    }
+
+    #[test]
+    fn rail_188_where_tickets_come_from() {
+        let r = reviews();
+        let one = [link("a", "building", "review", 1.0, None)];
+        assert!(said_for(&r, &one).starts_with("Tickets come from Building. A fresh session"));
+        let three = [
+            link("c", "docs", "review", 3.0, None),
+            link("a", "building", "review", 1.0, None),
+            link("b", "fixer", "review", 2.0, None),
+            // A card's, and the same rail's again: left out.
+            link("d", "card", "review", 4.0, None),
+            link("e", "building", "review", 5.0, None),
+        ];
+        assert!(said_for(&r, &three[..2]).starts_with("Tickets come from Building and Docs. "));
+        assert!(said_for(&r, &three).starts_with("Tickets come from Building, Fixer and Docs. A fresh session"));
+    }
+
+    #[test]
+    fn rail_188_cards_and_notes_its_arrows_tell() {
+        let r = reviews();
+        let card = [link("a", "review", "card", 1.0, None)];
+        assert!(said_for(&r, &card).ends_with("Then they stay here, done. “Release notes” hears when each is done."));
+        let both = [
+            link("a", "review", "card", 1.0, None),
+            link("b", "review", "card2", 2.0, None),
+            link("c", "review", "note", 3.0, None),
+            link("d", "review", "release", 4.0, None),
+        ];
+        assert!(said_for(&r, &both).ends_with(
+            "Then they move to Release. “Release notes” and “A very long title for a sessi…” hear when each is done. Each is listed on “Shipped”."
+        ));
+        let empty = [link("a", "review", "empty-note", 1.0, None)];
+        assert!(said_for(&r, &empty).ends_with(" Each is listed on a sticky note."));
+    }
+
+    #[test]
+    fn rail_189_each_part_says_its_menu() {
+        let links = [
+            link("in", "building", "review", 1.0, None),
+            link("out", "review", "release", 2.0, None),
+            link("tell", "review", "card", 3.0, None),
+        ];
+        let parts: Vec<(String, Part)> = sentence(&reviews(), &links, ends)
+            .into_iter()
+            .filter_map(|b| b.part.map(|p| (b.text, p)))
+            .collect();
+        let rail_link = |id: &str| Part::Rail { link: id.into() };
+        assert_eq!(
+            parts,
+            vec![
+                ("Building".into(), rail_link("in")),
+                ("A fresh session".into(), Part::Who),
+                (
+                    "reviews each PR, fixes what it finds and approves it".into(),
+                    Part::Does
+                ),
+                ("1 at a time".into(), Part::Pace),
+                ("oldest first".into(), Part::Order),
+                ("Release".into(), rail_link("out")),
+                ("“Release notes”".into(), Part::Told { link: "tell".into() }),
+            ]
+        );
+        // A rail with no session has no job or pace to say.
+        let none = BoardRail {
+            processor: RailProcessor::None,
+            ..reviews()
+        };
+        let kinds: Vec<Part> = sentence(&none, &[], ends).into_iter().filter_map(|b| b.part).collect();
+        assert_eq!(kinds, vec![Part::Who, Part::Order]);
     }
 }

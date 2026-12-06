@@ -6,6 +6,7 @@
 //! lays tooltips out at max-content, PATCHES 15), below and right of the
 //! pointer, after AppKit's delay ([`init`]).
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyView, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled,
     Window, div, px,
@@ -29,7 +30,26 @@ pub fn native_tooltip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> A
         if menu_open(cx) {
             cx.new(|_| Nothing).into()
         } else {
-            cx.new(|_| NativeTooltip { text: text.clone() }).into()
+            cx.new(|_| NativeTooltip {
+                text: text.clone(),
+                max_w: None,
+            })
+            .into()
+        }
+    }
+}
+
+/// [`native_tooltip`] at most `max_w` wide, its lines wrapping within it.
+pub fn native_tooltip_within(text: SharedString, max_w: f32) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_, cx| {
+        if menu_open(cx) {
+            cx.new(|_| Nothing).into()
+        } else {
+            cx.new(|_| NativeTooltip {
+                text: text.clone(),
+                max_w: Some(max_w),
+            })
+            .into()
         }
     }
 }
@@ -44,7 +64,11 @@ pub fn pressable_tooltip(
         if press.read(cx).pressed || menu_open(cx) {
             cx.new(|_| Nothing).into()
         } else {
-            cx.new(|_| NativeTooltip { text: text.clone() }).into()
+            cx.new(|_| NativeTooltip {
+                text: text.clone(),
+                max_w: None,
+            })
+            .into()
         }
     }
 }
@@ -95,6 +119,7 @@ impl Render for Nothing {
 
 pub struct NativeTooltip {
     text: SharedString,
+    max_w: Option<f32>,
 }
 
 impl Render for NativeTooltip {
@@ -103,7 +128,7 @@ impl Render for NativeTooltip {
         div()
             .pl(px(10.))
             .pt(px(18.))
-            .child(bubble(theme::tokens(cx).dark, &self.text))
+            .child(bubble(theme::tokens(cx).dark, &self.text).when_some(self.max_w, |d, w| d.max_w(px(w))))
     }
 }
 

@@ -1318,6 +1318,8 @@ impl Render for BoardCanvas {
         // SRV-180: the viewport may have moved since the server last heard.
         self.share_presence(cx);
         self.take_open_request(cx);
+        // RAIL-174: lanes that stopped asking let their fields go.
+        self.settle_lanes(window, cx);
         if let Some(id) = self.pending_link_label.take() {
             self.ink_open_link_label(id, Some(0), 0.5, window, cx);
         }

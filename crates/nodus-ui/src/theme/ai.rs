@@ -229,9 +229,14 @@ pub fn twinkling(child: impl IntoElement, tw: f32) -> Div {
 /// for frames until the last letter lands.
 pub fn letters(key: impl Into<ElementId>, text: &str, zoom: f32, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
     let start = *window.use_keyed_state(key, cx, |_, _| Instant::now()).read(cx);
+    letters_at(start.elapsed().as_secs_f64() * 1000.0, text, zoom, window, cx)
+}
+
+/// [`letters`] `elapsed` ms after they started (less than 0 before then,
+/// when none shows yet), for words that keep their own start.
+pub fn letters_at(elapsed: f64, text: &str, zoom: f32, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
     let letters: Vec<char> = text.chars().collect();
     let step = (28.0f64).min(480.0 / 1f64.max(letters.len() as f64 - 1.0));
-    let elapsed = start.elapsed().as_secs_f64() * 1000.0;
     let dur = motion::duration(cx, Duration::from_millis(460)).as_secs_f64() * 1000.0;
     let mut moving = false;
     let spans = letters

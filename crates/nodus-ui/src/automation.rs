@@ -56,7 +56,11 @@
 //!                                                  {pills: [{rail, x, y, w, h}], bar: {rail, text,
 //!                                                  focused, x, y, w, h} | null, chips: [{rail, key,
 //!                                                  sentence, state, x, y, w, h}], card: {heading,
-//!                                                  title, brief, error, chip} | null, kept}
+//!                                                  title, brief, error, chip} | null, kept,
+//!                                                  lanes: [{rail, name, text, focused, error,
+//!                                                  drafting, guesses ("coming" | [{label,
+//!                                                  sentence}] | null), boxes: [{part: field |
+//!                                                  guess, x, y, w, h}]}] (RAIL-174's that ask)}
 //! {"cmd":"pick","label":"Restore to board"}       the open context menu's row or tile, chosen
 //! {"cmd":"wait","ms":300}
 //! {"cmd":"idle"}                                    until the window stops drawing

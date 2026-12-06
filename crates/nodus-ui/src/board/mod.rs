@@ -42,6 +42,7 @@ pub mod overlays;
 mod pen;
 pub mod presence;
 pub(crate) mod rail_dialogs;
+mod rail_lane;
 mod rail_links;
 pub(crate) mod rails;
 mod render;

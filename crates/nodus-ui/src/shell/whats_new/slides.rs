@@ -25,6 +25,20 @@ macro_rules! shot {
 pub const SLIDES: &[Slide] = &[
     Slide {
         version: "1.0.55",
+        title: "Set up a rail in a line",
+        text: "Click one of Claude’s guesses or say what it does. It then explains itself in a sentence.",
+        light: shot!("1.0.55-rail-setup-light"),
+        dark: shot!("1.0.55-rail-setup-dark"),
+    },
+    Slide {
+        version: "1.0.55",
+        title: "Grow the next rail",
+        text: "Drag an arrow out of a rail onto empty board and pick what comes next.",
+        light: shot!("1.0.55-grow-rail-light"),
+        dark: shot!("1.0.55-grow-rail-dark"),
+    },
+    Slide {
+        version: "1.0.55",
         title: "Add tickets faster",
         text: "Click + Add ticket under a rail and say what needs doing. Claude prepares it.",
         light: shot!("1.0.55-add-bar-light"),

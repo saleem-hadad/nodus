@@ -14,6 +14,10 @@ pub(crate) struct FakeSessions {
     pub status: HashMap<String, SessionStatus>,
     /// Transcript title and last activity, by session id.
     pub meta: HashMap<String, (String, f64)>,
+    /// Server boards' cards, by project id.
+    pub server_cards: HashMap<String, Vec<SessionCard>>,
+    /// Servers as their connections have them, by id.
+    pub servers: HashMap<String, ServerInfo>,
 }
 
 impl CaptureSessions for FakeSessions {
@@ -40,6 +44,14 @@ impl CaptureSessions for FakeSessions {
             transcript_path: format!("{repo_path}/{session_id}.jsonl"),
         })
     }
+
+    fn server_cards(&self, project_id: &str) -> Vec<SessionCard> {
+        self.server_cards.get(project_id).cloned().unwrap_or_default()
+    }
+
+    fn server(&self, record: &ServerRecord) -> Option<ServerInfo> {
+        self.servers.get(&record.id).cloned()
+    }
 }
 
 fn into_map(value: Value) -> serde_json::Map<String, Value> {
@@ -60,6 +72,13 @@ pub(crate) fn node(id: &str, extra: Value) -> Value {
     let mut n = json!({ "sessionId": id, "x": 0, "y": 0, "archived": false, "createdAt": 100 });
     n.as_object_mut().unwrap().extend(into_map(extra));
     n
+}
+
+/// A server board's card, as its server gives it.
+pub(crate) fn card(id: &str, extra: Value) -> SessionCard {
+    let mut c = node(id, json!({ "status": "done", "live": false }));
+    c.as_object_mut().unwrap().extend(into_map(extra));
+    serde_json::from_value(c).unwrap()
 }
 
 pub(crate) fn board(nodes: &[Value], extra: Value) -> Value {
@@ -162,17 +181,20 @@ fn lists_the_targets() {
             CaptureProject {
                 id: "p1".into(),
                 name: "one".into(),
-                color: nodus_domain::FolderColor::Green
+                color: nodus_domain::FolderColor::Green,
+                server: None,
             },
             CaptureProject {
                 id: "p2".into(),
                 name: "two".into(),
-                color: nodus_domain::FolderColor::Blue
+                color: nodus_domain::FolderColor::Blue,
+                server: None,
             },
             CaptureProject {
                 id: "p3".into(),
                 name: "three".into(),
-                color: nodus_domain::FolderColor::Blue
+                color: nodus_domain::FolderColor::Blue,
+                server: None,
             },
         ]
     );
@@ -312,4 +334,131 @@ fn remembers_captures() {
         nodus_domain::json::to_string(&records[0]).unwrap(),
         r#"{"id":"id21","kind":"note","projectId":"p","title":"t21","createdAt":1800000000021,"noteId":"n21"}"#
     );
+}
+
+/// A server as its connection has it: `state`, and its hello's features.
+fn server_info(id: &str, name: &str, state: &str, features: &[&str]) -> ServerInfo {
+    serde_json::from_value(json!({
+        "id": id, "url": "http://127.0.0.1:7465", "name": name, "state": state,
+        "version": (state == "connected").then_some("1.0.58"), "features": features,
+    }))
+    .unwrap()
+}
+
+/// CAP-178: server projects are listed with the local ones, in state.json's
+/// order, each with its server marked: connected or not, taking attachments
+/// or not; their sessions are their boards' last snapshots', through the
+/// session check. Claude's guess still reads the local ones only.
+#[test]
+fn cap_178_lists_server_projects_with_their_servers_marked() {
+    let s = state(json!({
+        "projects": [
+            project("p1", "one", json!({})),
+            project("s1", "shop", json!({ "server": "srv1", "repoPath": "" })),
+            project("s2", "docs", json!({ "server": "srv2", "repoPath": "" })),
+            project("s3", "ops", json!({ "server": "srv3", "repoPath": "" })),
+            project("s4", "old", json!({ "server": "removed", "repoPath": "" })),
+            project("s5", "shelved", json!({ "server": "srv1", "repoPath": "", "archived": true })),
+        ],
+        "servers": [
+            { "id": "srv1", "url": "http://127.0.0.1:7465", "name": "Team" },
+            { "id": "srv2", "url": "http://127.0.0.1:7466", "name": "Before" },
+            { "id": "srv3", "url": "http://127.0.0.1:7467", "name": "Away" },
+        ],
+        "boards": { "p1": board(&[node("a", json!({ "createdAt": 5 }))], json!({})) },
+        "captures": [record("session", "s1", "From the panel", 1.0, Some(("sessionId", "fresh")))],
+    }));
+    let mut sessions = FakeSessions::default();
+    sessions.servers.insert(
+        "srv1".into(),
+        server_info("srv1", "Team", "connected", &["rails", "attachments"]),
+    );
+    sessions
+        .servers
+        .insert("srv2".into(), server_info("srv2", "Before", "connected", &["rails"]));
+    sessions
+        .servers
+        .insert("srv3".into(), server_info("srv3", "Away", "offline", &["attachments"]));
+    sessions.server_cards.insert(
+        "s1".into(),
+        vec![
+            card(
+                "t1",
+                json!({ "title": "Cart totals", "createdAt": 9, "status": "working", "live": true }),
+            ),
+            card("fresh", json!({ "createdAt": 7 })),
+            card("shell", json!({ "kind": "terminal", "createdAt": 8 })),
+            card("old", json!({ "archived": true, "createdAt": 8 })),
+            card("brain", json!({ "viewOf": "v1", "createdAt": 8 })),
+        ],
+    );
+    let t = targets(&s, Some("s1"), &sessions);
+    let marks: Vec<(&str, Option<&CaptureServer>)> =
+        t.projects.iter().map(|p| (p.id.as_str(), p.server.as_ref())).collect();
+    let server = |name: &str, online: bool, attachments: bool| CaptureServer {
+        name: name.into(),
+        online,
+        attachments,
+    };
+    assert_eq!(
+        marks,
+        [
+            ("p1", None),
+            ("s1", Some(&server("Team", true, true))),
+            ("s2", Some(&server("Before", true, false))),
+            ("s3", Some(&server("Away", false, true))),
+            ("s4", Some(&server("", false, false))),
+        ]
+    );
+    let listed: Vec<(&str, &str, &str, SessionStatus, bool)> = t
+        .sessions
+        .iter()
+        .map(|s| {
+            (
+                s.project_id.as_str(),
+                s.session_id.as_str(),
+                s.title.as_str(),
+                s.status,
+                s.live,
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("s1", "t1", "Cart totals", SessionStatus::Working, true),
+            ("s1", "fresh", "From the panel", SessionStatus::Done, false),
+            ("p1", "a", "Untitled session", SessionStatus::Done, false),
+        ]
+    );
+    // CAP-148 on a server card, for into.
+    assert_eq!(session_info(&s, "s1", "t1", &sessions).unwrap().title, "Cart totals");
+    assert!(session_info(&s, "s1", "shell", &sessions).is_none());
+    assert!(session_info(&s, "s1", "nope", &sessions).is_none());
+    // The last board opened can be a server project's (CAP-151).
+    assert_eq!(t.default_project_id.as_deref(), Some("s1"));
+    // No board is made here for a server project.
+    assert!(missing_boards(&s).is_empty());
+    let json = nodus_domain::json::to_string(&t).unwrap();
+    assert!(
+        json.contains(
+            r#"{"id":"s1","name":"shop","color":"blue","server":{"name":"Team","online":true,"attachments":true}}"#
+        ),
+        "{json}"
+    );
+    // Claude's guess reads the local projects only, and no server default.
+    let guessed = for_guess(&t);
+    assert_eq!(
+        guessed.projects.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+        ["p1"]
+    );
+    assert_eq!(
+        guessed
+            .sessions
+            .iter()
+            .map(|s| s.session_id.as_str())
+            .collect::<Vec<_>>(),
+        ["a"]
+    );
+    assert_eq!(guessed.default_project_id, None);
 }

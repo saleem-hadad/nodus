@@ -7,10 +7,10 @@ use gpui::{
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px,
 };
 use nodus_core::capture_service::page::{self, kind_copy, sendable, sessions_count};
-use nodus_domain::{CaptureKind, CaptureTargets};
+use nodus_domain::{CaptureKind, CaptureProject, CaptureServer, CaptureTargets};
 
 use super::panel::CapturePanel;
-use super::render::{dot, kbd, kind_icon, swatch, who_dot};
+use super::render::{dot, kbd, kind_icon, server_mark, swatch, who_dot};
 use super::style::{self, Inks};
 use crate::components::icon::{Icon, icon};
 use crate::components::tooltip::native_tooltip;
@@ -194,6 +194,7 @@ impl CapturePanel {
                     .items_center()
                     .gap(px(8.))
                     .on_click(cx.listener(move |p, _, window, cx| p.pick_project(&id, window, cx)))
+                    .map(|d| on_server(d, project))
                     .child(swatch(Some(project.color)))
                     .child(
                         div()
@@ -202,6 +203,7 @@ impl CapturePanel {
                             .truncate()
                             .child(SharedString::from(project.name.clone())),
                     )
+                    .children(project.server.as_ref().map(|server| server_tail(server, t)))
                     .when(selected, |d| d.child(check(t)))
                     .into_any_element(),
             );
@@ -304,6 +306,7 @@ impl CapturePanel {
                     .items_center()
                     .gap(px(8.))
                     .on_click(cx.listener(move |p, _, window, cx| p.pick_project(&id, window, cx)))
+                    .map(|d| on_server(d, other))
                     .child(swatch(Some(other.color)))
                     .child(
                         div()
@@ -312,6 +315,7 @@ impl CapturePanel {
                             .truncate()
                             .child(SharedString::from(other.name.clone())),
                     )
+                    .children(other.server.as_ref().map(|server| server_mark(server, t)))
                     .child(
                         div()
                             .flex_none()
@@ -324,6 +328,36 @@ impl CapturePanel {
         }
         items
     }
+}
+
+/// CAP-178: a server project's row says which server it's on, as its
+/// grid tile does (08 UI-311).
+fn on_server(row: gpui::Stateful<Div>, project: &CaptureProject) -> gpui::Stateful<Div> {
+    let Some(server) = &project.server else {
+        return row;
+    };
+    let away = if server.online { "" } else { " · Reconnecting…" };
+    row.tooltip(native_tooltip(format!("On {}{away}", server.name).into()))
+}
+
+/// CAP-178: a server project's row ends with its server's mark, after a
+/// word when nothing can go to it (`Offline`) or no attachments can
+/// (`No attachments`).
+fn server_tail(server: &CaptureServer, t: Tokens) -> Div {
+    let word = if !server.online {
+        Some("Offline")
+    } else if !server.attachments {
+        Some("No attachments")
+    } else {
+        None
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .children(word.map(|word| div().text_size(px(11.)).text_color(t.text_tertiary).child(word)))
+        .child(server_mark(server, t))
 }
 
 /// `.cap-menu-label`.

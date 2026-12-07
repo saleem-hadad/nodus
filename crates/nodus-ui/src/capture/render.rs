@@ -14,12 +14,13 @@ use gpui::{
 };
 use nodus_core::capture_service::page::{self, bytes, host, kind_copy};
 use nodus_domain::{
-    CaptureAttachment, CaptureKind, CaptureRecent, CaptureShortcut, ClipboardOffer, FolderColor, SessionStatus,
+    CaptureAttachment, CaptureKind, CaptureRecent, CaptureServer, CaptureShortcut, ClipboardOffer, FolderColor,
+    SessionStatus,
 };
 use nodus_voice::controller::{MICROPHONE_SETTINGS_LABEL, Phase};
 
 use super::icons::{CapIcon, cap_icon};
-use super::panel::CapturePanel;
+use super::panel::{CapturePanel, uploaded};
 use super::style::{self, Inks};
 use crate::components::ambient;
 use crate::components::folder_icon::folder_hues;
@@ -129,6 +130,11 @@ impl CapturePanel {
                 .text_color(ink.waiting)
                 .child(e)
         });
+        // Not again under a send's error that says it already.
+        let refused = self
+            .refused()
+            .filter(|why| !self.error.as_deref().is_some_and(|e| e.ends_with(why)))
+            .map(|why| render_refused(why, t));
         let notice = self.shot_blocked.then(|| self.render_shot_notice(t, cx));
         let voice_notice = self.render_voice_notice(t, cx);
         let dropping = style::card_shadow(&t, true);
@@ -160,6 +166,7 @@ impl CapturePanel {
             .child(head)
             .child(field)
             .children(tiles)
+            .children(refused)
             .children(error)
             .children(notice)
             .children(voice_notice)
@@ -178,6 +185,11 @@ impl CapturePanel {
             .as_ref()
             .and_then(|ts| ts.projects.iter().find(|p| Some(&p.id) == route.project_id.as_ref()))
             .cloned();
+        // CAP-178: a server project's mark follows its name.
+        let mark = project
+            .as_ref()
+            .and_then(|p| p.server.as_ref())
+            .map(|server| server_mark(server, t));
         // Neither Claude nor the user has said where it goes yet: Claude is
         // asked when it's sent (CAP-064).
         let undecided = self.guess.guess.is_none() && self.choice.is_none();
@@ -212,8 +224,11 @@ impl CapturePanel {
                             .map_or("No projects yet".to_owned(), |p| p.name.clone()),
                     ))
                     .into_any_element(),
-                icon(Icon::ChevronDown, 14., 2., t.text_tertiary).into_any_element(),
             ]
+            .into_iter()
+            .chain(mark.map(IntoElement::into_any_element))
+            .chain([icon(Icon::ChevronDown, 14., 2., t.text_tertiary).into_any_element()])
+            .collect()
         } else if thinking {
             vec![thinking_line(&t, frozen, window, cx).into_any_element()]
         } else {
@@ -270,6 +285,7 @@ impl CapturePanel {
                 );
                 parts.push(swatch(project.as_ref().map(|p| p.color)).into_any_element());
                 parts.push(phrase.words(&name, 2, window).into_any_element());
+                parts.extend(mark.map(IntoElement::into_any_element));
             }
             parts.push(icon(Icon::ChevronDown, 14., 2., t.text_tertiary).into_any_element());
             parts
@@ -427,6 +443,8 @@ impl CapturePanel {
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let group: SharedString = format!("cap-tile-{i}").into();
+        // CAP-180: one that can't go up where it's going waits, faint.
+        let held = uploaded(attachment) && self.refused().is_some();
         let hovered = window.use_keyed_state(("cap-tile-hover", i), cx, |_, _| false);
         let is_hovered = *hovered.read(cx);
         let image = matches!(attachment, CaptureAttachment::Image(_));
@@ -538,7 +556,7 @@ impl CapturePanel {
                 .child(tile_top(&t).child("Copied text"))
                 .child(mono(two_lines(&text.text))),
         };
-        tile.child(remove).into_any_element()
+        tile.when(held, |d| d.opacity(0.45)).child(remove).into_any_element()
     }
 
     /// CAP-098: the dashed tile offering what's on the clipboard.
@@ -1330,6 +1348,33 @@ fn cover(image: std::sync::Arc<gpui::RenderImage>, w: f32, h: f32) -> AnyElement
                 .w(px(iw * scale))
                 .h(px(ih * scale)),
         )
+        .into_any_element()
+}
+
+/// A server project's mark (CAP-178): the grid badge's server glyph,
+/// faint while its server isn't connected.
+pub(super) fn server_mark(server: &CaptureServer, t: Tokens) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .when(!server.online, |d| d.opacity(0.45))
+        .child(icon(Icon::Server, 12., 2.2, t.text_tertiary))
+}
+
+/// CAP-180: why what's attached can't go to the route's server, in the
+/// chat composer's words (16 CHAT-072).
+fn render_refused(why: &'static str, t: Tokens) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .mx(px(16.))
+        .mb(px(12.))
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .text_color(t.text_secondary)
+        .child(cap_icon(CapIcon::CircleAlert, 14., t.status_waiting))
+        .child(div().flex_1().min_w_0().child(why))
         .into_any_element()
 }
 

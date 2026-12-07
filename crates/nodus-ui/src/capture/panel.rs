@@ -23,8 +23,8 @@ use nodus_core::capture_service::page::{
 use nodus_core::{Nodus, VoiceController};
 use nodus_domain::js;
 use nodus_domain::{
-    CaptureAttachment, CaptureContext, CaptureContextPatch, CaptureGuess, CaptureKind, CaptureReceipt, CaptureSession,
-    CaptureShortcut, CaptureSubmission, CaptureTargets, ClipboardOffer, Event, OpenCardRequest,
+    CaptureAttachment, CaptureContext, CaptureContextPatch, CaptureGuess, CaptureKind, CaptureReceipt, CaptureServer,
+    CaptureSession, CaptureShortcut, CaptureSubmission, CaptureTargets, ClipboardOffer, Event, OpenCardRequest,
 };
 use nodus_voice::controller::{EscTarget, Phase, VoiceSlot, VoiceState};
 use tokio::sync::{mpsc, watch};
@@ -270,6 +270,37 @@ impl CapturePanel {
 
     pub(super) fn no_projects(&self) -> bool {
         self.targets.as_ref().is_some_and(|t| t.projects.is_empty())
+    }
+
+    /// The server of the project the route goes to, for a server project
+    /// (CAP-178).
+    pub(super) fn route_server(&self) -> Option<&CaptureServer> {
+        let route = self.route();
+        self.targets
+            .as_ref()?
+            .projects
+            .iter()
+            .find(|p| route.project_id.as_deref() == Some(p.id.as_str()))?
+            .server
+            .as_ref()
+    }
+
+    /// CAP-180: why the screenshots, copied images and files attached can't
+    /// go where the route goes, in the chat composer's words (18 SRV-252):
+    /// its server isn't connected, or is too old to take them. None when
+    /// they can, or none are attached.
+    pub(super) fn refused(&self) -> Option<&'static str> {
+        let server = self.route_server()?;
+        if !self.attachments.iter().any(uploaded) {
+            return None;
+        }
+        if !server.online {
+            Some(nodus_core::OFFLINE)
+        } else if !server.attachments {
+            Some(nodus_core::NO_ATTACHMENTS)
+        } else {
+            None
+        }
     }
 
     /// The clipboard on offer, unless it was seen already (CAP-098, CAP-167).
@@ -895,6 +926,12 @@ impl CapturePanel {
             ))
         .then_some(shortcut)
     }
+}
+
+/// What a server project gets uploaded (CAP-179): a screenshot, a copied
+/// image or a file. Tabs and copied text go as words.
+pub(super) fn uploaded(attachment: &CaptureAttachment) -> bool {
+    matches!(attachment, CaptureAttachment::Image(_) | CaptureAttachment::File(_))
 }
 
 /// The mic, the project it hints with, and the tasks bringing back what it

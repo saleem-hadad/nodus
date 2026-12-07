@@ -122,6 +122,24 @@ pub struct CaptureProject {
     pub id: String,
     pub name: String,
     pub color: FolderColor,
+    /// A server project's server, as a capture can reach it now (CAP-178);
+    /// none for a local project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<CaptureServer>,
+}
+
+/// The server a server project lives on (18 SRV-160), as the panel marks
+/// it (CAP-178).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureServer {
+    /// Its name, from its hello.
+    pub name: String,
+    /// Whether it's connected now: while it isn't, nothing can go to it.
+    pub online: bool,
+    /// Whether its hello says it takes a capture's screenshots, copied
+    /// images and files (18 SRV-252); an older server's doesn't.
+    pub attachments: bool,
 }
 
 string_enum! {

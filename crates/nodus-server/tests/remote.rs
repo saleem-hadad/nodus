@@ -17,8 +17,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nodus_core::domain::{
-    BoardSnapshot, CaptureAttachment, ChatEntry, CreateSessionOptions, Event, FEATURE_ATTACHMENTS, FileAttachment,
-    NodePatch, ProjectPatch, ServerState, SessionStatus, Viewport, attached_message,
+    BoardSnapshot, CaptureAttachment, CaptureKind, CaptureServer, CaptureSubmission, ChatEntry, CreateSessionOptions,
+    Event, FEATURE_ATTACHMENTS, FileAttachment, ImageAttachment, NodePatch, ProjectPatch, ServerState, SessionStatus,
+    TabAttachment, TextAttachment, Viewport, attached_message,
 };
 use nodus_core::{ChatSource, Delivery, EnvSource, HostLauncher, Nodus, NodusConfig, SafeStorage};
 use nodus_host_proto::HostPaths;
@@ -902,6 +903,251 @@ async fn an_older_server_is_sent_no_attachments() {
         heard.next_within(WAIT).await;
     }
 
+    app.shutdown();
+    server.stop();
+}
+
+/// What a stand-in Claude on the server was started with or read, once it
+/// has `wanted`.
+async fn logged(world: &World, file: &str, wanted: &str) -> String {
+    let path = world.root().join("log").join(file);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        if text.contains(wanted) || Instant::now() > deadline {
+            return text;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Every attachment kept on the server (SRV-250), by its path there.
+fn kept_attachments(world: &World) -> Vec<PathBuf> {
+    let Ok(folders) = std::fs::read_dir(world.data().join("uploads/attachments")) else {
+        return Vec::new();
+    };
+    let mut kept: Vec<PathBuf> = folders
+        .flat_map(|folder| std::fs::read_dir(folder.unwrap().path()).unwrap())
+        .map(|file| file.unwrap().path())
+        .collect();
+    kept.sort();
+    kept
+}
+
+/// 07 CAP-178…CAP-180: floating capture lists a linked server project, its
+/// server marked, before its board was ever opened. A capture with a
+/// screenshot sent there goes up first, and the server session it starts
+/// is given the screenshot's path there; one sent into that session with a
+/// file does the same. Once the server is gone the project is still
+/// listed, marked offline, and a capture fails saying why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_capture_goes_to_a_server_project_through_its_server() {
+    let world = World::new();
+    let server = world.serve();
+    let bare = world.bare_repo("shop");
+    world.add_project(&bare).await;
+    let app = world.app().await;
+    let mut heard = Heard::new(app.subscribe());
+    let added = within(app.servers().add(&world.url(), TOKEN)).await.unwrap();
+    heard.server_went(&added.id, ServerState::Connected, WAIT).await;
+    let theirs = within(app.servers().projects(&added.id)).await.unwrap();
+    let project = within(app.servers().link(&added.id, &theirs[0].id)).await.unwrap();
+
+    let targets = within(app.capture().targets()).await;
+    let listed = targets.projects.iter().find(|p| p.id == project.id).expect("listed");
+    let marked = |online: bool| CaptureServer {
+        name: added.name.clone(),
+        online,
+        attachments: true,
+    };
+    assert_eq!(listed.server, Some(marked(true)));
+
+    // A screenshot, kept in captures/ as the panel keeps one (CAP-158).
+    let captures = world.root().join("app/captures");
+    std::fs::create_dir_all(&captures).unwrap();
+    let shot = captures.join("cart.png");
+    std::fs::write(&shot, PNG).unwrap();
+    let screenshot = CaptureAttachment::Image(ImageAttachment {
+        path: shot.to_string_lossy().into_owned(),
+        thumb: String::new(),
+        copied: None,
+    });
+    let receipt = within(app.capture().submit(&CaptureSubmission {
+        text: "Why is the cart total wrong?".into(),
+        kind: CaptureKind::Session,
+        project_id: project.id.clone(),
+        session_id: None,
+        attachments: vec![screenshot.clone()],
+    }))
+    .await
+    .unwrap();
+    let id = receipt.session_id.clone().unwrap();
+    let kept = kept_attachments(&world);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].ends_with("cart.png"), "{kept:?}");
+    assert_eq!(std::fs::read(&kept[0]).unwrap(), PNG);
+    let there = format!("- A screenshot: {}", kept[0].display());
+    let args = logged(&world, &format!("args.{id}"), &there).await;
+    assert!(
+        args.contains("Why is the cart total wrong?") && args.contains(&there),
+        "{args}"
+    );
+    assert!(!args.contains(&*captures.to_string_lossy()), "{args}");
+    // On the server's board, with the words stuck on it; nothing here.
+    let board = server_board(&world, &project.id).await;
+    assert!(board.cards.iter().any(|c| c.node.session_id == id));
+    assert!(
+        board
+            .notes
+            .iter()
+            .any(|n| n.session_id.as_deref() == Some(id.as_str()) && n.text == "Why is the cart total wrong?"),
+        "{:?}",
+        board.notes
+    );
+
+    // Into it, with a file.
+    let log = world.root().join("apphome/errors.log");
+    std::fs::write(&log, "TypeError: total.minus is not a function\n").unwrap();
+    within(app.capture().submit(&CaptureSubmission {
+        text: "and these errors".into(),
+        kind: CaptureKind::Into,
+        project_id: project.id.clone(),
+        session_id: Some(id.clone()),
+        attachments: vec![CaptureAttachment::File(FileAttachment {
+            path: log.to_string_lossy().into_owned(),
+            name: "errors.log".into(),
+            size: 42,
+        })],
+    }))
+    .await
+    .unwrap();
+    let kept = kept_attachments(&world);
+    let up = kept
+        .iter()
+        .find(|p| p.ends_with("errors.log"))
+        .expect("the file went up");
+    let input = logged(&world, &format!("input.{id}"), &format!("- A file: {}", up.display())).await;
+    assert!(input.contains(&format!("- A file: {}", up.display())), "{input}");
+    // Its session is listed for the next capture.
+    let targets = within(app.capture().targets()).await;
+    assert!(
+        targets
+            .sessions
+            .iter()
+            .any(|s| s.project_id == project.id && s.session_id == id),
+        "{:?}",
+        targets.sessions
+    );
+
+    // The server gone: still listed, marked, and a capture says why.
+    server.stop();
+    heard.server_went(&added.id, ServerState::Offline, WAIT).await;
+    let targets = within(app.capture().targets()).await;
+    let listed = targets
+        .projects
+        .iter()
+        .find(|p| p.id == project.id)
+        .expect("still listed");
+    assert_eq!(listed.server, Some(marked(false)));
+    let words = |attachments: Vec<CaptureAttachment>| CaptureSubmission {
+        text: "One more thing".into(),
+        kind: CaptureKind::Session,
+        project_id: project.id.clone(),
+        session_id: None,
+        attachments,
+    };
+    let err = within(app.capture().submit(&words(vec![screenshot])))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.message,
+        format!("Couldn’t send the attachments: {}", nodus_remote::OFFLINE)
+    );
+    let err = within(app.capture().submit(&words(Vec::new()))).await.unwrap_err();
+    assert_eq!(err.message, nodus_remote::OFFLINE);
+    app.shutdown();
+}
+
+/// 07 CAP-178, CAP-180, 18 SRV-252: a server whose hello doesn't say
+/// `attachments` is listed and marked so; a capture with a screenshot
+/// sends nothing to it and says why, and the words with a tab and copied
+/// text, which need no upload, go as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_capture_for_an_older_server_goes_without_attachments() {
+    let world = World::new();
+    let server = world.serve();
+    let bare = world.bare_repo("shop");
+    world.add_project(&bare).await;
+    let front = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (before, asked) = hello_without_attachments(front, &world.url()).await;
+    let app = world.app().await;
+    let mut heard = Heard::new(app.subscribe());
+    let added = within(app.servers().add(&before, TOKEN)).await.unwrap();
+    heard.server_went(&added.id, ServerState::Connected, WAIT).await;
+    let theirs = within(app.servers().projects(&added.id)).await.unwrap();
+    let project = within(app.servers().link(&added.id, &theirs[0].id)).await.unwrap();
+
+    let targets = within(app.capture().targets()).await;
+    let listed = targets.projects.iter().find(|p| p.id == project.id).expect("listed");
+    assert_eq!(
+        listed.server,
+        Some(CaptureServer {
+            name: added.name.clone(),
+            online: true,
+            attachments: false,
+        })
+    );
+
+    let shot = world.root().join("app/captures/cart.png");
+    std::fs::create_dir_all(shot.parent().unwrap()).unwrap();
+    std::fs::write(&shot, PNG).unwrap();
+    let capture = |attachments: Vec<CaptureAttachment>| CaptureSubmission {
+        text: "Why is the cart total wrong?".into(),
+        kind: CaptureKind::Session,
+        project_id: project.id.clone(),
+        session_id: None,
+        attachments,
+    };
+    let err = within(
+        app.capture()
+            .submit(&capture(vec![CaptureAttachment::Image(ImageAttachment {
+                path: shot.to_string_lossy().into_owned(),
+                thumb: String::new(),
+                copied: None,
+            })])),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err.message,
+        format!("Couldn’t send the attachments: {}", nodus_remote::NO_ATTACHMENTS)
+    );
+    let sent = String::from_utf8_lossy(&asked.lock().unwrap()).into_owned();
+    assert!(!sent.contains("PUT "), "{sent}");
+    assert!(!world.data().join("uploads").exists());
+    assert!(
+        server_board(&world, &project.id).await.cards.is_empty(),
+        "nothing was made"
+    );
+
+    let receipt = within(app.capture().submit(&capture(vec![
+        CaptureAttachment::Tab(TabAttachment {
+            url: "https://shop.test/cart".into(),
+            title: "Cart".into(),
+            app: "Safari".into(),
+        }),
+        CaptureAttachment::Text(TextAttachment {
+            text: "Total: 9.99".into(),
+        }),
+    ])))
+    .await
+    .unwrap();
+    let id = receipt.session_id.unwrap();
+    let args = logged(&world, &format!("args.{id}"), "Total: 9.99").await;
+    assert!(
+        args.contains("- The Safari tab I had open: Cart (https://shop.test/cart)") && args.contains("Total: 9.99"),
+        "{args}"
+    );
     app.shutdown();
     server.stop();
 }

@@ -12,9 +12,10 @@
 //! Every command runs on the core's runtime, never on the caller's thread:
 //! the panel's window answers from the UI thread, which may be the caller.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, OnceLock, Weak};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
 use nodus_board::BoxFuture;
 use nodus_board::geometry::Point;
@@ -25,20 +26,24 @@ use nodus_capture::{
     Permissions, RunningHook, Screen, Screenshot,
 };
 use nodus_domain::{
-    Attaching, BubbleGuess, CaptureAttachment, CaptureContext, CaptureGuess, CaptureReceipt, CaptureShortcut,
-    CaptureSubmission, CaptureTargets, CreateSessionOptions, CreateViewOptions, Event, EventSink, MenuCommand,
-    OpenCardRequest, Rect, SessionMeta, SessionStatus, TabAttachment,
+    Attaching, BoardNote, BoardSnapshot, BubbleGuess, CaptureAttachment, CaptureContext, CaptureGuess, CaptureReceipt,
+    CaptureShortcut, CaptureSubmission, CaptureTargets, CreateSessionOptions, CreateViewOptions, Event, EventSink,
+    MenuCommand, OpenCardRequest, Rect, ServerInfo, SessionCard, SessionMeta, SessionStatus, TabAttachment,
 };
 use nodus_platform::runner::{Program, Runner};
 use nodus_platform::{ClaudeNotFound, Env};
-use nodus_store::Store;
+use nodus_remote::Request;
+use nodus_store::{BoardState, ServerBoardState, ServerRecord, Store};
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 
 use crate::error::OnChannel;
-use crate::nodus::Inner;
+use crate::nodus::{Inner, lock};
 use crate::wiring::CoreLauncher;
 use crate::{CommandResult, Nodus};
+
+/// How often the panel's asks for targets read a server board again (CAP-178).
+const PEEK_EVERY: Duration = Duration::from_secs(10);
 
 /// The board window's content size while it's open (CAP-134).
 pub type WindowSize = Arc<dyn Fn() -> Option<(f64, f64)> + Send + Sync>;
@@ -262,6 +267,18 @@ struct CoreCapture {
     system: Late,
 }
 
+impl CoreCapture {
+    /// The core as the API has it, for a server project, whose captures go
+    /// through its server as its board's own calls do (07 CAP-179); none for
+    /// a local project.
+    fn on_server(&self, project_id: &str) -> Option<Nodus> {
+        let nodus = Nodus {
+            inner: self.core.upgrade()?,
+        };
+        nodus.route_project(project_id).is_some().then_some(nodus)
+    }
+}
+
 impl CaptureHandlers for CoreCapture {
     fn window_size(&self) -> Option<(f64, f64)> {
         (self.system.get().window_size)()
@@ -272,6 +289,14 @@ impl CaptureHandlers for CoreCapture {
     fn create_session(&self, project_id: &str, opts: CreateSessionOptions) -> BoxFuture<'_, Result<String, String>> {
         let project_id = project_id.to_owned();
         Box::pin(async move {
+            if let Some(nodus) = self.on_server(&project_id) {
+                let card = nodus
+                    .sessions()
+                    .create(&project_id, &opts)
+                    .await
+                    .map_err(|err| err.message)?;
+                return Ok(card.node.session_id);
+            }
             let core = self.core.upgrade().ok_or_else(gone)?;
             core.env().await;
             let launcher = CoreLauncher(self.core.clone());
@@ -287,6 +312,13 @@ impl CaptureHandlers for CoreCapture {
     fn send_to_session(&self, project_id: &str, session_id: &str, text: &str) -> BoxFuture<'_, Result<(), String>> {
         let (project_id, session_id, text) = (project_id.to_owned(), session_id.to_owned(), text.to_owned());
         Box::pin(async move {
+            if let Some(nodus) = self.on_server(&project_id) {
+                return nodus
+                    .sessions()
+                    .send(&project_id, &session_id, &text)
+                    .await
+                    .map_err(|err| err.message);
+            }
             let core = self.core.upgrade().ok_or_else(gone)?;
             core.env().await;
             let launcher = CoreLauncher(self.core.clone());
@@ -297,11 +329,29 @@ impl CaptureHandlers for CoreCapture {
         })
     }
 
-    /// `sessionTitle` (03): the card's title, else `New session`.
+    /// `sessionTitle` (03): the card's title, else `New session`. A server
+    /// card's as its board's last snapshot has it (CAP-179).
     fn session_title(&self, project_id: &str, session_id: &str) -> String {
-        self.core
-            .upgrade()
-            .and_then(|core| core.board.session_title(project_id, session_id).ok())
+        let Some(core) = self.core.upgrade() else {
+            return "New session".into();
+        };
+        if core.store.read(|state| state.project_server(project_id).is_some()) {
+            let card = core
+                .remotes
+                .last_board(project_id)
+                .and_then(|board| board.cards.into_iter().find(|c| c.node.session_id == session_id));
+            return card
+                .and_then(|card| {
+                    [card.node.title, card.meta.map(|m| m.title)]
+                        .into_iter()
+                        .flatten()
+                        .find(|title| !title.is_empty())
+                })
+                .unwrap_or_else(|| "New session".into());
+        }
+        core.board
+            .session_title(project_id, session_id)
+            .ok()
             .unwrap_or_else(|| "New session".into())
     }
 
@@ -314,6 +364,14 @@ impl CaptureHandlers for CoreCapture {
             y: at.y,
         };
         Box::pin(async move {
+            if let Some(nodus) = self.on_server(&project_id) {
+                let view = nodus
+                    .views()
+                    .create(&project_id, &opts)
+                    .await
+                    .map_err(|err| err.message)?;
+                return Ok(view.id);
+            }
             let core = self.core.upgrade().ok_or_else(gone)?;
             core.views
                 .create(&project_id, &opts)
@@ -354,6 +412,106 @@ impl CaptureHandlers for CoreCapture {
             }
         });
     }
+
+    /// CAP-179: as the server has it now, else its last snapshot, with this
+    /// person's own viewport and expanded cards (SRV-164).
+    fn server_board(&self, project_id: &str) -> BoxFuture<'_, Option<BoardState>> {
+        let project_id = project_id.to_owned();
+        Box::pin(async move {
+            let nodus = Nodus {
+                inner: self.core.upgrade()?,
+            };
+            let route = nodus.route_project(&project_id)?;
+            let snapshot = match route.peek_board().await {
+                Ok(snapshot) => snapshot,
+                Err(_) => nodus.inner.remotes.last_board(&project_id)?,
+            };
+            let person = nodus
+                .inner
+                .store
+                .read(|state| state.server_boards.get(&project_id).cloned())
+                .unwrap_or_default();
+            Some(board_of(snapshot, &person))
+        })
+    }
+
+    /// SRV-253's upload, as a message's attachments go (CAP-179).
+    fn upload(
+        &self,
+        project_id: &str,
+        attachments: Vec<CaptureAttachment>,
+    ) -> BoxFuture<'_, Result<Vec<CaptureAttachment>, String>> {
+        let project_id = project_id.to_owned();
+        Box::pin(async move {
+            let nodus = Nodus {
+                inner: self.core.upgrade().ok_or_else(gone)?,
+            };
+            nodus
+                .sessions()
+                .upload_attachments(&project_id, attachments)
+                .await
+                .map_err(|err| err.message)
+        })
+    }
+
+    /// `board:save-note` through the server, its answer waited for (CAP-179).
+    fn save_note(&self, project_id: &str, note: BoardNote) -> BoxFuture<'_, Result<(), String>> {
+        let project_id = project_id.to_owned();
+        Box::pin(async move {
+            let nodus = Nodus {
+                inner: self.core.upgrade().ok_or_else(gone)?,
+            };
+            match nodus.route_project(&project_id) {
+                Some(route) => route
+                    .call::<Value>(Request::BoardSaveNote { project_id, note })
+                    .await
+                    .map(drop)
+                    .map_err(|err| err.message),
+                None => {
+                    nodus.board().save_note(&project_id, &note).await;
+                    Ok(())
+                }
+            }
+        })
+    }
+}
+
+/// A server board's snapshot as a board here, to find room on (07 CAP-133):
+/// what takes room on it, with this person's own viewport and expanded
+/// cards (SRV-164).
+fn board_of(snapshot: BoardSnapshot, person: &ServerBoardState) -> BoardState {
+    let mut board = BoardState {
+        archive: snapshot.archive,
+        viewport: person.viewport,
+        ..BoardState::default()
+    };
+    for card in snapshot.cards {
+        let mut node = card.node;
+        node.expanded = (!node.archived && person.expanded.contains(&node.session_id)).then_some(true);
+        board.nodes.insert(node.session_id.clone(), node);
+    }
+    for note in snapshot.notes {
+        board.notes.insert(note.id.clone(), note);
+    }
+    for view in snapshot.views {
+        board.views.insert(view.id.clone(), view);
+    }
+    for shape in snapshot.shapes {
+        board.shapes.insert(shape.id.clone(), shape);
+    }
+    for tile in snapshot.tiles {
+        board.tiles.insert(tile.id.clone(), tile);
+    }
+    for rail in snapshot.rails {
+        board.rails.insert(rail.id.clone(), rail);
+    }
+    for ticket in snapshot.tickets {
+        board.tickets.insert(ticket.id.clone(), ticket);
+    }
+    for doc in snapshot.docs {
+        board.docs.insert(doc.id.clone(), doc);
+    }
+    board
 }
 
 /// What capture needs about sessions: the session host, the status machine
@@ -377,6 +535,29 @@ impl CaptureSessions for CoreCaptureSessions {
             .transcripts()
             .session(repo_path, session_id)
             .map(|found| found.meta)
+    }
+
+    /// CAP-178: the board's last snapshot's cards, each with its status as
+    /// the server's events last had it.
+    fn server_cards(&self, project_id: &str) -> Vec<SessionCard> {
+        let Some(core) = self.0.upgrade() else {
+            return Vec::new();
+        };
+        let Some(board) = core.remotes.last_board(project_id) else {
+            return Vec::new();
+        };
+        let mut cards = board.cards;
+        for card in &mut cards {
+            if let Some((status, live)) = core.remotes.kept_status(&card.node.session_id) {
+                card.status = status;
+                card.live = live;
+            }
+        }
+        cards
+    }
+
+    fn server(&self, record: &ServerRecord) -> Option<ServerInfo> {
+        Some(self.0.upgrade()?.remotes.info(record))
     }
 }
 
@@ -422,6 +603,8 @@ pub(crate) struct CaptureCore {
     pub(crate) capture: Arc<Capture>,
     system: Arc<OnceLock<CaptureSystem>>,
     sends: mpsc::UnboundedSender<Fire>,
+    /// When each server board was last read for the targets (CAP-178).
+    peeked: Mutex<HashMap<String, Instant>>,
 }
 
 impl CaptureCore {
@@ -468,7 +651,12 @@ impl CaptureCore {
                 }
             }
         });
-        Self { capture, system, sends }
+        Self {
+            capture,
+            system,
+            sends,
+            peeked: Mutex::default(),
+        }
     }
 
     /// `boardOpened` (CAP-154), before `board:load` loads it (SESS-071 step 1).
@@ -527,8 +715,11 @@ impl CaptureApi<'_> {
         self.run(None, async move { capture.ready() }).await
     }
 
-    /// `capture:targets` (CAP-149).
+    /// `capture:targets` (CAP-149). Server boards not read in the last 10 s
+    /// are read again meanwhile, so the next ask lists their sessions as
+    /// they are (CAP-178).
     pub async fn targets(&self) -> CaptureTargets {
+        self.peek_server_boards();
         let capture = self.service();
         let empty = CaptureTargets {
             projects: Vec::new(),
@@ -537,6 +728,40 @@ impl CaptureApi<'_> {
             default_project_id: None,
         };
         self.run(empty, async move { capture.targets() }).await
+    }
+
+    /// CAP-178: each server project's board read from its server, in the
+    /// background, at most every 10 s.
+    fn peek_server_boards(&self) {
+        let inner = &self.nodus.inner;
+        let projects: Vec<String> = inner.store.read(|state| {
+            state
+                .projects
+                .iter()
+                .filter(|p| p.server.is_some() && p.archived != Some(true))
+                .map(|p| p.id.clone())
+                .collect()
+        });
+        let now = Instant::now();
+        let mut due = Vec::new();
+        {
+            let mut peeked = lock(&self.core().peeked);
+            for id in projects {
+                if peeked.get(&id).is_none_or(|at| now.duration_since(*at) >= PEEK_EVERY) {
+                    peeked.insert(id.clone(), now);
+                    due.push(id);
+                }
+            }
+        }
+        for project_id in due {
+            if let Some(route) = self.nodus.route_project(&project_id) {
+                inner.runtime.spawn(async move {
+                    if let Err(err) = route.peek_board().await {
+                        tracing::debug!("[capture] board {project_id} not read: {}", err.message);
+                    }
+                });
+            }
+        }
     }
 
     /// `capture:guess` (CAP-067): None when Claude can't say, or a newer
@@ -810,7 +1035,7 @@ mod tests {
 
     /// A key hook that counts how often it starts and stops.
     #[derive(Clone, Default)]
-    struct CountingHook(Arc<std::sync::Mutex<(u32, u32)>>);
+    struct CountingHook(Arc<Mutex<(u32, u32)>>);
 
     impl CountingHook {
         fn counts(&self) -> (u32, u32) {
@@ -818,7 +1043,7 @@ mod tests {
         }
     }
 
-    struct Running(Arc<std::sync::Mutex<(u32, u32)>>);
+    struct Running(Arc<Mutex<(u32, u32)>>);
 
     impl KeyHook for CountingHook {
         fn start(&self, _sink: HookSink) -> Result<Box<dyn RunningHook>, String> {

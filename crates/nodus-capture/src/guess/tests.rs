@@ -28,11 +28,13 @@ fn targets() -> CaptureTargets {
                 id: "p-store".into(),
                 name: "storefront".into(),
                 color: FolderColor::Blue,
+                server: None,
             },
             CaptureProject {
                 id: "p-api".into(),
                 name: "api".into(),
                 color: FolderColor::Purple,
+                server: None,
             },
         ],
         sessions: vec![

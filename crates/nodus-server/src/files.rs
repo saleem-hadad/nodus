@@ -198,19 +198,15 @@ fn keep_attachment(uploads: &Path, id: &str, name: &str, bytes: &[u8]) -> std::i
         return Err(std::io::Error::other("attachments isn't a folder the server made"));
     }
     let dir = all.join(id);
-    let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::DirBuilderExt as _;
-        builder.mode(ATTACHMENT_DIR_MODE);
-    }
-    builder.create(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        std::fs::DirBuilder::new().mode(ATTACHMENT_DIR_MODE).create(&dir)?;
         let mode = std::fs::metadata(&dir)?.permissions().mode();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode | ATTACHMENT_DIR_MODE))?;
     }
+    #[cfg(not(unix))]
+    std::fs::create_dir(&dir)?;
     let file = dir.join(name);
     keep(&dir, &file, bytes)?;
     Ok(file)

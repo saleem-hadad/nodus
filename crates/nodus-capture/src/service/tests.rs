@@ -12,8 +12,7 @@ use serde_json::json;
 use super::*;
 use crate::hook::HookEvent;
 use crate::submit::tests::{Call, Handlers, seeded, store_with};
-use crate::targets::ServerBoard;
-use crate::targets::tests::{FakeSessions, card, project, server_info};
+use crate::targets::tests::{FakeSessions, project};
 
 const NOW: f64 = 1_800_000_000_000.0;
 const WORK: Rect = Rect {
@@ -887,6 +886,9 @@ async fn guesses_on_the_app_the_panel_opened_over() {
 #[tokio::test]
 async fn cap_067_guesses_a_server_session() {
     use std::os::unix::fs::PermissionsExt;
+
+    use crate::targets::ServerBoard;
+    use crate::targets::tests::{card, server_info};
 
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("claude");

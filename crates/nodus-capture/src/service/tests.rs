@@ -274,6 +274,10 @@ impl Setup {
     }
 
     fn with_claude(raw: &Value, claude: Arc<dyn ClaudeEnv>) -> Self {
+        Self::with(raw, claude, FakeSessions::default())
+    }
+
+    fn with(raw: &Value, claude: Arc<dyn ClaudeEnv>, sessions: FakeSessions) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(store_with(dir.path(), raw));
         let user_data = dir.path().join("userdata");
@@ -288,7 +292,7 @@ impl Setup {
             store,
             user_data: user_data.clone(),
             handlers: handlers.clone(),
-            sessions: Arc::new(FakeSessions::default()),
+            sessions: Arc::new(sessions),
             panel: panel.clone(),
             screen: screen.clone(),
             permissions: permissions.clone(),
@@ -871,6 +875,70 @@ async fn guesses_on_the_app_the_panel_opened_over() {
     let prompt = std::fs::read_to_string(dir.path().join("prompt.log")).unwrap();
     assert!(
         prompt.contains("The app in front: Safari\nIts browser tab: X (https://example.com/x)"),
+        "{prompt}"
+    );
+}
+
+/// CAP-067, CAP-178: the guess weighs server projects and their sessions
+/// with the local ones, from the targets the panel opened on, so a capture
+/// following up a server session's work is sent into it there.
+#[cfg(unix)]
+#[tokio::test]
+async fn cap_067_guesses_a_server_session() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use crate::targets::ServerBoard;
+    use crate::targets::tests::{card, server_info};
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("claude");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do last=\"$a\"; done\nprintf '%s' \"$last\" > '{}/prompt.log'\necho '{{\"structured_output\":{{\"kind\":\"into\",\"project\":\"s\",\"session\":\"t1\",\"reason\":\"It follows on from “Cart totals”.\"}}}}'\n",
+            dir.path().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let raw = json!({
+        "projects": [project("p", "store", json!({})), project("s", "shop", json!({ "server": "srv1", "repoPath": "" }))],
+        "servers": [{ "id": "srv1", "url": "http://127.0.0.1:7465", "name": "Team" }],
+        "boards": seeded()["boards"].clone(),
+    });
+    let mut sessions = FakeSessions::default();
+    sessions.servers.insert(
+        "srv1".into(),
+        server_info("srv1", "Team", "connected", &["attachments"]),
+    );
+    sessions.server_boards.insert(
+        "s".into(),
+        ServerBoard {
+            cards: vec![card(
+                "t1",
+                json!({ "title": "Cart totals", "createdAt": NOW - 120_000.0, "live": true }),
+            )],
+            ..ServerBoard::default()
+        },
+    );
+    let s = Setup::with(&raw, Arc::new(StandIn(script)), sessions);
+    s.capture.show().await;
+    let guess = s
+        .capture
+        .guess("and add tests for the rounding", &json!([]))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (guess.kind, guess.project_id.as_str(), guess.session_id.as_deref()),
+        (CaptureKind::Into, "s", Some("t1"))
+    );
+    let prompt = std::fs::read_to_string(dir.path().join("prompt.log")).unwrap();
+    assert!(
+        prompt.contains("- project p: store\n  - session s1: “Untitled session”, stopped, active")
+            && prompt.contains(
+                "- project s: shop (on the server Team)\n  - session t1: “Cart totals”, idle, active 2 min ago"
+            ),
         "{prompt}"
     );
 }

@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use nodus_domain::js;
 use nodus_domain::json::number_to_string;
-use nodus_domain::{CaptureAttachment, CaptureGuess, CaptureKind, CaptureTargets, SessionStatus};
+use nodus_domain::{CaptureAttachment, CaptureGuess, CaptureKind, CaptureProject, CaptureTargets, SessionStatus};
 use nodus_platform::ClaudeNotFound;
 use nodus_platform::env::EnvMap;
 use nodus_platform::process::Capture;
@@ -97,8 +97,20 @@ pub fn status_word(status: SessionStatus, live: bool) -> &'static str {
     }
 }
 
+/// What follows a server project's name in the prompt (CAP-178): its
+/// server, ` (on the server Team)`, or ` (on a server)` once it's no longer
+/// in the list. Nothing for a local project.
+fn on_server(project: &CaptureProject) -> String {
+    match &project.server {
+        Some(server) if !server.name.trim().is_empty() => format!(" (on the server {})", flat(&server.name, 80)),
+        Some(_) => " (on a server)".into(),
+        None => String::new(),
+    }
+}
+
 /// The question Claude is asked (CAP-075, CAP-079): the projects with their
-/// recent sessions, what came from the screen, and the text.
+/// recent sessions, server projects marked, what came from the screen, and
+/// the text.
 pub fn build_guess_prompt(input: &GuessInput<'_>, now: f64) -> String {
     let targets = input.targets;
     let fallback = targets
@@ -124,7 +136,7 @@ pub fn build_guess_prompt(input: &GuessInput<'_>, now: f64) -> String {
                     )
                 })
                 .collect();
-            let mut lines = vec![format!("- project {}: {}", p.id, p.name)];
+            let mut lines = vec![format!("- project {}: {}{}", p.id, p.name, on_server(p))];
             if sessions.is_empty() {
                 lines.push("  (no sessions)".into());
             } else {

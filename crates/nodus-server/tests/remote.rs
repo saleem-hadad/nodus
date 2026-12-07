@@ -17,9 +17,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nodus_core::domain::{
-    BoardSnapshot, CaptureAttachment, CaptureKind, CaptureServer, CaptureSubmission, ChatEntry, CreateSessionOptions,
-    Event, FEATURE_ATTACHMENTS, FileAttachment, ImageAttachment, NodePatch, ProjectPatch, ServerState, SessionStatus,
-    TabAttachment, TextAttachment, Viewport, attached_message,
+    BoardSnapshot, CaptureAttachment, CaptureKind, CaptureRecent, CaptureServer, CaptureSubmission, ChatEntry,
+    CreateSessionOptions, Event, FEATURE_ATTACHMENTS, FileAttachment, ImageAttachment, NodePatch, ProjectPatch,
+    ServerState, SessionStatus, TabAttachment, TextAttachment, Viewport, attached_message,
 };
 use nodus_core::{ChatSource, Delivery, EnvSource, HostLauncher, Nodus, NodusConfig, SafeStorage};
 use nodus_host_proto::HostPaths;
@@ -1066,6 +1066,102 @@ async fn a_capture_goes_to_a_server_project_through_its_server() {
     let err = within(app.capture().submit(&words(Vec::new()))).await.unwrap_err();
     assert_eq!(err.message, nodus_remote::OFFLINE);
     app.shutdown();
+}
+
+/// The panel's recents once `wanted` says they're as expected: the server
+/// board is read in the background, so a few asks may come first.
+async fn recents_until(app: &Nodus, wanted: impl Fn(&[CaptureRecent]) -> bool) -> Vec<CaptureRecent> {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let recents = within(app.capture().targets()).await.recents;
+        if wanted(&recents) {
+            return recents;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "recents never came: {recents:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// 07 CAP-150, CAP-178: what a capture made on a server project is among
+/// the panel's recents once its board is read again, which each send does
+/// at once: a session with its card's title, a note on the board. Unlinked,
+/// the project's captures are dropped from the recents.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_capture_is_a_recent_while_its_project_is_linked() {
+    let world = World::new();
+    let server = world.serve();
+    let bare = world.bare_repo("shop");
+    world.add_project(&bare).await;
+    let app = world.app().await;
+    let mut heard = Heard::new(app.subscribe());
+    let added = within(app.servers().add(&world.url(), TOKEN)).await.unwrap();
+    heard.server_went(&added.id, ServerState::Connected, WAIT).await;
+    let theirs = within(app.servers().projects(&added.id)).await.unwrap();
+    let project = within(app.servers().link(&added.id, &theirs[0].id)).await.unwrap();
+    assert!(within(app.capture().targets()).await.recents.is_empty());
+
+    let capture = |kind: CaptureKind, text: &str| CaptureSubmission {
+        text: text.into(),
+        kind,
+        project_id: project.id.clone(),
+        session_id: None,
+        attachments: Vec::new(),
+    };
+    let session = within(
+        app.capture()
+            .submit(&capture(CaptureKind::Session, "Why is the cart total wrong?")),
+    )
+    .await
+    .unwrap();
+    let id = session.session_id.clone().unwrap();
+    let note = within(
+        app.capture()
+            .submit(&capture(CaptureKind::Note, "Ask finance about VAT")),
+    )
+    .await
+    .unwrap();
+    let recents = recents_until(&app, |r| r.len() == 2).await;
+    let seen: Vec<_> = recents
+        .iter()
+        .map(|r| {
+            (
+                r.kind,
+                r.project_id.as_str(),
+                r.title.as_str(),
+                r.session_id.as_deref(),
+                r.note_id.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (
+                CaptureKind::Note,
+                project.id.as_str(),
+                "Ask finance about VAT",
+                None,
+                note.note_id.as_deref()
+            ),
+            (
+                CaptureKind::Session,
+                project.id.as_str(),
+                "Why is the cart total wrong",
+                Some(id.as_str()),
+                None
+            ),
+        ]
+    );
+    assert!(recents[1].status.is_some());
+
+    // Unlinked: out of the grid, its board forgotten, its captures dropped.
+    within(app.servers().unlink(&project.id)).await.unwrap();
+    assert!(within(app.capture().targets()).await.recents.is_empty());
+    app.shutdown();
+    server.stop();
 }
 
 /// 07 CAP-178, CAP-180, 18 SRV-252: a server whose hello doesn't say

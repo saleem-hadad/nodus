@@ -14,8 +14,8 @@ pub(crate) struct FakeSessions {
     pub status: HashMap<String, SessionStatus>,
     /// Transcript title and last activity, by session id.
     pub meta: HashMap<String, (String, f64)>,
-    /// Server boards' cards, by project id.
-    pub server_cards: HashMap<String, Vec<SessionCard>>,
+    /// Server boards' last snapshots, by project id.
+    pub server_boards: HashMap<String, ServerBoard>,
     /// Servers as their connections have them, by id.
     pub servers: HashMap<String, ServerInfo>,
 }
@@ -45,8 +45,8 @@ impl CaptureSessions for FakeSessions {
         })
     }
 
-    fn server_cards(&self, project_id: &str) -> Vec<SessionCard> {
-        self.server_cards.get(project_id).cloned().unwrap_or_default()
+    fn server_board(&self, project_id: &str) -> Option<ServerBoard> {
+        self.server_boards.get(project_id).cloned()
     }
 
     fn server(&self, record: &ServerRecord) -> Option<ServerInfo> {
@@ -337,7 +337,7 @@ fn remembers_captures() {
 }
 
 /// A server as its connection has it: `state`, and its hello's features.
-fn server_info(id: &str, name: &str, state: &str, features: &[&str]) -> ServerInfo {
+pub(crate) fn server_info(id: &str, name: &str, state: &str, features: &[&str]) -> ServerInfo {
     serde_json::from_value(json!({
         "id": id, "url": "http://127.0.0.1:7465", "name": name, "state": state,
         "version": (state == "connected").then_some("1.0.58"), "features": features,
@@ -348,7 +348,7 @@ fn server_info(id: &str, name: &str, state: &str, features: &[&str]) -> ServerIn
 /// CAP-178: server projects are listed with the local ones, in state.json's
 /// order, each with its server marked: connected or not, taking attachments
 /// or not; their sessions are their boards' last snapshots', through the
-/// session check. Claude's guess still reads the local ones only.
+/// session check.
 #[test]
 fn cap_178_lists_server_projects_with_their_servers_marked() {
     let s = state(json!({
@@ -379,18 +379,21 @@ fn cap_178_lists_server_projects_with_their_servers_marked() {
     sessions
         .servers
         .insert("srv3".into(), server_info("srv3", "Away", "offline", &["attachments"]));
-    sessions.server_cards.insert(
+    sessions.server_boards.insert(
         "s1".into(),
-        vec![
-            card(
-                "t1",
-                json!({ "title": "Cart totals", "createdAt": 9, "status": "working", "live": true }),
-            ),
-            card("fresh", json!({ "createdAt": 7 })),
-            card("shell", json!({ "kind": "terminal", "createdAt": 8 })),
-            card("old", json!({ "archived": true, "createdAt": 8 })),
-            card("brain", json!({ "viewOf": "v1", "createdAt": 8 })),
-        ],
+        ServerBoard {
+            cards: vec![
+                card(
+                    "t1",
+                    json!({ "title": "Cart totals", "createdAt": 9, "status": "working", "live": true }),
+                ),
+                card("fresh", json!({ "createdAt": 7 })),
+                card("shell", json!({ "kind": "terminal", "createdAt": 8 })),
+                card("old", json!({ "archived": true, "createdAt": 8 })),
+                card("brain", json!({ "viewOf": "v1", "createdAt": 8 })),
+            ],
+            ..ServerBoard::default()
+        },
     );
     let t = targets(&s, Some("s1"), &sessions);
     let marks: Vec<(&str, Option<&CaptureServer>)> =
@@ -446,19 +449,136 @@ fn cap_178_lists_server_projects_with_their_servers_marked() {
         ),
         "{json}"
     );
-    // Claude's guess reads the local projects only, and no server default.
-    let guessed = for_guess(&t);
+}
+
+/// A note on a server board's snapshot.
+fn note(id: &str) -> BoardNote {
+    serde_json::from_value(json!({ "id": id, "text": "x", "color": "yellow", "x": 0, "y": 0, "createdAt": 1 })).unwrap()
+}
+
+/// A view on a server board's snapshot.
+fn view(id: &str, title: &str) -> BoardView {
+    serde_json::from_value(json!({
+        "id": id, "title": title, "description": "d", "x": 0, "y": 0, "version": 0, "createdAt": 1, "updatedAt": 1,
+    }))
+    .unwrap()
+}
+
+/// The panel's recents, as (record id, title).
+fn recents(s: &State, sessions: &FakeSessions) -> Vec<(String, String)> {
+    targets(s, None, sessions)
+        .recents
+        .into_iter()
+        .map(|r| (r.id, r.title))
+        .collect()
+}
+
+/// CAP-150 on server projects: a capture sent to one resolves on its
+/// board's last snapshot while the project is linked, archived included,
+/// with its session's status as the server last said; one on a board not
+/// read yet waits for it, and an unlinked project's are dropped.
+#[test]
+fn cap_150_a_server_projects_captures_resolve_while_it_is_linked() {
+    let raw = json!({
+        "projects": [
+            project("p", "store", json!({})),
+            project("s", "shop", json!({ "server": "srv1", "repoPath": "" })),
+            project("old", "shelf", json!({ "server": "srv1", "repoPath": "", "archived": true })),
+            project("new", "docs", json!({ "server": "srv1", "repoPath": "" })),
+        ],
+        "servers": [{ "id": "srv1", "url": "http://127.0.0.1:7465", "name": "Team" }],
+        "boards": { "p": board(&[node("l1", json!({}))], json!({})) },
+        "captures": [
+            record("session", "s", "Fix the cart", 10.0, Some(("sessionId", "t1"))),
+            record("into", "s", "And its tests", 9.0, Some(("sessionId", "t1"))),
+            record("session", "s", "Stopped since", 8.0, Some(("sessionId", "gone"))),
+            record("note", "s", "Ask about VAT", 7.0, Some(("noteId", "n1"))),
+            record("note", "s", "Taken off", 6.0, Some(("noteId", "n9"))),
+            record("view", "s", "Orders today", 5.0, Some(("viewId", "v1"))),
+            record("view", "s", "Stock", 4.0, Some(("viewId", "v2"))),
+            record("session", "old", "On the shelf", 3.0, Some(("sessionId", "o1"))),
+            record("session", "new", "Not read yet", 2.0, Some(("sessionId", "d1"))),
+            record("session", "p", "Here", 1.0, Some(("sessionId", "l1"))),
+        ],
+    });
+    let mut sessions = FakeSessions::default();
+    sessions.server_boards.insert(
+        "s".into(),
+        ServerBoard {
+            cards: vec![card(
+                "t1",
+                json!({ "title": "Cart totals", "status": "working", "live": true }),
+            )],
+            notes: vec![note("n1")],
+            views: vec![view("v1", "New view"), view("v2", "Stock levels")],
+        },
+    );
+    sessions.server_boards.insert(
+        "old".into(),
+        ServerBoard {
+            cards: vec![card("o1", json!({}))],
+            ..ServerBoard::default()
+        },
+    );
+    let s = state(raw.clone());
+    let t = targets(&s, None, &sessions);
+    let seen: Vec<(&str, &str, &str)> = t
+        .recents
+        .iter()
+        .map(|r| (r.id.as_str(), r.project_id.as_str(), r.title.as_str()))
+        .collect();
     assert_eq!(
-        guessed.projects.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
-        ["p1"]
+        seen,
+        [
+            ("r-Fix the cart", "s", "Cart totals"),
+            ("r-And its tests", "s", "Cart totals"),
+            ("r-Ask about VAT", "s", "Ask about VAT"),
+            ("r-Orders today", "s", "Orders today"),
+            ("r-Stock", "s", "Stock levels"),
+            // Untitled, so it goes by what was captured.
+            ("r-On the shelf", "old", "On the shelf"),
+            ("r-Here", "p", "Here"),
+        ]
     );
     assert_eq!(
-        guessed
-            .sessions
-            .iter()
-            .map(|s| s.session_id.as_str())
-            .collect::<Vec<_>>(),
-        ["a"]
+        (t.recents[0].session_id.as_deref(), t.recents[0].status),
+        (Some("t1"), Some(SessionStatus::Working))
     );
-    assert_eq!(guessed.default_project_id, None);
+    assert_eq!(t.recents[2].note_id.as_deref(), Some("n1"));
+    assert_eq!(t.recents[4].view_id.as_deref(), Some("v2"));
+
+    // Once its board is read, `docs`'s capture resolves too.
+    sessions.server_boards.insert(
+        "new".into(),
+        ServerBoard {
+            cards: vec![card("d1", json!({ "title": "Docs search" }))],
+            ..ServerBoard::default()
+        },
+    );
+    assert!(recents(&s, &sessions).contains(&("r-Not read yet".into(), "Docs search".into())));
+
+    // `shop` unlinked (servers:unlink): out of the grid, so its captures
+    // drop, even before its snapshot is forgotten. The records stay in the
+    // file (CAP-156).
+    let mut unlinked = raw.clone();
+    unlinked["projects"].as_array_mut().unwrap().remove(1);
+    let u = state(unlinked);
+    let ids: Vec<String> = recents(&u, &sessions).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, ["r-On the shelf", "r-Not read yet", "r-Here"]);
+    assert_eq!(u.captures.as_ref().unwrap().len(), 10);
+
+    // Its server removed (servers:remove): every one of its projects goes,
+    // and their snapshots with them.
+    let mut removed = raw;
+    removed["servers"] = json!([]);
+    removed["projects"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| p["server"].is_null());
+    sessions.server_boards.clear();
+    let ids: Vec<String> = recents(&state(removed), &sessions)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(ids, ["r-Here"]);
 }

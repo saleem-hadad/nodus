@@ -24,6 +24,13 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
+        version: "1.0.59",
+        title: "Capture to server projects",
+        text: "Floating capture sends to server projects, and Claude’s guess and recents know them too.",
+        light: shot!("1.0.59-capture-servers-light"),
+        dark: shot!("1.0.59-capture-servers-dark"),
+    },
+    Slide {
         version: "1.0.58",
         title: "Attach pictures and files",
         text: "Drop or paste pictures and files into a chat or the prompt bar to send them to Claude.",

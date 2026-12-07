@@ -452,8 +452,9 @@ impl Capture {
     }
 
     /// `capture:guess` (CAP-067): on the targets and the app the panel
-    /// opened on. Fails when Claude Code isn't installed, which the page
-    /// takes as no guess.
+    /// opened on, server projects and their sessions among them (CAP-178).
+    /// Fails when Claude Code isn't installed, which the page takes as no
+    /// guess.
     pub async fn guess(&self, text: &str, attachments: &Value) -> Result<Option<CaptureGuess>, ClaudeNotFound> {
         let opened = {
             let state = lock(&self.state);
@@ -463,7 +464,6 @@ impl Capture {
             Some(opened) => opened,
             None => (None, self.targets_now()),
         };
-        let targets = targets::for_guess(&targets);
         let text = js::slice_utf16(text, 0, MAX_TEXT_CHARS);
         let attachments = clean_attachments(attachments);
         let input = GuessInput {

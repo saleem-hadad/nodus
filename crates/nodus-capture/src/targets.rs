@@ -3,14 +3,14 @@
 //! remembering what was made. The "Projects, sessions and recents" part of
 //! `src/main/capture.ts`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use nodus_domain::{
-    BoardNode, CaptureKind, CaptureProject, CaptureReceipt, CaptureRecent, CaptureServer, CaptureSession,
-    CaptureTargets, FEATURE_ATTACHMENTS, Project, ServerInfo, ServerState, SessionCard, SessionKind, SessionMeta,
-    SessionStatus,
+    BoardNode, BoardNote, BoardView, CaptureKind, CaptureProject, CaptureReceipt, CaptureRecent, CaptureServer,
+    CaptureSession, CaptureTargets, FEATURE_ATTACHMENTS, Project, ServerInfo, ServerState, SessionCard, SessionKind,
+    SessionMeta, SessionStatus,
 };
-use nodus_store::{CaptureRecord, ServerRecord, State};
+use nodus_store::{BoardState, CaptureRecord, ServerRecord, State};
 
 /// How many captures are remembered for the recents (CAP-155).
 pub const MAX_RECORDS: usize = 20;
@@ -29,13 +29,23 @@ pub trait CaptureSessions: Send + Sync {
     /// `readSession(sessionId, transcriptPath(repoPath, sessionId))?.meta`:
     /// what its transcript says, if it has one.
     fn meta(&self, repo_path: &str, session_id: &str) -> Option<SessionMeta>;
-    /// A server project's cards (18 SRV-160), as its board's last snapshot
-    /// has them (SRV-028), each with its status as the server last said:
-    /// none before its board was first read (CAP-178).
-    fn server_cards(&self, project_id: &str) -> Vec<SessionCard>;
+    /// A server project's board (18 SRV-160) as its last snapshot has it
+    /// (SRV-028), each card with its status as the server last said: none
+    /// before it was first read (CAP-178), and none once the project is
+    /// unlinked, which forgets it (CAP-150).
+    fn server_board(&self, project_id: &str) -> Option<ServerBoard>;
     /// A server as its connection has it now: whether it's connected, and
     /// what its hello said (18 SRV-222). None once the app is going.
     fn server(&self, record: &ServerRecord) -> Option<ServerInfo>;
+}
+
+/// What capture reads of a server project's board (CAP-178, CAP-150): its
+/// last snapshot's cards, notes and views.
+#[derive(Debug, Clone, Default)]
+pub struct ServerBoard {
+    pub cards: Vec<SessionCard>,
+    pub notes: Vec<BoardNote>,
+    pub views: Vec<BoardView>,
 }
 
 /// A string JavaScript reads as true.
@@ -55,11 +65,7 @@ pub fn session_info(
 ) -> Option<CaptureSession> {
     let project = state.project(project_id).ok()?;
     if project.server.is_some() {
-        let card = sessions
-            .server_cards(project_id)
-            .into_iter()
-            .find(|card| card.node.session_id == session_id)?;
-        return card_info(state, project_id, &card);
+        return server_session(state, project_id, &sessions.server_board(project_id)?, session_id);
     }
     let node = state.board(project_id)?.nodes.get(session_id)?;
     if !passes(node) {
@@ -89,6 +95,12 @@ fn passes(node: &BoardNode) -> bool {
 /// the server gave it.
 fn card_info(state: &State, project_id: &str, card: &SessionCard) -> Option<CaptureSession> {
     passes(&card.node).then(|| listed(state, project_id, &card.node, card.meta.clone(), card.status, card.live))
+}
+
+/// The session check on a server board's last snapshot (CAP-178).
+fn server_session(state: &State, project_id: &str, board: &ServerBoard, session_id: &str) -> Option<CaptureSession> {
+    let card = board.cards.iter().find(|card| card.node.session_id == session_id)?;
+    card_info(state, project_id, card)
 }
 
 /// A session that passed the session check, as the panel lists it.
@@ -143,13 +155,59 @@ pub fn capture_server(state: &State, project: &Project, sessions: &dyn CaptureSe
     })
 }
 
+/// A project's board as capture reads it: the one here, or a server
+/// project's last snapshot (CAP-178).
+#[derive(Clone, Copy)]
+enum Board<'a> {
+    Here(&'a BoardState),
+    Server(&'a ServerBoard),
+}
+
+impl<'a> Board<'a> {
+    fn has_note(self, id: &str) -> bool {
+        match self {
+            Board::Here(board) => board.notes.contains_key(id),
+            Board::Server(board) => board.notes.iter().any(|note| note.id == id),
+        }
+    }
+
+    fn view(self, id: &str) -> Option<&'a BoardView> {
+        match self {
+            Board::Here(board) => board.views.get(id),
+            Board::Server(board) => board.views.iter().find(|view| view.id == id),
+        }
+    }
+}
+
+/// Each server project's board, read once for the targets (CAP-178), the
+/// archived ones' too for their recents (CAP-150).
+fn server_boards<'a>(state: &'a State, sessions: &dyn CaptureSessions) -> HashMap<&'a str, ServerBoard> {
+    state
+        .projects
+        .iter()
+        .filter(|p| p.server.is_some())
+        .filter_map(|p| Some((p.id.as_str(), sessions.server_board(&p.id)?)))
+        .collect()
+}
+
 /// A capture record as a recent, while what it made is still there
 /// (CAP-150): a session that passes the session check, with its title and
-/// status now; a note or a view still on the board.
-pub fn recent_of(state: &State, record: &CaptureRecord, sessions: &dyn CaptureSessions) -> Option<CaptureRecent> {
-    let board = state.board(&record.project_id)?;
+/// status now; a note or a view still on the board. A server project's
+/// board is its last snapshot: there once it has been read, while the
+/// project is linked.
+fn recent_of(
+    state: &State,
+    record: &CaptureRecord,
+    sessions: &dyn CaptureSessions,
+    servers: &HashMap<&str, ServerBoard>,
+) -> Option<CaptureRecent> {
     // Archived projects too.
-    state.project(&record.project_id).ok()?;
+    let project = state.project(&record.project_id).ok()?;
+    let board = if project.server.is_some() {
+        Board::Server(servers.get(project.id.as_str())?)
+    } else {
+        Board::Here(state.board(&record.project_id)?)
+    };
     let base = CaptureRecent {
         id: record.id.clone(),
         kind: record.kind,
@@ -164,7 +222,10 @@ pub fn recent_of(state: &State, record: &CaptureRecord, sessions: &dyn CaptureSe
     match record.kind {
         CaptureKind::Session | CaptureKind::Into => {
             let session_id = record.session_id.as_deref().filter(|id| !id.is_empty())?;
-            let session = session_info(state, &record.project_id, session_id, sessions)?;
+            let session = match board {
+                Board::Server(board) => server_session(state, &record.project_id, board, session_id),
+                Board::Here(_) => session_info(state, &record.project_id, session_id, sessions),
+            }?;
             // A session goes by Claude's title for it once it has one.
             Some(CaptureRecent {
                 title: session.title,
@@ -174,18 +235,14 @@ pub fn recent_of(state: &State, record: &CaptureRecord, sessions: &dyn CaptureSe
             })
         }
         CaptureKind::Note => {
-            let note = board
-                .notes
-                .get(record.note_id.as_deref().filter(|id| !id.is_empty())?)?;
-            Some(CaptureRecent {
-                note_id: Some(note.id.clone()),
+            let note_id = record.note_id.as_deref().filter(|id| !id.is_empty())?;
+            board.has_note(note_id).then(|| CaptureRecent {
+                note_id: Some(note_id.to_owned()),
                 ..base
             })
         }
         CaptureKind::View => {
-            let view = board
-                .views
-                .get(record.view_id.as_deref().filter(|id| !id.is_empty())?)?;
+            let view = board.view(record.view_id.as_deref().filter(|id| !id.is_empty())?)?;
             let title = if view.title == "New view" {
                 record.title.clone()
             } else {
@@ -242,15 +299,21 @@ pub fn missing_boards(state: &State) -> Vec<String> {
 /// `capture:targets` (CAP-149): the projects that aren't archived, in
 /// state.json's order; their sessions, most recently active first; the
 /// recents that still resolve; and the default project. A server project's
-/// sessions are its board's last snapshot's, and its server is marked
-/// (CAP-178).
+/// sessions are its board's last snapshot's, its server is marked
+/// (CAP-178), and its captures resolve there (CAP-150).
 pub fn targets(state: &State, last_board: Option<&str>, sessions: &dyn CaptureSessions) -> CaptureTargets {
     let projects: Vec<_> = state.projects.iter().filter(|p| p.archived != Some(true)).collect();
+    let servers = server_boards(state, sessions);
     let mut found = Vec::new();
     for project in &projects {
         if project.server.is_some() {
-            let cards = sessions.server_cards(&project.id);
-            found.extend(cards.iter().filter_map(|card| card_info(state, &project.id, card)));
+            if let Some(board) = servers.get(project.id.as_str()) {
+                let listed = board
+                    .cards
+                    .iter()
+                    .filter_map(|card| card_info(state, &project.id, card));
+                found.extend(listed);
+            }
             continue;
         }
         let Some(board) = state.board(&project.id) else {
@@ -272,7 +335,7 @@ pub fn targets(state: &State, last_board: Option<&str>, sessions: &dyn CaptureSe
         .captures
         .iter()
         .flatten()
-        .filter_map(|record| recent_of(state, record, sessions))
+        .filter_map(|record| recent_of(state, record, sessions, &servers))
         .collect();
     let ids: HashSet<&str> = projects.iter().map(|p| p.id.as_str()).collect();
     CaptureTargets {
@@ -288,30 +351,6 @@ pub fn targets(state: &State, last_board: Option<&str>, sessions: &dyn CaptureSe
         sessions: found,
         recents,
         default_project_id: default_project(state, &ids, last_board),
-    }
-}
-
-/// What Claude's guess reads of the targets (CAP-067): the local projects
-/// and their sessions, and the default when it's one of them. It doesn't
-/// pick server projects yet; they're picked in the menu (CAP-178).
-pub fn for_guess(targets: &CaptureTargets) -> CaptureTargets {
-    let projects: Vec<CaptureProject> = targets
-        .projects
-        .iter()
-        .filter(|p| p.server.is_none())
-        .cloned()
-        .collect();
-    let local = |id: &str| projects.iter().any(|p| p.id == id);
-    CaptureTargets {
-        sessions: targets
-            .sessions
-            .iter()
-            .filter(|s| local(&s.project_id))
-            .cloned()
-            .collect(),
-        recents: targets.recents.clone(),
-        default_project_id: targets.default_project_id.clone().filter(|id| local(id)),
-        projects,
     }
 }
 

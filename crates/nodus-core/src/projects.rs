@@ -14,6 +14,15 @@ use crate::realpath::realpath;
 use crate::servers::share;
 use crate::{CommandError, CommandResult, Nodus};
 
+/// A project linked from a server ([`ProjectsApi::on_server`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnServer {
+    /// The project's name.
+    pub project: String,
+    /// Its server's, as the server said when it was added.
+    pub server: String,
+}
+
 /// `window.api.projects`.
 pub struct ProjectsApi<'a> {
     pub(crate) nodus: &'a Nodus,
@@ -27,6 +36,38 @@ impl ProjectsApi<'_> {
     pub async fn list(&self) -> Vec<Project> {
         self.nodus.on_core(self.nodus.refresh_linked_projects()).await;
         self.nodus.inner.store.read(|state| state.projects.clone())
+    }
+
+    /// This app's own projects, in the order they were added, archived ones
+    /// too: [`ProjectsApi::list`] without the ones linked from servers, and
+    /// without asking any server (27 MOB-040).
+    pub fn local(&self) -> Vec<Project> {
+        self.nodus
+            .inner
+            .store
+            .read(|state| state.projects.iter().filter(|p| p.server.is_none()).cloned().collect())
+    }
+
+    /// [`ProjectsApi::stats`] for this app's own projects only (27 MOB-040).
+    pub fn local_stats(&self) -> IndexMap<String, ProjectStats> {
+        self.local()
+            .iter()
+            .map(|project| (project.id.clone(), self.nodus.inner.board.project_stats(project)))
+            .collect()
+    }
+
+    /// Where a project linked from a server lives: its name and its
+    /// server's (SRV-161); none for one of this app's own, or none at all.
+    pub fn on_server(&self, project_id: &str) -> Option<OnServer> {
+        self.nodus.inner.store.read(|state| {
+            let project = state.project(project_id).ok()?;
+            let server_id = project.server.as_deref()?;
+            let server = state.servers.iter().find(|s| s.id == server_id);
+            Some(OnServer {
+                project: project.name.clone(),
+                server: server.map_or_else(|| server_id.to_owned(), |s| s.name.clone()),
+            })
+        })
     }
 
     /// `projects:add`: adds `repo_path` as a project, or, without one, the

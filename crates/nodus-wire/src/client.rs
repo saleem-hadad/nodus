@@ -27,9 +27,9 @@ use tokio_tungstenite::tungstenite::{self, ClientRequestBuilder, Message};
 use crate::call_socket::{MAX_CALL_FRAME, UdpOffer};
 use crate::{
     CALL_PATH, CallControl, CallError, CallFrame, CallReply, Frame, GITHUB_NONCE_PATH, HELLO_PATH, Hello, HttpError,
-    MAX_FRAME, Nonce, NonceRequest, Notice, PORT, PROVE_PATH, Proof, Request, SETUP_CLAIM_PATH, SIGN_IN_PATH,
-    SIGN_IN_POLL_PATH, SOCKET_PATH, SetupClaim, SetupClaimed, SignInPoll, SignInPollRequest, SignInStart,
-    SignInStarted,
+    MAX_FRAME, Nonce, NonceRequest, Notice, PAIR_CODE_PATH, PAIR_REDEEM_PATH, PORT, PROVE_PATH, PairCode, PairRedeem,
+    PairRedeemed, Platform, Proof, Request, SETUP_CLAIM_PATH, SIGN_IN_PATH, SIGN_IN_POLL_PATH, SOCKET_PATH, SetupClaim,
+    SetupClaimed, SignInPoll, SignInPollRequest, SignInStart, SignInStarted,
 };
 
 /// What a call waiting when the connection goes fails with.
@@ -209,6 +209,32 @@ pub async fn poll_sign_in(address: &str, handle: &str) -> Result<SignInPoll, Con
     let body = answer.text();
     // Refused, denied and expired come with their own statuses, and say so.
     nodus_domain::json::from_str(&body).map_err(|_| answered(answer.status, &body))
+}
+
+/// `POST /api/pair/code` (27 MOB-021): a code that pairs a phone, bound
+/// to the member whose device `token` is. A setup token or the dev token
+/// gets 403.
+pub async fn pair_code(address: &str, token: &str) -> Result<PairCode, ConnectError> {
+    post(address, PAIR_CODE_PATH, Some(token), &serde_json::json!({})).await
+}
+
+/// `POST /api/pair/redeem` (27 MOB-022): a pairing code for a device token
+/// of this phone's own. Like the setup code, the code goes without a proof
+/// (MOB-016): a machine that proved it keeps the code would answer guesses
+/// at it past its 10 tries an hour. 401 for a code that's unknown, used or
+/// expired, 429 past the tries.
+pub async fn redeem(
+    address: &str,
+    code: &str,
+    device_name: &str,
+    platform: Platform,
+) -> Result<PairRedeemed, ConnectError> {
+    let redeem = PairRedeem {
+        code: code.to_owned(),
+        device_name: device_name.to_owned(),
+        platform,
+    };
+    post(address, PAIR_REDEEM_PATH, None, &redeem).await
 }
 
 /// `POST path` with a JSON body, read back as `T` when the status is 200.

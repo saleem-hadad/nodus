@@ -100,11 +100,26 @@ impl Voice {
         shell_key: Option<&str>,
     ) -> TranscribeResult {
         // VOICE-011: no request without a key.
+        if self.keys.key(shell_key).is_none() {
+            return stt::no_key();
+        }
+        let terms = keyterms(git, &project.name, Path::new(&project.repo_path)).await;
+        self.transcribe_with(&terms, audio, mime_type, shell_key).await
+    }
+
+    /// `voice:transcribe` with these words as its hints, none for a phone's
+    /// words for a project on another machine (27 MOB-038).
+    pub async fn transcribe_with(
+        &self,
+        terms: &[String],
+        audio: Vec<u8>,
+        mime_type: &str,
+        shell_key: Option<&str>,
+    ) -> TranscribeResult {
         let Some(key) = self.keys.key(shell_key) else {
             return stt::no_key();
         };
-        let terms = keyterms(git, &project.name, Path::new(&project.repo_path)).await;
-        stt::send(&self.client, &self.url, &key, audio, mime_type, &terms, self.timeout).await
+        stt::send(&self.client, &self.url, &key, audio, mime_type, terms, self.timeout).await
     }
 }
 

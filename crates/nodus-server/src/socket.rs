@@ -22,7 +22,7 @@ use futures_util::{SinkExt, StreamExt};
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
 use nodus_core::Nodus;
-use nodus_domain::Event;
+use nodus_domain::{Event, Need};
 use nodus_wire::{Answer, CALLS, CallError, CallFrame, Frame, NOT_AVAILABLE, Notice, PresenceFrame, Request};
 use serde_json::Value;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
@@ -33,7 +33,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 use crate::dispatch;
-use crate::listener::{Answering, BoardMachine, Closer, Gate, Identity};
+use crate::listener::{Answering, BoardMachine, Closer, Gate, Identity, Refusal};
 use crate::terminals::Size;
 
 pub(crate) type Socket = WebSocketStream<TokioIo<Upgraded>>;
@@ -103,6 +103,14 @@ pub(crate) async fn serve<G: Gate>(machine: Arc<BoardMachine<G>>, socket: Socket
     // SRV-042: a server's members hear its notices; a setup token doesn't.
     let notices = machine.gate.notices(&me.who);
     let presence = me.identity.is_some().then(|| machine.presences.connect(connection));
+    // MOB-069: who may ask what needs them hears when it changes.
+    let needs = machine.gate.refuse(&me.who, NEEDS_LIST).is_none().then(|| {
+        let member = machine.gate.login(&me.who);
+        NeedsHeard {
+            sent: machine.core.by(member.as_deref()).needs(),
+            member,
+        }
+    });
     let forwarder = Forwarder {
         machine: Arc::clone(&machine),
         connection,
@@ -111,6 +119,7 @@ pub(crate) async fn serve<G: Gate>(machine: Arc<BoardMachine<G>>, socket: Socket
         control: control.downgrade(),
         watched: HashSet::new(),
         open: HashSet::new(),
+        needs,
     };
     let events = tokio::spawn(forwarder.run(machine.core.subscribe(), controls, notices, presence));
 
@@ -181,6 +190,12 @@ async fn receive<G: Gate>(
         }
         _ => return None,
     };
+    // 27 MOB-038: what the gate answers that the wire leaves out.
+    if let Some(answering) = G::own_call(machine, who, &call, &args) {
+        let outbox = outbox.clone();
+        tokio::spawn(async move { answer(&outbox, id, answering.await).await });
+        return None;
+    }
     // SRV-025: what stays on the app isn't answered here.
     if !CALLS.contains(&call.as_str()) {
         answer(outbox, id, Err(CallError::new(call, NOT_AVAILABLE))).await;
@@ -189,11 +204,7 @@ async fn receive<G: Gate>(
     // SRV-060: on a server, a setup token is for the wizard's steps 1 and
     // 2, and only while it holds.
     if let Some(refusal) = machine.gate.refuse(who, &call) {
-        answer(outbox, id, Err(CallError::new(call, refusal.message.clone()))).await;
-        return refusal.close.then(|| CloseFrame {
-            code: CloseCode::Policy,
-            reason: refusal.message.into(),
-        });
+        return refused(outbox, id, call, refusal).await;
     }
     let request = match Request::from_call(&call, args) {
         Ok(request) => request,
@@ -202,6 +213,10 @@ async fn receive<G: Gate>(
             return None;
         }
     };
+    // 27 MOB-040: on a Mac, a call about one of its server projects.
+    if let Some(refusal) = machine.gate.refuse_request(who, &request) {
+        return refused(outbox, id, call, refusal).await;
+    }
     let _ = match request {
         Request::Watch { projects } => control.send(Control::Watch { id, projects }),
         Request::SessionOpen {
@@ -250,6 +265,16 @@ async fn receive<G: Gate>(
     None
 }
 
+/// Answers a call the gate turned down, and says why to close the
+/// connection, when it's to close.
+async fn refused(outbox: &mpsc::Sender<Outgoing>, id: u64, call: String, refusal: Refusal) -> Option<CloseFrame> {
+    answer(outbox, id, Err(CallError::new(call, refusal.message.clone()))).await;
+    refusal.close.then(|| CloseFrame {
+        code: CloseCode::Policy,
+        reason: refusal.message.into(),
+    })
+}
+
 /// Resizes a session's terminal, and tells everyone with it open (SRV-144).
 fn resize(core: &Nodus, session_id: &str, (cols, rows): Size) {
     core.sessions().resize(session_id, cols, rows);
@@ -272,6 +297,18 @@ struct Forwarder<G: Gate> {
     watched: HashSet<String>,
     /// The sessions whose output it gets: opened, and not closed since.
     open: HashSet<String>,
+    /// What needs its member, as it was last told; none for a connection
+    /// that may not ask (MOB-069).
+    needs: Option<NeedsHeard>,
+}
+
+/// The call whose answer `ev:needs` carries again.
+const NEEDS_LIST: &str = "needs:list";
+
+/// What needs one connection's member (MOB-067), as it was last told.
+struct NeedsHeard {
+    member: Option<String>,
+    sent: Vec<Need>,
 }
 
 impl<G: Gate> Forwarder<G> {
@@ -310,11 +347,29 @@ impl<G: Gate> Forwarder<G> {
     }
 
     /// Sends the event if this connection gets it. False once it has gone.
-    async fn forward(&self, event: &Event) -> bool {
+    async fn forward(&mut self, event: &Event) -> bool {
+        if let Event::Needs { .. } = event {
+            return self.needs_changed().await;
+        }
         if !self.wants(event) {
             return true;
         }
         let text = Frame::Event(event.clone()).to_text();
+        self.outbox.send(Outgoing::Text(text)).await.is_ok()
+    }
+
+    /// MOB-069: what needs the user here changed. This connection is told
+    /// its member's own list, when that changed. False once it has gone.
+    async fn needs_changed(&mut self) -> bool {
+        let Some(heard) = &mut self.needs else {
+            return true;
+        };
+        let needs = self.machine.core.by(heard.member.as_deref()).needs();
+        if needs == heard.sent {
+            return true;
+        }
+        heard.sent.clone_from(&needs);
+        let text = Frame::Event(Event::Needs { needs }).to_text();
         self.outbox.send(Outgoing::Text(text)).await.is_ok()
     }
 
@@ -351,8 +406,9 @@ impl<G: Gate> Forwarder<G> {
             // Docs aren't on server boards yet (DOC-006).
             | Event::DocFile { .. }
             | Event::DocShown { .. }
-            // Each connection's own, sent apart (SRV-180).
-            | Event::Presence(_) => false,
+            // Each connection's own, sent apart (SRV-180, `needs_changed`).
+            | Event::Presence(_)
+            | Event::Needs { .. } => false,
         }
     }
 

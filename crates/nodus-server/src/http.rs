@@ -2,8 +2,8 @@
 //! (SRV-030), `/api/ws` upgraded to the WebSocket for a request with a
 //! token, `/api/call` to a board's call socket (SRV-188), the files' routes,
 //! which `files` answers (SRV-163), and the gate's own routes. A server's
-//! own, on port 7420: the setup code's claim, signing in, and the GitHub
-//! App's manifest flow.
+//! own, on port 7420: the setup code's claim, signing in, the GitHub App's
+//! manifest flow, and the codes that pair phones (27 MOB-021, MOB-022).
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -17,8 +17,8 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use nodus_wire::{
     CALL_PATH, GITHUB_CALLBACK_PATH, GITHUB_NONCE_PATH, GITHUB_START_PATH, HELLO_PATH, HttpError, MAX_FRAME,
-    NonceRequest, PROVE_PATH, Proof, SETUP_CLAIM_PATH, SIGN_IN_PATH, SIGN_IN_POLL_PATH, SOCKET_PATH, SetupClaim,
-    SetupClaimed, SignInPoll, SignInPollRequest, SignInStart,
+    NonceRequest, PAIR_CODE_PATH, PAIR_REDEEM_PATH, PROVE_PATH, PairRedeem, Proof, SETUP_CLAIM_PATH, SIGN_IN_PATH,
+    SIGN_IN_POLL_PATH, SOCKET_PATH, SetupClaim, SetupClaimed, SignInPoll, SignInPollRequest, SignInStart,
 };
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -84,15 +84,15 @@ async fn route<G: Gate>(machine: &Arc<BoardMachine<G>>, req: Request<Incoming>, 
                 None => empty(StatusCode::NOT_FOUND),
             }
         }
-        (&Method::GET, SOCKET_PATH) => upgrade(machine, req, peer),
-        (&Method::GET, CALL_PATH) => upgrade_call(machine, req, peer),
+        (&Method::GET, SOCKET_PATH) => upgrade(machine, req, peer).await,
+        (&Method::GET, CALL_PATH) => upgrade_call(machine, req, peer).await,
         _ => G::route(Arc::clone(machine), req, peer).await,
     }
 }
 
 /// Who a request's token is at `door`, else the status that turns it
 /// away: the token in the Authorization header, and nowhere else (SRV-022).
-pub(crate) fn admit<G: Gate>(
+pub(crate) async fn admit<G: Gate>(
     machine: &BoardMachine<G>,
     headers: &HeaderMap,
     peer: SocketAddr,
@@ -101,15 +101,16 @@ pub(crate) fn admit<G: Gate>(
     let Some(token) = bearer(headers) else {
         return Err(StatusCode::UNAUTHORIZED);
     };
-    match machine.gate.admit(token, peer, door) {
+    match machine.gate.admit(token, peer, door).await {
         Admit::In(who) => Ok(who),
         Admit::Forbidden => Err(StatusCode::FORBIDDEN),
         Admit::Unknown => Err(StatusCode::UNAUTHORIZED),
     }
 }
 
-/// A server's own routes (SRV-041, SRV-060, SRV-062): the setup code's
-/// claim, signing in, and the GitHub App's manifest flow.
+/// A server's own routes (SRV-041, SRV-060, SRV-062, 27 MOB-021): the
+/// setup code's claim, signing in, the GitHub App's manifest flow, and
+/// pairing a phone.
 pub(crate) async fn server_route(machine: Arc<Machine>, req: Request<Incoming>, peer: SocketAddr) -> Reply {
     let server = &machine.gate;
     let auth = &server.auth;
@@ -118,6 +119,17 @@ pub(crate) async fn server_route(machine: Arc<Machine>, req: Request<Incoming>, 
     match (req.method().clone(), req.uri().path()) {
         (Method::POST, SETUP_CLAIM_PATH) => claim(server, req).await,
         (Method::POST, GITHUB_NONCE_PATH) => nonce(server, req).await,
+        (Method::POST, PAIR_CODE_PATH) => pair_code(server, req).await,
+        (Method::POST, PAIR_REDEEM_PATH) => {
+            let asked: PairRedeem = match read_json(req).await {
+                Ok(asked) => asked,
+                Err(reply) => return *reply,
+            };
+            match auth.redeem(&asked, peer.ip()).await {
+                Ok(redeemed) => json(&redeemed),
+                Err((status, message)) => failed(status, &message),
+            }
+        }
         (Method::GET, GITHUB_START_PATH) => {
             let (status, page) = manifest::start(auth, &manifest::query(req.uri()), &host);
             html(status, page)
@@ -199,11 +211,30 @@ async fn nonce(server: &Server, req: Request<Incoming>) -> Reply {
     json(&server.auth.new_nonce(&who, asked.workflows))
 }
 
+/// `POST /api/pair/code` (27 MOB-021): a member's device token. A setup
+/// token is turned down without being kept alive (SRV-060).
+async fn pair_code(server: &Server, req: Request<Incoming>) -> Reply {
+    let auth = &server.auth;
+    let who = bearer(req.headers()).and_then(|token| auth.authenticate(token, SetupUse::Refuse));
+    // The body says nothing, but it's read, or closing on it unread would
+    // cut the answer off.
+    if let Err(reply) = read_body(req).await {
+        return *reply;
+    }
+    let Some(who) = who else {
+        return failed(401, "Sign in first");
+    };
+    match auth.pair_code(&who) {
+        Ok(made) => json(&made),
+        Err((status, message)) => failed(status, &message),
+    }
+}
+
 /// `GET /api/ws`: the token first, then the WebSocket handshake (RFC 6455).
 /// On a server, a device's token, or a setup token for the wizard's first
 /// steps.
-fn upgrade<G: Gate>(machine: &Arc<BoardMachine<G>>, mut req: Request<Incoming>, peer: SocketAddr) -> Reply {
-    let who = match admit(machine, req.headers(), peer, Door::Socket) {
+async fn upgrade<G: Gate>(machine: &Arc<BoardMachine<G>>, mut req: Request<Incoming>, peer: SocketAddr) -> Reply {
+    let who = match admit(machine, req.headers(), peer, Door::Socket).await {
         Ok(who) => who,
         Err(status) => return empty(status),
     };
@@ -230,8 +261,8 @@ fn upgrade<G: Gate>(machine: &Arc<BoardMachine<G>>, mut req: Request<Incoming>, 
 /// `GET /api/call` (SRV-188): a board's call socket, with a token as
 /// `/api/ws` takes it. A server's setup token gets 403, as the files'
 /// routes do.
-fn upgrade_call<G: Gate>(machine: &Arc<BoardMachine<G>>, mut req: Request<Incoming>, peer: SocketAddr) -> Reply {
-    let who = match admit(machine, req.headers(), peer, Door::Call) {
+async fn upgrade_call<G: Gate>(machine: &Arc<BoardMachine<G>>, mut req: Request<Incoming>, peer: SocketAddr) -> Reply {
+    let who = match admit(machine, req.headers(), peer, Door::Call).await {
         Ok(who) => who,
         Err(status) => return empty(status),
     };
@@ -284,7 +315,7 @@ pub(crate) fn empty(status: StatusCode) -> Reply {
     reply
 }
 
-fn json(value: &impl serde::Serialize) -> Reply {
+pub(crate) fn json(value: &impl serde::Serialize) -> Reply {
     json_status(200, value)
 }
 
@@ -299,7 +330,7 @@ fn json_status(status: u16, value: &impl serde::Serialize) -> Reply {
 }
 
 /// A route that failed, saying why.
-fn failed(status: u16, message: &str) -> Reply {
+pub(crate) fn failed(status: u16, message: &str) -> Reply {
     json_status(
         status,
         &HttpError {
@@ -323,7 +354,7 @@ fn html(status: u16, page: String) -> Reply {
 }
 
 /// A JSON body of at most [`MAX_BODY`] bytes, or the reply saying why not.
-async fn read_json<T: DeserializeOwned>(req: Request<Incoming>) -> Result<T, Box<Reply>> {
+pub(crate) async fn read_json<T: DeserializeOwned>(req: Request<Incoming>) -> Result<T, Box<Reply>> {
     let bytes = read_body(req).await?;
     nodus_domain::json::from_str(&String::from_utf8_lossy(&bytes))
         .map_err(|err| Box::new(failed(400, &format!("Bad request: {err}"))))
@@ -339,7 +370,7 @@ async fn read_json_or_default<T: DeserializeOwned + Default>(req: Request<Incomi
         .map_err(|err| Box::new(failed(400, &format!("Bad request: {err}"))))
 }
 
-async fn read_body(req: Request<Incoming>) -> Result<Bytes, Box<Reply>> {
+pub(crate) async fn read_body(req: Request<Incoming>) -> Result<Bytes, Box<Reply>> {
     match Limited::new(req.into_body(), MAX_BODY).collect().await {
         Ok(body) => Ok(body.to_bytes()),
         Err(_) => Err(Box::new(failed(413, "The request is too big"))),

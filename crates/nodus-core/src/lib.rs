@@ -69,6 +69,7 @@ mod groups;
 mod hosting;
 mod local_storage;
 mod menu;
+mod needs;
 mod nodus;
 mod notifications;
 mod pool;
@@ -127,7 +128,7 @@ pub use nodus_remote::{NO_ATTACHMENTS, OFFLINE};
 pub use nodus_voice::controller::{VoiceBackend, VoiceController};
 pub use notifications::Notifications;
 pub use pool::{AccountSession, CONTINUE, PoolAccount, TOKEN_VAR as CLAUDE_TOKEN_VAR};
-pub use projects::ProjectsApi;
+pub use projects::{OnServer, ProjectsApi};
 pub use rails::{RailGuess, RailGuesses, RailsApi, TicketDraft, from_value as rail_args};
 pub use servers::{ServersApi, SetupSession, SignIn};
 /// What a Nodus server says of itself and its people, as `nodus.servers()`

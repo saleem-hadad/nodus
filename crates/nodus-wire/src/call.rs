@@ -21,6 +21,29 @@ use serde_json::{Map, Value};
 /// What a server answers a call it doesn't take (SRV-025).
 pub const NOT_AVAILABLE: &str = "Not available on a server";
 
+/// What a Mac's listener answers a call only a server takes (27 MOB-039).
+pub const NOT_ON_A_MAC: &str = "Not available on a Mac";
+
+/// A recording to text, which only a Mac's listener answers, with its own
+/// key (27 MOB-038). It isn't in [`CALLS`]: a server has no key (SRV-025).
+pub const VOICE_TRANSCRIBE: &str = "voice:transcribe";
+
+/// [`VOICE_TRANSCRIBE`]'s arguments. It answers a
+/// `nodus_domain::TranscribeResult`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceTranscribe {
+    /// The recording, in standard base64.
+    pub audio: String,
+    /// Its type, as `audio/mp4` (VOICE-019).
+    #[serde(default)]
+    pub mime_type: String,
+    /// The project the words are for, when it's one of the Mac's: its
+    /// names hint the words (VOICE-012). Any other gets no hints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+}
+
 /// A spot on a board, in board units: `{ x, y }`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Spot {
@@ -422,6 +445,13 @@ calls! {
     /// `null` (COORD-013): `Stop coordinating`.
     CoordinatorStop = "coordinator:stop" { project_id: String },
 
+    // ---- what needs the user (27 MOB-060…MOB-069), answered by a server
+    // and by the Mac alike
+
+    /// `Need[]`, oldest first: what needs the asker on every project the
+    /// machine answers for. `needs` events carry it again whenever it changes.
+    NeedsList = "needs:list" {},
+
     // ---- the connection
 
     /// `null`: this connection gets these projects' events from now on,
@@ -789,8 +819,8 @@ mod tests {
     }
 
     /// SRV-222: a server from before says no `features`, which reads as
-    /// none; this one's says `rails` and `coordinators` (SRV-241), and
-    /// `attachments` (SRV-252).
+    /// none; this one's says `rails` and `coordinators` (SRV-241),
+    /// `attachments` (SRV-252) and `pairing` (27 MOB-026).
     #[test]
     fn a_hello_without_features_has_none() {
         let old: crate::Hello =
@@ -801,6 +831,7 @@ mod tests {
         assert!(crate::FEATURES.contains(&crate::COORDINATORS));
         assert!(crate::FEATURES.contains(&"rail-setup"));
         assert!(crate::FEATURES.contains(&"attachments"));
+        assert!(crate::FEATURES.contains(&"pairing"));
     }
 
     /// SRV-187: a server from before says no `calls`, which reads as false;
@@ -816,6 +847,29 @@ mod tests {
         assert!(text.ends_with(r#""needsSetup":false,"calls":true}"#), "{text}");
         assert_eq!(serde_json::from_str::<crate::Hello>(&text).unwrap(), new);
         assert_eq!(crate::PROTOCOL, 2);
+    }
+
+    /// 27 MOB-041: a server leaves `kind` out, which reads as a server; a
+    /// Mac says `"kind": "mac"`.
+    #[test]
+    fn a_hello_says_when_a_mac_answers() {
+        let server: crate::Hello =
+            serde_json::from_value(json!({ "name": "Box", "version": "1.0.45", "protocol": 2, "needsSetup": false }))
+                .unwrap();
+        assert_eq!(server.kind, crate::MachineKind::Server);
+        assert!(!nodus_domain::json::to_string(&server).unwrap().contains("kind"));
+        let mac = crate::Hello {
+            kind: crate::MachineKind::Mac,
+            ..server
+        };
+        let text = nodus_domain::json::to_string(&mac).unwrap();
+        assert!(text.contains(r#""kind":"mac""#), "{text}");
+        assert_eq!(serde_json::from_str::<crate::Hello>(&text).unwrap(), mac);
+        // MOB-038: the Mac's own call, which the wire's list leaves out.
+        assert!(!CALLS.contains(&VOICE_TRANSCRIBE));
+        let args: VoiceTranscribe =
+            serde_json::from_value(json!({ "audio": "AAEC", "mimeType": "audio/mp4" })).unwrap();
+        assert_eq!(args.project_id, None);
     }
 
     /// SRV-241: the coordinator's four commands, with their arguments named
@@ -866,6 +920,18 @@ mod tests {
             Request::CoordinatorStop { project_id: "p".into() }
         );
         assert!(!create.is_server_call());
+    }
+
+    /// MOB-060: a machine's own call, with no arguments, which a server
+    /// from before doesn't know (MOB-070).
+    #[test]
+    fn what_needs_you_is_a_call_of_its_own() {
+        assert!(CALLS.contains(&"needs:list"));
+        for args in [Value::Null, json!({})] {
+            assert_eq!(Request::from_call("needs:list", args).unwrap(), Request::NeedsList {});
+        }
+        assert_eq!(Request::NeedsList {}.name(), "needs:list");
+        assert!(!Request::NeedsList {}.is_server_call());
     }
 
     #[test]

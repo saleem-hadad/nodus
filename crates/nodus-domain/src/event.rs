@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    ActionRunResult, CallRoster, CaptureContext, CaptureShortcut, ClipboardOffer, MenuCommand, OpenCardRequest,
+    ActionRunResult, CallRoster, CaptureContext, CaptureShortcut, ClipboardOffer, MenuCommand, Need, OpenCardRequest,
     Presence, QueuedPrompt, ServerState, ServerUpdateStatus, SessionStatus, SessionUsage, SummarizeProgress,
     TabAttachment, UpdateStatus, ViewEvent,
 };
@@ -143,6 +143,10 @@ pub enum Event {
     /// server refused it on rejoining, with what to say. The app's own: a
     /// server never sends it.
     CallEnded { project_id: String, message: String },
+    /// `ev:needs`: what needs the user on this machine changed, and this is
+    /// all of it, oldest first (27 MOB-069). A server sends each connection
+    /// its member's own; an app from before ignores it (MOB-078).
+    Needs { needs: Vec<Need> },
 }
 
 /// `Partial<CaptureContext>`: the parts of the context that arrived late.
@@ -334,6 +338,8 @@ mod tests {
                 },
                 r#"{"ev":"call-ended","p":{"projectId":"p1","message":"You’re in the call on another device now."}}"#,
             ),
+            // MOB-069
+            (Event::Needs { needs: Vec::new() }, r#"{"ev":"needs","p":{"needs":[]}}"#),
             // SRV-144
             (
                 Event::PtySize {

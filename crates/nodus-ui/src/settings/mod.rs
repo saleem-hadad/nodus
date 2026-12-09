@@ -1,11 +1,14 @@
 //! The Settings dialog (`SettingsDialog.tsx`, `SettingsDialog.css`;
 //! UI-116…UI-152): a sidebar of sections (Appearance, Board, Capture &
-//! Voice, Notifications, Updates, Servers) beside the one on show.
+//! Voice, Notifications, Updates, Servers, and Phones on a Mac) beside the
+//! one on show.
 //!
 //! The voice key (05) and the update status (06) come from the core; the
 //! capture shortcut state (07) comes with the capture panel track, and until
 //! then its rows render as 0.9.4 renders them before the answer arrives.
 
+#[cfg(target_os = "macos")]
+pub mod phones;
 pub mod preview;
 pub mod servers;
 
@@ -71,17 +74,29 @@ pub enum Section {
     Updates,
     /// The Nodus servers this app connects to (SRV-165).
     Servers,
+    /// The phones paired with this Mac, and the pairing QR (27 MOB-050).
+    Phones,
 }
 
 impl Section {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Appearance,
         Self::Board,
         Self::CaptureVoice,
         Self::Notifications,
         Self::Updates,
         Self::Servers,
+        Self::Phones,
     ];
+
+    /// The sections down the sidebar: Phones is a Mac's (27 MOB-050).
+    pub fn shown() -> &'static [Self] {
+        if cfg!(target_os = "macos") {
+            &Self::ALL
+        } else {
+            &Self::ALL[..6]
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -91,6 +106,7 @@ impl Section {
             Self::Notifications => "Notifications",
             Self::Updates => "Updates",
             Self::Servers => "Servers",
+            Self::Phones => "Phones",
         }
     }
 
@@ -102,13 +118,15 @@ impl Section {
             Self::Notifications => Icon::Bell,
             Self::Updates => Icon::Download,
             Self::Servers => Icon::Server,
+            Self::Phones => Icon::Smartphone,
         }
     }
 
     /// The section `by` places down the sidebar, stopping at its ends.
     fn step(self, by: isize) -> Self {
-        let at = Self::ALL.iter().position(|s| *s == self).unwrap_or(0) as isize;
-        Self::ALL[(at + by).clamp(0, Self::ALL.len() as isize - 1) as usize]
+        let shown = Self::shown();
+        let at = shown.iter().position(|s| *s == self).unwrap_or(0) as isize;
+        shown[(at + by).clamp(0, shown.len() as isize - 1) as usize]
     }
 }
 
@@ -138,6 +156,9 @@ pub struct SettingsDialog {
     shown: Option<Section>,
     /// Each server's members, devices, GitHub and activity, by its id.
     managers: Vec<(String, Entity<servers::ServerManager>)>,
+    /// Phones, while it's on show: leaving it takes the QR down (MOB-032).
+    #[cfg(target_os = "macos")]
+    phones: Option<Entity<phones::PhonesPane>>,
     serial: usize,
 }
 
@@ -235,6 +256,8 @@ impl SettingsDialog {
             scroll: ScrollHandle::new(),
             shown: None,
             managers: Vec::new(),
+            #[cfg(target_os = "macos")]
+            phones: None,
             serial: 0,
         }
     }
@@ -364,6 +387,8 @@ impl SettingsDialog {
                 }
                 stops.push(self.stops.connect.clone());
             }
+            #[cfg(target_os = "macos")]
+            Section::Phones => stops.extend(self.phones.iter().flat_map(|pane| pane.read(cx).stops())),
             _ => {}
         }
         stops
@@ -424,6 +449,8 @@ impl Render for SettingsDialog {
         if section == Section::Servers {
             self.sync_managers(window, cx);
         }
+        #[cfg(target_os = "macos")]
+        self.sync_phones(section, cx);
         let key_value = self.key_field.read(cx).value().to_string();
         let key_blank = key_value.trim().is_empty();
         let stops = self.tab_stops(section, loaded, self.key_source, update_status.as_ref(), key_blank, cx);
@@ -440,6 +467,7 @@ impl Render for SettingsDialog {
             Section::Notifications => self.notifications(&s, &ctx),
             Section::Updates => self.updates(&s, &ctx, update_status.as_ref(), cx),
             Section::Servers => self.servers(&ctx, cx),
+            Section::Phones => self.phones(&ctx),
         };
 
         let header = div()
@@ -543,7 +571,7 @@ impl SettingsDialog {
             }
             _ => None,
         };
-        let rows = Section::ALL.into_iter().map(|item| {
+        let rows = Section::shown().iter().map(|&item| {
             let selected = item == section;
             let focused = selected && keyboard && self.stops.nav.is_focused(window);
             let this = cx.entity();
@@ -1198,6 +1226,47 @@ impl SettingsDialog {
             .collect();
     }
 
+    /// Phones' insides while it's on show, and none otherwise, so leaving
+    /// it, or closing Settings, takes the pairing QR down (MOB-032).
+    #[cfg(target_os = "macos")]
+    fn sync_phones(&mut self, section: Section, cx: &mut Context<'_, Self>) {
+        if section != Section::Phones {
+            self.phones = None;
+            return;
+        }
+        if self.phones.is_none()
+            && let Some(answering) = cx.try_global::<crate::phones::AppPhones>()
+        {
+            let (state, answering) = (self.state.clone(), answering.0.clone());
+            self.phones = Some(gpui::AppContext::new(cx, |cx| {
+                phones::PhonesPane::new(state, answering, cx)
+            }));
+        }
+    }
+
+    /// Phones (27 MOB-050…MOB-058): the pairing QR and this Mac's phones.
+    fn phones(&self, ctx: &Ctx) -> Vec<AnyElement> {
+        #[cfg(target_os = "macos")]
+        if let Some(pane) = &self.phones {
+            return vec![pane.clone().into_any_element()];
+        }
+        vec![
+            group(
+                None,
+                vec![
+                    plain_row(
+                        row_hint_only("This Mac can’t answer phones. app.log says why.", ctx.t),
+                        None,
+                    )
+                    .into_any_element(),
+                ],
+                true,
+                ctx.t,
+            )
+            .into_any_element(),
+        ]
+    }
+
     /// A manager for each server, made when it's first shown (UI-323).
     fn sync_managers(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let ids: Vec<String> = self.state.read(cx).servers.iter().map(|s| s.id.clone()).collect();
@@ -1561,7 +1630,13 @@ mod tests {
         assert_eq!(Section::Board.step(1), Section::CaptureVoice);
         assert_eq!(Section::Updates.step(-1), Section::Notifications);
         assert_eq!(Section::Updates.step(1), Section::Servers);
-        assert_eq!(Section::Servers.step(1), Section::Servers);
+        // 27 MOB-050: Phones comes after Servers, on a Mac.
+        if cfg!(target_os = "macos") {
+            assert_eq!(Section::Servers.step(1), Section::Phones);
+            assert_eq!(Section::Phones.step(1), Section::Phones);
+        } else {
+            assert_eq!(Section::Servers.step(1), Section::Servers);
+        }
     }
 
     #[test]

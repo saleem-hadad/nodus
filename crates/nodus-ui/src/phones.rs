@@ -24,6 +24,39 @@ pub struct AppPhones(pub Arc<Phones>);
 
 impl Global for AppPhones {}
 
+/// What the driver says of Tailscale, standing in for it
+/// (`{"cmd":"phones","action":"tailscale","up":false}`), so Settings →
+/// Phones can be seen without it (MOB-057).
+pub struct TailscaleStandIn(pub bool);
+
+impl Global for TailscaleStandIn {}
+
+/// What Settings → Phones shows of the pairing QR, as it last drew it, for
+/// the driver: `{state, link, caption, leftOut, tailscale}`.
+#[derive(Default)]
+pub struct PairingShown(pub Value);
+
+impl Global for PairingShown {}
+
+/// Whether the Mac can listen for phones now (MOB-057): Tailscale's
+/// answer, asked on the core's runtime, or the driver's stand-in.
+pub async fn tailscale_up(phones: &Arc<Phones>, cx: &mut AsyncApp) -> bool {
+    let (stand_in, runtime) = cx.update(|cx| {
+        (
+            cx.try_global::<TailscaleStandIn>().map(|up| up.0),
+            cx.global::<crate::board::CoreRuntime>().0.clone(),
+        )
+    });
+    if let Some(up) = stand_in {
+        return up;
+    }
+    let phones = Arc::clone(phones);
+    runtime
+        .spawn(async move { phones.tailscale_up().await })
+        .await
+        .unwrap_or(false)
+}
+
 /// Starts answering phones for `nodus`, in its runtime; none when it
 /// can't (logged).
 pub fn start(nodus: &Nodus, user_data: &Path) -> Option<Arc<Phones>> {
@@ -59,7 +92,12 @@ fn debug_bind() -> Option<SocketAddr> {
 /// - `"code"`: a fresh pairing code, the QR up as Settings → Phones will
 ///   put it, once the Mac listens: `{code, expiresAt, url}`;
 /// - `"hide"`: the QR down;
-/// - `"remove"` with `"id"`: forgets a phone: `{removed}`.
+/// - `"remove"` with `"id"`: forgets a phone: `{removed}`;
+/// - `"tailscale"` with `"up"`: stands in for Tailscale (MOB-057), or
+///   leaves it to Tailscale again without `"up"`.
+///
+/// Without one, it also gives what Settings → Phones last showed of the
+/// pairing QR: `{url, phones, pairing}`.
 pub async fn drive(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
     let phones = cx
         .update(|cx| cx.try_global::<AppPhones>().map(|phones| Arc::clone(&phones.0)))
@@ -79,6 +117,14 @@ pub async fn drive(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> 
             return Ok(json!({ "code": code.code, "expiresAt": code.expires_at, "url": format!("http://{address}") }));
         }
         "hide" => phones.hide_code(),
+        "tailscale" => {
+            let up = command.get("up").and_then(Value::as_bool);
+            cx.update(|cx| match up {
+                Some(up) => cx.set_global(TailscaleStandIn(up)),
+                None if cx.has_global::<TailscaleStandIn>() => drop(cx.remove_global::<TailscaleStandIn>()),
+                None => {}
+            });
+        }
         "remove" => {
             let id = command.get("id").and_then(Value::as_str).unwrap_or_default();
             return Ok(json!({ "removed": phones.remove(id) }));
@@ -86,5 +132,6 @@ pub async fn drive(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> 
         other => return Err(format!("phones: no action {other}")),
     }
     let listening = phones.address().map(|address| format!("http://{address}"));
-    Ok(json!({ "url": listening, "phones": phones.phones() }))
+    let pairing = cx.update(|cx| cx.try_global::<PairingShown>().map(|shown| shown.0.clone()));
+    Ok(json!({ "url": listening, "phones": phones.phones(), "pairing": pairing }))
 }

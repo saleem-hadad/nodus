@@ -46,6 +46,44 @@
       selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
       selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
       shouldUseLaunchSchemeArgsEnv = "YES">
+      <PreActions>
+         <ExecutionAction
+            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Start the fake machine"
+               scriptText = "# The UI tests&apos; machine (27 MOB-197). They read its address from&#10;# target/nodus-mobile/fake-machine/url, and fail saying so without it.&#10;&quot;$SRCROOT/scripts/fake-machine.sh&quot; start &gt;&quot;$SRCROOT/../../target/nodus-mobile/fake-machine.log&quot; 2&gt;&amp;1&#10;"
+               shellToInvoke = "/bin/sh">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "4E0D05000000000000000030"
+                     BuildableName = "Nodus.app"
+                     BlueprintName = "Nodus"
+                     ReferencedContainer = "container:Nodus.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PreActions>
+      <PostActions>
+         <ExecutionAction
+            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Stop the fake machine"
+               scriptText = "&quot;$SRCROOT/scripts/fake-machine.sh&quot; stop&#10;"
+               shellToInvoke = "/bin/sh">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "4E0D05000000000000000030"
+                     BuildableName = "Nodus.app"
+                     BlueprintName = "Nodus"
+                     ReferencedContainer = "container:Nodus.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PostActions>
       <Testables>
          <TestableReference
             skipped = "NO">

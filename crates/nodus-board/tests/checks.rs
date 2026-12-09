@@ -15,8 +15,8 @@ use nodus_board::rails::setup::rail_patch;
 use nodus_board::rails::text::TryFailure;
 use nodus_board::rails::{BEING_CHECKED, NewTicket, RailPatch};
 use nodus_domain::{
-    BoardRail, BoardTicket, CheckEnd, CheckKind, CheckPass, CheckState, CheckStepKind, PassKind, RailCheck,
-    RailChecks, RailProcessor, TicketStatus,
+    BoardRail, BoardTicket, CheckEnd, CheckKind, CheckPass, CheckState, CheckStepKind, PassKind, RailCheck, RailChecks,
+    RailProcessor, TicketStatus,
 };
 use serde_json::json;
 
@@ -49,7 +49,10 @@ fn checked_rail(f: &Fixture) -> BoardRail {
 /// having reported it done.
 fn reported(f: &Fixture, rail_id: &str, brief: &str, session: &str) -> BoardTicket {
     let t = f.board.add_ticket("p", rail_id, &NewTicket::from_you(brief)).unwrap();
-    f.put(node(session, json!({ "rail": rail_id, "ticket": t.id, "createdByApp": true })));
+    f.put(node(
+        session,
+        json!({ "rail": rail_id, "ticket": t.id, "createdByApp": true }),
+    ));
     f.store.update(|s| {
         let ticket = s.board_mut("p").tickets.get_mut(&t.id).unwrap();
         ticket.status = TicketStatus::Working;
@@ -134,7 +137,10 @@ async fn check_007_rails_change_sets_a_rails_checks_as_a_step_for_undo() {
         checks: Some(Some(many)),
         ..RailPatch::default()
     };
-    assert_eq!(err(f.board.change_rail("p", &after.id, &patch)), "A rail holds at most 20 checks");
+    assert_eq!(
+        err(f.board.change_rail("p", &after.id, &patch)),
+        "A rail holds at most 20 checks"
+    );
     assert_eq!(f.board.rail("p", &after.id).unwrap().checks, changed.checks);
 }
 
@@ -143,7 +149,10 @@ async fn check_010_check_011_a_reported_ticket_is_checking_and_frees_its_place()
     let f = Fixture::new();
     let rail = checked_rail(&f);
     let t = reported(&f, &rail.id, "Export", A);
-    let next = f.board.add_ticket("p", &rail.id, &NewTicket::from_you("Import")).unwrap();
+    let next = f
+        .board
+        .add_ticket("p", &rail.id, &NewTicket::from_you("Import"))
+        .unwrap();
     let run = f.board.start_checking("p", &t.id).unwrap();
     let checking = f.board.ticket("p", &t.id).unwrap();
     assert_eq!((checking.status, checking.tries), (TicketStatus::Checking, 1));
@@ -151,7 +160,13 @@ async fn check_010_check_011_a_reported_ticket_is_checking_and_frees_its_place()
     assert_eq!(checking.check_run.as_ref(), Some(&run));
     assert_eq!(run.before.as_ref().unwrap().state, CheckState::Pending);
     let steps: Vec<(&str, CheckStepKind)> = run.steps.iter().map(|s| (s.label.as_str(), s.kind)).collect();
-    assert_eq!(steps, [("cargo fmt", CheckStepKind::Command), ("cargo test", CheckStepKind::Command)]);
+    assert_eq!(
+        steps,
+        [
+            ("cargo fmt", CheckStepKind::Command),
+            ("cargo test", CheckStepKind::Command)
+        ]
+    );
     // RAIL-066: a fresh rail's session is stopped meanwhile.
     assert!(f.sessions.log().contains(&format!("stop:{A}")));
     // RAIL-052: it takes no place, so the rail starts its next ticket;
@@ -160,7 +175,10 @@ async fn check_010_check_011_a_reported_ticket_is_checking_and_frees_its_place()
         let b = s.board("p").unwrap();
         let tickets = Tickets::new(b.tickets.values());
         let rail = b.rails.get(&rail.id).unwrap();
-        let ready: Vec<&str> = order::to_start(&tickets, rail, false).iter().map(|t| t.id.as_str()).collect();
+        let ready: Vec<&str> = order::to_start(&tickets, rail, false)
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect();
         assert_eq!(ready, [next.id.as_str()]);
         assert!(!order::need_met(&tickets, &t.id, &rail.id));
         assert!(!order::takes_a_place(b.tickets.get(&t.id).unwrap()));
@@ -168,7 +186,10 @@ async fn check_010_check_011_a_reported_ticket_is_checking_and_frees_its_place()
     // It can't be moved while it's checked.
     let other = f.board.create_rail("p", None, None).unwrap();
     assert_eq!(err(f.board.move_ticket("p", &t.id, &other.id)), BEING_CHECKED);
-    assert_eq!(err(f.board.ticket_to_board("p", &t.id, Point { x: 0.0, y: 0.0 })), BEING_CHECKED);
+    assert_eq!(
+        err(f.board.ticket_to_board("p", &t.id, Point { x: 0.0, y: 0.0 })),
+        BEING_CHECKED
+    );
     // A rail that checks nothing leaves a ticket as it was, to be done.
     let plain = f.board.create_rail("p", None, None).unwrap();
     let u = reported(&f, &plain.id, "Docs", B);
@@ -207,7 +228,8 @@ async fn check_010_a_rails_one_session_goes_on_to_its_next_ticket() {
         )
         .unwrap();
     let t = reported(&f, &rail.id, "Export", A);
-    f.store.update(|s| s.board_mut("p").rails.get_mut(&rail.id).unwrap().session_id = Some(A.into()));
+    f.store
+        .update(|s| s.board_mut("p").rails.get_mut(&rail.id).unwrap().session_id = Some(A.into()));
     f.board.start_checking("p", &t.id).unwrap();
     assert_eq!(f.node(A).unwrap().ticket(), None, "it let go of the ticket");
     assert!(!f.sessions.log().contains(&format!("stop:{A}")), "and goes on");
@@ -220,7 +242,11 @@ async fn check_016_check_023_a_passing_run_makes_it_done_with_its_passes() {
     let t = reported(&f, &rail.id, "Export", A);
     f.board.set_start_commit("p", &t.id, "c0");
     f.board.set_start_commit("p", &t.id, "later");
-    assert_eq!(f.board.ticket("p", &t.id).unwrap().start_commit.as_deref(), Some("c0"), "kept");
+    assert_eq!(
+        f.board.ticket("p", &t.id).unwrap().start_commit.as_deref(),
+        Some("c0"),
+        "kept"
+    );
     f.store.update(|s| {
         s.board_mut("p").tickets.get_mut(&t.id).unwrap().passes = vec![CheckPass {
             commit: "c1".into(),
@@ -237,7 +263,13 @@ async fn check_016_check_023_a_passing_run_makes_it_done_with_its_passes() {
     // A step of another run, or a ticket no longer on it, is turned away.
     let step = run.steps[1].clone();
     assert!(!f.board.check_step("p", &t.id, at + 1.0, &step));
-    every_step(&f, &t.id, at, CheckState::Passed, &[CheckState::Passed, CheckState::Passed]);
+    every_step(
+        &f,
+        &t.id,
+        at,
+        CheckState::Passed,
+        &[CheckState::Passed, CheckState::Passed],
+    );
     assert_eq!(f.board.end_check_run("p", &t.id, at), Some(RunEnded::Passed));
     let done = f.board.ticket("p", &t.id).unwrap();
     assert_eq!(done.status, TicketStatus::Done);
@@ -246,7 +278,11 @@ async fn check_016_check_023_a_passing_run_makes_it_done_with_its_passes() {
     let run = done.check_run.as_ref().unwrap();
     assert_eq!((run.end, run.ended_at), (Some(CheckEnd::Passed), Some(NOW)));
     // What ran and passed joins its passes; what it reused is there already.
-    let passes: Vec<(&str, &str)> = done.passes.iter().map(|p| (p.commit.as_str(), p.text.as_str())).collect();
+    let passes: Vec<(&str, &str)> = done
+        .passes
+        .iter()
+        .map(|p| (p.commit.as_str(), p.text.as_str()))
+        .collect();
     assert_eq!(passes, [("c1", "cargo fmt --check"), ("c1", "cargo test")]);
     // Over, a second end does nothing.
     assert_eq!(f.board.end_check_run("p", &t.id, at), None);
@@ -264,9 +300,18 @@ async fn check_022_a_failing_run_is_a_failed_try_told_what_failed() {
     let t = reported(&f, &rail.id, "Export", A);
     let at = f.board.start_checking("p", &t.id).unwrap().at;
     f.board.check_commit("p", &t.id, at, Some("c1")).unwrap();
-    every_step(&f, &t.id, at, CheckState::Passed, &[CheckState::Failed, CheckState::Passed]);
+    every_step(
+        &f,
+        &t.id,
+        at,
+        CheckState::Passed,
+        &[CheckState::Failed, CheckState::Passed],
+    );
     let failure = TryFailure::RailChecks(vec!["cargo fmt".into()]);
-    assert_eq!(f.board.end_check_run("p", &t.id, at), Some(RunEnded::Failed(failure.clone())));
+    assert_eq!(
+        f.board.end_check_run("p", &t.id, at),
+        Some(RunEnded::Failed(failure.clone()))
+    );
     assert_eq!(failure.for_user(), "Checks failed: cargo fmt");
     // RAIL-081: its second try, in its session, with the command's output.
     let retry = f.board.retry_after_failure("p", &t.id, &failure).unwrap();
@@ -290,7 +335,13 @@ async fn check_021_check_025_checks_that_couldnt_run_are_the_users_and_run_again
     assert_eq!(err(f.board.check_again("p", &t.id)), NOT_AFTER_CHECKS);
     let at = f.board.start_checking("p", &t.id).unwrap().at;
     f.board.check_commit("p", &t.id, at, Some("c1")).unwrap();
-    every_step(&f, &t.id, at, CheckState::Failed, &[CheckState::CouldntRun, CheckState::CouldntRun]);
+    every_step(
+        &f,
+        &t.id,
+        at,
+        CheckState::Failed,
+        &[CheckState::CouldntRun, CheckState::CouldntRun],
+    );
     let ended = f.board.end_check_run("p", &t.id, at).unwrap();
     let reason = format!("Checks couldn’t run: {BEFORE_FAILED}");
     assert_eq!(ended, RunEnded::CouldntRun(reason.clone()));
@@ -300,7 +351,10 @@ async fn check_021_check_025_checks_that_couldnt_run_are_the_users_and_run_again
     assert_eq!((needs.status, needs.tries), (TicketStatus::NeedsYou, 1));
     // CHECK-025: Check again runs them anew, its tries as they are.
     let again = f.board.check_again("p", &t.id).unwrap();
-    assert_eq!((again.status, again.tries, again.reason), (TicketStatus::Checking, 1, None));
+    assert_eq!(
+        (again.status, again.tries, again.reason),
+        (TicketStatus::Checking, 1, None)
+    );
     let run = again.check_run.unwrap();
     assert!(run.end.is_none() && run.steps.iter().all(|s| s.state == CheckState::Pending));
     assert_eq!(err(f.board.check_again("p", &t.id)), NOT_AFTER_CHECKS, "it's checking");
@@ -314,7 +368,10 @@ async fn check_021_check_025_checks_that_couldnt_run_are_the_users_and_run_again
     assert_eq!(f.board.checking_tickets("p"), [(t.id.clone(), Some(at))]);
     // CHECK-011: Mark done stops its checks and makes it done with its report.
     let done = f.board.mark_done("p", &t.id).unwrap();
-    assert_eq!((done.status, done.results.summary.as_deref()), (TicketStatus::Done, Some("Built it.")));
+    assert_eq!(
+        (done.status, done.results.summary.as_deref()),
+        (TicketStatus::Done, Some("Built it."))
+    );
     assert!(f.board.checking_tickets("p").is_empty());
     assert_eq!(f.board.end_check_run("p", &t.id, at), None, "its run is over");
 }
@@ -356,12 +413,24 @@ async fn check_036_create_rail_takes_checks_and_list_rails_gives_them() {
     let rail = f.board.rail("p", &made.rail_id).unwrap();
     assert_eq!(rail.checks.as_ref().unwrap().list.len(), 2);
     let listed = f.board.list_rails("p");
-    assert_eq!(listed["rails"][0]["checks"]["commands"], json!(["npm run lint", "npm test"]));
+    assert_eq!(
+        listed["rails"][0]["checks"]["commands"],
+        json!(["npm run lint", "npm test"])
+    );
     for (args, said) in [
         (json!({ "name": "A", "checks": "npm test" }), "checks must be"),
-        (json!({ "name": "B", "checks": { "commands": "npm test" } }), "checks.commands must be"),
-        (json!({ "name": "C", "checks": { "commands": [1] } }), "checks.commands must be"),
-        (json!({ "name": "D", "checks": { "before": 1 } }), "checks.before must be"),
+        (
+            json!({ "name": "B", "checks": { "commands": "npm test" } }),
+            "checks.commands must be",
+        ),
+        (
+            json!({ "name": "C", "checks": { "commands": [1] } }),
+            "checks.commands must be",
+        ),
+        (
+            json!({ "name": "D", "checks": { "before": 1 } }),
+            "checks.before must be",
+        ),
     ] {
         let why = f.board.create_rail_from("p", A, &args).unwrap_err();
         assert!(why.starts_with(said), "{why}");

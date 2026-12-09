@@ -1096,14 +1096,22 @@ mod tests {
         let checks = rail.checks.as_ref().unwrap();
         assert!(checks.any() && checks.ci);
         assert_eq!(
-            checks.list.iter().map(|c| (c.kind, c.ci_only, c.careful, c.off)).collect::<Vec<_>>(),
+            checks
+                .list
+                .iter()
+                .map(|c| (c.kind, c.ci_only, c.careful, c.off))
+                .collect::<Vec<_>>(),
             [
                 (CheckKind::Command, false, false, false),
                 (CheckKind::Command, true, false, true),
                 (CheckKind::Agent, false, true, false)
             ]
         );
-        assert_eq!(text(&rail), text(&raw), "written after does, fields it doesn't know kept");
+        assert_eq!(
+            text(&rail),
+            text(&raw),
+            "written after does, fields it doesn't know kept"
+        );
         // Left out while it has none; an empty list is no checks.
         let none = RailChecks::default();
         assert!(!none.any());
@@ -1113,7 +1121,11 @@ mod tests {
 
     #[test]
     fn check_003_labels_a_check() {
-        let mut check = RailCheck::new("0a1b2c3d", CheckKind::Command, "cargo clippy --workspace --all-targets -- -D warnings");
+        let mut check = RailCheck::new(
+            "0a1b2c3d",
+            CheckKind::Command,
+            "cargo clippy --workspace --all-targets -- -D warnings",
+        );
         assert_eq!(check.label(), "cargo clippy");
         check.name = Some(" clippy ".into());
         assert_eq!(check.label(), "clippy");
@@ -1135,7 +1147,10 @@ mod tests {
         );
         assert_eq!(agent.label(), "The PR shows the change in light and da…");
         assert_eq!(agent.label().encode_utf16().count(), 40);
-        assert_eq!((ci_label(Some(93)), ci_label(None)), ("CI on #93".to_owned(), "CI".to_owned()));
+        assert_eq!(
+            (ci_label(Some(93)), ci_label(None)),
+            ("CI on #93".to_owned(), "CI".to_owned())
+        );
         // CHECK-004: a command runs here while it's on and not CI's only.
         let mut command = RailCheck::new("2a1b2c3d", CheckKind::Command, "cargo test");
         assert!(command.runs_here() && !agent.runs_here());

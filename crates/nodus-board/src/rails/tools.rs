@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use nodus_domain::js::{slice_utf16, trim};
 use nodus_domain::{
-    BoardNode, BoardRail, BoardTicket, CheckKind, PrRef, RailCheck, RailChecks, TicketCheck, TicketReport, TicketSource,
-    TicketSourceKind, TicketStatus, label, parse_label,
+    BoardNode, BoardRail, BoardTicket, CheckKind, PrRef, RailCheck, RailChecks, TicketCheck, TicketReport,
+    TicketSource, TicketSourceKind, TicketStatus, label, parse_label,
 };
 use nodus_store::BoardState;
 use serde_json::{Map, Value, json};
@@ -208,7 +208,10 @@ fn checks_json(checks: &RailChecks) -> Value {
     if let Some(before) = &checks.before {
         out.insert("before".into(), json!(before));
     }
-    out.insert("commands".into(), json!(texts(&|c| c.kind == CheckKind::Command && !c.ci_only)));
+    out.insert(
+        "commands".into(),
+        json!(texts(&|c| c.kind == CheckKind::Command && !c.ci_only)),
+    );
     let ci_only = texts(&|c| c.kind == CheckKind::Command && c.ci_only);
     if !ci_only.is_empty() {
         out.insert("ci_only".into(), json!(ci_only));

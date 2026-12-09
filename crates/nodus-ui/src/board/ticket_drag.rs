@@ -1048,7 +1048,10 @@ impl BoardCanvas {
                         .w(px(320.))
                         .flex()
                         .justify_center()
-                        .child(crate::components::tooltip::bubble(t.dark, held_words(self.ticket(&hint.ticket))))
+                        .child(crate::components::tooltip::bubble(
+                            t.dark,
+                            held_words(self.ticket(&hint.ticket)),
+                        ))
                         .into_any_element(),
                 );
             }

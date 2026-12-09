@@ -204,7 +204,9 @@ pub fn retry_prompt(ticket: &BoardTicket, failure: &TryFailure, checks_run: bool
         TryFailure::RailChecks(_) => {
             "fix what failed, run the rail’s checks again, check each “done when” again, then call finish_ticket"
         }
-        _ if checks_run => "fix what failed, check each “done when” again and run the rail’s checks, then call finish_ticket",
+        _ if checks_run => {
+            "fix what failed, check each “done when” again and run the rail’s checks, then call finish_ticket"
+        }
         _ => "fix what failed, check each “done when” again, then call finish_ticket",
     };
     let mut out = format!(
@@ -213,7 +215,11 @@ pub fn retry_prompt(ticket: &BoardTicket, failure: &TryFailure, checks_run: bool
         clause(&failure.for_claude())
     );
     if let TryFailure::RailChecks(_) = failure
-        && let Some(blocks) = ticket.check_run.as_ref().filter(|r| ran_here(ticket, r)).and_then(failed_blocks)
+        && let Some(blocks) = ticket
+            .check_run
+            .as_ref()
+            .filter(|r| ran_here(ticket, r))
+            .and_then(failed_blocks)
     {
         out.push_str("\n\n");
         out.push_str(&blocks);
@@ -338,7 +344,11 @@ pub fn checks_section(plan: &CheckPlan<'_>) -> Option<String> {
             .iter()
             .map(|c| format!("- {} (CI runs this one; don’t run it here)", c.text)),
     );
-    lines.extend(plan.agents.iter().map(|c| format!("- A fresh Claude checks: {}", c.text)));
+    lines.extend(
+        plan.agents
+            .iter()
+            .map(|c| format!("- A fresh Claude checks: {}", c.text)),
+    );
     if plan.ci {
         lines.push("- CI on your pull request passes, so push every commit.".to_owned());
     }
@@ -912,8 +922,13 @@ mod tests {
             "[Nodus] T-41 isn’t finished: you ended your turn without calling finish_ticket. Have one more go: fix what failed, check each “done when” again, then call finish_ticket."
         );
         assert!(
-            retry_prompt(&t, &TryFailure::DoneWhen(vec!["a".into()]), false, Some("Mock the clock."))
-                .ends_with("then call finish_ticket.\n\nThe rail’s brain says: Mock the clock.")
+            retry_prompt(
+                &t,
+                &TryFailure::DoneWhen(vec!["a".into()]),
+                false,
+                Some("Mock the clock.")
+            )
+            .ends_with("then call finish_ticket.\n\nThe rail’s brain says: Mock the clock.")
         );
         assert_eq!(
             user_retry_prompt(&t, None, false),
@@ -932,7 +947,10 @@ mod tests {
         let first = first_prompt(&t, Some(&code()), None, &[], &[], Checkout::OneSession);
         assert_eq!(prompt_ticket(&first), Some(41));
         assert_eq!(prompt_ticket(&step_prompt(&t, &code(), "Go on")), Some(41));
-        assert_eq!(prompt_ticket(&retry_prompt(&t, &TryFailure::NoReport, true, Some("Run it."))), Some(41));
+        assert_eq!(
+            prompt_ticket(&retry_prompt(&t, &TryFailure::NoReport, true, Some("Run it."))),
+            Some(41)
+        );
         t.reason = Some("Not done: the tests fail.".into());
         assert_eq!(prompt_ticket(&user_retry_prompt(&t, Some("Use it."), true)), Some(41));
         // A ticket's title naming another, as the rail's name may.
@@ -1107,7 +1125,12 @@ mod tests {
             state,
             ..CheckStep::pending(id, kind, text, text)
         };
-        let mut clippy = step("b", CheckStepKind::Command, "cargo clippy -- -D warnings", CheckState::Failed);
+        let mut clippy = step(
+            "b",
+            CheckStepKind::Command,
+            "cargo clippy -- -D warnings",
+            CheckState::Failed,
+        );
         clippy.label = "cargo clippy".into();
         clippy.exit = Some(101);
         clippy.ms = Some(72_400.0);

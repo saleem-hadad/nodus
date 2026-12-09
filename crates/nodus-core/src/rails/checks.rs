@@ -31,7 +31,8 @@ pub(crate) const LIMIT: Duration = Duration::from_secs(20 * 60);
 /// CHECK-015: how often a running step's time is saved.
 const TICK: Duration = Duration::from_secs(5);
 /// CHECK-134: a server board's checks, until servers run them.
-pub(crate) const NOT_ON_THIS_SERVER: &str = "This server can’t run checks yet. Update the server in Settings → Servers.";
+pub(crate) const NOT_ON_THIS_SERVER: &str =
+    "This server can’t run checks yet. Update the server in Settings → Servers.";
 
 /// A ticket's run under way, by the ticket's id.
 pub(super) struct Running {
@@ -251,7 +252,7 @@ impl Nodus {
                 None => ticket
                     .latest_session()
                     .and_then(|s| board.nodes.get(s))
-                    .and_then(|n| n.worktree())
+                    .and_then(nodus_domain::BoardNode::worktree)
                     .map_or_else(|| project.repo_path.clone(), |w| w.path),
             };
             Some(PathBuf::from(path))
@@ -322,7 +323,9 @@ impl Nodus {
         let env = self.env().await;
         let mut set_up = true;
         if let Some(before) = run.before.clone().filter(|b| b.state == CheckState::Pending) {
-            let done = self.run_step(project_id, ticket_id, at, before, dir, &env, &ticket).await?;
+            let done = self
+                .run_step(project_id, ticket_id, at, before, dir, &env, &ticket)
+                .await?;
             set_up = done.state == CheckState::Passed;
         }
         let pending = run
@@ -456,7 +459,8 @@ mod tests {
             ]),
             None,
         );
-        let line = "echo one; echo two >&2; echo \"$WHO $NODUS_CHECK $NODUS_TICKET\"; pwd; read x || echo no-input; exit 3";
+        let line =
+            "echo one; echo two >&2; echo \"$WHO $NODUS_CHECK $NODUS_TICKET\"; pwd; read x || echo no-input; exit 3";
         let request = run_request(&env, dir.path(), line, "T-41", LIMIT);
         let ran = run_line(&LocalRunner, request).await;
         let cwd = dir.path().canonicalize().unwrap();
@@ -467,14 +471,26 @@ mod tests {
         );
         // Not found: 127, so it couldn't run.
         let request = run_request(&env, dir.path(), "nodus-no-such-command --x", "T-41", LIMIT);
-        let step = step_after(command("nodus-no-such-command --x"), &run_line(&LocalRunner, request).await);
+        let step = step_after(
+            command("nodus-no-such-command --x"),
+            &run_line(&LocalRunner, request).await,
+        );
         assert_eq!((step.state, step.exit), (CheckState::CouldntRun, Some(127)));
         assert!(step.tail.unwrap().contains("nodus-no-such-command"));
         // At the limit it's stopped, with what it started.
-        let request = run_request(&env, dir.path(), "echo started; sleep 30", "T-41", Duration::from_millis(300));
+        let request = run_request(
+            &env,
+            dir.path(),
+            "echo started; sleep 30",
+            "T-41",
+            Duration::from_millis(300),
+        );
         let ran = run_line(&LocalRunner, request).await;
         assert!(ran.timed_out && ran.ms < 10_000.0, "{ran:?}");
         let step = step_after(command("sleep"), &ran);
-        assert_eq!((step.state, step.exit, step.tail.as_deref()), (CheckState::Failed, None, Some("started")));
+        assert_eq!(
+            (step.state, step.exit, step.tail.as_deref()),
+            (CheckState::Failed, None, Some("started"))
+        );
     }
 }

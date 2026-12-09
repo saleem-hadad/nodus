@@ -9,7 +9,9 @@
 //! changes anything, so a call that fails leaves the board as it was.
 
 use nodus_domain::js::{self, trim};
-use nodus_domain::{BoardLink, BoardRail, CheckKind, InkColor, LinkEnd, RailCheck, RailChecks, RailProcessor, Rect, Transfer};
+use nodus_domain::{
+    BoardLink, BoardRail, CheckKind, InkColor, LinkEnd, RailCheck, RailChecks, RailProcessor, Rect, Transfer,
+};
 use nodus_store::BoardState;
 use serde_json::{Map, Value};
 
@@ -23,7 +25,8 @@ use crate::shapes::{MAX_LINKS, new_id, place_beside_session, save_links};
 
 const AFTER: &str = "after must be a list of the rails its arrows lead to, each a rail’s name from list_rails or {\"rail\": …, \"transfer\": \"move\" or \"copy\"}";
 const PROCESSOR: &str = "processor must be fresh (a fresh session for each ticket), session (one session takes them in turn) or none (no session: tickets pass straight on)";
-const CHECKS: &str = "checks must be {\"before\": …, \"commands\": […]}: what Nodus runs in each ticket’s worktree before it’s done";
+const CHECKS: &str =
+    "checks must be {\"before\": …, \"commands\": […]}: what Nodus runs in each ticket’s worktree before it’s done";
 const COMMANDS: &str = "checks.commands must be a list of shell lines, such as [\"cargo test\"]";
 
 /// What `create_rail` made: what it answers, the rail's id, and whether
@@ -118,7 +121,10 @@ fn checks(args: &Value) -> Result<Option<RailChecks>, String> {
         Some(_) => return Err(COMMANDS.into()),
     };
     let given = RailChecks {
-        list: lines.into_iter().map(|l| RailCheck::new("", CheckKind::Command, l)).collect(),
+        list: lines
+            .into_iter()
+            .map(|l| RailCheck::new("", CheckKind::Command, l))
+            .collect(),
         before,
         ..RailChecks::default()
     };

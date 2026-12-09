@@ -33,9 +33,9 @@ use std::collections::HashSet;
 
 use nodus_domain::js::{self, slice_utf16, trim};
 use nodus_domain::{
-    BoardNode, BoardNote, BoardRail, BoardSnapshot, BoardTicket, CreatedBy, Event, PauseWhy, RailEventKind, RailMode,
-    RailChecks, RailPause, RailProcessor, Rect, SessionKind, TicketSource, TicketSourceKind, TicketStatus, TicketWorktree,
-    Transfer,
+    BoardNode, BoardNote, BoardRail, BoardSnapshot, BoardTicket, CreatedBy, Event, PauseWhy, RailChecks, RailEventKind,
+    RailMode, RailPause, RailProcessor, Rect, SessionKind, TicketSource, TicketSourceKind, TicketStatus,
+    TicketWorktree, Transfer,
 };
 use nodus_store::BoardState;
 use serde::{Deserialize, Serialize};

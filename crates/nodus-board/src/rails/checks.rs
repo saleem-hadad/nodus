@@ -152,9 +152,7 @@ pub fn cleaned(given: &RailChecks, had: Option<&RailChecks>) -> Result<Option<Ra
             extra: line.extra.clone(),
         });
     }
-    let line = |text: Option<&str>, max: usize| {
-        text.map(|t| first_line(t, max)).filter(|t| !t.is_empty())
-    };
+    let line = |text: Option<&str>, max: usize| text.map(|t| first_line(t, max)).filter(|t| !t.is_empty());
     let checks = RailChecks {
         ci: given.ci || list.iter().any(|c| c.ci_only),
         list,
@@ -207,12 +205,7 @@ fn pass_kind(kind: CheckStepKind) -> Option<PassKind> {
 /// step whose text already passed on this commit, on any rail, has passed,
 /// from that rail (`rail_name` names it). The Before line is skipped when
 /// no command is left to run.
-pub fn mark_commit(
-    run: &mut CheckRun,
-    commit: Option<&str>,
-    ticket: &BoardTicket,
-    rail_name: impl Fn(&str) -> String,
-) {
+pub fn mark_commit(run: &mut CheckRun, commit: Option<&str>, ticket: &BoardTicket, rail_name: impl Fn(&str) -> String) {
     run.commit = commit.map(str::to_owned);
     if let Some(commit) = commit {
         let unchanged = ticket.start_commit.as_deref() == Some(commit);
@@ -622,7 +615,13 @@ mod tests {
         off.off = true;
         let agent = RailCheck::new("0000000e", CheckKind::Agent, "Its Done when");
         let r = checked_rail(
-            vec![command("0000000a", "cargo fmt --check"), ci_only, off, agent, command("0000000b", "cargo test")],
+            vec![
+                command("0000000a", "cargo fmt --check"),
+                ci_only,
+                off,
+                agent,
+                command("0000000b", "cargo test"),
+            ],
             Some(" npm ci "),
         );
         let plan = CheckPlan::of(&r);
@@ -674,26 +673,18 @@ mod tests {
             ..RailChecks::default()
         };
         let kept = cleaned(&given, Some(&had)).unwrap().unwrap();
-        let summary: Vec<(&str, CheckKind, usize, bool, bool, Option<usize>)> = kept
-            .list
-            .iter()
-            .map(|c| {
-                (
-                    c.id.as_str(),
-                    c.kind,
-                    c.text.encode_utf16().count(),
-                    c.ci_only,
-                    c.careful,
-                    c.name.as_ref().map(|n| n.encode_utf16().count()),
-                )
-            })
-            .collect();
+        let units = |text: &str| text.encode_utf16().count();
+        let [first, long, e2e, ..] = kept.list.as_slice() else {
+            panic!("{kept:?}")
+        };
         // The same text twice keeps the first, with the id the rail had for it.
-        assert_eq!(summary[0], ("0000000a", CheckKind::Command, 10, false, false, None));
-        assert_eq!((summary[1].1, summary[1].5), (CheckKind::Command, Some(40)), "a name, cut");
-        assert_eq!((summary[1].2, summary[1].4), (1000, false), "first line, cut; careful only for an agent");
-        assert!(is_check_id(summary[1].0) && summary[1].0 != "0000000a");
-        assert_eq!((summary[2].3, kept.ci), (true, true), "a ciOnly command makes ci true");
+        assert_eq!((first.id.as_str(), first.text.as_str()), ("0000000a", "cargo test"));
+        assert!(first.name.is_none() && !first.ci_only && !first.careful);
+        // First line, cut; a name cut; careful only for an agent.
+        assert_eq!((units(&long.text), long.name.as_deref().map(units)), (1000, Some(40)));
+        assert!(!long.careful);
+        assert!(is_check_id(&long.id) && long.id != "0000000a");
+        assert_eq!((e2e.ci_only, kept.ci), (true, true), "a ciOnly command makes ci true");
         // The agent's id was taken by the first line, so it gets a new one.
         assert_eq!(kept.list[3].text, "The PR shows it");
         assert!(kept.list[3].careful && !kept.list[3].ci_only && kept.list[3].name.is_none());
@@ -732,7 +723,10 @@ mod tests {
     #[test]
     fn check_012_a_run_has_the_before_line_then_the_commands() {
         let r = checked_rail(
-            vec![command("0000000a", "cargo fmt --check"), command("0000000b", "cargo test")],
+            vec![
+                command("0000000a", "cargo fmt --check"),
+                command("0000000b", "cargo test"),
+            ],
             Some("npm ci"),
         );
         let run = new_run(&r, 5.0);
@@ -759,7 +753,10 @@ mod tests {
     #[test]
     fn check_016_a_run_skips_with_no_commits_and_reuses_what_passed() {
         let r = checked_rail(
-            vec![command("0000000a", "cargo fmt --check"), command("0000000b", "cargo test")],
+            vec![
+                command("0000000a", "cargo fmt --check"),
+                command("0000000b", "cargo test"),
+            ],
             Some("npm ci"),
         );
         let mut t = ticket("t", 41, "code");
@@ -773,7 +770,11 @@ mod tests {
         let mut run = new_run(&r, 1.0);
         mark_commit(&mut run, Some("c0"), &t, name);
         assert_eq!(run.commit.as_deref(), Some("c0"));
-        assert!(run.steps.iter().all(|s| s.state == CheckState::Skipped && s.reason.as_deref() == Some(NO_COMMITS)));
+        assert!(
+            run.steps
+                .iter()
+                .all(|s| s.state == CheckState::Skipped && s.reason.as_deref() == Some(NO_COMMITS))
+        );
         assert_eq!(run.before.as_ref().unwrap().state, CheckState::Skipped);
         assert_eq!(run_end(&run), CheckEnd::Passed);
         // A new commit: what passed on it is reused, the rest runs.
@@ -866,7 +867,10 @@ mod tests {
         let kept = tail(&wide);
         assert!(kept.lines().all(|l| l.encode_utf16().count() <= TAIL_LINE_MAX));
         assert!(utf16_len(&kept) <= TAIL_MAX);
-        assert!(kept.ends_with(&format!("39{}", "x".repeat(298))), "the newest lines stay");
+        assert!(
+            kept.ends_with(&format!("39{}", "x".repeat(298))),
+            "the newest lines stay"
+        );
         assert_eq!(tail(""), "");
     }
 }

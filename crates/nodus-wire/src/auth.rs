@@ -382,3 +382,44 @@ pub const NOTICE_EVENT: &str = "server-notice";
 
 /// A notice's kind: a device signed in for the first time.
 pub const DEVICE_SIGNED_IN: &str = "device-signed-in";
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// 27 MOB-022, MOB-025: what a phone redeems a code with, and a device
+    /// with its platform; an app's device has none, and says none.
+    #[test]
+    fn a_phone_redeems_with_its_platform() {
+        let redeem = PairRedeem {
+            code: "abc".into(),
+            device_name: "iPhone".into(),
+            platform: Platform::Iphone,
+        };
+        assert_eq!(
+            serde_json::to_value(&redeem).unwrap(),
+            json!({ "code": "abc", "deviceName": "iPhone", "platform": "iphone" })
+        );
+        let ipad: PairRedeem =
+            serde_json::from_value(json!({ "code": "c", "deviceName": "iPad", "platform": "ipad" })).unwrap();
+        assert_eq!(ipad.platform, Platform::Ipad);
+        let mac = json!({ "code": "c", "deviceName": "d", "platform": "mac" });
+        assert!(serde_json::from_value::<PairRedeem>(mac).is_err());
+        let made: PairCode = serde_json::from_value(json!({ "code": "c", "expiresAt": 1.0 })).unwrap();
+        assert_eq!(made.expires_at, 1.0);
+
+        let app = json!({
+            "id": "d1", "name": "Studio", "githubId": 1, "login": "octo", "tailscale": null,
+            "createdAt": 1.0, "lastSeenAt": 2.0, "current": true,
+        });
+        let device: Device = serde_json::from_value(app.clone()).unwrap();
+        assert_eq!(device.platform, None);
+        assert_eq!(serde_json::to_value(&device).unwrap(), app);
+        let mut phone = app;
+        phone["platform"] = json!("ipad");
+        let device: Device = serde_json::from_value(phone).unwrap();
+        assert_eq!(device.platform, Some(Platform::Ipad));
+    }
+}

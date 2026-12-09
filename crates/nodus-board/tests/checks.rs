@@ -1,4 +1,4 @@
-//! A rail's checks on the board (spec 28, part A): set through
+//! A rail's checks on the board (spec 28, parts A and B): set through
 //! `rails:change` as a step for ⌘Z, a ticket `checking` once its session
 //! reports it done, what that changes for its rail and its moves, and how
 //! a run ends: done, a failed try with what failed, or the user's.
@@ -15,8 +15,8 @@ use nodus_board::rails::setup::rail_patch;
 use nodus_board::rails::text::TryFailure;
 use nodus_board::rails::{BEING_CHECKED, NewTicket, RailPatch};
 use nodus_domain::{
-    BoardRail, BoardTicket, CheckEnd, CheckKind, CheckPass, CheckState, CheckStepKind, PassKind, RailCheck, RailChecks,
-    RailProcessor, TicketStatus,
+    BoardRail, BoardTicket, CheckEnd, CheckKind, CheckPass, CheckState, CheckStepKind, CiJob, CiPr, CiState, CiWait,
+    PassKind, RailCheck, RailChecks, RailProcessor, TicketStatus,
 };
 use serde_json::json;
 
@@ -344,7 +344,7 @@ async fn check_021_check_025_checks_that_couldnt_run_are_the_users_and_run_again
     );
     let ended = f.board.end_check_run("p", &t.id, at).unwrap();
     let reason = format!("Checks couldn’t run: {BEFORE_FAILED}");
-    assert_eq!(ended, RunEnded::CouldntRun(reason.clone()));
+    assert_eq!(ended, RunEnded::NeedsYou(reason.clone()));
     assert_eq!(TryFailure::from_reason(&reason), None, "no try spent");
     f.board.ticket_needs_you("p", &t.id, &reason);
     let needs = f.board.ticket("p", &t.id).unwrap();
@@ -374,6 +374,148 @@ async fn check_021_check_025_checks_that_couldnt_run_are_the_users_and_run_again
     );
     assert!(f.board.checking_tickets("p").is_empty());
     assert_eq!(f.board.end_check_run("p", &t.id, at), None, "its run is over");
+}
+
+/// A rail at pace 1 that waits for CI and runs `cargo test`.
+fn ci_rail(f: &Fixture) -> BoardRail {
+    let rail = f.board.create_rail("p", None, None).unwrap();
+    let patch: RailPatch = serde_json::from_value(json!({
+        "pace": 1,
+        "checks": { "list": [{ "id": "", "kind": "command", "text": "cargo test" }], "ci": true }
+    }))
+    .unwrap();
+    f.board.change_rail("p", &rail.id, &patch).unwrap()
+}
+
+/// CI on PR #9 as the core saw it: `state`, its one job `test` in
+/// `job_state` with `tail`.
+fn ci_on_9(state: CiState, job_state: CheckState, tail: Option<&str>) -> CiWait {
+    CiWait {
+        state,
+        prs: vec![CiPr {
+            url: "https://github.com/a/b/pull/9".into(),
+            number: 9,
+            commit: Some("c1".into()),
+            jobs: vec![CiJob {
+                name: "test".into(),
+                state: job_state,
+                ms: Some(61_000.0),
+                url: Some("https://github.com/a/b/actions/runs/1/job/2".into()),
+                run: Some(1),
+                job: Some(2),
+                reran: true,
+                tail: tail.map(str::to_owned),
+            }],
+        }],
+        ..CiWait::pending(NOW)
+    }
+}
+
+#[tokio::test]
+async fn check_040_a_tickets_pull_requests_and_its_wait_for_ci() {
+    let f = Fixture::new();
+    let rail = ci_rail(&f);
+    let t = reported(&f, &rail.id, "Export", A);
+    // RAIL-065's pull requests: the report's, the results', the cards', once each.
+    f.store.update(|s| {
+        let board = s.board_mut("p");
+        board.tickets.get_mut(&t.id).unwrap().results.prs = vec![
+            "https://github.com/a/b/pull/9".into(),
+            "https://github.com/a/b/pull/3".into(),
+        ];
+        let card = board.nodes.get_mut(A).unwrap();
+        card.set_prs(&[
+            nodus_domain::CardPr::found("https://github.com/a/b/pull/3").unwrap(),
+            nodus_domain::CardPr::found("https://github.com/a/b/pull/12").unwrap(),
+        ]);
+    });
+    assert_eq!(
+        f.board.ticket_prs("p", &t.id),
+        [
+            "https://github.com/a/b/pull/9",
+            "https://github.com/a/b/pull/3",
+            "https://github.com/a/b/pull/12"
+        ]
+    );
+    assert!(f.board.ticket_prs("p", "gone").is_empty());
+    // CHECK-006: its run waits for CI, kept as the core sees it.
+    let at = f.board.start_checking("p", &t.id).unwrap().at;
+    let run = f.board.check_commit("p", &t.id, at, Some("c1")).unwrap();
+    assert_eq!(run.ci, Some(CiWait::pending(NOW)));
+    let pending = ci_on_9(CiState::Pending, CheckState::Running, None);
+    assert!(f.board.ci_wait("p", &t.id, at, &pending));
+    assert!(!f.board.ci_wait("p", &t.id, at + 1.0, &pending), "another run's");
+    let kept = f.board.ticket("p", &t.id).unwrap().check_run.unwrap().ci.unwrap();
+    assert_eq!(kept, pending);
+    // CHECK-023, CHECK-050: once it passed with the commands, it's done and
+    // CI's pass is kept on the commit.
+    every_step(&f, &t.id, at, CheckState::Passed, &[CheckState::Passed]);
+    let passed = ci_on_9(CiState::Passed, CheckState::Passed, None);
+    assert!(f.board.ci_wait("p", &t.id, at, &passed));
+    assert_eq!(f.board.end_check_run("p", &t.id, at), Some(RunEnded::Passed));
+    let done = f.board.ticket("p", &t.id).unwrap();
+    assert_eq!(done.status, TicketStatus::Done);
+    let passes: Vec<(&str, PassKind)> = done.passes.iter().map(|p| (p.text.as_str(), p.kind)).collect();
+    assert_eq!(passes, [("cargo test", PassKind::Command), ("", PassKind::Ci)]);
+    assert!(!f.board.ci_wait("p", &t.id, at, &passed), "its run is over");
+}
+
+#[tokio::test]
+async fn check_022_check_047_ci_that_failed_is_a_failed_try_with_its_job() {
+    let f = Fixture::new();
+    let rail = ci_rail(&f);
+    let t = reported(&f, &rail.id, "Export", A);
+    let at = f.board.start_checking("p", &t.id).unwrap().at;
+    f.board.check_commit("p", &t.id, at, Some("c1")).unwrap();
+    every_step(&f, &t.id, at, CheckState::Passed, &[CheckState::Passed]);
+    let failed = ci_on_9(CiState::Failed, CheckState::Failed, Some("test export ... FAILED"));
+    assert!(f.board.ci_wait("p", &t.id, at, &failed));
+    let failure = TryFailure::RailChecks(vec!["CI on #9".into()]);
+    assert_eq!(
+        f.board.end_check_run("p", &t.id, at),
+        Some(RunEnded::Failed(failure.clone()))
+    );
+    assert_eq!(failure.for_user(), "Checks failed: CI on #9");
+    let retry = f.board.retry_after_failure("p", &t.id, &failure).unwrap();
+    assert_eq!(
+        retry.prompt,
+        "[Nodus] T-1 isn’t finished: the rail’s checks failed: CI on #9. Have one more go: fix what failed, run the rail’s checks again, check each “done when” again, then call finish_ticket.\n\n\
+         CI on #9 failed: test (https://github.com/a/b/actions/runs/1/job/2). Its last lines:\n```\ntest export ... FAILED\n```"
+    );
+    assert!(f.board.ticket("p", &t.id).unwrap().passes.is_empty());
+}
+
+#[tokio::test]
+async fn check_046_check_025_ci_that_took_too_long_needs_you_and_is_checked_again() {
+    let f = Fixture::new();
+    let rail = ci_rail(&f);
+    let t = reported(&f, &rail.id, "Export", A);
+    let at = f.board.start_checking("p", &t.id).unwrap().at;
+    f.board.check_commit("p", &t.id, at, Some("c1")).unwrap();
+    every_step(&f, &t.id, at, CheckState::Passed, &[CheckState::Passed]);
+    let slow = ci_on_9(CiState::TooLong, CheckState::Running, None);
+    assert!(f.board.ci_wait("p", &t.id, at, &slow));
+    let reason = "CI on #9 took over 60 minutes".to_owned();
+    assert_eq!(
+        f.board.end_check_run("p", &t.id, at),
+        Some(RunEnded::NeedsYou(reason.clone()))
+    );
+    assert_eq!(TryFailure::from_reason(&reason), None, "no try spent");
+    f.board.ticket_needs_you("p", &t.id, &reason);
+    let needs = f.board.ticket("p", &t.id).unwrap();
+    assert_eq!((needs.status, needs.tries), (TicketStatus::NeedsYou, 1));
+    assert_eq!(needs.check_run.unwrap().end, Some(CheckEnd::CiTooLong));
+    // CHECK-025: Check again waits anew.
+    let again = f.board.check_again("p", &t.id).unwrap();
+    assert_eq!((again.status, again.tries), (TicketStatus::Checking, 1));
+    assert_eq!(again.check_run.unwrap().ci, Some(CiWait::pending(NOW)));
+    // A ticket needing the user for something else isn't checked again.
+    let run = f.board.ticket("p", &t.id).unwrap().check_run.unwrap();
+    every_step(&f, &t.id, run.at, CheckState::Passed, &[CheckState::Passed]);
+    assert!(f.board.ci_wait("p", &t.id, run.at, &slow));
+    f.board.end_check_run("p", &t.id, run.at).unwrap();
+    f.board.ticket_needs_you("p", &t.id, "Its session is waiting for you");
+    assert_eq!(err(f.board.check_again("p", &t.id)), NOT_AFTER_CHECKS);
 }
 
 #[tokio::test]

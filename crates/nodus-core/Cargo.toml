@@ -10,6 +10,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+chrono.workspace = true
 indexmap.workspace = true
 nodus-actions.workspace = true
 nodus-board.workspace = true

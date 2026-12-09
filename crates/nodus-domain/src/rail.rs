@@ -623,9 +623,27 @@ pub struct CiWait {
     pub since: f64,
     #[serde(default)]
     pub prs: Vec<CiPr>,
-    /// Why CI passed or was skipped without its jobs (CHECK-040, CHECK-044).
+    /// Why CI passed or was skipped without its jobs (CHECK-040, CHECK-044),
+    /// or why it couldn't be read (CHECK-048).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The name of the rail whose CI pass on this commit it reused
+    /// (CHECK-016, CHECK-050).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+impl CiWait {
+    /// A wait not begun yet, from `since`.
+    pub fn pending(since: f64) -> Self {
+        Self {
+            state: CiState::Pending,
+            since,
+            prs: Vec::new(),
+            note: None,
+            from: None,
+        }
+    }
 }
 
 /// One of a ticket's pull requests, and its CI jobs (CHECK-006).
@@ -639,6 +657,13 @@ pub struct CiPr {
     pub commit: Option<String>,
     #[serde(default)]
     pub jobs: Vec<CiJob>,
+}
+
+impl CiPr {
+    /// CHECK-003: `CI on #93`.
+    pub fn label(&self) -> String {
+        ci_label(Some(self.number))
+    }
 }
 
 /// A CI job on a pull request's head (CHECK-006, CHECK-043): a check run

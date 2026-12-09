@@ -19,6 +19,7 @@
 
 mod brain;
 mod checks;
+mod ci;
 mod engine;
 mod guesses;
 mod limits;

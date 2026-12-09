@@ -2,8 +2,8 @@
 //! (SRV-030), `/api/ws` upgraded to the WebSocket for a request with a
 //! token, `/api/call` to a board's call socket (SRV-188), the files' routes,
 //! which `files` answers (SRV-163), and the gate's own routes. A server's
-//! own, on port 7420: the setup code's claim, signing in, and the GitHub
-//! App's manifest flow.
+//! own, on port 7420: the setup code's claim, signing in, the GitHub App's
+//! manifest flow, and the codes that pair phones (27 MOB-021, MOB-022).
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -17,8 +17,8 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use nodus_wire::{
     CALL_PATH, GITHUB_CALLBACK_PATH, GITHUB_NONCE_PATH, GITHUB_START_PATH, HELLO_PATH, HttpError, MAX_FRAME,
-    NonceRequest, PROVE_PATH, Proof, SETUP_CLAIM_PATH, SIGN_IN_PATH, SIGN_IN_POLL_PATH, SOCKET_PATH, SetupClaim,
-    SetupClaimed, SignInPoll, SignInPollRequest, SignInStart,
+    NonceRequest, PAIR_CODE_PATH, PAIR_REDEEM_PATH, PROVE_PATH, PairRedeem, Proof, SETUP_CLAIM_PATH, SIGN_IN_PATH,
+    SIGN_IN_POLL_PATH, SOCKET_PATH, SetupClaim, SetupClaimed, SignInPoll, SignInPollRequest, SignInStart,
 };
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -108,8 +108,9 @@ pub(crate) fn admit<G: Gate>(
     }
 }
 
-/// A server's own routes (SRV-041, SRV-060, SRV-062): the setup code's
-/// claim, signing in, and the GitHub App's manifest flow.
+/// A server's own routes (SRV-041, SRV-060, SRV-062, 27 MOB-021): the
+/// setup code's claim, signing in, the GitHub App's manifest flow, and
+/// pairing a phone.
 pub(crate) async fn server_route(machine: Arc<Machine>, req: Request<Incoming>, peer: SocketAddr) -> Reply {
     let server = &machine.gate;
     let auth = &server.auth;
@@ -118,6 +119,17 @@ pub(crate) async fn server_route(machine: Arc<Machine>, req: Request<Incoming>, 
     match (req.method().clone(), req.uri().path()) {
         (Method::POST, SETUP_CLAIM_PATH) => claim(server, req).await,
         (Method::POST, GITHUB_NONCE_PATH) => nonce(server, req).await,
+        (Method::POST, PAIR_CODE_PATH) => pair_code(server, req).await,
+        (Method::POST, PAIR_REDEEM_PATH) => {
+            let asked: PairRedeem = match read_json(req).await {
+                Ok(asked) => asked,
+                Err(reply) => return *reply,
+            };
+            match auth.redeem(&asked, peer.ip()).await {
+                Ok(redeemed) => json(&redeemed),
+                Err((status, message)) => failed(status, &message),
+            }
+        }
         (Method::GET, GITHUB_START_PATH) => {
             let (status, page) = manifest::start(auth, &manifest::query(req.uri()), &host);
             html(status, page)
@@ -197,6 +209,25 @@ async fn nonce(server: &Server, req: Request<Incoming>) -> Reply {
         Err(reply) => return *reply,
     };
     json(&server.auth.new_nonce(&who, asked.workflows))
+}
+
+/// `POST /api/pair/code` (27 MOB-021): a member's device token. A setup
+/// token is turned down without being kept alive (SRV-060).
+async fn pair_code(server: &Server, req: Request<Incoming>) -> Reply {
+    let auth = &server.auth;
+    let who = bearer(req.headers()).and_then(|token| auth.authenticate(token, SetupUse::Refuse));
+    // The body says nothing, but it's read, or closing on it unread would
+    // cut the answer off.
+    if let Err(reply) = read_body(req).await {
+        return *reply;
+    }
+    let Some(who) = who else {
+        return failed(401, "Sign in first");
+    };
+    match auth.pair_code(&who) {
+        Ok(made) => json(&made),
+        Err((status, message)) => failed(status, &message),
+    }
 }
 
 /// `GET /api/ws`: the token first, then the WebSocket handshake (RFC 6455).

@@ -789,8 +789,8 @@ mod tests {
     }
 
     /// SRV-222: a server from before says no `features`, which reads as
-    /// none; this one's says `rails` and `coordinators` (SRV-241), and
-    /// `attachments` (SRV-252).
+    /// none; this one's says `rails` and `coordinators` (SRV-241),
+    /// `attachments` (SRV-252) and `pairing` (27 MOB-026).
     #[test]
     fn a_hello_without_features_has_none() {
         let old: crate::Hello =
@@ -801,6 +801,7 @@ mod tests {
         assert!(crate::FEATURES.contains(&crate::COORDINATORS));
         assert!(crate::FEATURES.contains(&"rail-setup"));
         assert!(crate::FEATURES.contains(&"attachments"));
+        assert!(crate::FEATURES.contains(&"pairing"));
     }
 
     /// SRV-187: a server from before says no `calls`, which reads as false;

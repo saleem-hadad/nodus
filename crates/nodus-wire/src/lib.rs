@@ -104,5 +104,9 @@ pub const RAIL_SETUP: &str = nodus_domain::FEATURE_RAIL_SETUP;
 /// [`ATTACHMENTS_PATH`] for its sessions to read.
 pub const ATTACHMENTS: &str = nodus_domain::FEATURE_ATTACHMENTS;
 
+/// 27 MOB-026: a phone can pair with a server, with a code a member's
+/// device made ([`PAIR_CODE_PATH`], [`PAIR_REDEEM_PATH`]).
+pub const PAIRING: &str = nodus_domain::FEATURE_PAIRING;
+
 /// What this version's server says it does, in its hello (SRV-222).
-pub const FEATURES: &[&str] = &[RAILS, COORDINATORS, RAIL_SETUP, ATTACHMENTS];
+pub const FEATURES: &[&str] = &[RAILS, COORDINATORS, RAIL_SETUP, ATTACHMENTS, PAIRING];

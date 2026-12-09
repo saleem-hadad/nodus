@@ -52,6 +52,7 @@ mod http;
 pub mod listener;
 mod manifest;
 mod net;
+mod pairing;
 mod pool;
 mod presence;
 mod serve;

@@ -747,4 +747,4 @@ What the design has that isn't built:
 
 ## Not in this spec
 
-Browser and phone clients. HTTPS and public ingress. Per-member isolation on the server, or roles: the two users separate the server from the sessions, not members from each other. Webhooks. Moving a project between a laptop and a server. Local projects in worktrees. Backups beyond git.
+Browser and phone clients: phones are [spec 27](27-mobile.md), and a browser has no client. HTTPS and public ingress. Per-member isolation on the server, or roles: the two users separate the server from the sessions, not members from each other. Webhooks. Moving a project between a laptop and a server. Local projects in worktrees. Backups beyond git.

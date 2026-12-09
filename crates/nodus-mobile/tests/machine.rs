@@ -134,7 +134,8 @@ async fn connects_with_proof_and_answers_calls_by_name() {
     let transcript = std::fs::read_to_string(fixtures().join("chats/s-1.jsonl")).unwrap();
     assert_eq!(chunk["text"], transcript.as_str());
     assert_eq!(chunk["offset"], transcript.len());
-    assert_ne!(chunk["file"], "");
+    // Off Unix a chunk names no file (no device and inode to name it by).
+    assert_eq!(chunk["file"] != "", cfg!(unix), "{chunk}");
     let next = json!({ "projectId": "p-shop", "sessionId": "s-1", "file": chunk["file"], "offset": chunk["offset"] });
     let next = call(&machine, "session:chat", next).await.unwrap();
     assert_eq!((next["text"].as_str(), next.get("restart")), (Some(""), None));

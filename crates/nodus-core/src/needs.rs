@@ -223,11 +223,11 @@ impl Inner {
                     title,
                     since,
                 };
-                for node in board.nodes.values() {
+                for node in board.nodes.values().filter(|node| !node.archived) {
                     let waiting = self.status.status(&node.session_id) == SessionStatus::Waiting;
                     // MOB-066: a view's brain only as its view.
                     if let Some(view_id) = node.view_of.as_deref().filter(|v| !v.is_empty()) {
-                        if waiting && !node.archived {
+                        if waiting {
                             let title = board.views.get(view_id).map(|v| v.title.clone()).unwrap_or_default();
                             found.waiting.push((
                                 Need {
@@ -344,11 +344,11 @@ struct Found {
     pages: HashSet<String>,
 }
 
-/// MOB-066: a Claude card on the board. Terminals, archived cards, docs'
-/// Claudes (DOC-083) and answer bubbles' sessions (ASK-050) aren't; an
-/// action run with a question is, as the Dock badge counts it (HOST-214).
+/// MOB-066: a Claude card on the board, of those not archived. Terminals,
+/// docs' Claudes (DOC-083) and answer bubbles' sessions (ASK-050) aren't;
+/// an action run with a question is, as the Dock badge counts it (HOST-214).
 fn is_card(node: &BoardNode) -> bool {
-    node.kind != Some(SessionKind::Terminal) && !node.archived && node.doc_of().is_none() && !node.answer_bubble()
+    node.kind != Some(SessionKind::Terminal) && node.doc_of().is_none() && !node.answer_bubble()
 }
 
 /// A page whose view has left the board.
@@ -511,9 +511,9 @@ mod tests {
     }
 
     /// A tool's result, as TOOL-023 writes one that worked.
-    fn worked(answer: Value) -> Value {
+    fn worked(answer: &Value) -> Value {
         json!({ "jsonrpc": "2.0", "id": 1, "result": {
-            "content": [{ "type": "text", "text": serde_json::to_string_pretty(&answer).unwrap() }]
+            "content": [{ "type": "text", "text": serde_json::to_string_pretty(answer).unwrap() }]
         } })
     }
 
@@ -617,7 +617,7 @@ mod tests {
         });
         let mut events = nodus.subscribe();
 
-        let shown = worked(json!({ "shown": true, "questions": 1 }));
+        let shown = worked(&json!({ "shown": true, "questions": 1 }));
         call(&nodus, "s1", "ask", form("Layout"), Some("toolu_1"), shown.clone()).await;
         let needs = heard(&mut events).await;
         assert_eq!(
@@ -653,7 +653,7 @@ mod tests {
             "show_page",
             json!({ "title": "Two layouts", "html": "<p>" }),
             Some("toolu_3"),
-            worked(json!({ "view_id": VIEW, "waiting_for_approval": [] })),
+            worked(&json!({ "view_id": VIEW, "waiting_for_approval": [] })),
         )
         .await;
         let needs = heard(&mut events).await;
@@ -715,9 +715,9 @@ mod tests {
                 .insert(VIEW.into(), view(VIEW, "Mockups"));
         });
         let mut events = nodus.subscribe();
-        let shown = worked(json!({ "shown": true }));
+        let shown = worked(&json!({ "shown": true }));
         call(&nodus, "s1", "ask", form("Layout"), Some("toolu_1"), shown).await;
-        let page = worked(json!({ "view_id": VIEW }));
+        let page = worked(&json!({ "view_id": VIEW }));
         call(&nodus, "s2", "show_page", json!({ "title": "Mockups" }), None, page).await;
         while heard(&mut events).await.len() < 2 {}
 
@@ -806,7 +806,7 @@ mod tests {
                 .views
                 .insert(VIEW.into(), view(VIEW, "Sales this week"));
         });
-        let shown = worked(json!({ "shown": true }));
+        let shown = worked(&json!({ "shown": true }));
         call(&nodus, "b1", "ask", form("Which chart?"), Some("toolu_1"), shown).await;
         assert!(nodus.needs().is_empty());
         let mut events = nodus.subscribe();

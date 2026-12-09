@@ -68,6 +68,10 @@ pub const FEATURE_RAIL_SETUP: &str = "rail-setup";
 /// and files (`PUT /api/attachments`).
 pub const FEATURE_ATTACHMENTS: &str = "attachments";
 
+/// SRV-222, 27 MOB-026: a server's hello says a phone can pair with it
+/// (`POST /api/pair/code`, `POST /api/pair/redeem`).
+pub const FEATURE_PAIRING: &str = "pairing";
+
 impl ServerInfo {
     /// Whether its hello says it does `feature` (SRV-222).
     pub fn has(&self, feature: &str) -> bool {

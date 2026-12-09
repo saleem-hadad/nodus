@@ -28,10 +28,11 @@ use nodus_core::{EnvSource, HostLauncher, Nodus, NodusConfig, SafeStorage, SignI
 use nodus_host_proto::HostPaths;
 use nodus_remote::{Remote, RemoteEvent, RemoteEvents};
 use nodus_wire::client::{
-    Client, ConnectError, Events, claim_setup, download, github_nonce, hello, poll_sign_in, start_sign_in, upload,
+    CallClient, Client, ConnectError, Events, claim_setup, download, github_nonce, hello, pair_code, poll_sign_in,
+    redeem, start_sign_in, upload,
 };
 use nodus_wire::{
-    AuditLine, DEVICE_SIGNED_IN, Device, GithubApp, Installation, Member, NonceRequest, Request, ServerInfo,
+    AuditLine, DEVICE_SIGNED_IN, Device, GithubApp, Installation, Member, NonceRequest, Platform, Request, ServerInfo,
     SetupStatus, SetupStep, SignInPoll,
 };
 use serde_json::{Value, json};
@@ -1414,6 +1415,260 @@ async fn the_app_sets_a_server_up_and_signs_in_through_its_core() {
     assert_eq!(again.login.as_deref(), Some("alice"));
     assert_eq!(servers.list().await.len(), 1);
     app.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// Pairing a phone (27 MOB-021…MOB-026).
+
+/// What redeeming a code that's no good says (27 MOB-022).
+const CODE_GONE: &str = "That code has expired or was used. Show a new one on your Mac.";
+const HOUR_MS: f64 = 60.0 * 60.0 * 1000.0;
+
+/// A redeem the server answered with `status`, saying `message`.
+fn answered(err: &ConnectError, status: u16, message: &str) -> bool {
+    matches!(err, ConnectError::Answered { status: s, message: m } if *s == status && m == message)
+}
+
+/// Changes `pairing.json` as time would: `change` gets it, and it's written
+/// back. The server reads it at each use.
+fn age_pairing(world: &World, change: impl FnOnce(&mut Value)) {
+    let mut kept: Value = serde_json::from_str(&world.file("pairing.json")).unwrap();
+    change(&mut kept);
+    std::fs::write(world.data().join("pairing.json"), kept.to_string()).unwrap();
+}
+
+/// Why each code was turned down, in the audit log (27 MOB-024).
+fn refusals(lines: &[AuditLine]) -> Vec<&str> {
+    lines
+        .iter()
+        .filter(|line| line.event == "pair.refused")
+        .map(|line| line.details["reason"].as_str().unwrap())
+        .collect()
+}
+
+fn now_ms() -> f64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.unwrap().as_millis() as f64
+}
+
+/// 27 MOB-021, MOB-022, MOB-024…MOB-027: a member's device makes a code,
+/// a phone redeems it for a token of its own, and that token opens the
+/// socket as one more of the member's devices, listed with its platform.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_pairs_with_a_code_its_members_device_made() {
+    let world = World::new().await;
+    let server = world.serve(&["--dev-token", "a-dev-token"]);
+    // MOB-026: the hello says phones pair here.
+    let said = hello(&server.url).await.unwrap();
+    assert!(said.features.iter().any(|f| f == "pairing"), "{:?}", said.features);
+
+    // MOB-021: a setup token, or the dev token, has no member to bind a
+    // code to; a token the server doesn't keep isn't even sent (SRV-030).
+    let setup = claim_setup(&server.url, &world.setup_code()).await.unwrap().token;
+    for token in [setup.as_str(), "a-dev-token"] {
+        let refused = pair_code(&server.url, token).await.unwrap_err();
+        assert!(
+            matches!(refused, ConnectError::Answered { status: 403, .. }),
+            "{refused:?}"
+        );
+    }
+    let refused = pair_code(&server.url, "not-a-token").await.unwrap_err();
+    assert!(matches!(refused, ConnectError::Refused(401)), "{refused:?}");
+
+    let token = world.set_up(&server).await;
+    let (studio, mut studio_events) = server.connect(&token).await;
+    let devices: Vec<Device> = call(&studio, Request::DevicesList {}).await;
+    let studio_id = devices[0].id.clone();
+    let asked_at = now_ms();
+    let made = pair_code(&server.url, &token).await.unwrap();
+    // MOB-012: 32 random bytes as base64url, for 10 minutes, kept as a hash.
+    assert_eq!(made.code.len(), 43, "{}", made.code);
+    let lasts = made.expires_at - asked_at;
+    assert!((9.0 * 60_000.0..=10.0 * 60_000.0 + 1000.0).contains(&lasts), "{lasts}");
+    let kept = world.file("pairing.json");
+    assert!(!kept.contains(&made.code), "{kept}");
+    assert_eq!(world.mode("pairing.json"), 0o600);
+
+    let phone = redeem(&server.url, &made.code, "Saleem's iPhone", Platform::Iphone)
+        .await
+        .unwrap();
+    assert_eq!(phone.token.len(), 64);
+    assert!(!world.file("devices.json").contains(&phone.token));
+    // SRV-042: every member hears of a new device, a phone too.
+    let notice = tokio::time::timeout(WAIT, studio_events.next_notice())
+        .await
+        .expect("a notice")
+        .unwrap();
+    assert_eq!(notice.kind, DEVICE_SIGNED_IN);
+    assert_eq!(notice.message, "Octo Cat signed in on Saleem's iPhone");
+
+    // The phone's token opens the socket, as Octo's (MOB-027), and the
+    // phone is listed with its platform (MOB-025).
+    let (phone_app, _) = server.connect(&phone.token).await;
+    let devices: Vec<Device> = call(&phone_app, Request::DevicesList {}).await;
+    let listed: Vec<(&str, &str, Option<Platform>, bool)> = devices
+        .iter()
+        .map(|d| (d.name.as_str(), d.login.as_str(), d.platform, d.current))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("Studio", "octo", None, false),
+            ("Saleem's iPhone", "octo", Some(Platform::Iphone), true)
+        ]
+    );
+    let members: Vec<Member> = call(&phone_app, Request::MembersList {}).await;
+    assert_eq!(members.len(), 1);
+
+    // MOB-024: who made the code, and who it made.
+    let lines = audit(&studio).await;
+    let code_made = lines.iter().find(|line| line.event == "pair.code-made").unwrap();
+    assert_eq!(code_made.member.as_ref().unwrap().login, "octo");
+    assert_eq!(code_made.device.as_ref().unwrap().name, "Studio");
+    assert_eq!(code_made.details["expiresAt"].as_f64(), Some(made.expires_at));
+    let paired = lines.iter().find(|line| line.event == "device.paired").unwrap();
+    assert_eq!(paired.member.as_ref().unwrap().login, "octo");
+    assert_eq!(paired.device.as_ref().unwrap().name, "Saleem's iPhone");
+    assert_eq!(paired.details["platform"], "iphone");
+    assert_eq!(paired.details["codeFrom"], json!(studio_id));
+    // The code itself is never written down.
+    assert!(!lines.iter().any(|line| line.details.to_string().contains(&made.code)));
+}
+
+/// 27 MOB-012, MOB-022: a code pairs one phone, and only for 10 minutes;
+/// a code the server never made pairs none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pairing_code_works_once_and_for_ten_minutes() {
+    let world = World::new().await;
+    let server = world.serve(&[]);
+    let token = world.set_up(&server).await;
+    let (studio, _) = server.connect(&token).await;
+
+    let made = pair_code(&server.url, &token).await.unwrap();
+    redeem(&server.url, &made.code, "iPhone", Platform::Iphone)
+        .await
+        .unwrap();
+    let used = redeem(&server.url, &made.code, "iPad", Platform::Ipad).await.unwrap_err();
+    assert!(answered(&used, 401, CODE_GONE), "{used:?}");
+
+    // Ten minutes on, a code is dead.
+    let made = pair_code(&server.url, &token).await.unwrap();
+    age_pairing(&world, |kept| {
+        for code in kept["codes"].as_array_mut().unwrap() {
+            code["expiresAt"] = json!(now_ms() - 1.0);
+        }
+    });
+    let expired = redeem(&server.url, &made.code, "iPad", Platform::Ipad).await.unwrap_err();
+    assert!(answered(&expired, 401, CODE_GONE), "{expired:?}");
+    let never = redeem(&server.url, "bm90LWEtY29kZQ", "iPad", Platform::Ipad).await.unwrap_err();
+    assert!(answered(&never, 401, CODE_GONE), "{never:?}");
+    // A phone with no name gets no device, and that's no try.
+    let nameless = redeem(&server.url, &made.code, " ", Platform::Ipad).await.unwrap_err();
+    assert!(
+        matches!(nameless, ConnectError::Answered { status: 400, .. }),
+        "{nameless:?}"
+    );
+
+    let devices: Vec<Device> = call(&studio, Request::DevicesList {}).await;
+    let names: Vec<&str> = devices.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["Studio", "iPhone"]);
+    assert_eq!(refusals(&audit(&studio).await), ["unknown", "expired", "unknown"]);
+}
+
+/// 27 MOB-023: 10 redeem tries an hour, right or wrong. Past that it's 429,
+/// without looking at the code, until the hour has passed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_takes_ten_redeem_tries_an_hour() {
+    let world = World::new().await;
+    let server = world.serve(&[]);
+    let token = world.set_up(&server).await;
+    let made = pair_code(&server.url, &token).await.unwrap();
+    for _ in 0..10 {
+        let wrong = redeem(&server.url, "AAAA", "iPhone", Platform::Iphone).await.unwrap_err();
+        assert!(answered(&wrong, 401, CODE_GONE), "{wrong:?}");
+    }
+    let limited = redeem(&server.url, &made.code, "iPhone", Platform::Iphone)
+        .await
+        .unwrap_err();
+    assert!(
+        answered(&limited, 429, "Too many tries. Wait an hour, then show a new code."),
+        "{limited:?}"
+    );
+
+    // An hour on, the code it didn't look at still works.
+    age_pairing(&world, |kept| {
+        for at in kept["tries"].as_array_mut().unwrap() {
+            *at = json!(at.as_f64().unwrap() - HOUR_MS);
+        }
+    });
+    redeem(&server.url, &made.code, "iPhone", Platform::Iphone)
+        .await
+        .unwrap();
+    let (studio, _) = server.connect(&token).await;
+    let lines = audit(&studio).await;
+    assert_eq!(refusals(&lines).len(), 11);
+    assert_eq!(refusals(&lines)[10], "too-many");
+}
+
+/// 27 MOB-021, MOB-025: a paired phone is revoked like any device, and its
+/// sockets close at once, its call socket too. A code dies with the device
+/// that asked for it, and with its member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_phone_is_revoked_like_any_device() {
+    let world = World::new().await;
+    let server = world.serve(&[]);
+    let github = &world.github;
+    let token = world.set_up(&server).await;
+    let (studio, _) = server.connect(&token).await;
+
+    let made = pair_code(&server.url, &token).await.unwrap();
+    let phone = redeem(&server.url, &made.code, "iPad", Platform::Ipad).await.unwrap();
+    let (phone_app, _) = server.connect(&phone.token).await;
+    let _: Vec<Member> = call(&phone_app, Request::MembersList {}).await;
+    let (phone_call, _) = CallClient::connect(&server.url, &phone.token).await.unwrap();
+    let devices: Vec<Device> = call(&studio, Request::DevicesList {}).await;
+    let ipad = devices.iter().find(|d| d.platform == Some(Platform::Ipad)).unwrap();
+    let () = call(&studio, Request::DevicesRevoke { id: ipad.id.clone() }).await;
+    let closed = tokio::time::timeout(WAIT, phone_app.closed()).await.expect("closed");
+    assert_eq!(closed.code, Some(1008), "{closed:?}");
+    let closed = tokio::time::timeout(WAIT, phone_call.closed()).await.expect("closed");
+    assert_eq!(closed.code, Some(1008), "{closed:?}");
+    let gone = Client::connect(&server.url, &phone.token).await.err();
+    assert!(matches!(gone, Some(ConnectError::Refused(401))), "{gone:?}");
+
+    // A device revoked, as one that was stolen, leaves no code behind.
+    let (laptop_token, _, laptop) = signed_in(github, &server, None, "Laptop", OCTO).await;
+    let left = pair_code(&server.url, &laptop_token).await.unwrap();
+    let () = call(&studio, Request::DevicesRevoke { id: laptop.id }).await;
+    let dead = redeem(&server.url, &left.code, "iPhone", Platform::Iphone)
+        .await
+        .unwrap_err();
+    assert!(answered(&dead, 401, CODE_GONE), "{dead:?}");
+
+    // Nor does a member removed.
+    let _: Member = call(&studio, Request::MembersInvite { login: "alice".into() }).await;
+    let (alice_token, _, _) = signed_in(github, &server, None, "Alice's Mac", ALICE).await;
+    let left = pair_code(&server.url, &alice_token).await.unwrap();
+    let () = call(
+        &studio,
+        Request::MembersRemove {
+            github_id: ALICE,
+            remove_accounts: false,
+        },
+    )
+    .await;
+    let dead = redeem(&server.url, &left.code, "iPhone", Platform::Iphone)
+        .await
+        .unwrap_err();
+    assert!(answered(&dead, 401, CODE_GONE), "{dead:?}");
+
+    let devices: Vec<Device> = call(&studio, Request::DevicesList {}).await;
+    let names: Vec<&str> = devices.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["Studio"]);
+    let lines = audit(&studio).await;
+    assert_eq!(refusals(&lines), ["revoked", "revoked"]);
+    let revoked = lines.iter().find(|line| line.event == "device.revoked").unwrap();
+    assert_eq!(revoked.details["name"], "iPad");
 }
 
 fn hex_sha256(text: &str) -> String {

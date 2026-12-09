@@ -4357,7 +4357,7 @@ async fn rails_set_up_from_one_line_with_claude() {
     // `build, review, then merge`, slowly enough to try things meanwhile.
     std::fs::write(
         &answer,
-        r#"{"type":"result","is_error":false,"result":"","structured_output":{"rail":{"name":"Build","job":"Build what the ticket says, with tests.","does":"builds each ticket with tests","processor":"fresh","pace":3,"brain":false},"more":[{"name":"Review","job":"Review the PR, fix what you find and approve it.","does":"reviews each PR","processor":"fresh","pace":2,"brain":true},{"name":"Merge","job":"Merge the PR.","does":"merges each PR","processor":"session","pace":1,"brain":false}],"arrows":[{"from":"Build","to":"Review","transfer":"move"},{"from":"Review","to":"Merge","transfer":"copy"}]}}"#,
+        r#"{"type":"result","is_error":false,"result":"","structured_output":{"rail":{"name":"Build","job":"Build what the ticket says, with tests.","does":"builds each ticket with tests","processor":"fresh","pace":3,"brain":false,"checks":{"before":"","checks":[{"kind":"command","name":"cargo test","text":"cargo test","ciOnly":false,"careful":false}],"ci":true,"from":"ci.yml"}},"more":[{"name":"Review","job":"Review the PR, fix what you find and approve it.","does":"reviews each PR","processor":"fresh","pace":2,"brain":true},{"name":"Merge","job":"Merge the PR.","does":"merges each PR","processor":"session","pace":1,"brain":false}],"arrows":[{"from":"Build","to":"Review","transfer":"move"},{"from":"Review","to":"Merge","transfer":"copy"}]}}"#,
     )
     .unwrap();
     std::fs::write(&delay, "3").unwrap();
@@ -4402,6 +4402,13 @@ async fn rails_set_up_from_one_line_with_claude() {
         ]
     );
     assert!(setup.failed.is_empty(), "{:?}", setup.failed);
+    // 28 CHECK-083: Build gets the draft's checks; the others none.
+    let checks = setup.rail.checks.clone().expect("Build's checks");
+    assert_eq!(
+        (checks.list[0].text.as_str(), checks.ci, checks.from.as_deref()),
+        ("cargo test", true, Some("ci.yml"))
+    );
+    assert!(setup.made.iter().all(|r| r.checks.is_none()));
     // RAIL-120: Review 2's brain started, a session working for it.
     let second = &setup.made[0];
     assert_eq!(second.mode, RailMode::Brain);
@@ -4442,6 +4449,347 @@ async fn rails_set_up_from_one_line_with_claude() {
     assert_eq!(
         (err.channel, err.message()),
         ("rails:restore", "That rail is on the board already")
+    );
+    world.stop(nodus).await;
+}
+
+/// The runs of the stand-in's headless `claude -p` told `system_prompt`:
+/// each one's arguments, oldest first.
+fn asked_with(log: &Path, system_prompt: &str) -> Vec<Vec<String>> {
+    let mut runs = Vec::new();
+    for entry in std::fs::read_dir(log).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.file_name().unwrap().to_string_lossy().starts_with("p-argv.") {
+            continue;
+        }
+        let args = std::fs::read_to_string(&path).unwrap();
+        let args: Vec<String> = args.trim_end_matches('\0').split('\0').map(str::to_owned).collect();
+        if args.iter().any(|a| a == system_prompt) {
+            let at = std::fs::metadata(&path).unwrap().modified().unwrap();
+            runs.push((at, args));
+        }
+    }
+    runs.sort_by_key(|(at, _)| *at);
+    runs.into_iter().map(|(_, args)| args).collect()
+}
+
+/// The stand-in's next headless answer: `output` as its structured output.
+#[allow(clippy::needless_pass_by_value)] // Called with `json!` values.
+fn answer_with(log: &Path, output: Value) {
+    let answer = json!({ "type": "result", "is_error": false, "result": "", "structured_output": output });
+    std::fs::write(log.join("answer.json"), answer.to_string()).unwrap();
+}
+
+/// 28 CHECK-084…CHECK-087: `Add checks`, `Add a check…` and `Change
+/// them…`: Claude's checks for a rail from a headless `claude -p` that may
+/// only read the project, told the rail's line or its checks now and the
+/// user's words, applied at once as one step; one run a rail at a time;
+/// and each failure leaving the rail as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rails_claude_chooses_and_changes_a_rails_checks() {
+    use nodus_core::domain::{CheckKind, RailProcessor};
+    let world = World::new().await;
+    let nodus = world.start().await;
+    let project = plain_project(&world, &nodus, "shop").await;
+    let rails = nodus.rails();
+    let ideas = named_rail(&nodus, &project.id, "Ideas", 1.0, RailProcessor::Fresh).await;
+    let rail = named_rail(&nodus, &project.id, "Building", 2.0, RailProcessor::Fresh).await;
+    arrow(&nodus, &project.id, "l1", &ideas.id, &rail.id).await;
+    let log = world.root().join("log");
+
+    // CHECK-087: what the board's toast would say; none changes the rail.
+    let err = rails.draft_checks(&project.id, "gone").await.unwrap_err();
+    assert_eq!(
+        (err.channel, err.message()),
+        ("rails:draft-checks", "That rail is gone")
+    );
+    let err = rails.draft_checks(&project.id, &rail.id).await.unwrap_err();
+    assert_eq!(
+        err.message(),
+        "Claude couldn’t choose checks: claude exited with code 0"
+    );
+    answer_with(&log, json!({ "before": "", "checks": [], "ci": false, "from": "" }));
+    let err = rails.draft_checks(&project.id, &rail.id).await.unwrap_err();
+    assert_eq!(err.message(), "Claude found no checks for “Building”");
+    let err = rails
+        .change_checks(&project.id, &rail.id, "  ", true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.channel, err.message()),
+        ("rails:change-checks", "Say what to check")
+    );
+    assert_eq!(rails_now(&nodus, &project.id).await[1].checks, None);
+
+    // `Add checks`, slowly enough to try another meanwhile.
+    answer_with(
+        &log,
+        json!({
+            "before": "npm ci", "ci": true, "from": "package.json and .github/workflows/ci.yml",
+            "checks": [
+                { "kind": "command", "name": "npm lint", "text": "npm run lint", "ciOnly": false, "careful": false },
+                { "kind": "command", "name": "npm test", "text": "npm test", "ciOnly": false, "careful": false },
+                { "kind": "command", "name": "e2e", "text": "npm run e2e", "ciOnly": true, "careful": false }
+            ]
+        }),
+    );
+    std::fs::write(log.join("answer.delay"), "2").unwrap();
+    let choosing = tokio::spawn({
+        let (nodus, project_id, rail_id) = (nodus.clone(), project.id.clone(), rail.id.clone());
+        async move { nodus.rails().draft_checks(&project_id, &rail_id).await }
+    });
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let err = rails
+        .change_checks(&project.id, &rail.id, "lint too", true)
+        .await
+        .unwrap_err();
+    assert_eq!(err.message(), "Its checks are being changed already");
+    let set = choosing.await.unwrap().unwrap();
+    std::fs::remove_file(log.join("answer.delay")).unwrap();
+    let checks = set.rail.checks.clone().unwrap();
+    let lines: Vec<(&str, bool)> = checks.list.iter().map(|c| (c.text.as_str(), c.ci_only)).collect();
+    assert_eq!(
+        lines,
+        [("npm run lint", false), ("npm test", false), ("npm run e2e", true)]
+    );
+    assert!(checks.list.iter().all(|c| c.id.len() == 8));
+    assert_eq!(
+        (checks.before.as_deref(), checks.ci, checks.from.as_deref()),
+        (Some("npm ci"), true, Some("package.json and .github/workflows/ci.yml"))
+    );
+    // One step: the rail as it was and is (RAIL-186).
+    let was = rails_now(&nodus, &project.id).await;
+    assert_eq!(was[1], set.rail);
+    assert_eq!(set.change.rails.len(), 1);
+    assert_eq!(set.change.rails[0].0.as_ref().map(|r| r.checks.clone()), Some(None));
+    // CHECK-084: asked about the rail, read-only, in the project's folder.
+    let asked = asked_with(&log, &nodus_actions::choose_system_prompt());
+    assert_eq!(asked.len(), 2, "the stand-in logs only the runs it answers");
+    let args = asked.last().unwrap();
+    assert_eq!(&args[..3], ["-p", "--model", "sonnet"]);
+    assert!(args.contains(&"Read,Glob,Grep".to_owned()));
+    assert_eq!(
+        args.last().unwrap(),
+        "Choose the checks for the rail “Building”.\n\n- Building: a fresh session for each ticket, 2 at a time, simple.\nIts tickets come from: Ideas."
+    );
+
+    // `Add a check…`: Claude makes the words an agent check, careful; an
+    // empty Before line keeps the rail's.
+    answer_with(
+        &log,
+        json!({
+            "check": { "kind": "agent", "name": "", "text": "The PR shows the change in light and dark", "ciOnly": false, "careful": true },
+            "before": ""
+        }),
+    );
+    let set = rails
+        .change_checks(&project.id, &rail.id, "  screenshots in light and dark  ", true)
+        .await
+        .unwrap();
+    let checks = set.rail.checks.clone().unwrap();
+    let last = checks.list.last().unwrap();
+    assert_eq!(
+        (last.kind, last.text.as_str(), last.careful),
+        (CheckKind::Agent, "The PR shows the change in light and dark", true)
+    );
+    assert_eq!((checks.list.len(), checks.before.as_deref()), (4, Some("npm ci")));
+    let asked = asked_with(&log, &nodus_actions::add_system_prompt());
+    assert_eq!(
+        asked[0].last().unwrap(),
+        "Add a check to the rail “Building”. The user wrote:\n\nscreenshots in light and dark\n\nIts checks now:\n\
+         - command: npm run lint\n- command: npm test\n- command, CI only: npm run e2e\nBefore: npm ci\n\
+         It waits for CI on the pull request."
+    );
+    // CHECK-085: one it has already isn't added twice.
+    let err = rails
+        .change_checks(&project.id, &rail.id, "light and dark", true)
+        .await
+        .unwrap_err();
+    assert_eq!(err.message(), "It has that check already");
+
+    // `Change them…`: the whole list as the words change it; a line that
+    // stays keeps its id.
+    let test_id = checks.list[1].id.clone();
+    answer_with(
+        &log,
+        json!({
+            "before": "npm ci", "ci": true, "from": "package.json",
+            "checks": [
+                { "kind": "command", "name": "", "text": "npm test", "ciOnly": false, "careful": false },
+                { "kind": "command", "name": "e2e", "text": "npm run e2e", "ciOnly": true, "careful": false }
+            ]
+        }),
+    );
+    let set = rails
+        .change_checks(&project.id, &rail.id, "drop lint and the agent check", false)
+        .await
+        .unwrap();
+    let checks = set.rail.checks.clone().unwrap();
+    let lines: Vec<&str> = checks.list.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(lines, ["npm test", "npm run e2e"]);
+    assert_eq!(checks.list[0].id, test_id);
+    assert_eq!(checks.list[0].name.as_deref(), Some("npm test"), "its name stays");
+    let asked = asked_with(&log, &nodus_actions::change_system_prompt());
+    assert!(
+        asked[0]
+            .last()
+            .unwrap()
+            .starts_with("Change the checks of the rail “Building”. The user wrote:\n\ndrop lint and the agent check\n\nIts checks now:\n- command: npm run lint\n")
+    );
+    // A failure says so, and an answer with nothing takes them all away.
+    std::fs::write(
+        log.join("answer.json"),
+        r#"{"type":"result","is_error":true,"result":"Not logged in"}"#,
+    )
+    .unwrap();
+    let err = rails
+        .change_checks(&project.id, &rail.id, "x", false)
+        .await
+        .unwrap_err();
+    assert_eq!(err.message(), "Claude couldn’t change the checks: Not logged in");
+    answer_with(&log, json!({ "before": "", "checks": [], "ci": false, "from": "" }));
+    let set = rails
+        .change_checks(&project.id, &rail.id, "no checks", false)
+        .await
+        .unwrap();
+    assert_eq!(set.rail.checks, None);
+    world.stop(nodus).await;
+}
+
+/// 28 CHECK-088: a reported ticket's check that couldn't run has Claude
+/// fix the rail's Before line (the stand-in's answer), applied as one step
+/// that glows, and runs again with it, no try spent: the ticket is done.
+/// One that still can't run after the fix needs the user, still with no
+/// try spent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rails_claude_fixes_the_setup_of_a_check_that_couldnt_run() {
+    use nodus_core::domain::{CheckEnd, CheckState, Event, TicketStatus};
+    let world = World::new().await;
+    let nodus = world.start().await;
+    let repo = world.repo("shop").await;
+    std::fs::write(repo.join("README.md"), "shop\n").unwrap();
+    git(&repo, &["add", "-A"]).await;
+    git(&repo, &["commit", "-qm", "First"]).await;
+    let config = json!({ "projects": { repo.to_string_lossy(): { "hasTrustDialogAccepted": true } } });
+    std::fs::write(world.home.join(".claude.json"), config.to_string()).unwrap();
+    let project = nodus
+        .projects()
+        .add(Some(repo.to_string_lossy().into_owned()))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut events = Events::new(&nodus);
+    let rails = nodus.rails();
+    let rail = rails.create(&project.id, None, None).await.unwrap();
+    // `./tool.sh` isn't there until something sets it up.
+    let patch: nodus_core::RailPatch = serde_json::from_value(json!({
+        "checks": { "list": [
+            { "id": "", "kind": "command", "text": "test -f notes.txt" },
+            { "id": "", "kind": "command", "text": "./tool.sh" }
+        ] }
+    }))
+    .unwrap();
+    rails.change(&project.id, &rail.id, &patch).await.unwrap();
+    let ticket = rails
+        .add_ticket(
+            &project.id,
+            &rail.id,
+            &new_ticket("Notes", "Write notes.txt.", &[], &[]),
+        )
+        .await
+        .unwrap();
+    let working = ticket_until(&nodus, &project.id, &ticket.id, |t| !t.sessions.is_empty()).await;
+    let session = working.sessions[0].clone();
+    let log = world.root().join("log");
+    let set_up = "printf '#!/bin/sh\\necho tool ready\\n' > tool.sh && chmod +x tool.sh";
+    answer_with(
+        &log,
+        json!({ "setup": ["./tool.sh"], "before": set_up, "why": "tool.sh wasn’t there: the Before line makes it." }),
+    );
+    report_done(&world, &nodus, &project.id, &ticket.id, Some("notes.txt")).await;
+
+    // The fix lands on the rail as one step, for the window to glow.
+    let fixed = events.until(|e| matches!(e, Event::RailSetupFixed { .. })).await;
+    let Event::RailSetupFixed { rail_id, change, .. } = fixed else {
+        unreachable!()
+    };
+    assert_eq!(rail_id, rail.id);
+    assert_eq!(change["rails"][0][0]["checks"]["before"], Value::Null);
+    assert_eq!(change["rails"][0][1]["checks"]["before"], set_up);
+    // Done on its first try: its session was never sent back (a done
+    // ticket's tries go back to 0, RAIL-065).
+    let done = ticket_until(&nodus, &project.id, &ticket.id, |t| t.status == TicketStatus::Done).await;
+    let run = done.check_run.clone().unwrap();
+    assert_eq!((run.end, run.fixing), (Some(CheckEnd::Passed), false));
+    let before = run.before.clone().expect("the fixed Before line ran");
+    assert_eq!(
+        (before.text.as_str(), before.state, before.reason.as_deref()),
+        (
+            set_up,
+            CheckState::Passed,
+            Some("tool.sh wasn’t there: the Before line makes it.")
+        )
+    );
+    assert!(run.steps.iter().all(|s| s.state == CheckState::Passed), "{run:?}");
+    assert_eq!(
+        rails_now(&nodus, &project.id).await[0]
+            .checks
+            .as_ref()
+            .unwrap()
+            .before
+            .as_deref(),
+        Some(set_up)
+    );
+    // CHECK-088: Claude heard what couldn't run, in the ticket's worktree.
+    let asked = asked_with(&log, nodus_actions::FIX_SYSTEM_PROMPT);
+    assert_eq!(asked.len(), 1);
+    let prompt = asked[0].last().unwrap();
+    assert!(
+        prompt.starts_with(
+            "The rail “Rail”. It has no Before line.\n\n./tool.sh: `./tool.sh` couldn’t start (exit code 127). Its last lines:\n```\n"
+        ),
+        "{prompt}"
+    );
+    assert!(prompt.contains("tool.sh"), "{prompt}");
+    // No try spent: its session was never sent back.
+    assert_eq!(runs(&world, &session, 1).await.len(), 1);
+
+    // A check the fix doesn't help still can't run: the user's, no try spent.
+    let patch: nodus_core::RailPatch = serde_json::from_value(json!({
+        "checks": { "list": [{ "id": "", "kind": "command", "text": "./missing.sh" }], "before": "true" }
+    }))
+    .unwrap();
+    let other = rails.create(&project.id, None, None).await.unwrap();
+    rails.change(&project.id, &other.id, &patch).await.unwrap();
+    let ticket = rails
+        .add_ticket(&project.id, &other.id, &new_ticket("More", "Write more.txt.", &[], &[]))
+        .await
+        .unwrap();
+    ticket_until(&nodus, &project.id, &ticket.id, |t| !t.sessions.is_empty()).await;
+    answer_with(
+        &log,
+        json!({ "setup": ["./missing.sh"], "before": "echo set up", "why": "It wants setting up." }),
+    );
+    report_done(&world, &nodus, &project.id, &ticket.id, Some("more.txt")).await;
+    let needs = ticket_until(&nodus, &project.id, &ticket.id, |t| t.status == TicketStatus::NeedsYou).await;
+    assert_eq!(
+        (needs.tries, needs.reason.as_deref()),
+        (1, Some("Checks couldn’t run: ./missing.sh"))
+    );
+    let run = needs.check_run.unwrap();
+    assert_eq!(run.end, Some(CheckEnd::CouldntRun));
+    assert_eq!(
+        run.before.as_ref().map(|b| (b.text.as_str(), b.state)),
+        Some(("echo set up", CheckState::Passed))
+    );
+    assert_eq!(
+        (run.steps[0].state, run.steps[0].exit),
+        (CheckState::CouldntRun, Some(127))
+    );
+    assert_eq!(
+        asked_with(&log, nodus_actions::FIX_SYSTEM_PROMPT).len(),
+        2,
+        "once a run"
     );
     world.stop(nodus).await;
 }

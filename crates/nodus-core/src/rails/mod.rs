@@ -10,7 +10,10 @@
 //! (`rails:suggest`, RAIL-179…RAIL-181), its answers kept in memory
 //! (`guesses.rs`), and sets a rail up from one line (`rails:draft-rail`,
 //! RAIL-182…RAIL-186): a rail has one draft at a time, and its tickets
-//! wait while it runs (RAIL-177).
+//! wait while it runs (RAIL-177). A rail's checks (spec 28) run in
+//! `checks.rs`, `agents.rs` and `ci.rs`; Claude chooses and changes them
+//! (`rails:draft-checks`, `rails:change-checks`, CHECK-084…CHECK-087), one
+//! run at a time a rail.
 //!
 //! On a Nodus server (18 SRV-220…SRV-234) its own core steps its boards'
 //! rails, whether or not anyone's app is open; a member's app sends a
@@ -35,6 +38,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use nodus_board::geometry::Point;
+use nodus_board::rails::checks::{BEING_CHANGED, HAS_IT, RailChecksSet, SAY_WHAT, none_found};
 use nodus_board::rails::setup::{BEING_SET_UP, UPDATE_FOR_SETUP};
 use nodus_board::rails::{NOT_ON_SERVERS, NewTicket, RAIL_GONE, RailPatch, RailSetUp, TicketPatch, UPDATE_THE_SERVER};
 use nodus_domain::{BoardRail, BoardTicket, Event, SessionCard, SessionStatus, Transfer, ViewEvent};
@@ -117,6 +121,9 @@ pub(crate) struct Rails {
     drafting: Mutex<HashSet<String>>,
     /// RAIL-181: each board's guesses, kept until the app quits.
     guesses: Arc<guesses::Guesses>,
+    /// 28 CHECK-087: the rails Claude is choosing or changing the checks
+    /// of, by id: one run at a time each.
+    changing_checks: Mutex<HashSet<String>>,
     /// 28 CHECK-012…CHECK-014: tickets' runs of their rails' checks.
     checks: checks::Checks,
 }
@@ -130,6 +137,18 @@ pub(crate) struct Drafting<'a> {
 impl Drop for Drafting<'_> {
     fn drop(&mut self) {
         lock(&self.rails.drafting).remove(&self.rail_id);
+    }
+}
+
+/// CHECK-087: Claude choosing or changing a rail's checks, until dropped.
+pub(crate) struct ChangingChecks<'a> {
+    rails: &'a Rails,
+    rail_id: String,
+}
+
+impl Drop for ChangingChecks<'_> {
+    fn drop(&mut self) {
+        lock(&self.rails.changing_checks).remove(&self.rail_id);
     }
 }
 
@@ -207,6 +226,17 @@ impl Inner {
             rails: &self.rails,
             rail_id: rail_id.to_owned(),
         })
+    }
+
+    /// CHECK-087: Claude chooses or changes a rail's checks until the
+    /// guard is dropped; none while a run of that rail goes already.
+    pub(crate) fn changing_checks(&self, rail_id: &str) -> Option<ChangingChecks<'_>> {
+        lock(&self.rails.changing_checks)
+            .insert(rail_id.to_owned())
+            .then(|| ChangingChecks {
+                rails: &self.rails,
+                rail_id: rail_id.to_owned(),
+            })
     }
 
     /// TICKET-065: the rails whose draft runs, whose tickets don't start.
@@ -449,6 +479,28 @@ impl RailsApi<'_> {
             Some(false) => Err(CommandError::new(channel, UPDATE_FOR_SETUP)),
             Some(true) | None => Ok(Some(route)),
         }
+    }
+
+    /// 28 CHECK-134: Claude's runs about a rail's checks go to a server
+    /// whose hello says `checks` as well as `rails`; one that doesn't is
+    /// refused here, without asking it.
+    fn checks_server(&self, channel: &'static str, project_id: &str) -> CommandResult<Option<Route>> {
+        let Some(route) = self.server(channel, project_id)? else {
+            return Ok(None);
+        };
+        match self.nodus.server_says(route.server_id(), nodus_remote::wire::CHECKS) {
+            Some(false) => Err(CommandError::new(channel, checks::NOT_ON_THIS_SERVER)),
+            Some(true) | None => Ok(Some(route)),
+        }
+    }
+
+    /// The project's folder, where Claude reads the repository.
+    fn repo(&self, channel: &'static str, project_id: &str) -> CommandResult<PathBuf> {
+        self.nodus
+            .inner
+            .store
+            .read(|state| state.project(project_id).map(|p| PathBuf::from(&p.repo_path)))
+            .on(channel)
     }
 
     /// SRV-228: rails and tickets a member made on a server's board record
@@ -803,9 +855,16 @@ impl RailsApi<'_> {
                     from: &asked.from,
                     to: &asked.to,
                 };
-                let draft = nodus_actions::draft_rail(&*inner.runner, &env, &repo, &ask, sentence)
+                let mut draft = nodus_actions::draft_rail(&*inner.runner, &env, &repo, &ask, sentence)
                     .await
                     .map_err(|err| CommandError::new(CHANNEL, err.message()))?;
+                // 28 CHECK-134: a server that doesn't say `checks` leaves
+                // them out, so its tickets are done as before.
+                if inner.hosted().is_some() && !checks::server_runs_checks() {
+                    for rail in std::iter::once(&mut draft.rail).chain(&mut draft.more) {
+                        rail.checks = None;
+                    }
+                }
                 // RAIL-184: applied with no step under way, and no ticket
                 // starts while its brains do.
                 let _step = inner.rails.step.lock().await;
@@ -873,6 +932,132 @@ impl RailsApi<'_> {
             .await?;
         self.changed(project_id);
         Ok(back)
+    }
+
+    /// `rails:draft-checks` (28 CHECK-084): `Add checks`. Claude chooses
+    /// the rail's checks in a quick headless `claude -p` in the project's
+    /// folder that may only read it, told the rail's line and its arrows,
+    /// and they're applied at once as one step (CHECK-087): merged with
+    /// what the user changed meanwhile, saved once, the rails stepped. A
+    /// rail has one such run at a time. An answer with no check and no CI
+    /// fails, as each failure does, leaving the rail as it was.
+    pub async fn draft_checks(&self, project_id: &str, rail_id: &str) -> CommandResult<RailChecksSet> {
+        const CHANNEL: &str = "rails:draft-checks";
+        if let Some(route) = self.checks_server(CHANNEL, project_id)? {
+            let (project_id, rail_id) = (project_id.to_owned(), rail_id.to_owned());
+            return route.call(Request::RailsDraftChecks { project_id, rail_id }).await;
+        }
+        let set = self
+            .nodus
+            .on_core(async {
+                let inner = &self.nodus.inner;
+                let _changing = inner
+                    .changing_checks(rail_id)
+                    .ok_or_else(|| CommandError::new(CHANNEL, BEING_CHANGED))?;
+                let asked = inner
+                    .board
+                    .checks_context(project_id, rail_id)
+                    .ok_or_else(|| CommandError::new(CHANNEL, RAIL_GONE))?;
+                let repo = self.repo(CHANNEL, project_id)?;
+                let env = self.nodus.env().await;
+                let ask = nodus_actions::ChecksAsk {
+                    name: &asked.rail.name,
+                    line: &asked.line,
+                    from: &asked.from,
+                    to: &asked.to,
+                };
+                let checks = nodus_actions::choose_checks(&*inner.runner, &env, &repo, &ask)
+                    .await
+                    .map_err(|err| CommandError::new(CHANNEL, err.message(nodus_actions::ChecksRun::Choose)))?;
+                if !checks.any() {
+                    return Err(CommandError::new(CHANNEL, none_found(&asked.rail.name)));
+                }
+                let _step = inner.rails.step.lock().await;
+                inner
+                    .board
+                    .set_rail_checks(project_id, rail_id, asked.rail.checks.as_ref(), &checks)
+                    .on(CHANNEL)
+            })
+            .await?;
+        self.changed(project_id);
+        Ok(set)
+    }
+
+    /// `rails:change-checks` (CHECK-085, CHECK-086): `Add a check…` (`add`)
+    /// or `Change them…`, from the user's words (at most 300 units). Claude
+    /// makes the words one check, a command or an agent check, careful or
+    /// CI's only, put at the end of the list with the Before line it needs;
+    /// or writes the whole list as the words change it, none at all
+    /// removing them. Applied as `rails:draft-checks`'s are (CHECK-087).
+    pub async fn change_checks(
+        &self,
+        project_id: &str,
+        rail_id: &str,
+        words: &str,
+        add: bool,
+    ) -> CommandResult<RailChecksSet> {
+        const CHANNEL: &str = "rails:change-checks";
+        if let Some(route) = self.checks_server(CHANNEL, project_id)? {
+            let (project_id, rail_id, words) = (project_id.to_owned(), rail_id.to_owned(), words.to_owned());
+            return route
+                .call(Request::RailsChangeChecks {
+                    project_id,
+                    rail_id,
+                    words,
+                    add,
+                })
+                .await;
+        }
+        let words = nodus_domain::js::slice_utf16(nodus_domain::js::trim(words), 0, nodus_actions::WORDS_MAX);
+        if words.is_empty() {
+            return Err(CommandError::new(CHANNEL, SAY_WHAT));
+        }
+        let set = self
+            .nodus
+            .on_core(async {
+                let inner = &self.nodus.inner;
+                let _changing = inner
+                    .changing_checks(rail_id)
+                    .ok_or_else(|| CommandError::new(CHANNEL, BEING_CHANGED))?;
+                let asked = inner
+                    .board
+                    .rail(project_id, rail_id)
+                    .ok_or_else(|| CommandError::new(CHANNEL, RAIL_GONE))?;
+                let repo = self.repo(CHANNEL, project_id)?;
+                let env = self.nodus.env().await;
+                let (name, was) = (asked.name.as_str(), asked.checks.as_ref());
+                let failed = |err: nodus_actions::ChecksError| {
+                    CommandError::new(CHANNEL, err.message(nodus_actions::ChecksRun::Change))
+                };
+                let checks = if add {
+                    let added = nodus_actions::add_check(&*inner.runner, &env, &repo, name, &words, was)
+                        .await
+                        .map_err(failed)?;
+                    let mut checks = was.cloned().unwrap_or_default();
+                    let same = |c: &nodus_domain::RailCheck| c.kind == added.check.kind && c.text == added.check.text;
+                    if checks.list.iter().any(same) {
+                        return Err(CommandError::new(CHANNEL, HAS_IT));
+                    }
+                    checks.list.push(added.check);
+                    // An empty Before line keeps the rail's.
+                    if added.before.is_some() {
+                        checks.before = added.before;
+                    }
+                    checks
+                } else {
+                    nodus_actions::change_checks(&*inner.runner, &env, &repo, name, &words, was)
+                        .await
+                        .map_err(failed)?
+                };
+                let _step = inner.rails.step.lock().await;
+                inner
+                    .board
+                    .set_rail_checks(project_id, rail_id, was, &checks)
+                    .on(CHANNEL)
+            })
+            .await?;
+        self.changed(project_id);
+        Ok(set)
     }
 
     /// `rails:change-ticket` (TICKET-023, TICKET-024): its title, brief,

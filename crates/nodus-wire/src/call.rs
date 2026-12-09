@@ -386,6 +386,19 @@ calls! {
         #[serde(default)]
         rail: Value,
     },
+    /// `RailChecksSet` (28 CHECK-084): `{ rail, change }`, Claude's checks
+    /// for the rail, chosen and applied on a server that says `checks`
+    /// (CHECK-131, CHECK-134).
+    RailsDraftChecks = "rails:draft-checks" { project_id: String, rail_id: String },
+    /// `RailChecksSet` (CHECK-085, CHECK-086): `{ rail, change }`, the
+    /// rail's checks as the user's words add to or change them.
+    RailsChangeChecks = "rails:change-checks" {
+        project_id: String,
+        rail_id: String,
+        words: String,
+        #[serde(default)]
+        add: bool,
+    },
     /// `BoardTicket`: `patch` is `{ title?, brief?, doneWhen?, needs?,
     /// links? }` (TICKET-023).
     RailsChangeTicket = "rails:change-ticket" {
@@ -753,6 +766,8 @@ mod tests {
             "rails:suggest",
             "rails:draft-rail",
             "rails:restore",
+            "rails:draft-checks",
+            "rails:change-checks",
             "rails:change-ticket",
             "rails:remove-ticket",
             "rails:note-to-ticket",

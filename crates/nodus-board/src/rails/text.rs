@@ -5,6 +5,7 @@
 //! (RAIL-187…RAIL-189).
 
 use nodus_domain::js::{slice_utf16, trim};
+use nodus_domain::markdown::fenced;
 use nodus_domain::{
     BoardLink, BoardRail, BoardTicket, CheckEnd, CheckRun, CheckState, CheckStep, CheckStepKind, CiState, RailMode,
     RailProcessor, TicketReport, Transfer, branch_slug, parse_label,
@@ -327,19 +328,6 @@ fn failed_block(step: &CheckStep) -> String {
         Some(tail) => format!("{what} Its last lines:\n{}", fenced(tail)),
         None => format!("{what} It printed nothing."),
     }
-}
-
-/// Lines in a fenced block whose fence is longer than any run of
-/// backticks in them.
-fn fenced(lines: &str) -> String {
-    let mut longest = 0;
-    let mut run = 0;
-    for c in lines.chars() {
-        run = if c == '`' { run + 1 } else { 0 };
-        longest = longest.max(run);
-    }
-    let fence = "`".repeat((longest + 1).max(3));
-    format!("{fence}\n{lines}\n{fence}")
 }
 
 /// CHECK-024: how long a check took: `45s`, `1m 12s` under 10 minutes,
@@ -1204,6 +1192,7 @@ mod tests {
                 ci: None,
                 end: Some(CheckEnd::Failed),
                 ended_at: Some(2.0),
+                fixing: false,
             }),
             ..t41()
         }

@@ -537,7 +537,9 @@ if [ "$1" = "-p" ]; then
       printf '%s\n--\n' "$last" >> "$LOG/guessed"
       echo '{"type":"result","is_error":false,"result":"","structured_output":{"guesses":[{"label":"Review the PRs","sentence":"Review each pull request, fix what you find and approve it."},{"label":"Release","sentence":"Tag a release once a week."},{"label":"Fix CI","sentence":"Fix what breaks the build."}]}}' ;;
     *doneWhen*) echo '{"type":"result","is_error":false,"result":"","structured_output":{"title":"Add a CSV export","brief":"Let people export their orders as a CSV file from the orders page.","doneWhen":["The export button downloads every order"],"links":[]}}' ;;
-    *"Set up the rail"*) echo '{"type":"result","is_error":false,"result":"","structured_output":{"rail":{"name":"Review","job":"Review the PR and approve it.","does":"reviews each PR","processor":"fresh","pace":1,"brain":false},"more":[{"name":"Merge","job":"Merge the PR.","does":"merges each PR","processor":"session","pace":1,"brain":false}],"arrows":[{"from":"Review","to":"Merge","transfer":"move"}]}}' ;;
+    *"Choose the checks for the rail"*) echo '{"type":"result","is_error":false,"result":"","structured_output":{"before":"npm ci","checks":[{"kind":"command","name":"npm test","text":"npm test","ciOnly":false,"careful":false}],"ci":true,"from":"package.json"}}' ;;
+    *"Change the checks of the rail"*) echo '{"type":"result","is_error":false,"result":"","structured_output":{"before":"npm ci","checks":[{"kind":"command","name":"npm test","text":"npm test","ciOnly":false,"careful":false},{"kind":"command","name":"npm lint","text":"npm run lint","ciOnly":false,"careful":false}],"ci":true,"from":"package.json"}}' ;;
+    *"Set up the rail"*) echo '{"type":"result","is_error":false,"result":"","structured_output":{"rail":{"name":"Review","job":"Review the PR and approve it.","does":"reviews each PR","processor":"fresh","pace":1,"brain":false,"checks":{"before":"","checks":[{"kind":"command","name":"npm test","text":"npm test","ciOnly":false,"careful":false}],"ci":true,"from":"package.json"}},"more":[{"name":"Merge","job":"Merge the PR.","does":"merges each PR","processor":"session","pace":1,"brain":false}],"arrows":[{"from":"Review","to":"Merge","transfer":"move"}]}}' ;;
     *) echo '{"type":"result","is_error":false,"result":"OK"}' ;;
   esac
   exit 0
@@ -2069,6 +2071,9 @@ async fn an_app_sets_a_rail_up_on_the_server() {
         (setup.rail.name.as_str(), setup.rail.does.as_deref(), setup.rail.pace),
         ("Review", Some("reviews each PR"), 1)
     );
+    // 28 CHECK-134: a server that doesn't say `checks` leaves the draft's
+    // checks out, so its tickets are done as before.
+    assert_eq!(setup.rail.checks, None);
     let merge = setup.made.first().cloned().expect("Merge");
     assert_eq!(merge.name, "Merge");
     assert_eq!(setup.change.rails.len(), 2);
@@ -2107,6 +2112,78 @@ async fn an_app_sets_a_rail_up_on_the_server() {
     );
     let refused = app.rails().restore(&project.id, &merge).await.unwrap_err();
     assert_eq!(refused.channel, "rails:restore");
+}
+
+/// 28 CHECK-131, CHECK-133, CHECK-134: `Add checks` and `Change them…` on
+/// a server's board go to the server once its hello says `checks`: Claude
+/// runs there and the checks land on its board, the step coming back for
+/// the member's history. A server whose hello says `rails` but not
+/// `checks` is refused without asking it, as is every server today.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_asks_claude_for_a_rails_checks_on_the_server() {
+    let world = World::new(&[("Alpha", "tok-alpha")]).await;
+    let _host = world.host();
+    let server = world.serve();
+    let hello = nodus_wire::client::hello(&server.url).await.unwrap();
+    assert!(!hello.features.iter().any(|f| f == "checks"), "{:?}", hello.features);
+    let (alice, _a) = server.connect(ALICE_TOKEN).await;
+    let project = world.shop(&alice).await;
+    let at = nodus_core::Point { x: 0.0, y: 0.0 };
+
+    // Today's server: refused, without asking it.
+    let app = world.app("today").await;
+    let added = app.servers().add(&server.url, ALICE_TOKEN).await.unwrap();
+    connected(&app, &added.id).await;
+    app.servers().link(&added.id, &project.id).await.unwrap();
+    let made = app.rails().create(&project.id, Some(at), None).await.unwrap();
+    let refused = app.rails().draft_checks(&project.id, &made.id).await.unwrap_err();
+    let words = "This server can’t run checks yet. Update the server in Settings → Servers.";
+    assert_eq!((refused.channel, refused.message()), ("rails:draft-checks", words));
+    let refused = app
+        .rails()
+        .change_checks(&project.id, &made.id, "lint too", true)
+        .await
+        .unwrap_err();
+    assert_eq!((refused.channel, refused.message()), ("rails:change-checks", words));
+    assert_eq!(rail(&board(&alice, &project).await, &made.id).unwrap().checks, None);
+
+    // A server that says `checks`: chosen and applied there.
+    let front = old_hello(&server.url, &["rails", "coordinators", "rail-setup", "checks"]).await;
+    let app = world.app("later").await;
+    let added = app.servers().add(&front, ALICE_TOKEN).await.unwrap();
+    connected(&app, &added.id).await;
+    app.servers().link(&added.id, &project.id).await.unwrap();
+    let set = app.rails().draft_checks(&project.id, &made.id).await.unwrap();
+    let checks = set.rail.checks.clone().expect("its checks");
+    assert_eq!(
+        (checks.list[0].text.as_str(), checks.before.as_deref(), checks.ci),
+        ("npm test", Some("npm ci"), true)
+    );
+    assert_eq!(set.change.rails.len(), 1, "the step, for Alice's history");
+    let seen = rail(&board(&alice, &project).await, &made.id).unwrap();
+    assert_eq!(seen.checks, set.rail.checks);
+    let set = app
+        .rails()
+        .change_checks(&project.id, &made.id, "lint too", false)
+        .await
+        .unwrap();
+    let lines: Vec<&str> = set
+        .rail
+        .checks
+        .as_ref()
+        .unwrap()
+        .list
+        .iter()
+        .map(|c| c.text.as_str())
+        .collect();
+    assert_eq!(lines, ["npm test", "npm run lint"]);
+    assert_eq!(set.rail.checks.as_ref().unwrap().list[0].id, checks.list[0].id);
+    let refused = app
+        .rails()
+        .change_checks(&project.id, &made.id, " ", true)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.message(), "Say what to check");
 }
 
 /// The prompts of the guessing runs the stand-in saw on the server

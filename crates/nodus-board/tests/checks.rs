@@ -1,7 +1,9 @@
-//! A rail's checks on the board (spec 28, parts A and B): set through
+//! A rail's checks on the board (spec 28, parts A, B and D): set through
 //! `rails:change` as a step for ⌘Z, a ticket `checking` once its session
 //! reports it done, what that changes for its rail and its moves, and how
 //! a run ends: done, a failed try with what failed, or the user's.
+//! Claude's checks applied with what the user changed meanwhile, and a
+//! run's commands after Claude fixed the setup (part D).
 
 #![allow(clippy::needless_pass_by_value)]
 
@@ -9,7 +11,9 @@ mod common;
 
 use common::*;
 use nodus_board::geometry::Point;
-use nodus_board::rails::checks::{BEFORE_FAILED, NOT_AFTER_CHECKS, Restart, RunEnded};
+use nodus_board::rails::checks::{
+    BEFORE_FAILED, Fixed, NOT_AFTER_CHECKS, Restart, RunEnded, fix_steps, fixed_before, named_steps,
+};
 use nodus_board::rails::order::{self, Tickets};
 use nodus_board::rails::setup::rail_patch;
 use nodus_board::rails::text::TryFailure;
@@ -583,4 +587,251 @@ async fn check_036_create_rail_takes_checks_and_list_rails_gives_them() {
         .create_rail_from("p", A, &json!({ "name": "Review", "checks": { "before": "npm ci" } }))
         .unwrap();
     assert!(bare.answer.get("checks").is_none());
+}
+
+/// A line of Claude's checks, with no id.
+fn claudes(kind: CheckKind, text: &str) -> RailCheck {
+    RailCheck::new("", kind, text)
+}
+
+/// 28 CHECK-087: Claude's checks land at once as one step, line by line
+/// with what the user changed while Claude worked: a line ticked off
+/// stays off and keeps its id, a line the user took away stays away, one
+/// they added stays, and so does CI they turned on; the rest is Claude's.
+#[tokio::test]
+async fn check_087_claudes_checks_keep_what_the_user_changed_meanwhile() {
+    let f = Fixture::new();
+    let rail = f
+        .board
+        .create_rail("p", Some(Point { x: 3000.0, y: 0.0 }), None)
+        .unwrap();
+    let patch =
+        |checks: serde_json::Value| -> RailPatch { serde_json::from_value(json!({ "checks": checks })).unwrap() };
+    let was = f
+        .board
+        .change_rail(
+            "p",
+            &rail.id,
+            &patch(json!({ "before": "npm ci", "list": [
+                { "id": "", "kind": "command", "text": "cargo fmt --check" },
+                { "id": "", "kind": "command", "text": "make lint" },
+                { "id": "", "kind": "command", "text": "cargo test" }
+            ] })),
+        )
+        .unwrap();
+    let was_checks = was.checks.clone().unwrap();
+    let (fmt, test) = (&was_checks.list[0], &was_checks.list[2]);
+    // Meanwhile: fmt ticked off, make lint gone, cargo doc added, CI on.
+    let mut meanwhile = was_checks.clone();
+    meanwhile.list[0].off = true;
+    meanwhile.list.remove(1);
+    meanwhile.list.push(RailCheck::new("", CheckKind::Command, "cargo doc"));
+    meanwhile.ci = true;
+    let now = f
+        .board
+        .change_rail(
+            "p",
+            &rail.id,
+            &RailPatch {
+                checks: Some(Some(meanwhile)),
+                ..RailPatch::default()
+            },
+        )
+        .unwrap();
+    f.events.take();
+    let mut careful = claudes(CheckKind::Agent, "The PR shows the change in light and dark");
+    careful.careful = true;
+    let claude = RailChecks {
+        list: vec![
+            claudes(CheckKind::Command, "cargo test"),
+            claudes(CheckKind::Command, "cargo clippy -- -D warnings"),
+            claudes(CheckKind::Command, "make lint"),
+            claudes(CheckKind::Command, "cargo fmt --check"),
+            careful,
+        ],
+        before: Some("npm ci && docker compose up -d".into()),
+        ci: false,
+        from: Some(".github/workflows/ci.yml".into()),
+        ..RailChecks::default()
+    };
+    let set = f
+        .board
+        .set_rail_checks("p", &rail.id, was.checks.as_ref(), &claude)
+        .unwrap();
+    let checks = set.rail.checks.clone().unwrap();
+    let lines: Vec<(&str, bool)> = checks.list.iter().map(|c| (c.text.as_str(), c.off)).collect();
+    assert_eq!(
+        lines,
+        [
+            ("cargo test", false),
+            ("cargo clippy -- -D warnings", false),
+            ("cargo fmt --check", true),
+            ("The PR shows the change in light and dark", false),
+            ("cargo doc", false),
+        ]
+    );
+    assert_eq!(checks.list[0].id, test.id, "a line keeps its id");
+    assert_eq!(checks.list[2].id, fmt.id);
+    assert!(checks.list[1].id.len() == 8 && checks.list[3].careful);
+    assert_eq!(
+        (checks.before.as_deref(), checks.ci, checks.from.as_deref()),
+        (
+            Some("npm ci && docker compose up -d"),
+            true,
+            Some(".github/workflows/ci.yml")
+        )
+    );
+    // One step: the rail as it was and is; saved once.
+    assert_eq!(set.change.rails, vec![(Some(now.clone()), Some(set.rail.clone()))]);
+    let saved = f
+        .events
+        .take()
+        .into_iter()
+        .filter(|e| matches!(e, nodus_domain::Event::BoardChanged { .. }))
+        .count();
+    assert_eq!(saved, 1);
+    // ⌘Z puts the rail's checks back as they were, ids and all.
+    let undone = f
+        .board
+        .change_rail("p", &rail.id, &rail_patch(&set.rail, &now))
+        .unwrap();
+    assert_eq!(undone.checks, now.checks);
+
+    // The same answer again changes nothing, and is no step.
+    let rail_now = f.board.rail("p", &rail.id).unwrap();
+    let again = f
+        .board
+        .set_rail_checks(
+            "p",
+            &rail.id,
+            rail_now.checks.as_ref(),
+            rail_now.checks.as_ref().unwrap(),
+        )
+        .unwrap();
+    assert!(again.change.is_empty());
+    // An answer with nothing removes them all (CHECK-086).
+    let none = f
+        .board
+        .set_rail_checks("p", &rail.id, rail_now.checks.as_ref(), &RailChecks::default())
+        .unwrap();
+    assert_eq!(none.rail.checks, None);
+    assert_eq!(none.change.rails.len(), 1);
+    // More than 20, or a rail that's gone, leaves it as it was.
+    let many = RailChecks {
+        list: (0..21)
+            .map(|i| claudes(CheckKind::Command, &format!("echo {i}")))
+            .collect(),
+        ..RailChecks::default()
+    };
+    assert_eq!(
+        err(f.board.set_rail_checks("p", &rail.id, None, &many)),
+        "A rail holds at most 20 checks"
+    );
+    assert_eq!(f.board.rail("p", &rail.id).unwrap().checks, None);
+    assert_eq!(
+        err(f.board.set_rail_checks("p", "gone", None, &claude)),
+        "That rail is gone"
+    );
+    // RAIL-180's line and the rail's arrows, for Claude's prompt.
+    let asked = f.board.checks_context("p", &rail.id).unwrap();
+    assert_eq!(
+        asked.line,
+        "- Rail: a fresh session for each ticket, 2 at a time, simple."
+    );
+    assert!(asked.from.is_empty() && asked.to.is_empty());
+}
+
+/// 28 CHECK-088: what the setup's fix hears of a run, the commands Claude
+/// names, and the run after the fix: a new Before line and the commands it
+/// was for, and those that couldn't run, pending again; or, with no new
+/// line, those it names couldn't run.
+#[tokio::test]
+async fn check_088_a_run_after_claude_fixed_its_setup() {
+    let f = Fixture::new();
+    let rail = checked_rail(&f);
+    let t = reported(&f, &rail.id, "Export", A);
+    let at = f.board.start_checking("p", &t.id).unwrap().at;
+    f.board.check_commit("p", &t.id, at, Some("c1")).unwrap();
+    every_step(
+        &f,
+        &t.id,
+        at,
+        CheckState::Passed,
+        &[CheckState::Passed, CheckState::Passed],
+    );
+    let run = f.board.ticket("p", &t.id).unwrap().check_run.unwrap();
+    assert!(fix_steps(&run).is_empty(), "nothing to fix");
+    every_step(
+        &f,
+        &t.id,
+        at,
+        CheckState::Passed,
+        &[CheckState::Failed, CheckState::CouldntRun],
+    );
+    let run = f.board.ticket("p", &t.id).unwrap().check_run.unwrap();
+    let heard: Vec<&str> = fix_steps(&run).iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(heard, ["cargo fmt", "cargo test"]);
+    // Claude names a command by its label or its line; others aren't it.
+    let named = named_steps(&run, &["cargo test".into(), "npm ci".into()]);
+    assert_eq!(named, [run.steps[1].id.clone()]);
+    assert_eq!(
+        named_steps(&run, &["cargo fmt --check".into()]),
+        [run.steps[0].id.clone()]
+    );
+
+    // Fixing: the card says so (CHECK-111); then the run goes on.
+    assert!(f.board.check_fixing("p", &t.id, at));
+    assert!(f.board.ticket("p", &t.id).unwrap().check_run.unwrap().fixing);
+    let before = fixed_before("npm ci && docker compose up -d", "Postgres wasn’t running.");
+    let again = f
+        .board
+        .setup_fixed(
+            "p",
+            &t.id,
+            at,
+            &Fixed::Again {
+                before: Some(before.clone()),
+                steps: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert!(!again.fixing);
+    assert_eq!(again.before.as_ref(), Some(&before));
+    assert_eq!(before.reason.as_deref(), Some("Postgres wasn’t running."));
+    // cargo fmt failed and wasn't named, so it keeps its result; cargo
+    // test couldn't run, so it runs again.
+    let states: Vec<CheckState> = again.steps.iter().map(|s| s.state).collect();
+    assert_eq!(states, [CheckState::Failed, CheckState::Pending]);
+    assert!(again.steps[1].tail.is_none() && again.steps[1].exit.is_none());
+
+    // With no new line, the commands it names couldn't run.
+    every_step(
+        &f,
+        &t.id,
+        at,
+        CheckState::Passed,
+        &[CheckState::Failed, CheckState::Passed],
+    );
+    let run = f
+        .board
+        .setup_fixed("p", &t.id, at, &Fixed::CouldntRun(vec![t_step(&f, &t.id, 0)]))
+        .unwrap();
+    assert_eq!(run.steps[0].state, CheckState::CouldntRun);
+    assert_eq!(
+        run.steps[0].tail.as_deref(),
+        Some("Diff in src/lib.rs"),
+        "its output stays"
+    );
+    assert_eq!(
+        f.board.setup_fixed("p", &t.id, at + 1.0, &Fixed::Nothing),
+        None,
+        "another run"
+    );
+}
+
+/// The id of the `i`th step of a ticket's run.
+fn t_step(f: &Fixture, ticket_id: &str, i: usize) -> String {
+    f.board.ticket("p", ticket_id).unwrap().check_run.unwrap().steps[i]
+        .id
+        .clone()
 }

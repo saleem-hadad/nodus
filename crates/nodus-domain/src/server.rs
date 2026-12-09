@@ -72,6 +72,11 @@ pub const FEATURE_ATTACHMENTS: &str = "attachments";
 /// (`POST /api/pair/code`, `POST /api/pair/redeem`).
 pub const FEATURE_PAIRING: &str = "pairing";
 
+/// SRV-222, 28 CHECK-130: a server's hello says it runs its boards' rail
+/// checks, and Claude drafts and changes them there (`rails:draft-checks`,
+/// `rails:change-checks`, CHECK-134). No server says it yet.
+pub const FEATURE_CHECKS: &str = "checks";
+
 impl ServerInfo {
     /// Whether its hello says it does `feature` (SRV-222).
     pub fn has(&self, feature: &str) -> bool {

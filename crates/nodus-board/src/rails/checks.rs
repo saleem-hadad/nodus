@@ -9,6 +9,11 @@
 //! (CHECK-025). The core runs the commands and the agent checks and asks
 //! GitHub about CI (`nodus-core` `rails/checks.rs`, `rails/agents.rs`,
 //! `rails/ci.rs`).
+//!
+//! Part D: Claude's checks for a rail, merged with what the user changed
+//! while Claude worked and applied as one step of the board's history
+//! (CHECK-087), and a run's commands after Claude fixed the rail's Before
+//! line (CHECK-088).
 
 use nodus_domain::js::{slice_utf16, trim, utf16_len};
 use nodus_domain::{
@@ -16,10 +21,13 @@ use nodus_domain::{
     CiPr, CiState, CiWait, PassKind, RailCheck, RailChecks, RailProcessor, TicketStatus,
 };
 use nodus_store::BoardState;
+use serde::{Deserialize, Serialize};
 
+use super::setup::{names_into, names_out_of, rail_line};
 use super::text::{CHECKS_COULDNT_RUN, CHECKS_FAILED, TryFailure};
-use super::{TICKET_GONE, finish_on, release_session};
+use super::{RAIL_GONE, TICKET_GONE, finish_on, release_session};
 use crate::board::Board;
+use crate::drawing::Change;
 use crate::{BoardError, Effects};
 
 /// CHECK-007: a rail's checks past CHECK-001's 20.
@@ -41,6 +49,17 @@ pub const NO_PR_NO_CHANGES: &str = "no pull request and no changes";
 pub const NO_PR: &str = "There’s no pull request for CI to run on. Open one with gh pr create.";
 /// CHECK-048: the start of why CI couldn't run.
 pub const CI_UNREADABLE: &str = "CI couldn’t be read: ";
+/// CHECK-087: a second run about a rail's checks while one goes.
+pub const BEING_CHANGED: &str = "Its checks are being changed already";
+/// CHECK-087: `Add a check…` or `Change them…` with no words.
+pub const SAY_WHAT: &str = "Say what to check";
+/// CHECK-085: `Add a check…` with a check the rail has.
+pub const HAS_IT: &str = "It has that check already";
+
+/// CHECK-084: what `Add checks` says when Claude found none.
+pub fn none_found(name: &str) -> String {
+    format!("Claude found no checks for “{name}”")
+}
 
 /// A commit as people read it: its first 7 digits.
 pub fn short_commit(commit: &str) -> &str {
@@ -232,6 +251,7 @@ fn new_run(rail: &BoardRail, now: f64) -> CheckRun {
         ci: plan.ci.then(|| CiWait::pending(now)),
         end: None,
         ended_at: None,
+        fixing: false,
     }
 }
 
@@ -512,6 +532,160 @@ pub enum Restart {
     Done,
 }
 
+/// What a run about a rail's checks is asked with (CHECK-084…CHECK-086):
+/// the rail as it is when the run starts, whose checks the answer is
+/// merged against (CHECK-087), its line as RAIL-180 writes it, and the
+/// names of the rails whose arrows lead into and out of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChecksContext {
+    pub rail: BoardRail,
+    pub line: String,
+    pub from: Vec<String>,
+    pub to: Vec<String>,
+}
+
+/// What `rails:draft-checks` and `rails:change-checks` answer (CHECK-007,
+/// CHECK-087): the rail as it is now, and the step it was (RAIL-186), for
+/// the canvas to put in the history and glow.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RailChecksSet {
+    pub rail: BoardRail,
+    pub change: Change,
+}
+
+/// Whether two lines are the same check: the same kind and text.
+fn same(a: &RailCheck, b: &RailCheck) -> bool {
+    a.kind == b.kind && a.text == b.text
+}
+
+/// CHECK-081, CHECK-087: Claude's checks for a rail, with what the user
+/// changed while Claude worked kept, line by line: `was` is the rail's
+/// checks when the run began, `now` the rail's now.
+/// - Claude's lines, each keeping the id, `off` and (when Claude gave
+///   none) the name of the rail's line with the same kind and text now,
+///   less the lines the user took away meanwhile; then the lines the user
+///   added meanwhile.
+/// - The Before line and CI are the user's when they changed meanwhile,
+///   else Claude's; `from` is Claude's.
+///
+/// It isn't clipped yet: [`cleaned`] does that, with `now`.
+pub fn merged(was: Option<&RailChecks>, now: Option<&RailChecks>, claude: &RailChecks) -> RailChecks {
+    let lines = |c: Option<&RailChecks>| c.map(|c| c.list.clone()).unwrap_or_default();
+    let (was_lines, now_lines) = (lines(was), lines(now));
+    let has = |list: &[RailCheck], line: &RailCheck| list.iter().find(|l| same(l, line)).cloned();
+    let mut list: Vec<RailCheck> = Vec::new();
+    for line in &claude.list {
+        let taken_away = has(&was_lines, line).is_some() && has(&now_lines, line).is_none();
+        if taken_away || list.iter().any(|l| same(l, line)) {
+            continue;
+        }
+        let mut line = line.clone();
+        if let Some(theirs) = has(&now_lines, &line) {
+            line.id = theirs.id;
+            line.off = theirs.off;
+            if line.name.is_none() {
+                line.name = theirs.name;
+            }
+        }
+        list.push(line);
+    }
+    for line in &now_lines {
+        let added = has(&was_lines, line).is_none();
+        if added && !list.iter().any(|l| same(l, line)) {
+            list.push(line.clone());
+        }
+    }
+    let before = |c: Option<&RailChecks>| c.and_then(|c| c.before.clone());
+    let ci = |c: Option<&RailChecks>| c.is_some_and(|c| c.ci);
+    RailChecks {
+        list,
+        before: if before(now) == before(was) {
+            claude.before.clone()
+        } else {
+            before(now)
+        },
+        ci: if ci(now) == ci(was) { claude.ci } else { ci(now) },
+        from: claude.from.clone(),
+        extra: now.map(|c| c.extra.clone()).unwrap_or_default(),
+    }
+}
+
+/// Whether a step is a command that failed or couldn't run.
+fn didnt_pass(step: &CheckStep) -> bool {
+    step.kind == CheckStepKind::Command && matches!(step.state, CheckState::Failed | CheckState::CouldntRun)
+}
+
+/// CHECK-088: the Before step when it failed, and each command that
+/// failed or couldn't run: what the setup's fix hears of. Empty when every
+/// command passed, or was skipped or reused.
+pub fn fix_steps(run: &CheckRun) -> Vec<&CheckStep> {
+    let before = run.before.as_ref().filter(|_| before_failed(run));
+    before
+        .into_iter()
+        .chain(run.steps.iter().filter(|s| didnt_pass(s)))
+        .collect()
+}
+
+/// CHECK-088: the ids of the commands Claude's `setup` names, by label or
+/// by their line, among those that failed or couldn't run.
+pub fn named_steps(run: &CheckRun, setup: &[String]) -> Vec<String> {
+    run.steps
+        .iter()
+        .filter(|s| didnt_pass(s) && setup.iter().any(|n| *n == s.label || *n == s.text))
+        .map(|s| s.id.clone())
+        .collect()
+}
+
+/// CHECK-088: whether a run's Before line failed, so no command ran.
+pub fn setup_failed(run: &CheckRun) -> bool {
+    before_failed(run)
+}
+
+/// How the setup's fix ended for a ticket's run (CHECK-088).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fixed {
+    /// Nothing changes: the run ends as it would have.
+    Nothing,
+    /// These commands couldn't run: Claude found what they lack, but no
+    /// new Before line.
+    CouldntRun(Vec<String>),
+    /// The run goes on: this Before step (none when the new line is
+    /// empty), then these commands, and those that couldn't run, again.
+    Again {
+        before: Option<CheckStep>,
+        steps: Vec<String>,
+    },
+}
+
+/// CHECK-088: a run's Before step for the line Claude fixed, with why.
+pub fn fixed_before(line: &str, why: &str) -> CheckStep {
+    let mut step = CheckStep::pending(CheckStep::BEFORE, CheckStepKind::Before, "Before", line);
+    step.reason = Some(why.to_owned()).filter(|w| !w.is_empty());
+    step
+}
+
+/// CHECK-088 on a run: Claude is done fixing its setup, as `fixed` says.
+fn apply_fixed(run: &mut CheckRun, fixed: &Fixed) {
+    run.fixing = false;
+    match fixed {
+        Fixed::Nothing => {}
+        Fixed::CouldntRun(ids) => {
+            for step in run.steps.iter_mut().filter(|s| ids.contains(&s.id)) {
+                step.state = CheckState::CouldntRun;
+            }
+        }
+        Fixed::Again { before, steps } => {
+            run.before.clone_from(before);
+            for step in run.steps.iter_mut().filter(|s| {
+                s.kind == CheckStepKind::Command && (steps.contains(&s.id) || s.state == CheckState::CouldntRun)
+            }) {
+                *step = CheckStep::pending(&step.id, step.kind, &step.label, &step.text);
+            }
+        }
+    }
+}
+
 /// A ticket's rail, when it's on one and checking.
 fn checking<'a>(board: &'a BoardState, ticket_id: &str) -> Option<(&'a BoardTicket, &'a BoardRail)> {
     let ticket = board.tickets.get(ticket_id)?;
@@ -750,6 +924,103 @@ impl Board {
             self.rails_changed(project_id);
         }
         restart
+    }
+
+    /// CHECK-084…CHECK-086: what a run about a rail's checks is asked
+    /// with, while the rail is on the board.
+    pub fn checks_context(&self, project_id: &str, rail_id: &str) -> Option<ChecksContext> {
+        self.read_board(project_id, |_, board| {
+            let rail = board.rails.get(rail_id)?.clone();
+            Some(ChecksContext {
+                line: rail_line(board, &rail),
+                from: names_into(board, rail_id),
+                to: names_out_of(board, rail_id),
+                rail,
+            })
+        })
+    }
+
+    /// CHECK-087: Claude's checks for a rail applied at once, merged with
+    /// what the user changed since the run began (`was`), clipped as
+    /// `rails:change` keeps them, and saved once. With no line and no CI
+    /// left, the rail has none. The step holds the rail as it was and is,
+    /// and is empty when nothing changed.
+    pub fn set_rail_checks(
+        &self,
+        project_id: &str,
+        rail_id: &str,
+        was: Option<&RailChecks>,
+        claude: &RailChecks,
+    ) -> Result<RailChecksSet, BoardError> {
+        let set = self.store.update(|state| {
+            let board = state.board_mut(project_id);
+            let Some(rail) = board.rails.get_mut(rail_id) else {
+                return Err(BoardError::Invalid(RAIL_GONE.into()));
+            };
+            let checks = cleaned(&merged(was, rail.checks.as_ref(), claude), rail.checks.as_ref())
+                .map_err(BoardError::Invalid)?;
+            let before = rail.clone();
+            rail.checks = checks;
+            let change = Change {
+                rails: (before != *rail)
+                    .then(|| (Some(before), Some(rail.clone())))
+                    .into_iter()
+                    .collect(),
+                ..Change::default()
+            };
+            Ok(RailChecksSet {
+                rail: rail.clone(),
+                change,
+            })
+        })?;
+        if !set.change.is_empty() {
+            self.rails_changed(project_id);
+        }
+        Ok(set)
+    }
+
+    /// CHECK-088, CHECK-111: Claude is fixing the setup of a checking
+    /// ticket's run (begun at `at`). Whether the ticket is still on that
+    /// run.
+    pub fn check_fixing(&self, project_id: &str, ticket_id: &str, at: f64) -> bool {
+        let saved = self.store.update(|state| {
+            let board = state.board_mut(project_id);
+            checking(board, ticket_id)?;
+            let run = board
+                .tickets
+                .get_mut(ticket_id)?
+                .check_run
+                .as_mut()
+                .filter(|r| r.at == at && r.end.is_none())?;
+            run.fixing = true;
+            Some(())
+        });
+        if saved.is_some() {
+            self.rails_changed(project_id);
+        }
+        saved.is_some()
+    }
+
+    /// CHECK-088: how the setup's fix of a checking ticket's run (begun at
+    /// `at`) ended, saved: the run as it is then, for its commands to run
+    /// again; None when the ticket isn't on that run any more.
+    pub fn setup_fixed(&self, project_id: &str, ticket_id: &str, at: f64, fixed: &Fixed) -> Option<CheckRun> {
+        let run = self.store.update(|state| {
+            let board = state.board_mut(project_id);
+            checking(board, ticket_id)?;
+            let run = board
+                .tickets
+                .get_mut(ticket_id)?
+                .check_run
+                .as_mut()
+                .filter(|r| r.at == at && r.end.is_none())?;
+            apply_fixed(run, fixed);
+            Some(run.clone())
+        });
+        if run.is_some() {
+            self.rails_changed(project_id);
+        }
+        run
     }
 
     /// The board's checking tickets, by id, each with the time its run

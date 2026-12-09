@@ -13,6 +13,10 @@
 //! rails stops the runs of tickets that aren't checking on them any more
 //! (`Mark done`, deleted) and starts again those that have none
 //! (CHECK-026).
+//!
+//! When a command failed or couldn't run, Claude first reads their output
+//! and the repository and may fix the rail's Before line; the commands
+//! that wanted it then run again, no try spent (CHECK-088).
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -20,8 +24,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nodus_board::rails::checks::{self, Restart, RunEnded};
-use nodus_domain::{CheckState, CheckStep, CheckStepKind, CiState, CiWait, label};
+use nodus_board::rails::checks::{self, Fixed, Restart, RunEnded};
+use nodus_domain::{CheckRun, CheckState, CheckStep, CheckStepKind, CiState, CiWait, Event, RailChecks, label};
 use nodus_platform::Env;
 use nodus_platform::process::{Exit, Output};
 use nodus_platform::runner::{RunRequest, Runner};
@@ -40,6 +44,12 @@ const TICK: Duration = Duration::from_secs(5);
 pub(crate) const NOT_ON_THIS_SERVER: &str =
     "This server can’t run checks yet. Update the server in Settings → Servers.";
 
+/// CHECK-134: whether this version's server says `checks` in its hello,
+/// so its own drafts give rails checks.
+pub(crate) fn server_runs_checks() -> bool {
+    nodus_remote::wire::FEATURES.contains(&nodus_remote::wire::CHECKS)
+}
+
 /// A ticket's run under way, by the ticket's id.
 pub(super) struct Running {
     project_id: String,
@@ -56,11 +66,18 @@ pub(super) struct Checks {
     /// CHECK-014: each project's turn at running commands, fair, so tickets
     /// take it in the order they became `checking`.
     turns: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// CHECK-088: each rail's turn at fixing its setup, so a second fix
+    /// reads the Before line the first one wrote.
+    fixes: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Checks {
     fn turn(&self, project_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         Arc::clone(lock(&self.turns).entry(project_id.to_owned()).or_default())
+    }
+
+    fn fix_turn(&self, rail_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(lock(&self.fixes).entry(rail_id.to_owned()).or_default())
     }
 
     /// The app is quitting: every run stops, to start again next time
@@ -302,7 +319,7 @@ impl Nodus {
                 Some(ci) => {
                     let (done, finished) = tokio::sync::oneshot::channel::<()>();
                     let commands = async {
-                        let ran = self.run_commands(project_id, ticket_id, at, &run, &dir).await;
+                        let ran = self.commands_and_setup(project_id, ticket_id, at, &run, &dir).await;
                         let _ = done.send(());
                         ran
                     };
@@ -312,7 +329,7 @@ impl Nodus {
                     let (ran, followed) = tokio::join!(commands, ci.follow(prs, save, finished));
                     ran.filter(|()| followed)
                 }
-                None => self.run_commands(project_id, ticket_id, at, &run, &dir).await,
+                None => self.commands_and_setup(project_id, ticket_id, at, &run, &dir).await,
             };
             if ran.is_none() {
                 return;
@@ -448,18 +465,129 @@ impl Nodus {
         )
     }
 
-    /// CHECK-012…CHECK-014: in the project's turn, the Before line, then
-    /// every command in the rail's order, even after one fails. A Before
-    /// line that fails means no command runs: each couldn't run. None once
-    /// the ticket isn't on this run any more.
-    async fn run_commands(
+    /// CHECK-012…CHECK-014, CHECK-088: the run's commands, then the fix of
+    /// its setup when one failed or couldn't run. None once the ticket
+    /// isn't on this run any more.
+    async fn commands_and_setup(
         &self,
         project_id: &str,
         ticket_id: &str,
         at: f64,
-        run: &nodus_domain::CheckRun,
+        run: &CheckRun,
         dir: &Path,
     ) -> Option<()> {
+        self.run_commands(project_id, ticket_id, at, run, dir).await?;
+        self.fix_setup(project_id, ticket_id, at, dir).await
+    }
+
+    /// CHECK-088: once a run's commands are done and one failed or
+    /// couldn't run, Claude reads their output and the repository in the
+    /// worktree, one fix at a time a rail. A new Before line it writes is
+    /// the rail's at once, one step that glows (`ev:rail-setup-fixed`);
+    /// then that line runs, and the commands it was for and those that
+    /// couldn't run run again, no try spent. One it was for that still
+    /// doesn't pass couldn't run. Claude's run failing changes nothing. At
+    /// most once a run. None once the ticket isn't on this run any more.
+    async fn fix_setup(&self, project_id: &str, ticket_id: &str, at: f64, dir: &Path) -> Option<()> {
+        let board = &self.inner.board;
+        let run = board
+            .ticket(project_id, ticket_id)?
+            .check_run
+            .filter(|r| r.at == at && r.end.is_none())?;
+        if checks::fix_steps(&run).is_empty() {
+            return Some(());
+        }
+        board.check_fixing(project_id, ticket_id, at).then_some(())?;
+        let fixed = {
+            let turn = self.inner.rails.checks.fix_turn(&run.rail);
+            let _turn = turn.lock().await;
+            self.ask_for_setup(project_id, &run, dir).await
+        };
+        let again = board.setup_fixed(project_id, ticket_id, at, &fixed)?;
+        let Fixed::Again { steps, .. } = fixed else {
+            return Some(());
+        };
+        self.run_commands(project_id, ticket_id, at, &again, dir).await?;
+        let run = board
+            .ticket(project_id, ticket_id)?
+            .check_run
+            .filter(|r| r.at == at && r.end.is_none())?;
+        for step in run
+            .steps
+            .iter()
+            .filter(|s| steps.contains(&s.id) && s.state == CheckState::Failed)
+        {
+            let step = CheckStep {
+                state: CheckState::CouldntRun,
+                ..step.clone()
+            };
+            board.check_step(project_id, ticket_id, at, &step).then_some(())?;
+        }
+        Some(())
+    }
+
+    /// CHECK-088: Claude's fix of a run's setup, its Before line applied to
+    /// the rail: how the run goes on. With no command named for want of
+    /// setup (and a Before line that didn't fail), or no answer, nothing
+    /// changes; with no new Before line, those named couldn't run.
+    async fn ask_for_setup(&self, project_id: &str, run: &CheckRun, dir: &Path) -> Fixed {
+        let board = &self.inner.board;
+        let Some(rail) = board.rail(project_id, &run.rail) else {
+            return Fixed::Nothing;
+        };
+        let was = rail.checks.clone();
+        let before = was.as_ref().and_then(|c| c.before.clone());
+        let env = self.env().await;
+        let steps = checks::fix_steps(run);
+        let asked = nodus_actions::fix_setup(
+            self.inner.runner.as_ref(),
+            &env,
+            dir,
+            &rail.name,
+            before.as_deref(),
+            &steps,
+        );
+        let Ok(fix) = asked.await else {
+            return Fixed::Nothing;
+        };
+        let named = checks::named_steps(run, &fix.setup);
+        if named.is_empty() && !checks::setup_failed(run) {
+            return Fixed::Nothing;
+        }
+        if fix.before != before {
+            let claude = RailChecks {
+                before: fix.before.clone(),
+                ..was.clone().unwrap_or_default()
+            };
+            if let Ok(set) = board.set_rail_checks(project_id, &run.rail, was.as_ref(), &claude)
+                && !set.change.is_empty()
+            {
+                self.emit(Event::RailSetupFixed {
+                    project_id: project_id.to_owned(),
+                    rail_id: run.rail.clone(),
+                    change: serde_json::to_value(&set.change).unwrap_or_default(),
+                });
+            }
+        }
+        // The rail's line now: Claude's, or the user's from meanwhile.
+        let now = board
+            .rail(project_id, &run.rail)
+            .and_then(|r| r.checks)
+            .and_then(|c| c.before);
+        if now.as_deref() == run.before.as_ref().map(|b| b.text.as_str()) {
+            return Fixed::CouldntRun(named);
+        }
+        Fixed::Again {
+            before: now.map(|line| checks::fixed_before(&line, &fix.why)),
+            steps: named,
+        }
+    }
+
+    /// CHECK-012…CHECK-014: in the project's turn, the Before line, then
+    /// every command in the rail's order, even after one fails. A Before
+    /// line that fails means no command runs: each couldn't run. None once
+    /// the ticket isn't on this run any more.
+    async fn run_commands(&self, project_id: &str, ticket_id: &str, at: f64, run: &CheckRun, dir: &Path) -> Option<()> {
         let board = &self.inner.board;
         let turn = self.inner.rails.checks.turn(project_id);
         let _turn = turn.lock().await;

@@ -63,6 +63,16 @@ pub enum Event {
         session_id: String,
         change: Value,
     },
+    /// `ev:rail-setup-fixed`: Claude changed a rail's Before line after a
+    /// ticket's checks didn't pass for want of setup (28 CHECK-088): the
+    /// rail before and after (nodus-board's `Change`, as JSON), for the
+    /// window to light up and, on a board of its own, put in its history
+    /// as one step (CHECK-087, CHECK-133). `ev:board-changed` comes first.
+    RailSetupFixed {
+        project_id: String,
+        rail_id: String,
+        change: Value,
+    },
     /// `ev:projects-changed`: a project was added from outside the window.
     ProjectsChanged,
     /// `ev:summarize-progress`.
@@ -265,6 +275,14 @@ mod tests {
                     change: serde_json::json!({ "notes": [] }),
                 },
                 r#"{"ev":"board-tool-change","p":{"projectId":"p1","sessionId":"s1","change":{"notes":[]}}}"#,
+            ),
+            (
+                Event::RailSetupFixed {
+                    project_id: "p1".into(),
+                    rail_id: "r1".into(),
+                    change: serde_json::json!({ "rails": [] }),
+                },
+                r#"{"ev":"rail-setup-fixed","p":{"projectId":"p1","railId":"r1","change":{"rails":[]}}}"#,
             ),
             (Event::ProjectsChanged, r#"{"ev":"projects-changed"}"#),
             (Event::Menu(MenuCommand::Settings), r#"{"ev":"menu","p":"settings"}"#),

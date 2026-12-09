@@ -8,7 +8,7 @@
 //! whose size each terminal follows (SRV-144), the names it answers to
 //! (SRV-021) and where uploads go (SRV-163). The gate is the machine's own
 //! part: who gets in, what the machine says of itself, and the calls and
-//! routes only it answers.
+//! routes only it answers. [`listen`] serves a machine on an address.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -69,7 +69,7 @@ pub struct BoardMachine<G: Gate> {
 impl<G: Gate> BoardMachine<G> {
     /// `core`, whose data folder is `data`, behind `gate`, keeping uploads
     /// in `uploads`. It answers to `localhost` and `127.0.0.1`, and to the
-    /// address it listens on. In a Tokio runtime.
+    /// address it [`listen`]s on. In a Tokio runtime.
     pub fn new(core: Nodus, gate: G, data: &Path, uploads: PathBuf) -> Arc<Self> {
         let presences = Presences::start();
         // SRV-192: `ev:call` reaches the main sockets as the core's events do.
@@ -91,6 +91,14 @@ impl<G: Gate> BoardMachine<G> {
         });
         tokio::spawn(follow_exits(Arc::downgrade(&machine), machine.core.subscribe()));
         machine
+    }
+
+    pub fn core(&self) -> &Nodus {
+        &self.core
+    }
+
+    pub fn gate(&self) -> &G {
+        &self.gate
     }
 
     /// The core's answer to a call `who` made, as the window would have it
@@ -257,7 +265,15 @@ impl Closer {
 /// A machine served on an address, until this is dropped. Connections
 /// already open carry on.
 pub struct Listening {
+    address: SocketAddr,
     accepting: JoinHandle<()>,
+}
+
+impl Listening {
+    /// Where it listens: the port too, when it was asked for port 0.
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
 }
 
 impl Drop for Listening {
@@ -266,11 +282,16 @@ impl Drop for Listening {
     }
 }
 
-/// Serves `machine` on a bound listener, answering to its address too
-/// (SRV-021).
+/// Listens on `address` and serves `machine` there, answering to that
+/// address too (SRV-021).
+pub async fn listen<G: Gate>(machine: &Arc<BoardMachine<G>>, address: SocketAddr) -> io::Result<Listening> {
+    listen_on(machine, TcpListener::bind(address).await?)
+}
+
+/// [`listen`], on a listener bound already.
 pub(crate) fn listen_on<G: Gate>(machine: &Arc<BoardMachine<G>>, listener: TcpListener) -> io::Result<Listening> {
     let address = listener.local_addr()?;
     machine.hosts.add(&Tailscale::default(), address.ip());
     let accepting = tokio::spawn(http::accept(Arc::clone(machine), listener));
-    Ok(Listening { accepting })
+    Ok(Listening { address, accepting })
 }

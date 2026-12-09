@@ -115,12 +115,13 @@ pub fn is_ready(tickets: &Tickets<'_>, ticket: &BoardTicket, rail: &BoardRail, b
 
 /// RAIL-052, RAIL-062: whether a ticket is in the middle of a try: working,
 /// or needing the user because its session waits for them mid-turn. One
-/// that needs the user after failing isn't.
+/// that needs the user after failing isn't, and nor is one whose rail's
+/// checks run: its try is over (28 CHECK-011).
 fn mid_try(ticket: &BoardTicket) -> bool {
     match ticket.status {
         TicketStatus::Working => true,
         TicketStatus::NeedsYou => ticket.reason.as_deref() == Some(WAITING_FOR_YOU),
-        TicketStatus::Waiting | TicketStatus::Done => false,
+        TicketStatus::Waiting | TicketStatus::Done | TicketStatus::Checking => false,
     }
 }
 

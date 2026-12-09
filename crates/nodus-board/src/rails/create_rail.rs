@@ -9,7 +9,9 @@
 //! changes anything, so a call that fails leaves the board as it was.
 
 use nodus_domain::js::{self, trim};
-use nodus_domain::{BoardLink, BoardRail, InkColor, LinkEnd, RailProcessor, Rect, Transfer};
+use nodus_domain::{
+    BoardLink, BoardRail, CheckKind, InkColor, LinkEnd, RailCheck, RailChecks, RailProcessor, Rect, Transfer,
+};
 use nodus_store::BoardState;
 use serde_json::{Map, Value};
 
@@ -23,6 +25,9 @@ use crate::shapes::{MAX_LINKS, new_id, place_beside_session, save_links};
 
 const AFTER: &str = "after must be a list of the rails its arrows lead to, each a rail’s name from list_rails or {\"rail\": …, \"transfer\": \"move\" or \"copy\"}";
 const PROCESSOR: &str = "processor must be fresh (a fresh session for each ticket), session (one session takes them in turn) or none (no session: tickets pass straight on)";
+const CHECKS: &str =
+    "checks must be {\"before\": …, \"commands\": […]}: what Nodus runs in each ticket’s worktree before it’s done";
+const COMMANDS: &str = "checks.commands must be a list of shell lines, such as [\"cargo test\"]";
 
 /// What `create_rail` made: what it answers, the rail's id, and whether
 /// it's to have a brain, which the core starts (RAIL-120).
@@ -92,6 +97,38 @@ fn pace(args: &Value) -> Result<u32, String> {
             .map(|p| p as u32)
             .ok_or_else(|| PACE_RANGE.to_owned()),
     }
+}
+
+/// 28 CHECK-036: `checks`, `{ before?, commands? }`, as a rail keeps them
+/// (CHECK-007): a Before line and shell lines. None when there are none.
+fn checks(args: &Value) -> Result<Option<RailChecks>, String> {
+    let given = match args.get("checks") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Object(given)) => given,
+        Some(_) => return Err(CHECKS.into()),
+    };
+    let before = match given.get("before") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(before)) => Some(before.clone()),
+        Some(_) => return Err("checks.before must be a string: one shell line that sets the worktree up".into()),
+    };
+    let lines = match given.get("commands") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(lines)) => lines
+            .iter()
+            .map(|l| l.as_str().ok_or_else(|| COMMANDS.to_owned()))
+            .collect::<Result<Vec<&str>, String>>()?,
+        Some(_) => return Err(COMMANDS.into()),
+    };
+    let given = RailChecks {
+        list: lines
+            .into_iter()
+            .map(|l| RailCheck::new("", CheckKind::Command, l))
+            .collect(),
+        before,
+        ..RailChecks::default()
+    };
+    super::checks::cleaned(&given, None)
 }
 
 fn brain(args: &Value) -> Result<bool, String> {
@@ -179,6 +216,7 @@ pub(super) fn end_on(id: &str, r: Rect) -> LinkEnd {
 fn create(board: &mut BoardState, self_id: &str, args: &Value, now: f64) -> Result<MadeRail, String> {
     let name = name(board, args)?;
     let (job, processor, pace, brain) = (job(args)?, processor(args)?, pace(args)?, brain(args)?);
+    let checks = checks(args)?;
     let after = after(board, args)?;
     let at = tool_at(board, args)?;
     room_for_a_rail(board).map_err(|err| err.to_string())?;
@@ -222,6 +260,7 @@ fn create(board: &mut BoardState, self_id: &str, args: &Value, now: f64) -> Resu
     rail.job = job;
     rail.processor = processor;
     rail.pace = pace;
+    rail.checks = checks;
     let rail = rail.clone();
     let links: Vec<BoardLink> = after
         .iter()

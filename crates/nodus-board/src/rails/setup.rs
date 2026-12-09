@@ -288,6 +288,10 @@ pub fn settle_step(change: &Change, board: &BoardSnapshot) -> Change {
         if now.mode != from.mode {
             to.mode = now.mode;
         }
+        // 28 CHECK-007: checks changed since stay too.
+        if now.checks != from.checks {
+            to.checks.clone_from(&now.checks);
+        }
     }
     let mut settled = change.onto(board);
     keep_rails_at_work(&mut settled, board);
@@ -295,8 +299,9 @@ pub fn settle_step(change: &Change, board: &BoardSnapshot) -> Change {
 }
 
 /// BOARD-194, RAIL-186: a rail from how it is to how a step leaves it, as
-/// one `rails:change`: its name, box, pace, processor, job, `does` and
-/// mode, each only when it differs. A job or `does` taken away is `""`.
+/// one `rails:change`: its name, box, pace, processor, job, `does`, mode
+/// and checks (28 CHECK-007), each only when it differs. A job or `does`
+/// taken away is `""`, and checks taken away `null`.
 pub fn rail_patch(now: &BoardRail, next: &BoardRail) -> RailPatch {
     fn differs<T: PartialEq + Clone>(now: &T, next: &T) -> Option<T> {
         (now != next).then(|| next.clone())
@@ -313,6 +318,7 @@ pub fn rail_patch(now: &BoardRail, next: &BoardRail) -> RailPatch {
         does: differs(&now.does, &next.does).map(Option::unwrap_or_default),
         mode: differs(&now.mode, &next.mode),
         paused: None,
+        checks: differs(&now.checks, &next.checks),
     }
 }
 

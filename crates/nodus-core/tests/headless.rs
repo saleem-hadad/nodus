@@ -2098,7 +2098,7 @@ async fn rails_start_tickets_in_order_and_give_a_failed_one_a_second_try() {
          Add a CSV export to the orders page.\n\n\
          Done when:\n- the export test passes\n\n\
          Work only on this ticket.\n\n\
-         Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each check went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them."
+         Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each “done when” went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them."
     );
     // RAIL-140: its card is kept, not drawn, and works for the rail.
     let board = nodus.board().load(&project.id).await.unwrap();
@@ -2309,6 +2309,303 @@ async fn rails_give_each_ticket_a_worktree_once_claude_code_trusts_the_folder() 
             .any(|r| r[r.len() - 1].starts_with("[Nodus] T-1 isn’t finished: your session stopped.")),
         "{runs:?}"
     );
+
+    world.stop(nodus).await;
+}
+
+/// 28 CHECK-010…CHECK-024: a ticket whose session reports it done on a rail
+/// with checks is checked in its worktree before it's done. A command that
+/// fails sends it back to its session for its second try with that
+/// command's output; once they pass, it's done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rails_check_a_reported_ticket_and_send_it_back_until_its_checks_pass() {
+    use nodus_core::domain::{CheckEnd, CheckState, TicketStatus};
+    let world = World::new().await;
+    let nodus = world.start().await;
+    let repo = world.repo("shop").await;
+    std::fs::write(repo.join("README.md"), "shop\n").unwrap();
+    git(&repo, &["add", "-A"]).await;
+    git(&repo, &["commit", "-qm", "First"]).await;
+    let config = json!({ "projects": { repo.to_string_lossy(): { "hasTrustDialogAccepted": true } } });
+    std::fs::write(world.home.join(".claude.json"), config.to_string()).unwrap();
+    let project = nodus
+        .projects()
+        .add(Some(repo.to_string_lossy().into_owned()))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut events = Events::new(&nodus);
+    let rails = nodus.rails();
+    let rail = rails.create(&project.id, None, None).await.unwrap();
+    // CHECK-007: the rail's checks, through rails:change.
+    let patch: nodus_core::RailPatch = serde_json::from_value(json!({
+        "checks": {
+            "before": "echo setting up > ../setup.log",
+            "list": [
+                { "id": "", "kind": "command", "text": "sleep 1; echo \"checking $NODUS_TICKET $NODUS_CHECK\"" },
+                { "id": "", "kind": "command", "text": "cat fixed.txt" }
+            ]
+        }
+    }))
+    .unwrap();
+    let rail = rails.change(&project.id, &rail.id, &patch).await.unwrap();
+    assert_eq!(rail.checks.as_ref().unwrap().list.len(), 2);
+
+    let ticket = rails
+        .add_ticket(
+            &project.id,
+            &rail.id,
+            &new_ticket("Write the fix", "Write fixed.txt.", &["fixed.txt is there"], &[]),
+        )
+        .await
+        .unwrap();
+    let working = ticket_until(&nodus, &project.id, &ticket.id, |t| !t.sessions.is_empty()).await;
+    let session = working.sessions[0].clone();
+    let worktree = PathBuf::from(&working.worktree.clone().expect("its worktree").path);
+    // CHECK-017: the commit its first try started from.
+    let started = git(&worktree, &["rev-parse", "HEAD"]).await.trim().to_owned();
+    assert_eq!(working.start_commit.as_deref(), Some(started.as_str()));
+    // CHECK-032: its prompt lists the rail's checks, so it runs them first.
+    events.printed(&session, "stand-in ready").await;
+    let argv = &world.argvs(&session)[0];
+    assert!(
+        argv[argv.len() - 1].contains(
+            "Before it’s done, Nodus runs this rail’s checks itself:\n\
+             - First, to set up: echo setting up > ../setup.log\n\
+             - sleep 1; echo \"checking $NODUS_TICKET $NODUS_CHECK\"\n\
+             - cat fixed.txt\n\
+             Run the commands yourself and fix what fails before you call finish_ticket."
+        ),
+        "{argv:?}"
+    );
+
+    // Its first try commits, forgets fixed.txt, and reports it done.
+    std::fs::write(worktree.join("notes.txt"), "work\n").unwrap();
+    git(&worktree, &["add", "-A"]).await;
+    git(&worktree, &["commit", "-qm", "Work"]).await;
+    let first = git(&worktree, &["rev-parse", "HEAD"]).await.trim().to_owned();
+    let (port, token) = hook_target(&world.env_of(&session));
+    hook(port, &token, &session, "UserPromptSubmit", &json!({ "prompt": "go" })).await;
+    let report =
+        json!({ "done": true, "summary": "Wrote it.", "checks": [{ "check": "fixed.txt is there", "passed": true }] });
+    tool(port, &token, &session, "finish_ticket", report.clone())
+        .await
+        .unwrap();
+    hook(port, &token, &session, "Stop", &json!({})).await;
+
+    // CHECK-010, CHECK-012: it's checking, its fresh session stopped, and
+    // its Before line and commands run in its worktree.
+    let checking = ticket_until(&nodus, &project.id, &ticket.id, |t| t.status == TicketStatus::Checking).await;
+    assert_eq!(checking.tries, 1);
+    events.status(&session, SessionStatus::Done, false).await;
+    // CHECK-024: the failing command sends it back for its second try,
+    // resumed, with that command's output.
+    let again = ticket_until(&nodus, &project.id, &ticket.id, |t| t.tries == 2).await;
+    assert_eq!(again.status, TicketStatus::Working);
+    let run = again.check_run.clone().unwrap();
+    assert_eq!(
+        (run.end, run.commit.as_deref()),
+        (Some(CheckEnd::Failed), Some(first.as_str()))
+    );
+    assert_eq!(run.before.as_ref().unwrap().state, CheckState::Passed);
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("../setup.log")).unwrap(),
+        "setting up\n",
+        "the Before line ran in its worktree"
+    );
+    let (passed, failed) = (&run.steps[0], &run.steps[1]);
+    assert_eq!(
+        (passed.state, passed.exit, passed.tail.as_deref()),
+        (CheckState::Passed, Some(0), None)
+    );
+    assert!(passed.ms.unwrap() >= 1000.0, "{passed:?}");
+    assert_eq!(
+        (failed.label.as_str(), failed.state, failed.exit),
+        ("cat fixed.txt", CheckState::Failed, Some(1))
+    );
+    assert!(
+        failed
+            .tail
+            .as_deref()
+            .unwrap()
+            .contains("fixed.txt: No such file or directory"),
+        "{failed:?}"
+    );
+    let runs = runs(&world, &session, 2).await;
+    let retry = runs
+        .iter()
+        .map(|r| r[r.len() - 1].clone())
+        .find(|p| p.starts_with("[Nodus] T-1 isn’t finished:"))
+        .unwrap_or_else(|| panic!("{runs:?}"));
+    assert!(
+        retry.starts_with(
+            "[Nodus] T-1 isn’t finished: the rail’s checks failed: cat fixed.txt. Have one more go: fix what failed, run the rail’s checks again, check each “done when” again, then call finish_ticket.\n\n\
+             `cat fixed.txt` failed with exit code 1 after "
+        ),
+        "{retry}"
+    );
+    assert!(
+        retry.contains("s. Its last lines:\n```\n") && retry.contains("fixed.txt: No such file or directory\n```"),
+        "{retry}"
+    );
+
+    // Its second try writes fixed.txt and reports again: once the checks
+    // pass, it's done, and what passed is kept on its commit.
+    std::fs::write(worktree.join("fixed.txt"), "fixed\n").unwrap();
+    git(&worktree, &["add", "-A"]).await;
+    git(&worktree, &["commit", "-qm", "Fix"]).await;
+    let fixed = git(&worktree, &["rev-parse", "HEAD"]).await.trim().to_owned();
+    let (port, token) = hook_target(&world.env_of(&session));
+    hook(port, &token, &session, "UserPromptSubmit", &json!({ "prompt": "go" })).await;
+    tool(port, &token, &session, "finish_ticket", report).await.unwrap();
+    hook(port, &token, &session, "Stop", &json!({})).await;
+    let done = ticket_until(&nodus, &project.id, &ticket.id, |t| t.status == TicketStatus::Done).await;
+    let run = done.check_run.clone().unwrap();
+    assert_eq!(
+        (run.end, run.commit.as_deref()),
+        (Some(CheckEnd::Passed), Some(fixed.as_str()))
+    );
+    assert!(run.steps.iter().all(|s| s.state == CheckState::Passed), "{run:?}");
+    assert_eq!(done.passed, std::slice::from_ref(&rail.id));
+    assert_eq!(done.results.summary.as_deref(), Some("Wrote it."));
+    let passes: Vec<(&str, &str)> = done
+        .passes
+        .iter()
+        .map(|p| (p.commit.as_str(), p.text.as_str()))
+        .collect();
+    assert_eq!(
+        passes,
+        [
+            (fixed.as_str(), "sleep 1; echo \"checking $NODUS_TICKET $NODUS_CHECK\""),
+            (fixed.as_str(), "cat fixed.txt")
+        ]
+    );
+
+    world.stop(nodus).await;
+}
+
+/// Its session reports on a ticket and ends its turn, after a commit in
+/// its worktree when `commit` says so.
+async fn report_done(world: &World, nodus: &Nodus, project_id: &str, ticket_id: &str, commit: Option<&str>) {
+    let ticket = ticket_until(nodus, project_id, ticket_id, |t| {
+        !t.sessions.is_empty() && t.worktree.is_some()
+    })
+    .await;
+    let session = ticket.sessions[0].clone();
+    // Its environment is written before its arguments.
+    runs(world, &session, 1).await;
+    if let Some(name) = commit {
+        let worktree = PathBuf::from(&ticket.worktree.unwrap().path);
+        std::fs::write(worktree.join(name), "work\n").unwrap();
+        git(&worktree, &["add", "-A"]).await;
+        git(&worktree, &["commit", "-qm", name]).await;
+    }
+    let (port, token) = hook_target(&world.env_of(&session));
+    hook(port, &token, &session, "UserPromptSubmit", &json!({ "prompt": "go" })).await;
+    tool(
+        port,
+        &token,
+        &session,
+        "finish_ticket",
+        json!({ "done": true, "summary": "Done." }),
+    )
+    .await
+    .unwrap();
+    hook(port, &token, &session, "Stop", &json!({})).await;
+}
+
+/// 28 CHECK-014: two tickets' commands never run at once in a project.
+/// CHECK-016: a ticket that made no commits skips them. CHECK-011: Mark
+/// done stops a ticket's checks, with what they started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rails_check_one_ticket_at_a_time_skip_no_commits_and_stop_on_mark_done() {
+    use nodus_core::domain::{CheckState, TicketStatus};
+    let world = World::new().await;
+    let nodus = world.start().await;
+    let repo = world.repo("shop").await;
+    std::fs::write(repo.join("README.md"), "shop\n").unwrap();
+    git(&repo, &["add", "-A"]).await;
+    git(&repo, &["commit", "-qm", "First"]).await;
+    let config = json!({ "projects": { repo.to_string_lossy(): { "hasTrustDialogAccepted": true } } });
+    std::fs::write(world.home.join(".claude.json"), config.to_string()).unwrap();
+    let project = nodus
+        .projects()
+        .add(Some(repo.to_string_lossy().into_owned()))
+        .await
+        .unwrap()
+        .unwrap();
+    let rails = nodus.rails();
+    let rail = rails.create(&project.id, None, None).await.unwrap();
+    // Two at once would find the other's folder and fail.
+    let checks = |line: &str| -> nodus_core::RailPatch {
+        serde_json::from_value(json!({ "checks": { "list": [{ "id": "", "kind": "command", "text": line }] } }))
+            .unwrap()
+    };
+    rails
+        .change(
+            &project.id,
+            &rail.id,
+            &checks("mkdir ../turn && sleep 1 && rmdir ../turn"),
+        )
+        .await
+        .unwrap();
+    let one = rails
+        .add_ticket(&project.id, &rail.id, &new_ticket("One", "Do one.", &[], &[]))
+        .await
+        .unwrap();
+    let two = rails
+        .add_ticket(&project.id, &rail.id, &new_ticket("Two", "Do two.", &[], &[]))
+        .await
+        .unwrap();
+    report_done(&world, &nodus, &project.id, &one.id, Some("one.txt")).await;
+    report_done(&world, &nodus, &project.id, &two.id, Some("two.txt")).await;
+    for id in [&one.id, &two.id] {
+        let done = ticket_until(&nodus, &project.id, id, |t| {
+            t.status != TicketStatus::Checking && t.check_run.is_some()
+        })
+        .await;
+        assert_eq!(done.status, TicketStatus::Done, "{done:#?}");
+        assert_eq!(done.check_run.unwrap().steps[0].state, CheckState::Passed);
+    }
+
+    // No commits on this rail: the command is skipped, and it's done.
+    let three = rails
+        .add_ticket(&project.id, &rail.id, &new_ticket("Three", "Look only.", &[], &[]))
+        .await
+        .unwrap();
+    report_done(&world, &nodus, &project.id, &three.id, None).await;
+    let done = ticket_until(&nodus, &project.id, &three.id, |t| t.status == TicketStatus::Done).await;
+    let step = &done.check_run.unwrap().steps[0];
+    assert_eq!(
+        (step.state, step.reason.as_deref()),
+        (CheckState::Skipped, Some("no commits on this rail"))
+    );
+
+    // Mark done stops a run under way, and what its command started.
+    rails
+        .change(&project.id, &rail.id, &checks("sleep 2 && touch ../late.txt"))
+        .await
+        .unwrap();
+    let four = rails
+        .add_ticket(&project.id, &rail.id, &new_ticket("Four", "Do four.", &[], &[]))
+        .await
+        .unwrap();
+    report_done(&world, &nodus, &project.id, &four.id, Some("four.txt")).await;
+    let running = ticket_until(&nodus, &project.id, &four.id, |t| {
+        t.check_run
+            .as_ref()
+            .is_some_and(|r| r.steps[0].state == CheckState::Running)
+    })
+    .await;
+    assert_eq!(running.status, TicketStatus::Checking);
+    let worktrees = repo.join(".claude/worktrees");
+    let marked = rails.mark_done(&project.id, &four.id).await.unwrap();
+    assert_eq!(marked.status, TicketStatus::Done);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!worktrees.join("late.txt").exists(), "its command was stopped");
+    let four = ticket_now(&nodus, &project.id, &four.id).await.unwrap();
+    assert_eq!(four.status, TicketStatus::Done);
+    assert_eq!(four.check_run.unwrap().end, None, "its run never ended");
 
     world.stop(nodus).await;
 }
@@ -2729,7 +3026,7 @@ async fn a_loose_tickets_play_runs_it_where_it_is_and_its_report_finishes_it() {
          Add a search box to the orders page.\n\n\
          Done when:\n- the search test passes\n\n\
          Work only on this ticket.\n\n\
-         Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each check went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them."
+         Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each “done when” went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them."
     );
     let board = nodus.board().load(&project.id).await.unwrap();
     let node = &board.cards.iter().find(|c| c.node.session_id == session).unwrap().node;
@@ -3219,7 +3516,7 @@ async fn rails_pass_tickets_on_or_take_them_in_one_session() {
         "[Nodus] Ticket T-1 on the rail “Review”: Add a CSV export\n\n\
          Add a CSV export\n\n\
          This session takes the rail’s tickets in turn: finish this one before the next comes.\n\n\
-         Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each check went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them."
+         Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each “done when” went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them."
     );
     let board = nodus.board().load(&project.id).await.unwrap();
     let rail = board.rails.iter().find(|r| r.id == review.id).unwrap();

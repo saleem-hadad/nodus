@@ -25,7 +25,7 @@ use gpui::{
 };
 use nodus_board::geometry::Point;
 use nodus_board::rails::diagram::{CHIP_H, CHIP_W};
-use nodus_board::rails::{STILL_WORKING, held, outputs};
+use nodus_board::rails::{BEING_CHECKED, STILL_WORKING, held, outputs};
 use nodus_domain::{BoardTicket, BoardView, Rect, TicketStatus};
 use serde_json::{Value, json};
 
@@ -277,6 +277,20 @@ pub(crate) enum Landing {
     Back,
 }
 
+/// TICKET-028, 28 CHECK-011: a working ticket, or one being checked,
+/// stays on its rail: lifted, it gives only a little.
+fn stays_put(status: TicketStatus) -> bool {
+    matches!(status, TicketStatus::Working | TicketStatus::Checking)
+}
+
+/// TICKET-028, CHECK-011: what a ticket that stays put says under its chip.
+fn held_words(ticket: Option<&BoardTicket>) -> &'static str {
+    match ticket.map(|t| t.status) {
+        Some(TicketStatus::Checking) => BEING_CHECKED,
+        _ => STILL_WORKING,
+    }
+}
+
 /// TICKET-027, TICKET-028, TICKET-030, TICKET-034: where a ticket let go
 /// with its chip at `chip`, its centre over `under`, lands: on another rail
 /// (any rail, for a loose one), loose where it is over open board (rounded),
@@ -287,7 +301,7 @@ pub(crate) enum Landing {
 /// TICKET-060, TICKET-061: a view that takes tickets takes one that isn't
 /// working; to a loose one working where it is, it's open board.
 pub(crate) fn landing(ticket: &BoardTicket, chip: Rect, under: Under) -> Landing {
-    let working = ticket.status == TicketStatus::Working;
+    let working = stays_put(ticket.status);
     let open = matches!(under, Under::Board | Under::View(_) | Under::Taker(_));
     if working && !(ticket.is_loose() && open) {
         return Landing::Back;
@@ -371,7 +385,7 @@ impl BoardCanvas {
     /// Where a lifted chip is, in board units: under the pointer where it
     /// was grabbed, or, working, given a little from its place.
     fn lifted_box(&self, ticket: &str, start: GPoint<Pixels>, grab: Point, pointer: GPoint<Pixels>) -> Option<Rect> {
-        let working = self.ticket(ticket)?.status == TicketStatus::Working;
+        let working = stays_put(self.ticket(ticket)?.status);
         if working {
             let home = self.ticket_box(ticket)?;
             let zoom = self.viewport.zoom.max(0.01);
@@ -447,7 +461,7 @@ impl BoardCanvas {
         dragged: &[(String, Point)],
         cx: &App,
     ) -> Hot {
-        if ticket.status == TicketStatus::Working {
+        if stays_put(ticket.status) {
             return Hot::default();
         }
         match self.under(&ticket.id, chip, dragged, cx) {
@@ -478,7 +492,7 @@ impl BoardCanvas {
                 }
                 self.close_menu(cx);
                 self.rails.hover = None;
-                if self.ticket(&ticket).is_some_and(|t| t.status == TicketStatus::Working) {
+                if self.ticket(&ticket).is_some_and(|t| stays_put(t.status)) {
                     self.rails.held_hint = Some(HeldHint {
                         ticket: ticket.clone(),
                         until: None,
@@ -617,7 +631,7 @@ impl BoardCanvas {
             return None;
         };
         let from = self.lifted_box(id, start, grab, pointer)?;
-        let working = ticket.status == TicketStatus::Working;
+        let working = stays_put(ticket.status);
         if working {
             self.rails.held_hint = Some(HeldHint {
                 ticket: id.to_owned(),
@@ -1034,7 +1048,10 @@ impl BoardCanvas {
                         .w(px(320.))
                         .flex()
                         .justify_center()
-                        .child(crate::components::tooltip::bubble(t.dark, STILL_WORKING))
+                        .child(crate::components::tooltip::bubble(
+                            t.dark,
+                            held_words(self.ticket(&hint.ticket)),
+                        ))
                         .into_any_element(),
                 );
             }

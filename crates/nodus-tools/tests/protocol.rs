@@ -1128,7 +1128,10 @@ async fn tools_describe_create_rail_and_the_instructions_name_it() {
     let schema = &rail["inputSchema"];
     assert_eq!(schema["required"], json!(["name"]));
     let keys: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
-    assert_eq!(keys, ["name", "job", "processor", "pace", "brain", "after", "at"]);
+    assert_eq!(
+        keys,
+        ["name", "job", "processor", "pace", "brain", "checks", "after", "at"]
+    );
     assert_eq!(
         schema["properties"]["processor"]["enum"],
         json!(["fresh", "session", "none"])

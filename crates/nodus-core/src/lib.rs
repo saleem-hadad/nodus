@@ -69,6 +69,7 @@ mod groups;
 mod hosting;
 mod local_storage;
 mod menu;
+mod needs;
 mod nodus;
 mod notifications;
 mod pool;

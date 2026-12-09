@@ -351,8 +351,9 @@ impl<G: Gate> Forwarder<G> {
             // Docs aren't on server boards yet (DOC-006).
             | Event::DocFile { .. }
             | Event::DocShown { .. }
-            // Each connection's own, sent apart (SRV-180).
-            | Event::Presence(_) => false,
+            // Each connection's own, sent apart (SRV-180, MOB-069).
+            | Event::Presence(_)
+            | Event::Needs { .. } => false,
         }
     }
 

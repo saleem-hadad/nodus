@@ -1,0 +1,70 @@
+[
+  {
+    "ev": "status",
+    "p": {
+      "sessionId": "s-1",
+      "status": "waiting",
+      "live": true
+    }
+  },
+  {
+    "ev": "needs",
+    "p": {
+      "needs": [
+        {
+          "kind": "ticket",
+          "projectId": "p-shop",
+          "projectName": "Shop",
+          "sessionId": "s-4",
+          "ticketId": "t-4",
+          "title": "T-4 Add the CSV export",
+          "since": 1765268280000
+        },
+        {
+          "kind": "waiting",
+          "projectId": "p-shop",
+          "projectName": "Shop",
+          "sessionId": "s-1",
+          "title": "Fix the checkout total",
+          "since": 1765270080000
+        },
+        {
+          "kind": "form",
+          "projectId": "p-site",
+          "projectName": "Website",
+          "sessionId": "s-2",
+          "title": "Pick the hero image",
+          "since": 1765270440000
+        },
+        {
+          "kind": "view",
+          "projectId": "p-site",
+          "projectName": "Website",
+          "sessionId": "s-6",
+          "viewId": "v-sales",
+          "title": "Sales this week",
+          "since": 1765270740000
+        }
+      ]
+    }
+  },
+  {
+    "ev": "queue",
+    "p": {
+      "sessionId": "s-1",
+      "items": [
+        {
+          "id": "q-1",
+          "text": "Then add a test for it",
+          "at": 1765270680000
+        }
+      ]
+    }
+  },
+  {
+    "ev": "board-changed",
+    "p": {
+      "projectId": "p-shop"
+    }
+  }
+]

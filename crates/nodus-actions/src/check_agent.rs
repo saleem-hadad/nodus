@@ -29,7 +29,9 @@ pub const AGENT_SCHEMA: &str = r#"{"type":"object","properties":{"passed":{"type
 /// verbatim).
 pub const AGENT_SYSTEM_PROMPT: &str = "You judge one check on a piece of work for Nodus, a board of Claude Code sessions. A Claude Code session did a ticket in this worktree and opened a pull request. Judge the check you're given, and only that, from what you can read: the changes against the ticket's base (git diff), the files, and the pull request (gh pr view, gh pr diff) with its pictures. Don't change anything.
 
-Answer passed true only when the work clearly meets the check; when you can't tell, it doesn't. Give the reason in one sentence that the session that did the work can act on.";
+Answer passed true only when the work clearly meets the check; when you can't tell, it doesn't. Give the reason in one sentence that the session that did the work can act on.
+
+Be quick: start from the changes, and read only what the check needs.";
 
 /// CHECK-062: the tools it has, and those it may use without asking:
 /// reading, and only git's and gh's commands that read.
@@ -312,6 +314,8 @@ mod tests {
                 "You judge one check on a piece of work for Nodus, a board of Claude Code sessions. A Claude Code session did a ticket in this worktree and opened a pull request. Judge the check you're given, and only that, from what you can read: the changes against the ticket's base (git diff), the files, and the pull request (gh pr view, gh pr diff) with its pictures. Don't change anything.",
                 "",
                 "Answer passed true only when the work clearly meets the check; when you can't tell, it doesn't. Give the reason in one sentence that the session that did the work can act on.",
+                "",
+                "Be quick: start from the changes, and read only what the check needs.",
             ]
             .join("\n")
         );

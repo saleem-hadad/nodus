@@ -64,6 +64,12 @@ impl<'a> GitIn<'a> {
         Some(head.trim().to_owned()).filter(|h| !h.is_empty())
     }
 
+    /// 28 CHECK-064: whether git knows a commit by this name here.
+    pub(crate) async fn knows(&self, cwd: &Path, name: &str) -> bool {
+        let commit = format!("{name}^{{commit}}");
+        self.ok(cwd, &["rev-parse", "--verify", "-q", &commit]).await.is_ok()
+    }
+
     /// Its output, or git's last line when it fails.
     async fn ok(&self, cwd: &Path, args: &[&str]) -> Result<String, String> {
         let out = self.run(cwd, args, GIT_TIMEOUT).await?;

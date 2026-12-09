@@ -1117,13 +1117,14 @@ mod tests {
                  - First, to set up: docker compose up -d postgres\n\
                  - cargo fmt --all --check\n\
                  - cargo test\n\
+                 - A fresh Claude checks: Its Done when\n\
                  Run the commands yourself and fix what fails before you call finish_ticket.\n\n\
                  Work only on this ticket."
             ),
             "{prompt}"
         );
         // CHECK-049: on a rail that waits for CI, what only CI runs is
-        // listed, and CI; agent checks come with part C (CHECK-035).
+        // listed, and CI.
         let mut waits = checks_rail();
         waits.checks.as_mut().unwrap().ci = true;
         let prompt = first_prompt(&t, Some(&waits), None, &[], &[], Checkout::Folder);
@@ -1131,12 +1132,13 @@ mod tests {
             prompt.contains(
                 "- cargo test\n\
                  - npm run e2e (CI runs this one; don’t run it here)\n\
+                 - A fresh Claude checks: Its Done when\n\
                  - CI on your pull request passes, so push every commit.\n\
                  Run the commands yourself"
             ),
             "{prompt}"
         );
-        // The words for agent checks are ready.
+        // With no command that runs here.
         let rail = checks_rail();
         let list = &rail.checks.as_ref().unwrap().list;
         let plan = CheckPlan {

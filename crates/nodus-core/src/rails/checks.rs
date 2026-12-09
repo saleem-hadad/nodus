@@ -1,12 +1,13 @@
-//! Running a rail's checks (spec 28, parts A and B). A ticket whose session
+//! Running a rail's checks (spec 28, parts A to C). A ticket whose session
 //! reports it done on a rail whose checks run is `checking` (CHECK-010,
 //! `engine.rs`); a run of its own then reads the commit it checks, runs the
 //! rail's Before line and then each command in the ticket's worktree,
 //! through the user's shell with their environment, one ticket at a time a
 //! project, 20 minutes each (CHECK-012…CHECK-015), and saves each step as
 //! it changes. On a rail that waits for CI, CI on the ticket's pull
-//! requests is read meanwhile, and waited for once the commands passed
-//! (`ci.rs`). Then it ends, under the rails' step: done and sent along the
+//! requests is read meanwhile (`ci.rs`). Once the commands passed, the
+//! agent checks are judged one after another (`agents.rs`) while CI is
+//! waited for. Then it ends, under the rails' step: done and sent along the
 //! rail's arrows, a failed try, or the user's when a check couldn't run or
 //! CI took too long (CHECK-020…CHECK-023, CHECK-046). Each step of the
 //! rails stops the runs of tickets that aren't checking on them any more
@@ -14,6 +15,7 @@
 //! (CHECK-026).
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -316,27 +318,34 @@ impl Nodus {
                 return;
             }
         }
-        if let Some(ci) = ci.as_mut() {
-            let Some(run) = board
-                .ticket(project_id, ticket_id)
-                .and_then(|t| t.check_run)
-                .filter(|r| r.at == at)
-            else {
-                return;
+        let Some(run) = board
+            .ticket(project_id, ticket_id)
+            .and_then(|t| t.check_run)
+            .filter(|r| r.at == at)
+        else {
+            return;
+        };
+        // CHECK-012, CHECK-060: once the commands passed, the agent checks
+        // run while CI is waited for. CHECK-022: after a command failed,
+        // neither.
+        if checks::commands_passed(&run) {
+            let agents = self.run_agents(project_id, ticket_id, at, &run, &dir);
+            let went_on = match ci.as_mut() {
+                Some(ci) => {
+                    self.agents_and_ci(project_id, ticket_id, at, agents, ci, prs, save)
+                        .await
+                }
+                None => agents.await.is_some(),
             };
-            // CHECK-022: after a command failed, CI isn't waited for.
-            if checks::commands_passed(&run) {
-                if !ci.wait(prs, save).await {
-                    return;
-                }
-            } else {
-                ci.give_up().await;
-                if !save(&ci.wait) {
-                    return;
-                }
+            if !went_on {
+                return;
+            }
+        } else if let Some(ci) = ci.as_mut() {
+            ci.give_up().await;
+            if !save(&ci.wait) {
+                return;
             }
         }
-        // Part C runs the agent checks while CI is waited for.
         let _step = self.inner.rails.step.lock().await;
         if self.inner.rails_closed() {
             return;
@@ -352,6 +361,58 @@ impl Nodus {
             None => {}
         }
         self.inner.poke_rails(project_id);
+    }
+
+    /// CHECK-022, CHECK-060: the agent checks, one after another, while CI
+    /// is waited for, until both are over or one of them ends the run: an
+    /// agent check that failed or couldn't run stops the wait (CI's failed
+    /// jobs are kept, else it's skipped, as after a command), and CI over
+    /// without passing stops the agent check under way, which is pending
+    /// again. False once the ticket isn't on its run any more.
+    #[allow(clippy::too_many_arguments)]
+    async fn agents_and_ci(
+        &self,
+        project_id: &str,
+        ticket_id: &str,
+        at: f64,
+        agents: impl Future<Output = Option<bool>>,
+        ci: &mut CiWatch,
+        prs: impl Fn() -> Vec<String>,
+        save: impl Fn(&CiWait) -> bool,
+    ) -> bool {
+        enum First {
+            AgentsEnded,
+            CiOver,
+        }
+        let mut agents = Box::pin(agents);
+        let first = {
+            let waiting = ci.wait(&prs, &save);
+            tokio::pin!(waiting);
+            tokio::select! {
+                passed = &mut agents => match passed {
+                    None => return false,
+                    Some(true) => return waiting.await,
+                    Some(false) => First::AgentsEnded,
+                },
+                followed = &mut waiting => {
+                    if !followed {
+                        return false;
+                    }
+                    First::CiOver
+                }
+            }
+        };
+        match first {
+            First::AgentsEnded => {
+                ci.give_up().await;
+                save(&ci.wait)
+            }
+            First::CiOver if matches!(ci.wait.state, CiState::Passed | CiState::Skipped) => agents.await.is_some(),
+            First::CiOver => {
+                drop(agents);
+                self.agents_stopped(project_id, ticket_id, at)
+            }
+        }
     }
 
     /// CHECK-040…CHECK-048: a ticket's wait for CI, for its run on
@@ -444,6 +505,28 @@ impl Nodus {
         env: &Env,
         ticket: &str,
     ) -> Option<CheckStep> {
+        let request = run_request(env, dir, &step.text, ticket, LIMIT);
+        let line = run_line(self.inner.runner.as_ref(), request);
+        let (ran, _) = self.timed(project_id, ticket_id, at, &step, line).await?;
+        let done = step_after(step, &ran);
+        self.inner
+            .board
+            .check_step(project_id, ticket_id, at, &done)
+            .then_some(())?;
+        Some(done)
+    }
+
+    /// CHECK-015: a step saved as running while `work` goes, its time saved
+    /// every few seconds: what `work` gave, and how long it took (ms). None,
+    /// `work` stopped, once the ticket isn't on this run any more.
+    pub(super) async fn timed<T>(
+        &self,
+        project_id: &str,
+        ticket_id: &str,
+        at: f64,
+        step: &CheckStep,
+        work: impl Future<Output = T>,
+    ) -> Option<(T, f64)> {
         let board = &self.inner.board;
         let mut running = CheckStep {
             state: CheckState::Running,
@@ -451,23 +534,19 @@ impl Nodus {
             ..step.clone()
         };
         board.check_step(project_id, ticket_id, at, &running).then_some(())?;
-        let request = run_request(env, dir, &step.text, ticket, LIMIT);
         let started = Instant::now();
-        let line = run_line(self.inner.runner.as_ref(), request);
-        tokio::pin!(line);
+        let ms = || started.elapsed().as_millis() as f64;
+        tokio::pin!(work);
         let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + TICK, TICK);
-        let ran = loop {
+        loop {
             tokio::select! {
-                ran = &mut line => break ran,
+                out = &mut work => return Some((out, ms())),
                 _ = tick.tick() => {
-                    running.ms = Some(started.elapsed().as_millis() as f64);
+                    running.ms = Some(ms());
                     board.check_step(project_id, ticket_id, at, &running).then_some(())?;
                 }
             }
-        };
-        let done = step_after(step, &ran);
-        board.check_step(project_id, ticket_id, at, &done).then_some(())?;
-        Some(done)
+        }
     }
 }
 

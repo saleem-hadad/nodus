@@ -1,4 +1,4 @@
-//! A rail's checks, the board's side (spec 28, parts A and B): which of a
+//! A rail's checks, the board's side (spec 28, parts A to C): which of a
 //! rail's checks run on its tickets (CHECK-004), a rail's checks as
 //! `rails:change` keeps them (CHECK-001, CHECK-002, CHECK-007), and a
 //! ticket's run of them: begun when its session reports it done
@@ -6,8 +6,9 @@
 //! wait for CI as they change (CHECK-015, CHECK-042), and its end: done, a
 //! failed try, or the user's when a check couldn't run or CI took too long
 //! (CHECK-020…CHECK-023, CHECK-046). `Check again` runs them anew
-//! (CHECK-025). The core runs the commands and asks GitHub about CI
-//! (`nodus-core` `rails/checks.rs`, `rails/ci.rs`).
+//! (CHECK-025). The core runs the commands and the agent checks and asks
+//! GitHub about CI (`nodus-core` `rails/checks.rs`, `rails/agents.rs`,
+//! `rails/ci.rs`).
 
 use nodus_domain::js::{slice_utf16, trim, utf16_len};
 use nodus_domain::{
@@ -71,9 +72,6 @@ pub fn push_it(pr: &CiPr, commit: &str) -> String {
 /// CHECK-004: which of a rail's checks run on its tickets: its commands
 /// that aren't off or CI's only, run here, its agent checks that aren't
 /// off, and CI when it waits for it. A `none` rail never checks.
-///
-/// Until part C is built, a run leaves out agent checks (CHECK-035): they're
-/// kept on the rail and not run, so `agents` is empty.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CheckPlan<'a> {
     /// The Before line, when it has one.
@@ -104,7 +102,11 @@ impl<'a> CheckPlan<'a> {
             before: checks.before.as_deref().map(trim).filter(|b| !b.is_empty()),
             commands: checks.list.iter().filter(|c| c.runs_here()).collect(),
             ci_only,
-            agents: Vec::new(),
+            agents: checks
+                .list
+                .iter()
+                .filter(|c| c.kind == CheckKind::Agent && !c.off)
+                .collect(),
             ci: checks.ci,
         }
     }
@@ -791,12 +793,15 @@ mod tests {
         let mut off = command("0000000d", "cargo doc");
         off.off = true;
         let agent = RailCheck::new("0000000e", CheckKind::Agent, "Its Done when");
+        let mut agent_off = RailCheck::new("0000000f", CheckKind::Agent, "The PR has pictures");
+        agent_off.off = true;
         let r = checked_rail(
             vec![
                 command("0000000a", "cargo fmt --check"),
                 ci_only,
                 off,
                 agent,
+                agent_off,
                 command("0000000b", "cargo test"),
             ],
             Some(" npm ci "),
@@ -805,10 +810,32 @@ mod tests {
         assert_eq!(plan.before, Some("npm ci"));
         let texts: Vec<&str> = plan.commands.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, ["cargo fmt --check", "cargo test"]);
-        // CHECK-035: agent checks aren't run before part C. CHECK-049: on a
-        // rail that doesn't wait for CI, what only CI runs doesn't count.
-        assert!(plan.agents.is_empty() && plan.ci_only.is_empty() && !plan.ci);
+        let agents: Vec<&str> = plan.agents.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(agents, ["Its Done when"]);
+        // CHECK-049: on a rail that doesn't wait for CI, what only CI runs
+        // doesn't count.
+        assert!(plan.ci_only.is_empty() && !plan.ci);
         assert!(plan.runs());
+        // CHECK-012: a run's steps are the commands, then the agent checks.
+        let run = new_run(&r, 1.0);
+        let steps: Vec<(CheckStepKind, &str)> = run.steps.iter().map(|s| (s.kind, s.label.as_str())).collect();
+        assert_eq!(
+            steps,
+            [
+                (CheckStepKind::Command, "cargo fmt"),
+                (CheckStepKind::Command, "cargo test"),
+                (CheckStepKind::Agent, "Its Done when"),
+            ]
+        );
+        // Agent checks alone are checks, with no Before step.
+        let agents_only = checked_rail(
+            vec![RailCheck::new("0000000e", CheckKind::Agent, "Its Done when")],
+            Some("npm ci"),
+        );
+        assert!(CheckPlan::of(&agents_only).runs());
+        let run = new_run(&agents_only, 1.0);
+        assert!(run.before.is_none() && run.ci.is_none());
+        assert_eq!(run.steps.len(), 1);
         let mut waits = r.clone();
         waits.checks.as_mut().unwrap().ci = true;
         let plan = CheckPlan::of(&waits);

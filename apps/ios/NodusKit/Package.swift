@@ -17,5 +17,7 @@ let package = Package(
         // its bindings in Sources/NodusKit/Generated.
         .binaryTarget(name: "NodusCore", path: "NodusCore.xcframework"),
         .target(name: "NodusKit", dependencies: ["NodusCore"]),
+        // Decodes apps/ios/Fixtures, and talks to the fake machine on the Mac.
+        .testTarget(name: "NodusKitTests", dependencies: ["NodusKit"]),
     ]
 )

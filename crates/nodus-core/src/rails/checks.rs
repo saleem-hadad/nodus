@@ -1,0 +1,480 @@
+//! Running a rail's checks (spec 28, part A). A ticket whose session
+//! reports it done on a rail whose checks run is `checking` (CHECK-010,
+//! `engine.rs`); a run of its own then reads the commit it checks, runs the
+//! rail's Before line and then each command in the ticket's worktree,
+//! through the user's shell with their environment, one ticket at a time a
+//! project, 20 minutes each (CHECK-012…CHECK-015), and saves each step as
+//! it changes. Once the commands are done it ends, under the rails' step:
+//! done and sent along the rail's arrows, a failed try, or the user's when
+//! a check couldn't run (CHECK-020…CHECK-023). Each step of the rails
+//! stops the runs of tickets that aren't checking on them any more (`Mark
+//! done`, deleted) and starts again those that have none (CHECK-026).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use nodus_board::rails::checks::{self, Restart, RunEnded};
+use nodus_domain::{CheckState, CheckStep, CheckStepKind, label};
+use nodus_platform::Env;
+use nodus_platform::process::{Exit, Output};
+use nodus_platform::runner::{RunRequest, Runner};
+use tokio::task::AbortHandle;
+
+use super::worktrees::GitIn;
+use crate::Nodus;
+use crate::nodus::{Inner, lock};
+
+/// CHECK-013: each command, and the Before line, has this long.
+pub(crate) const LIMIT: Duration = Duration::from_secs(20 * 60);
+/// CHECK-015: how often a running step's time is saved.
+const TICK: Duration = Duration::from_secs(5);
+/// CHECK-134: a server board's checks, until servers run them.
+pub(crate) const NOT_ON_THIS_SERVER: &str = "This server can’t run checks yet. Update the server in Settings → Servers.";
+
+/// A ticket's run under way, by the ticket's id.
+pub(super) struct Running {
+    project_id: String,
+    /// When the run began: the ticket's `checkRun.at`.
+    at: f64,
+    abort: AbortHandle,
+}
+
+/// What the core keeps in memory for checks.
+#[derive(Default)]
+pub(super) struct Checks {
+    /// The runs under way.
+    running: std::sync::Mutex<HashMap<String, Running>>,
+    /// CHECK-014: each project's turn at running commands, fair, so tickets
+    /// take it in the order they became `checking`.
+    turns: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl Checks {
+    fn turn(&self, project_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(lock(&self.turns).entry(project_id.to_owned()).or_default())
+    }
+
+    /// The app is quitting: every run stops, to start again next time
+    /// (CHECK-026).
+    pub(super) fn stop_all(&self) {
+        for (_, run) in lock(&self.running).drain() {
+            run.abort.abort();
+        }
+    }
+}
+
+/// A run's entry, taken out as the run ends, unless a newer run took its
+/// place.
+struct Leaving {
+    core: Arc<Inner>,
+    ticket_id: String,
+    at: f64,
+}
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        let mut running = lock(&self.core.rails.checks.running);
+        if running.get(&self.ticket_id).is_some_and(|r| r.at == self.at) {
+            running.remove(&self.ticket_id);
+        }
+    }
+}
+
+/// How a line went.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Ran {
+    /// Its exit code; for one a signal stopped, 128 and the signal's
+    /// number, as a shell says it. None when it never started or was
+    /// stopped at its limit.
+    pub(crate) exit: Option<i32>,
+    pub(crate) timed_out: bool,
+    /// What it printed, standard output and error together.
+    pub(crate) output: String,
+    /// Why it couldn't start.
+    pub(crate) failed_to_start: Option<String>,
+    pub(crate) ms: f64,
+}
+
+impl Ran {
+    fn from_output(out: &Output, ms: f64) -> Self {
+        let exit = match out.exit {
+            _ if out.timed_out => None,
+            Exit::Code(code) => Some(code),
+            Exit::Signal(signal) => Some(128 + signal.number()),
+        };
+        // Unix merges the two as they came (`run_request`); elsewhere the
+        // errors follow the output.
+        let mut output = out.stdout_text();
+        output.push_str(&out.stderr_text());
+        Self {
+            exit,
+            timed_out: out.timed_out,
+            output,
+            failed_to_start: None,
+            ms,
+        }
+    }
+}
+
+/// CHECK-015, CHECK-020: a step after its line ran. The Before line and a
+/// command pass on 0. A command that exited 126 or 127, or never started,
+/// couldn't run; any other code, or the 20-minute limit, failed. A step
+/// that didn't pass keeps its exit code and last lines.
+pub(crate) fn step_after(mut step: CheckStep, ran: &Ran) -> CheckStep {
+    step.ms = Some(ran.ms);
+    step.exit = ran.exit;
+    step.state = match (ran.exit, &ran.failed_to_start) {
+        (_, Some(_)) => CheckState::CouldntRun,
+        (Some(0), _) if !ran.timed_out => CheckState::Passed,
+        (Some(126 | 127), _) if step.kind == CheckStepKind::Command => CheckState::CouldntRun,
+        _ => CheckState::Failed,
+    };
+    step.tail = (step.state != CheckState::Passed).then(|| match &ran.failed_to_start {
+        Some(why) => why.clone(),
+        None => checks::tail(&ran.output),
+    });
+    step
+}
+
+/// CHECK-013: a line as the checks run it: through the user's shell
+/// (`$SHELL -c`, PowerShell on Windows), in `dir`, with the user's
+/// environment and `NODUS_CHECK=1` and `NODUS_TICKET`, nothing on standard
+/// input, stopped with all it started after `limit`. On a Mac or Linux a
+/// `sh` in front puts its errors into its output as they come, then
+/// becomes the user's shell.
+pub(crate) fn run_request(env: &Env, dir: &Path, line: &str, ticket: &str, limit: Duration) -> RunRequest {
+    let mut vars = env.spawn_env();
+    vars.insert("NODUS_CHECK".into(), "1".into());
+    vars.insert("NODUS_TICKET".into(), ticket.to_owned());
+    let shell = env.shell_command(line);
+    let request = if cfg!(windows) {
+        RunRequest::new(shell.file).args(shell.args)
+    } else {
+        RunRequest::new("/bin/sh")
+            .args(["-c", "exec 2>&1; exec \"$0\" \"$@\""])
+            .arg(shell.file.to_string_lossy().into_owned())
+            .args(shell.args)
+    };
+    request.cwd(dir).env(vars).timeout(limit)
+}
+
+/// Runs a line and says how it went.
+pub(crate) async fn run_line(runner: &dyn Runner, request: RunRequest) -> Ran {
+    let started = Instant::now();
+    let ms = |started: Instant| started.elapsed().as_millis() as f64;
+    match runner.run(request).await {
+        Ok(out) => Ran::from_output(&out, ms(started)),
+        Err(err) => Ran {
+            exit: None,
+            timed_out: false,
+            output: String::new(),
+            failed_to_start: Some(err.to_string()),
+            ms: ms(started),
+        },
+    }
+}
+
+impl Nodus {
+    /// CHECK-010: a ticket's run of its rail's checks, begun at `at`, runs
+    /// apart from the step that began it.
+    pub(super) fn begin_checks(&self, project_id: &str, ticket_id: &str, at: f64) {
+        let core = Arc::clone(&self.inner);
+        let (project, ticket) = (project_id.to_owned(), ticket_id.to_owned());
+        let mut running = lock(&self.inner.rails.checks.running);
+        if let Some(old) = running.remove(ticket_id) {
+            old.abort.abort();
+        }
+        let task = self.inner.runtime.spawn(async move {
+            let _leaving = Leaving {
+                core: Arc::clone(&core),
+                ticket_id: ticket.clone(),
+                at,
+            };
+            let nodus = Nodus { inner: core };
+            nodus.run_checks(&project, &ticket, at).await;
+        });
+        running.insert(
+            ticket_id.to_owned(),
+            Running {
+                project_id: project_id.to_owned(),
+                at,
+                abort: task.abort_handle(),
+            },
+        );
+    }
+
+    /// CHECK-011, CHECK-026, at each step of a board's rails: runs whose
+    /// ticket isn't checking on them any more (done, deleted, its run
+    /// begun anew) stop, with what they started; a checking ticket with no
+    /// run under way has its checks run again from the start, no try spent,
+    /// or is done when its rail checks nothing now.
+    pub(super) async fn follow_checks(&self, project_id: &str) {
+        let checking = self.inner.board.checking_tickets(project_id);
+        let orphans: Vec<String> = {
+            let mut running = lock(&self.inner.rails.checks.running);
+            running.retain(|ticket_id, run| {
+                if run.project_id != project_id {
+                    return true;
+                }
+                let keep = checking.iter().any(|(id, at)| id == ticket_id && *at == Some(run.at));
+                if !keep {
+                    run.abort.abort();
+                }
+                keep
+            });
+            checking
+                .into_iter()
+                .filter(|(id, _)| !running.contains_key(id))
+                .map(|(id, _)| id)
+                .collect()
+        };
+        for ticket_id in orphans {
+            match self.inner.board.restart_checks(project_id, &ticket_id) {
+                Some(Restart::Run(at)) => self.begin_checks(project_id, &ticket_id, at),
+                Some(Restart::Done) => self.act_on_outputs(project_id, &ticket_id).await,
+                None => {}
+            }
+        }
+    }
+
+    /// CHECK-013: where a ticket's checks run: its worktree, else where its
+    /// session worked (a rail's one session's folder), else the project's.
+    pub(super) fn check_dir(&self, project_id: &str, ticket_id: &str) -> Option<PathBuf> {
+        self.inner.store.read(|state| {
+            let project = state.project(project_id).ok()?;
+            let board = state.board(project_id)?;
+            let ticket = board.tickets.get(ticket_id)?;
+            let path = match &ticket.worktree {
+                Some(worktree) => worktree.path.clone(),
+                None => ticket
+                    .latest_session()
+                    .and_then(|s| board.nodes.get(s))
+                    .and_then(|n| n.worktree())
+                    .map_or_else(|| project.repo_path.clone(), |w| w.path),
+            };
+            Some(PathBuf::from(path))
+        })
+    }
+
+    /// CHECK-012: the commit a folder's checkout is at; None outside a git
+    /// repository.
+    pub(super) async fn head_commit(&self, dir: &Path) -> Option<String> {
+        let env = self.env().await;
+        GitIn::new(self.inner.runner.as_ref(), env.spawn_env()).head(dir).await
+    }
+
+    /// CHECK-012…CHECK-023: a ticket's run, begun at `at`: the commit it
+    /// checks, then, in the project's turn, its Before line and each
+    /// command; then its end. It stops as soon as the ticket isn't on this
+    /// run any more.
+    async fn run_checks(&self, project_id: &str, ticket_id: &str, at: f64) {
+        let board = &self.inner.board;
+        let Some(dir) = self.check_dir(project_id, ticket_id) else {
+            return;
+        };
+        let commit = self.head_commit(&dir).await;
+        let Some(run) = board.check_commit(project_id, ticket_id, at, commit.as_deref()) else {
+            return;
+        };
+        let commands = run
+            .steps
+            .iter()
+            .any(|s| s.kind == CheckStepKind::Command && s.state == CheckState::Pending);
+        if commands && self.run_commands(project_id, ticket_id, at, &run, &dir).await.is_none() {
+            return;
+        }
+        // Parts B and C wait for CI and run the agent checks here.
+        let _step = self.inner.rails.step.lock().await;
+        if self.inner.rails_closed() {
+            return;
+        }
+        match board.end_check_run(project_id, ticket_id, at) {
+            Some(RunEnded::Passed) => self.act_on_outputs(project_id, ticket_id).await,
+            Some(RunEnded::Failed(failure)) => {
+                if let Some(ticket) = board.ticket(project_id, ticket_id) {
+                    self.try_failed(project_id, &ticket, &failure).await;
+                }
+            }
+            Some(RunEnded::CouldntRun(reason)) => board.ticket_needs_you(project_id, ticket_id, &reason),
+            None => {}
+        }
+        self.inner.poke_rails(project_id);
+    }
+
+    /// CHECK-012…CHECK-014: in the project's turn, the Before line, then
+    /// every command in the rail's order, even after one fails. A Before
+    /// line that fails means no command runs: each couldn't run. None once
+    /// the ticket isn't on this run any more.
+    async fn run_commands(
+        &self,
+        project_id: &str,
+        ticket_id: &str,
+        at: f64,
+        run: &nodus_domain::CheckRun,
+        dir: &Path,
+    ) -> Option<()> {
+        let board = &self.inner.board;
+        let turn = self.inner.rails.checks.turn(project_id);
+        let _turn = turn.lock().await;
+        let ticket = label(board.ticket(project_id, ticket_id)?.number);
+        let env = self.env().await;
+        let mut set_up = true;
+        if let Some(before) = run.before.clone().filter(|b| b.state == CheckState::Pending) {
+            let done = self.run_step(project_id, ticket_id, at, before, dir, &env, &ticket).await?;
+            set_up = done.state == CheckState::Passed;
+        }
+        let pending = run
+            .steps
+            .iter()
+            .filter(|s| s.kind == CheckStepKind::Command && s.state == CheckState::Pending);
+        for step in pending {
+            if set_up {
+                self.run_step(project_id, ticket_id, at, step.clone(), dir, &env, &ticket)
+                    .await?;
+            } else {
+                let step = CheckStep {
+                    state: CheckState::CouldntRun,
+                    ..step.clone()
+                };
+                board.check_step(project_id, ticket_id, at, &step).then_some(())?;
+            }
+        }
+        Some(())
+    }
+
+    /// CHECK-015: a step's line run, saved as running, its time saved
+    /// every few seconds meanwhile, and then as it went. None, its process
+    /// stopped, once the ticket isn't on this run any more.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_step(
+        &self,
+        project_id: &str,
+        ticket_id: &str,
+        at: f64,
+        step: CheckStep,
+        dir: &Path,
+        env: &Env,
+        ticket: &str,
+    ) -> Option<CheckStep> {
+        let board = &self.inner.board;
+        let mut running = CheckStep {
+            state: CheckState::Running,
+            ms: Some(0.0),
+            ..step.clone()
+        };
+        board.check_step(project_id, ticket_id, at, &running).then_some(())?;
+        let request = run_request(env, dir, &step.text, ticket, LIMIT);
+        let started = Instant::now();
+        let line = run_line(self.inner.runner.as_ref(), request);
+        tokio::pin!(line);
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + TICK, TICK);
+        let ran = loop {
+            tokio::select! {
+                ran = &mut line => break ran,
+                _ = tick.tick() => {
+                    running.ms = Some(started.elapsed().as_millis() as f64);
+                    board.check_step(project_id, ticket_id, at, &running).then_some(())?;
+                }
+            }
+        };
+        let done = step_after(step, &ran);
+        board.check_step(project_id, ticket_id, at, &done).then_some(())?;
+        Some(done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(text: &str) -> CheckStep {
+        CheckStep::pending("0000000a", CheckStepKind::Command, text, text)
+    }
+
+    fn ran(exit: Option<i32>, output: &str) -> Ran {
+        Ran {
+            exit,
+            timed_out: false,
+            output: output.into(),
+            failed_to_start: None,
+            ms: 1500.0,
+        }
+    }
+
+    #[test]
+    fn check_020_passed_failed_or_couldnt_run() {
+        let passed = step_after(command("cargo test"), &ran(Some(0), "ok\n"));
+        assert_eq!(
+            (passed.state, passed.exit, passed.ms, passed.tail),
+            (CheckState::Passed, Some(0), Some(1500.0), None)
+        );
+        let failed = step_after(command("cargo test"), &ran(Some(101), "boom\n"));
+        assert_eq!(
+            (failed.state, failed.exit, failed.tail.as_deref()),
+            (CheckState::Failed, Some(101), Some("boom"))
+        );
+        for code in [126, 127] {
+            let missing = step_after(command("nope"), &ran(Some(code), "sh: nope: not found\n"));
+            assert_eq!(missing.state, CheckState::CouldntRun, "{code}");
+            assert_eq!(missing.tail.as_deref(), Some("sh: nope: not found"));
+        }
+        // The Before line fails on any code; the run then couldn't run.
+        let before = CheckStep::pending("before", CheckStepKind::Before, "Before", "npm ci");
+        assert_eq!(step_after(before, &ran(Some(127), "")).state, CheckState::Failed);
+        // At the limit: failed, with no exit code.
+        let limit = Ran {
+            timed_out: true,
+            ..ran(None, "still going\n")
+        };
+        let stopped = step_after(command("sleep 9999"), &limit);
+        assert_eq!((stopped.state, stopped.exit), (CheckState::Failed, None));
+        // One that never started couldn't run, with why.
+        let unstarted = Ran {
+            failed_to_start: Some("spawn /bin/sh ENOENT".into()),
+            ..ran(None, "")
+        };
+        let step = step_after(command("x"), &unstarted);
+        assert_eq!(
+            (step.state, step.tail.as_deref()),
+            (CheckState::CouldntRun, Some("spawn /bin/sh ENOENT"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn check_013_runs_a_line_in_the_users_shell_with_its_errors_in_order() {
+        use nodus_platform::runner::LocalRunner;
+
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env::given(
+            nodus_platform::env::EnvMap::from([
+                ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+                ("SHELL".to_owned(), "/bin/sh".to_owned()),
+                ("WHO".to_owned(), "me".to_owned()),
+            ]),
+            None,
+        );
+        let line = "echo one; echo two >&2; echo \"$WHO $NODUS_CHECK $NODUS_TICKET\"; pwd; read x || echo no-input; exit 3";
+        let request = run_request(&env, dir.path(), line, "T-41", LIMIT);
+        let ran = run_line(&LocalRunner, request).await;
+        let cwd = dir.path().canonicalize().unwrap();
+        assert_eq!(ran.exit, Some(3));
+        assert_eq!(
+            ran.output,
+            format!("one\ntwo\nme 1 T-41\n{}\nno-input\n", cwd.display())
+        );
+        // Not found: 127, so it couldn't run.
+        let request = run_request(&env, dir.path(), "nodus-no-such-command --x", "T-41", LIMIT);
+        let step = step_after(command("nodus-no-such-command --x"), &run_line(&LocalRunner, request).await);
+        assert_eq!((step.state, step.exit), (CheckState::CouldntRun, Some(127)));
+        assert!(step.tail.unwrap().contains("nodus-no-such-command"));
+        // At the limit it's stopped, with what it started.
+        let request = run_request(&env, dir.path(), "echo started; sleep 30", "T-41", Duration::from_millis(300));
+        let ran = run_line(&LocalRunner, request).await;
+        assert!(ran.timed_out && ran.ms < 10_000.0, "{ran:?}");
+        let step = step_after(command("sleep"), &ran);
+        assert_eq!((step.state, step.exit, step.tail.as_deref()), (CheckState::Failed, None, Some("started")));
+    }
+}

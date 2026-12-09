@@ -12,7 +12,7 @@ use std::sync::Arc;
 use nodus_board::BoardError;
 use nodus_board::rails::order::{self, Tickets};
 use nodus_board::rails::text::{self, TryFailure};
-use nodus_board::rails::{Retry, brain_on_board, loose};
+use nodus_board::rails::{Retry, brain_on_board, checks, loose};
 use nodus_domain::{
     BoardRail, BoardTicket, PauseWhy, RailMode, RailProcessor, SessionCard, SessionStatus, TicketReport, TicketWorktree,
 };
@@ -123,6 +123,8 @@ impl Nodus {
         // RAIL-129: a rail whose brain left the board is simple again.
         self.inner.board.brains_gone(project_id);
         self.check_working(project_id).await;
+        // 28 CHECK-011, CHECK-026
+        self.follow_checks(project_id).await;
         self.start_ready(project_id).await;
         // RAIL-124
         self.send_brain_reports(project_id).await;
@@ -208,10 +210,20 @@ impl Nodus {
                     };
                     board.set_ticket_report(project_id, &ticket.id, report);
                 }
-                self.ticket_done(project_id, &ticket.id).await;
+                self.reported_done(project_id, &ticket.id).await;
             }
             Outcome::NeedsYou(reason) => board.ticket_needs_you(project_id, &ticket.id, &reason),
             Outcome::Failed(failure) => self.try_failed(project_id, ticket, &failure).await,
+        }
+    }
+
+    /// RAIL-064, 28 CHECK-010: a ticket whose turn counts as done. On a rail
+    /// whose checks run it's `checking`, its session let go of, and its run
+    /// of them begins; otherwise it's done at once, as before.
+    async fn reported_done(&self, project_id: &str, ticket_id: &str) {
+        match self.inner.board.start_checking(project_id, ticket_id) {
+            Some(run) => self.begin_checks(project_id, ticket_id, run.at),
+            None => self.ticket_done(project_id, ticket_id).await,
         }
     }
 
@@ -228,7 +240,8 @@ impl Nodus {
     /// rail gets one more in the same session; a second leaves the ticket
     /// needing the user. On a rail whose brain is on the board, it needs
     /// the user at once and the brain hears of it: it may retry the first.
-    async fn try_failed(&self, project_id: &str, ticket: &BoardTicket, failure: &TryFailure) {
+    /// 28 CHECK-022: so is a run of the rail's checks that failed.
+    pub(super) async fn try_failed(&self, project_id: &str, ticket: &BoardTicket, failure: &TryFailure) {
         let board = &self.inner.board;
         let brain = self.inner.store.read(|state| {
             state.board(project_id).is_some_and(|b| {
@@ -395,13 +408,33 @@ impl Nodus {
         let launcher = CoreLauncher(Arc::downgrade(&self.inner));
         match board.start_in_one_session(project_id, &ticket.id, &launcher).await {
             Ok(Some(next)) => {
+                self.keep_start_commit(project_id, &ticket.id).await;
                 if let Err(err) = self.hand_over(project_id, &next).await {
                     let why = format!("Couldn’t start its session: {}", err.message());
                     board.ticket_needs_you(project_id, &ticket.id, &why);
                 }
             }
-            Ok(None) => {}
+            Ok(None) => self.keep_start_commit(project_id, &ticket.id).await,
             Err(err) => tracing::warn!(%err, "[rails] {} couldn't start", ticket.label()),
+        }
+    }
+
+    /// CHECK-017: the commit a ticket's folder is at as its first try on a
+    /// rail whose checks run starts, so its checks know whether it made
+    /// any. Its later tries there keep it.
+    async fn keep_start_commit(&self, project_id: &str, ticket_id: &str) {
+        let wants = self.inner.store.read(|state| {
+            state.board(project_id).is_some_and(|b| {
+                b.tickets
+                    .get(ticket_id)
+                    .is_some_and(|t| t.start_commit.is_none() && checks::checks_run(b, t))
+            })
+        });
+        let Some(dir) = wants.then(|| self.check_dir(project_id, ticket_id)).flatten() else {
+            return;
+        };
+        if let Some(commit) = self.head_commit(&dir).await {
+            self.inner.board.set_start_commit(project_id, ticket_id, &commit);
         }
     }
 
@@ -416,6 +449,7 @@ impl Nodus {
         };
         // RAIL-137: a dropped session's ticket goes on in it, with its step.
         if let Some(step) = ticket.step.clone() {
+            self.keep_start_commit(project_id, &ticket.id).await;
             return self.deliver_step(project_id, &ticket, &step).await;
         }
         if let Err(why) = self.work_fresh(project_id, &ticket).await {
@@ -449,6 +483,7 @@ impl Nodus {
                 }
             }
         }
+        self.keep_start_commit(project_id, &ticket.id).await;
         self.env().await;
         let launcher = CoreLauncher(Arc::downgrade(&self.inner));
         board
@@ -668,7 +703,7 @@ mod tests {
         t.report = Some(report(true, &[("tests pass", false), ("lint", true)]));
         assert_eq!(
             outcome(&t, None, true),
-            Outcome::Failed(TryFailure::ChecksFailed(vec!["tests pass".into()]))
+            Outcome::Failed(TryFailure::DoneWhen(vec!["tests pass".into()]))
         );
         let failed = error("server_error", "API Error: 500 Internal server error");
         assert_eq!(

@@ -18,6 +18,7 @@
 //! none of them. The usage limit there is the pool's (`limits.rs`).
 
 mod brain;
+mod checks;
 mod engine;
 mod guesses;
 mod limits;
@@ -114,6 +115,8 @@ pub(crate) struct Rails {
     drafting: Mutex<HashSet<String>>,
     /// RAIL-181: each board's guesses, kept until the app quits.
     guesses: Arc<guesses::Guesses>,
+    /// 28 CHECK-012…CHECK-014: tickets' runs of their rails' checks.
+    checks: checks::Checks,
 }
 
 /// RAIL-177: a rail's draft under way, until dropped.
@@ -218,6 +221,8 @@ impl Inner {
     /// The app is quitting: rails are stepped no more.
     pub(crate) fn close_rails(&self) {
         self.rails.closed.store(true, Ordering::SeqCst);
+        // CHECK-026: they run again from the start next time.
+        self.rails.checks.stop_all();
     }
 
     /// Whether the app is quitting, so rails are stepped no more.
@@ -1032,6 +1037,30 @@ impl RailsApi<'_> {
             .on_core(self.nodus.mark_ticket_done(project_id, ticket_id))
             .await
             .on(CHANNEL)?;
+        self.changed(project_id);
+        Ok(ticket)
+    }
+
+    /// `rails:check-again` (28 CHECK-025): a ticket that needs the user
+    /// after its rail's checks has them run anew from the start, no try
+    /// spent. It waits for the step under way. A server's board refuses
+    /// it, without asking the server, until servers run checks (CHECK-134).
+    pub async fn check_again(&self, project_id: &str, ticket_id: &str) -> CommandResult<BoardTicket> {
+        const CHANNEL: &str = "rails:check-again";
+        if self.nodus.route_project(project_id).is_some() {
+            return Err(CommandError::new(CHANNEL, checks::NOT_ON_THIS_SERVER));
+        }
+        let ticket = self
+            .nodus
+            .on_core(async {
+                let _step = self.nodus.inner.rails.step.lock().await;
+                let ticket = self.nodus.inner.board.check_again(project_id, ticket_id).on(CHANNEL)?;
+                if let Some(run) = &ticket.check_run {
+                    self.nodus.begin_checks(project_id, ticket_id, run.at);
+                }
+                Ok::<_, CommandError>(ticket)
+            })
+            .await?;
         self.changed(project_id);
         Ok(ticket)
     }

@@ -57,6 +57,13 @@ impl<'a> GitIn<'a> {
         self.runner.run(request).await.map_err(|err| err.to_string())
     }
 
+    /// 28 CHECK-012, CHECK-017: the commit a checkout is at; None outside
+    /// a git repository, or before its first commit.
+    pub(crate) async fn head(&self, cwd: &Path) -> Option<String> {
+        let head = self.ok(cwd, &["rev-parse", "--verify", "-q", "HEAD"]).await.ok()?;
+        Some(head.trim().to_owned()).filter(|h| !h.is_empty())
+    }
+
     /// Its output, or git's last line when it fails.
     async fn ok(&self, cwd: &Path, args: &[&str]) -> Result<String, String> {
         let out = self.run(cwd, args, GIT_TIMEOUT).await?;

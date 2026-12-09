@@ -316,6 +316,8 @@ pub fn state_line(
         TicketStatus::Working if limited => ("Paused at the usage limit".to_owned(), Tone::Plain),
         TicketStatus::Working if ticket.tries >= 2 => ("Working · second try".to_owned(), Tone::Plain),
         TicketStatus::Working => ("Working".to_owned(), Tone::Plain),
+        // 28 CHECK-034: its rail's checks run; part E says which.
+        TicketStatus::Checking => ("Checking".to_owned(), Tone::Plain),
         TicketStatus::Waiting if ticket.is_loose() => (NOT_ON_A_RAIL.to_owned(), Tone::Plain),
         // SRV-227: ready, it waits only for the server's host to restart.
         TicketStatus::Waiting if rail.is_some_and(|r| r.holds_for_host(&ticket.id)) => {
@@ -392,7 +394,10 @@ pub fn status_mark(
             .rounded_full()
             .bg(t.text_tertiary)
             .into_any_element(),
-        TicketStatus::Working => status_dot(key, SessionStatus::Working, true, Z(z), window, cx).into_any_element(),
+        // 28 CHECK-034: drawn as working until the board draws checks.
+        TicketStatus::Working | TicketStatus::Checking => {
+            status_dot(key, SessionStatus::Working, true, Z(z), window, cx).into_any_element()
+        }
         TicketStatus::NeedsYou => status_dot(key, SessionStatus::Waiting, true, Z(z), window, cx).into_any_element(),
     }
 }

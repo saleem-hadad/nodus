@@ -513,7 +513,7 @@ fn frame_tool() -> Value {
 fn create_rail_tool() -> Value {
     json!({
         "name": "create_rail",
-        "description": "Puts a new rail on the user’s Nodus board: a work queue whose tickets are each done by a fresh Claude Code session in its own worktree, which opens a pull request. Give it a name no other rail on the board has, and say in job what it does with each ticket. after lists the rails its arrows lead to: a finished ticket goes on along them, moved or copied. It goes beside your card unless at puts it near a point or inside a frame. Use it when the user asks for a rail, such as one for an idea or a stage of the work; then add_tickets puts work on it. Returns the rail as list_rails gives it.",
+        "description": "Puts a new rail on the user’s Nodus board: a work queue whose tickets are each done by a fresh Claude Code session in its own worktree, which opens a pull request. Give it a name no other rail on the board has, and say in job what it does with each ticket. after lists the rails its arrows lead to: a finished ticket goes on along them, moved or copied. checks are the commands Nodus runs before a ticket on it is done. It goes beside your card unless at puts it near a point or inside a frame. Use it when the user asks for a rail, such as one for an idea or a stage of the work; then add_tickets puts work on it. Returns the rail as list_rails gives it.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -526,6 +526,14 @@ fn create_rail_tool() -> Value {
                 },
                 "pace": { "type": "integer", "minimum": 1, "maximum": 8, "description": "How many of its tickets run at once, 1 to 8. Defaults to 2." },
                 "brain": boolean_property("true gives it a brain: a Claude session that plans its tickets, setting what waits for what, splitting big ones, setting the pace and retrying failures. Defaults to false, a simple rail that only follows its rules."),
+                "checks": {
+                    "type": "object",
+                    "description": "What Nodus runs itself in each ticket’s worktree before the ticket counts as done; a command that fails sends the ticket back to its session. Give them for a rail whose tickets change code, taken from how the project checks its work (its CLAUDE.md, CI workflows, package scripts). Leave it out for a rail that reviews, triages or writes notes.",
+                    "properties": {
+                        "before": { "type": "string", "description": "One shell line that sets the worktree up first, such as npm ci. Leave it out when nothing’s needed." },
+                        "commands": { "type": "array", "items": { "type": "string" }, "description": "Shell lines, in the order they run, such as the project’s format, lint and test commands as it really runs them; never a watch mode or anything that waits for input. At most 20." }
+                    }
+                },
                 "after": {
                     "type": "array",
                     "description": "The rails its arrows lead to, from list_rails. transfer is move (the ticket itself goes on, the default) or copy (a copy goes on and the ticket stays done here). A ticket can’t be in two places, so one sent along two arrows that move is copied along both.",
@@ -982,7 +990,7 @@ fn rail_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "list_rails",
-            "description": "Lists the rails on this session’s Nodus board, with their tickets. A rail is a work queue: a fresh Claude Code session does each ticket on it, in its own worktree, and opens a pull request. A ticket waits for the tickets in its needs, and the rails' arrows send finished tickets on to the next rail.",
+            "description": "Lists the rails on this session’s Nodus board, with their checks and tickets. A rail is a work queue: a fresh Claude Code session does each ticket on it, in its own worktree, and opens a pull request. A ticket waits for the tickets in its needs, and the rails' arrows send finished tickets on to the next rail.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
         json!({
@@ -1075,7 +1083,7 @@ fn doc_tools() -> Vec<Value> {
 fn ticket_tools() -> Vec<Value> {
     vec![json!({
         "name": "finish_ticket",
-        "description": "Reports on the ticket you're working on, at the end of your work: done (true when every \"done when\" check passes), a two- or three-sentence summary of what you did and checked, the pull request's URL, and how each check went. When it's done, its rail's arrows send it on to the next rails; send_to picks which of them it goes to, and [] keeps it done on this rail. Call it once, last, then end your turn.",
+        "description": "Reports on the ticket you're working on, at the end of your work: done (true when every \"done when\" check passes), a two- or three-sentence summary of what you did and checked, the pull request's URL, and how each \"done when\" line went. When it's done, its rail's arrows send it on to the next rails; send_to picks which of them it goes to, and [] keeps it done on this rail. Call it once, last, then end your turn.",
         "inputSchema": {
             "type": "object",
             "properties": {

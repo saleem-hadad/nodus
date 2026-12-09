@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 /// A machine a debug build connects to with no pairing (27 MOB-196), given
 /// at launch: `-NodusDevMachine <url> -NodusDevToken <token>`. The token is
@@ -27,5 +27,23 @@ struct DevMachine: Equatable, Sendable {
     init(url: String, token: String) {
         self.url = url
         self.token = token
+    }
+}
+
+/// The appearance a debug build is told to take at launch, over the
+/// system's: `-NodusAppearance light|dark`. UI tests' screenshots use it,
+/// since a simulator can take its time over the system's, or miss it.
+enum DevAppearance {
+    static func from(arguments: [String]) -> ColorScheme? {
+        #if DEBUG
+            guard let at = arguments.firstIndex(of: "-NodusAppearance"), at + 1 < arguments.count else { return nil }
+            switch arguments[at + 1] {
+            case "light": return .light
+            case "dark": return .dark
+            default: return nil
+            }
+        #else
+            return nil
+        #endif
     }
 }

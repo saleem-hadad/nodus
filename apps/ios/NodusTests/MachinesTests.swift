@@ -20,6 +20,14 @@ struct MachinesTests {
         #expect(DevMachine(arguments: ["Nodus", "-NodusDevMachine", " "]) == nil)
     }
 
+    /// A debug build takes the look it's told to over the system's.
+    @Test func theLaunchArgumentsCanSetTheLook() {
+        #expect(DevAppearance.from(arguments: ["Nodus", "-NodusAppearance", "dark"]) == .dark)
+        #expect(DevAppearance.from(arguments: ["Nodus", "-NodusAppearance", "light"]) == .light)
+        #expect(DevAppearance.from(arguments: ["Nodus", "-NodusAppearance", "dim"]) == nil)
+        #expect(DevAppearance.from(arguments: ["Nodus"]) == nil)
+    }
+
     @MainActor
     @Test func noArgumentsNoMachines() {
         #expect(Machines(dev: nil).all.isEmpty)

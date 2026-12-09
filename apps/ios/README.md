@@ -28,6 +28,8 @@ cargo run -p nodus-mobile --example fake-machine -- --fixtures apps/ios/Fixtures
 xcrun simctl launch booted dev.saleem.nodus.ios -NodusDevMachine http://127.0.0.1:7420 -NodusDevToken dev
 ```
 
+`-NodusAppearance light|dark` sets its look over the system's.
+
 ## Testing
 
 ```sh

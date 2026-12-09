@@ -16,7 +16,7 @@ final class ProjectsUITests: XCTestCase {
     /// Tapping a project opens it, with its name as the title (MOB-115).
     @MainActor
     func testAProjectOpens() throws {
-        let app = try launch(.unspecified)
+        let app = try launch(nil)
         let shop = project("p-shop", in: app)
         XCTAssertTrue(shop.waitForExistence(timeout: 30))
         shop.tap()
@@ -24,8 +24,8 @@ final class ProjectsUITests: XCTestCase {
     }
 
     @MainActor
-    private func showsTheProjects(_ appearance: XCUIDevice.Appearance) throws {
-        let app = try launch(appearance)
+    private func showsTheProjects(_ look: Look) throws {
+        let app = try launch(look)
 
         let shop = project("p-shop", in: app)
         XCTAssertTrue(shop.waitForExistence(timeout: 30), "the fake machine's projects never showed")
@@ -41,26 +41,21 @@ final class ProjectsUITests: XCTestCase {
         XCTAssertTrue(calls.contains("projects:list"), calls)
         XCTAssertTrue(calls.contains("projects:stats"), calls)
 
-        Appearance.set(appearance)
-        Screenshots.take("projects", appearance: appearance, in: self)
+        look.waitForIt()
+        Screenshots.take("projects", look: look, in: self)
     }
 
-    /// Starts the app in `appearance`, pointed at the fake machine, and puts
-    /// the device's appearance back after the test. `Appearance.set` then
-    /// waits for the app to show it.
+    /// Starts the app pointed at the fake machine, in `look` when there's
+    /// one.
     @MainActor
-    private func launch(_ appearance: XCUIDevice.Appearance) throws -> XCUIApplication {
+    private func launch(_ look: Look?) throws -> XCUIApplication {
         continueAfterFailure = false
         let machine = try FakeMachine.url()
-        let before = XCUIDevice.shared.appearance
-        addTeardownBlock { @MainActor in
-            XCUIDevice.shared.appearance = before
-        }
-        if appearance != .unspecified {
-            XCUIDevice.shared.appearance = appearance
-        }
         let app = XCUIApplication()
         app.launchArguments = ["-NodusDevMachine", machine, "-NodusDevToken", "dev"]
+        if let look {
+            app.launchArguments += ["-NodusAppearance", look.rawValue]
+        }
         app.launch()
         return app
     }

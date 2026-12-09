@@ -38,22 +38,25 @@ enum FakeMachine {
     }
 }
 
-/// The device's light or dark appearance, as the app shows it.
-enum Appearance {
-    /// Sets the device's appearance, and waits until the app's window shows
-    /// it: the theme's window colour (`Theme.window`, `bg_window` on the
-    /// Mac) behind everything, sampled low in the middle of the screen. A
-    /// simulator xcodebuild has just booted can take its time over the
-    /// change, or miss it, so it's asked again every few seconds.
+/// Light or dark, as a debug build is told to look at launch
+/// (`-NodusAppearance`), over the system's: a simulator xcodebuild has just
+/// booted, or CI's, can miss a change of the system's appearance.
+enum Look: String {
+    case light, dark
+
+    /// The theme's window colour in it: `Theme.window`, `bg_window` on the
+    /// Mac.
+    var window: (UInt8, UInt8, UInt8) {
+        self == .dark ? (0x1e, 0x1e, 0x20) : (0xf5, 0xf5, 0xf4)
+    }
+
+    /// Waits until the app's window shows it, behind everything, sampled
+    /// low in the middle of the screen.
     @MainActor
-    static func set(_ appearance: XCUIDevice.Appearance) {
-        let window: (UInt8, UInt8, UInt8) = appearance == .dark ? (0x1e, 0x1e, 0x20) : (0xf5, 0xf5, 0xf4)
+    func waitForIt() {
         var seen = (UInt8(0), UInt8(0), UInt8(0))
-        for attempt in 0..<20 {
-            if attempt % 6 == 0 {
-                XCUIDevice.shared.appearance = appearance
-            }
-            seen = background()
+        for _ in 0..<20 {
+            seen = Look.background()
             if abs(Int(seen.0) - Int(window.0)) <= 6 && abs(Int(seen.1) - Int(window.1)) <= 6
                 && abs(Int(seen.2) - Int(window.2)) <= 6
             {
@@ -61,7 +64,7 @@ enum Appearance {
             }
             Thread.sleep(forTimeInterval: 0.5)
         }
-        XCTFail("The window never turned \(appearance == .dark ? "dark" : "light"): its background is \(seen)")
+        XCTFail("The window never turned \(rawValue): its background is \(seen), not \(window)")
     }
 
     /// The screen's colour low in its middle, below the list on an iPhone
@@ -95,10 +98,9 @@ enum Screenshots {
     static let folder = repository.appending(path: "target/nodus-mobile/screenshots")
 
     @MainActor
-    static func take(_ name: String, appearance: XCUIDevice.Appearance, in test: XCTestCase) {
+    static func take(_ name: String, look: Look, in test: XCTestCase) {
         let device = ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? UIDevice.current.model
-        let look = appearance == .dark ? "dark" : "light"
-        let file = "\(name)-\(device)-\(UIDevice.current.systemVersion)-\(look)"
+        let file = "\(name)-\(device)-\(UIDevice.current.systemVersion)-\(look.rawValue)"
             .replacingOccurrences(of: " ", with: "-")
         let shot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: shot)

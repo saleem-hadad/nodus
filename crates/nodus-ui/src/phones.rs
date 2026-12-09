@@ -68,9 +68,13 @@ pub async fn drive(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> 
         "" => {}
         "code" => {
             let code = phones.show_code();
-            let address = phones
-                .listening(LISTEN_WAIT)
+            // Its clock is tokio's: waited for on the core's runtime.
+            let runtime = cx.update(|cx| cx.global::<crate::board::CoreRuntime>().0.clone());
+            let listening = runtime.spawn(async move { phones.listening(LISTEN_WAIT).await });
+            let address = listening
                 .await
+                .ok()
+                .flatten()
                 .ok_or("The Mac didn't start listening for phones")?;
             return Ok(json!({ "code": code.code, "expiresAt": code.expires_at, "url": format!("http://{address}") }));
         }

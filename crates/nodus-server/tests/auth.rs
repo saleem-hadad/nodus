@@ -1548,7 +1548,9 @@ async fn a_pairing_code_works_once_and_for_ten_minutes() {
     redeem(&server.url, &made.code, "iPhone", Platform::Iphone)
         .await
         .unwrap();
-    let used = redeem(&server.url, &made.code, "iPad", Platform::Ipad).await.unwrap_err();
+    let used = redeem(&server.url, &made.code, "iPad", Platform::Ipad)
+        .await
+        .unwrap_err();
     assert!(answered(&used, 401, CODE_GONE), "{used:?}");
 
     // Ten minutes on, a code is dead.
@@ -1558,9 +1560,13 @@ async fn a_pairing_code_works_once_and_for_ten_minutes() {
             code["expiresAt"] = json!(now_ms() - 1.0);
         }
     });
-    let expired = redeem(&server.url, &made.code, "iPad", Platform::Ipad).await.unwrap_err();
+    let expired = redeem(&server.url, &made.code, "iPad", Platform::Ipad)
+        .await
+        .unwrap_err();
     assert!(answered(&expired, 401, CODE_GONE), "{expired:?}");
-    let never = redeem(&server.url, "bm90LWEtY29kZQ", "iPad", Platform::Ipad).await.unwrap_err();
+    let never = redeem(&server.url, "bm90LWEtY29kZQ", "iPad", Platform::Ipad)
+        .await
+        .unwrap_err();
     assert!(answered(&never, 401, CODE_GONE), "{never:?}");
     // A phone with no name gets no device, and that's no try.
     let nameless = redeem(&server.url, &made.code, " ", Platform::Ipad).await.unwrap_err();
@@ -1584,7 +1590,9 @@ async fn a_server_takes_ten_redeem_tries_an_hour() {
     let token = world.set_up(&server).await;
     let made = pair_code(&server.url, &token).await.unwrap();
     for _ in 0..10 {
-        let wrong = redeem(&server.url, "AAAA", "iPhone", Platform::Iphone).await.unwrap_err();
+        let wrong = redeem(&server.url, "AAAA", "iPhone", Platform::Iphone)
+            .await
+            .unwrap_err();
         assert!(answered(&wrong, 401, CODE_GONE), "{wrong:?}");
     }
     let limited = redeem(&server.url, &made.code, "iPhone", Platform::Iphone)

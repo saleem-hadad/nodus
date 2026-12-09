@@ -161,7 +161,9 @@ mod tests {
         // 32 bytes as unpadded base64url.
         assert_eq!(made.code.len(), 43);
         assert!(
-            made.code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+            made.code
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
             "{}",
             made.code
         );
@@ -177,7 +179,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.path().join(PAIRING_FILE)).unwrap().permissions().mode();
+            let mode = std::fs::metadata(dir.path().join(PAIRING_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
     }

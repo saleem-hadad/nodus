@@ -9,10 +9,9 @@ authors.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[lib]
-# A static library for the app's XCFramework (apps/ios/scripts/build-rust.sh),
-# and a Rust one for its tests and the fake machine.
-crate-type = ["lib", "staticlib"]
+# A Rust library for its tests and the fake machine. The app's static library
+# is built by apps/ios/scripts/build-rust.sh with `cargo rustc --crate-type
+# staticlib`, so the workspace's other builds don't link one.
 
 [features]
 # The Swift bindings generator, which build-rust.sh runs on the Mac.

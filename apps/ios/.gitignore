@@ -1,0 +1,6 @@
+# Made by scripts/build-rust.sh (27 MOB-191).
+NodusKit/NodusCore.xcframework/
+NodusKit/Sources/NodusKit/Generated/
+# Swift Package Manager's own.
+NodusKit/.build/
+NodusKit/.swiftpm/

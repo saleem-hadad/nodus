@@ -18,8 +18,9 @@ use serde_json::{Map, Value};
 use crate::draft::{DRAFT_TIMEOUT, failure_reason, headless_args, read_output};
 
 /// RAIL-183: the shape of the answer, as `--json-schema` takes it, one
-/// rail's written out in both places.
-pub const RAIL_SCHEMA: &str = r#"{"type":"object","properties":{"rail":{"type":"object","properties":{"name":{"type":"string"},"job":{"type":"string"},"does":{"type":"string"},"processor":{"type":"string","enum":["fresh","session","none"]},"pace":{"type":"integer"},"brain":{"type":"boolean"}},"required":["name","job","does","processor","pace","brain"],"additionalProperties":false},"more":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"job":{"type":"string"},"does":{"type":"string"},"processor":{"type":"string","enum":["fresh","session","none"]},"pace":{"type":"integer"},"brain":{"type":"boolean"}},"required":["name","job","does","processor","pace","brain"],"additionalProperties":false}},"arrows":{"type":"array","items":{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"},"transfer":{"type":"string","enum":["move","copy"]}},"required":["from","to","transfer"],"additionalProperties":false}}},"required":["rail","more","arrows"],"additionalProperties":false}"#;
+/// rail's written out in both places, each with its checks (28 CHECK-083,
+/// `C` of CHECK-080).
+pub const RAIL_SCHEMA: &str = r#"{"type":"object","properties":{"rail":{"type":"object","properties":{"name":{"type":"string"},"job":{"type":"string"},"does":{"type":"string"},"processor":{"type":"string","enum":["fresh","session","none"]},"pace":{"type":"integer"},"brain":{"type":"boolean"},"checks":{"type":"object","properties":{"before":{"type":"string"},"checks":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string","enum":["command","agent"]},"name":{"type":"string"},"text":{"type":"string"},"ciOnly":{"type":"boolean"},"careful":{"type":"boolean"}},"required":["kind","name","text","ciOnly","careful"],"additionalProperties":false}},"ci":{"type":"boolean"},"from":{"type":"string"}},"required":["before","checks","ci","from"],"additionalProperties":false}},"required":["name","job","does","processor","pace","brain","checks"],"additionalProperties":false},"more":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"job":{"type":"string"},"does":{"type":"string"},"processor":{"type":"string","enum":["fresh","session","none"]},"pace":{"type":"integer"},"brain":{"type":"boolean"},"checks":{"type":"object","properties":{"before":{"type":"string"},"checks":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string","enum":["command","agent"]},"name":{"type":"string"},"text":{"type":"string"},"ciOnly":{"type":"boolean"},"careful":{"type":"boolean"}},"required":["kind","name","text","ciOnly","careful"],"additionalProperties":false}},"ci":{"type":"boolean"},"from":{"type":"string"}},"required":["before","checks","ci","from"],"additionalProperties":false}},"required":["name","job","does","processor","pace","brain","checks"],"additionalProperties":false}},"arrows":{"type":"array","items":{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"},"transfer":{"type":"string","enum":["move","copy"]}},"required":["from","to","transfer"],"additionalProperties":false}}},"required":["rail","more","arrows"],"additionalProperties":false}"#;
 
 /// RAIL-182: what the drafting session is told (`--append-system-prompt`,
 /// verbatim).
@@ -32,10 +33,11 @@ For each rail, write:
 - processor: fresh (a fresh session for each ticket, in its own worktree, opening a pull request; the usual), session (one session takes the tickets in turn, for work that needs to remember the last one) or none (no session: tickets pass straight on, such as a rail where shipped work rests).
 - pace: how many tickets run at once, 1 to 8: 1 when they must go one by one, such as merging; 2 or 3 otherwise.
 - brain: true when the line asks for planning, or its tickets are big and could change the same code; otherwise false.
+- checks: what Nodus runs before a ticket on this rail counts as done. For a rail whose tickets change code (building, fixing): before, one shell line that sets a fresh worktree up on this machine, such as installing packages or starting a database, empty when nothing's needed and never what only CI's machines need, such as installing a toolchain; checks, each a command (a shell line run in the ticket's worktree, such as the project's format, lint, build and test commands as it really runs them, never a watch mode or anything that waits for input) or an agent (a sentence a fresh Claude judges by reading the changes and the pull request, for what no command can check; never whether the work does what the ticket asked, which its session reports itself), with name a short name for a command, such as cargo clippy, ciOnly for a command that only runs in CI, and careful for an agent check that needs a closer look; ci, true when the repository runs CI on pull requests; from, the files you read them from, in a few words. For a rail that reviews, triages, releases or writes notes: before and from empty, no checks, ci false.
 
 Put the rail the user is setting up in rail. Put the other rails the line asks for in more, in the order the work goes through them, and leave more empty when it asks for one. Never put the board's rails in more: name them in arrows. In arrows, join the rails in the order the work goes, each with from and to (rail names) and transfer: move (the ticket goes on) or copy (a copy goes on and the original stays done). Join one of the board's rails only when the line names it.
 
-You can read the repository to see how the project builds, tests, reviews and ships, but be quick about it.";
+You can read the repository to see how the project builds, tests, reviews and ships (CLAUDE.md, AGENTS.md, the CI workflows and the package scripts say how it checks its work), but be quick about it.";
 
 /// RAIL-175: the most of the user's line that's sent.
 pub const SENTENCE_MAX: usize = 300;
@@ -150,6 +152,12 @@ fn drafted(value: &Value) -> Option<DraftedRail> {
         .map_or(BoardRail::PACE, |p| {
             nodus_domain::js::round(p).clamp(1.0, f64::from(BoardRail::MAX_PACE)) as u32
         });
+    // 28 CHECK-081, CHECK-083: none when Claude gave it none.
+    let checks = fields
+        .get("checks")
+        .and_then(Value::as_object)
+        .map(crate::checks_draft::checks_of)
+        .filter(nodus_domain::RailChecks::any);
     Some(DraftedRail {
         name,
         job,
@@ -157,6 +165,7 @@ fn drafted(value: &Value) -> Option<DraftedRail> {
         processor,
         pace,
         brain: fields.get("brain") == Some(&Value::Bool(true)),
+        checks,
     })
 }
 
@@ -266,6 +275,7 @@ mod tests {
             processor,
             pace,
             brain,
+            checks: None,
         }
     }
 
@@ -274,15 +284,17 @@ mod tests {
         let reparsed: Value = serde_json::from_str(RAIL_SCHEMA).unwrap();
         assert_eq!(nodus_domain::json::to_string(&reparsed).unwrap(), RAIL_SCHEMA);
         assert_eq!(reparsed["required"], json!(["rail", "more", "arrows"]));
-        // One rail's schema, written out in both places, with no $ref.
+        // One rail's schema, written out in both places, with no $ref, and
+        // with its checks (28 CHECK-083: `C`, CHECK-080).
+        let checks: Value = serde_json::from_str(crate::CHECKS_SCHEMA).unwrap();
         let one = json!({
             "type": "object",
             "properties": {
                 "name": { "type": "string" }, "job": { "type": "string" }, "does": { "type": "string" },
                 "processor": { "type": "string", "enum": ["fresh", "session", "none"] },
-                "pace": { "type": "integer" }, "brain": { "type": "boolean" }
+                "pace": { "type": "integer" }, "brain": { "type": "boolean" }, "checks": checks
             },
-            "required": ["name", "job", "does", "processor", "pace", "brain"],
+            "required": ["name", "job", "does", "processor", "pace", "brain", "checks"],
             "additionalProperties": false
         });
         assert_eq!(reparsed["properties"]["rail"], one);
@@ -305,11 +317,18 @@ mod tests {
         assert!(RAIL_SYSTEM_PROMPT.contains(
             "\n\nPut the rail the user is setting up in rail. Put the other rails the line asks for in more,"
         ));
+        // 28 CHECK-083: each rail's checks, and where to read them from.
+        assert!(RAIL_SYSTEM_PROMPT.contains(
+            "\n- checks: what Nodus runs before a ticket on this rail counts as done. For a rail whose tickets change code (building, fixing): before, one shell line that sets a fresh worktree up on this machine,"
+        ));
+        assert!(RAIL_SYSTEM_PROMPT.contains(
+            "; from, the files you read them from, in a few words. For a rail that reviews, triages, releases or writes notes: before and from empty, no checks, ci false.\n\nPut the rail"
+        ));
         assert!(RAIL_SYSTEM_PROMPT.ends_with(
-            "Join one of the board's rails only when the line names it.\n\nYou can read the repository to see how the project builds, tests, reviews and ships, but be quick about it."
+            "Join one of the board's rails only when the line names it.\n\nYou can read the repository to see how the project builds, tests, reviews and ships (CLAUDE.md, AGENTS.md, the CI workflows and the package scripts say how it checks its work), but be quick about it."
         ));
         assert_eq!(RAIL_SYSTEM_PROMPT.matches("\n\n").count(), 3);
-        assert_eq!(RAIL_SYSTEM_PROMPT.matches("\n- ").count(), 6);
+        assert_eq!(RAIL_SYSTEM_PROMPT.matches("\n- ").count(), 7);
     }
 
     #[test]
@@ -366,11 +385,19 @@ mod tests {
             "structured_output": {
                 "rail": {
                     "name": " Build ", "job": " Build what the ticket says, with tests. ",
-                    "does": " builds each ticket \n with tests", "processor": "fresh", "pace": 3, "brain": true
+                    "does": " builds each ticket \n with tests", "processor": "fresh", "pace": 3, "brain": true,
+                    "checks": {
+                        "before": "", "ci": true, "from": ".github/workflows/ci.yml",
+                        "checks": [
+                            { "kind": "command", "name": "cargo fmt", "text": "cargo fmt --all --check", "ciOnly": false, "careful": false },
+                            { "kind": "command", "name": "cargo test", "text": "cargo test --workspace", "ciOnly": false, "careful": false }
+                        ]
+                    }
                 },
                 "more": [
                     { "name": "Review", "job": "Review the PR and approve it.", "does": "reviews each PR",
-                      "processor": "fresh", "pace": 2, "brain": false },
+                      "processor": "fresh", "pace": 2, "brain": false,
+                      "checks": { "before": "", "checks": [], "ci": false, "from": "" } },
                     { "name": "Merge", "job": "Merge the PR.", "does": "merges each PR",
                       "processor": "session", "pace": 1, "brain": false }
                 ],
@@ -381,6 +408,24 @@ mod tests {
             }
         });
         let draft = read_rail_draft(&format!("\n{ok}\n"), "", Some(0)).unwrap();
+        // 28 CHECK-083: its checks, read as CHECK-081 says, with no ids yet.
+        let checks = draft.rail.checks.clone().expect("Build's checks");
+        let lines: Vec<(&str, Option<&str>)> = checks
+            .list
+            .iter()
+            .map(|c| (c.text.as_str(), c.name.as_deref()))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("cargo fmt --all --check", Some("cargo fmt")),
+                ("cargo test --workspace", Some("cargo test"))
+            ]
+        );
+        assert_eq!(
+            (checks.ci, checks.before.as_deref(), checks.from.as_deref()),
+            (true, None, Some(".github/workflows/ci.yml"))
+        );
         assert_eq!(
             draft.rail,
             DraftedRail {
@@ -390,7 +435,13 @@ mod tests {
                 processor: RailProcessor::Fresh,
                 pace: 3,
                 brain: true,
+                checks: Some(checks.clone()),
             }
+        );
+        // A rail that reviews has none; nor does one with no `checks`.
+        assert_eq!(
+            (draft.more[0].checks.as_ref(), draft.more[1].checks.as_ref()),
+            (None, None)
         );
         let more: Vec<(&str, RailProcessor, u32)> = draft
             .more

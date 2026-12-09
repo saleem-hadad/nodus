@@ -10,8 +10,8 @@ use nodus_board::geometry::Point;
 use nodus_board::rails::setup::{rail_patch, settle_step};
 use nodus_board::rails::{RailPatch, RailSetUp};
 use nodus_domain::{
-    BoardLink, BoardRail, BoardSnapshot, DraftedArrow, DraftedRail, InkColor, LinkEnd, RailDraft, RailMode,
-    RailProcessor, Rect, Transfer,
+    BoardLink, BoardRail, BoardSnapshot, CheckKind, DraftedArrow, DraftedRail, InkColor, LinkEnd, RailCheck,
+    RailChecks, RailDraft, RailMode, RailProcessor, Rect, Transfer,
 };
 use serde_json::{Map, json};
 
@@ -28,6 +28,21 @@ fn drafted(name: &str, job: &str, does: &str, processor: RailProcessor, pace: u3
         processor,
         pace,
         brain,
+        checks: None,
+    }
+}
+
+/// 28 CHECK-083: checks as Claude drafts them, with no ids yet.
+fn drafted_checks(lines: &[&str], ci: bool) -> RailChecks {
+    RailChecks {
+        list: lines
+            .iter()
+            .map(|l| RailCheck::new("", CheckKind::Command, l))
+            .collect(),
+        before: Some("npm ci".into()),
+        ci,
+        from: Some("package.json".into()),
+        extra: Map::new(),
     }
 }
 
@@ -548,4 +563,68 @@ async fn rail_186_a_rail_the_draft_made_stays_once_its_at_work() {
     put(&f, &settle_step(&step.change, &board(&f)));
     let names: Vec<String> = board(&f).rails.into_iter().map(|r| r.name).collect();
     assert_eq!(names, ["Rail", "Merge"], "Merge has a ticket, so it stays");
+}
+
+/// 28 CHECK-083: a draft gives the rail it sets up its checks when it has
+/// none, and the rails it makes theirs, with new ids; a rail that has
+/// checks, or got some meanwhile, keeps its own. ⌘Z takes them back with
+/// the rest of the step, and ⇧⌘Z brings them again.
+#[tokio::test]
+async fn check_083_a_draft_gives_rails_their_checks() {
+    let f = Fixture::new();
+    let rail = new_rail(&f, 3000.0);
+    let mut draft = three_rails();
+    draft.rail.checks = Some(drafted_checks(&["npm run lint", "npm test", "npm test"], true));
+    draft.more[1].checks = Some(drafted_checks(&["npm run release:check"], false));
+    let setup = apply(&f, &rail, &draft).unwrap();
+    let checks = setup.rail.checks.clone().expect("Build's checks");
+    let lines: Vec<&str> = checks.list.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(lines, ["npm run lint", "npm test"]);
+    assert!(checks.list.iter().all(|c| c.id.len() == 8), "{checks:?}");
+    assert_ne!(checks.list[0].id, checks.list[1].id);
+    assert_eq!(
+        (checks.before.as_deref(), checks.ci, checks.from.as_deref()),
+        (Some("npm ci"), true, Some("package.json"))
+    );
+    // Review has none; Merge has its own.
+    assert_eq!(setup.made[0].checks, None);
+    assert_eq!(
+        setup.made[1].checks.as_ref().unwrap().list[0].text,
+        "npm run release:check"
+    );
+    assert!(
+        setup
+            .change
+            .rails
+            .contains(&(Some(rail.clone()), Some(setup.rail.clone())))
+    );
+
+    // ⌘Z: no checks; ⇧⌘Z: the same ones, ids and all.
+    let mut history = BoardHistory::default();
+    history.commit(None, setup.change.clone());
+    let step = history.undo(&[]).unwrap();
+    put(&f, &settle_step(&step.change, &board(&f)));
+    assert_eq!(f.board.rail("p", &rail.id).unwrap().checks, None);
+    let step = history.redo(&[]).unwrap();
+    put(&f, &settle_step(&step.change, &board(&f)));
+    assert_eq!(f.board.rail("p", &rail.id).unwrap().checks, Some(checks.clone()));
+
+    // A rail that has checks keeps them.
+    let kept = f.board.rail("p", &rail.id).unwrap();
+    let mut again = three_rails();
+    again.more.clear();
+    again.rail.checks = Some(drafted_checks(&["make test"], false));
+    let setup = apply(&f, &kept, &again).unwrap();
+    assert_eq!(setup.rail.checks, Some(checks));
+
+    // So does one that got checks while the draft ran.
+    let other = new_rail(&f, 6000.0);
+    let patch: RailPatch = serde_json::from_value(json!({
+        "checks": { "list": [{ "id": "", "kind": "command", "text": "cargo test" }] }
+    }))
+    .unwrap();
+    f.board.change_rail("p", &other.id, &patch).unwrap();
+    let setup = apply(&f, &other, &again).unwrap();
+    let lines: Vec<String> = setup.rail.checks.unwrap().list.into_iter().map(|c| c.text).collect();
+    assert_eq!(lines, ["cargo test"]);
 }

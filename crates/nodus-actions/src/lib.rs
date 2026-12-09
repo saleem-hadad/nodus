@@ -12,8 +12,10 @@
 //! - [`draft_action`] asks `claude -p` for a draft (ACT-016, ACT-019…027),
 //!   [`draft_ticket`] for a rail's ticket the same way (spec 23,
 //!   TICKET-011), [`draft_rail`] for a rail's setup (RAIL-182),
-//!   [`guess_rails`] for guesses at what a rail could do (RAIL-180), and
-//!   [`judge`] for a verdict on a rail's agent check (28 CHECK-062);
+//!   [`guess_rails`] for guesses at what a rail could do (RAIL-180),
+//!   [`judge`] for a verdict on a rail's agent check (28 CHECK-062), and
+//!   [`choose_checks`], [`add_check`], [`change_checks`] and [`fix_setup`]
+//!   for a rail's checks (CHECK-084…CHECK-088);
 //! - [`run_args`] is a press's extra `claude` arguments (ACT-028). Starting,
 //!   finishing and taking over a run are nodus-board's (`create_session`,
 //!   `finish_run`, `on_done`, `claim_run`) and nodus-sessions'
@@ -21,6 +23,7 @@
 //! - [`rail`] and [`dialog`] are the rail's and the dialog's logic, for nodus-ui.
 
 mod check_agent;
+mod checks_draft;
 pub mod dialog;
 mod draft;
 mod lists;
@@ -36,6 +39,12 @@ pub use check_agent::{
     AGENT_ALLOWED_TOOLS, AGENT_SCHEMA, AGENT_SYSTEM_PROMPT, AGENT_TIMEOUT, AGENT_TOOLS, AgentAsk, AgentCheckError,
     BRIEF_MAX, Changes, PR_WORDS_MAX, PullRequest, REASON_MAX, Verdict, agent_args, agent_prompt, judge, judge_with,
     read_verdict, verdict_of,
+};
+pub use checks_draft::{
+    ADD_SCHEMA, AddedCheck, CHECK_SCHEMA, CHECKS_SCHEMA, ChecksAsk, ChecksError, ChecksRun, FIX_SCHEMA,
+    FIX_SYSTEM_PROMPT, SetupFix, WHY_MAX, WORDS_MAX, add_check, add_system_prompt, change_args, change_checks,
+    change_prompt, change_system_prompt, check_of, checks_now, checks_of, choose_args, choose_checks, choose_prompt,
+    choose_system_prompt, fix_args, fix_prompt, fix_setup, read_added, read_checks, read_fix,
 };
 pub use draft::{
     DRAFT_SYSTEM_PROMPT, DRAFT_TIMEOUT, DraftError, draft_action, draft_args, draft_prompt, draft_schema_json,

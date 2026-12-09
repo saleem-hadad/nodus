@@ -224,7 +224,9 @@ pub struct RailDraft {
 }
 
 /// One rail of a [`RailDraft`]: its name, job, `does` (RAIL-172), who
-/// works its tickets, pace and whether it has a brain.
+/// works its tickets, pace, whether it has a brain, and its checks (28
+/// CHECK-083), read leniently with no ids yet: the board gives them ids
+/// as `rails:change` would.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DraftedRail {
     pub name: String,
@@ -233,6 +235,8 @@ pub struct DraftedRail {
     pub processor: RailProcessor,
     pub pace: u32,
     pub brain: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<RailChecks>,
 }
 
 /// An arrow of a [`RailDraft`]: from one rail to another, by the names
@@ -549,7 +553,8 @@ pub struct CheckStep {
     /// A command's last lines once it didn't pass (CHECK-015).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tail: Option<String>,
-    /// An agent check's one sentence (part C), or why a step was skipped.
+    /// An agent check's one sentence (part C), why a step was skipped, or
+    /// what Claude set the Before line up for when it fixed it (CHECK-088).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The name of the rail whose pass it reused (CHECK-016).
@@ -602,6 +607,11 @@ pub struct CheckRun {
     pub end: Option<CheckEnd>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<f64>,
+    /// Claude is fixing the rail's setup after its commands (CHECK-088):
+    /// the card's `Checking · fixing the setup`, the rail's `Fixing the
+    /// setup…` (CHECK-107, CHECK-111).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixing: bool,
 }
 
 impl CheckRun {

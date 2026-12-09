@@ -416,6 +416,19 @@ fn emphasis(b: &[u8], at: usize) -> Option<(usize, usize, AddStyle)> {
     None
 }
 
+/// Lines in a fenced block whose fence is a backtick longer than any run
+/// of backticks in them, and at least three (28 CHECK-024, CHECK-088).
+pub fn fenced(lines: &str) -> String {
+    let mut longest = 0;
+    let mut run = 0;
+    for c in lines.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    let fence = "`".repeat((longest + 1).max(3));
+    format!("{fence}\n{lines}\n{fence}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -392,6 +392,21 @@ pub(crate) async fn answer(nodus: Nodus, member: Option<String>, request: Reques
             let drafted = by.rails().draft_rail(&project_id, &rail_id, &sentence).await;
             changed(&nodus, &project_id, channel, drafted)
         }
+        // 28 CHECK-131, CHECK-133: chosen or changed and applied here; the
+        // member's app puts the step in their history.
+        Request::RailsDraftChecks { project_id, rail_id } => {
+            let set = by.rails().draft_checks(&project_id, &rail_id).await;
+            changed(&nodus, &project_id, channel, set)
+        }
+        Request::RailsChangeChecks {
+            project_id,
+            rail_id,
+            words,
+            add,
+        } => {
+            let set = by.rails().change_checks(&project_id, &rail_id, &words, add).await;
+            changed(&nodus, &project_id, channel, set)
+        }
         Request::RailsRestore { project_id, rail } => {
             match nodus_core::rail_args::<nodus_domain::BoardRail>(channel, rail) {
                 Ok(rail) => {

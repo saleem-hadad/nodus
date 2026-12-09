@@ -2,10 +2,11 @@
 //! after 1.0.54: what the guessing and drafting runs are told about the
 //! board (RAIL-180's listing of its rails), the key a rail's guesses are
 //! kept by (RAIL-181), and Claude's draft applied (RAIL-184): this
-//! rail's settings, the other rails the line asks for in a row beside it,
-//! the arrows between them, and brains for the core to start, as one step
-//! of the board's history that ⌘Z takes back (RAIL-186). `rails:restore`
-//! puts a rail the step took away back, for ⇧⌘Z.
+//! rail's settings and checks (28 CHECK-083), the other rails the line
+//! asks for in a row beside it, with theirs, the arrows between them, and
+//! brains for the core to start, as one step of the board's history that
+//! ⌘Z takes back (RAIL-186). `rails:restore` puts a rail the step took
+//! away back, for ⇧⌘Z.
 //!
 //! As `create_rail` does (RAIL-151), applying checks everything before it
 //! changes anything: it works on a copy of the board, kept only when the
@@ -15,7 +16,8 @@ use std::collections::HashSet;
 
 use nodus_domain::js::{self, slice_utf16, trim, utf16_len};
 use nodus_domain::{
-    BoardLink, BoardRail, BoardSnapshot, DraftedRail, InkColor, RailDraft, RailMode, RailProcessor, Rect, Transfer,
+    BoardLink, BoardRail, BoardSnapshot, DraftedRail, InkColor, RailChecks, RailDraft, RailMode, RailProcessor, Rect,
+    Transfer,
 };
 use nodus_store::BoardState;
 use serde::{Deserialize, Serialize};
@@ -358,6 +360,13 @@ fn job_of(drafted: &DraftedRail) -> (Option<String>, Option<String>) {
     (job, does)
 }
 
+/// 28 CHECK-083: a drafted rail's checks as `rails:change` keeps them, with
+/// new ids; none when it has none.
+fn checks_of(drafted: &DraftedRail) -> Option<RailChecks> {
+    let checks = drafted.checks.as_ref()?;
+    super::checks::cleaned(checks, None).ok().flatten()
+}
+
 /// A rail's mode as a draft sets it: given a brain, it's `brain` with no
 /// `brainId` until the core starts one (RAIL-120); made simple, its brain
 /// goes to the archive (RAIL-129).
@@ -498,6 +507,11 @@ fn apply(
     if r.pace == was.pace {
         r.pace = draft.rail.pace;
     }
+    // 28 CHECK-083: a rail with no checks takes the draft's; one that has
+    // checks, or got them meanwhile, keeps its own.
+    if r.checks.is_none() && was.checks.is_none() {
+        r.checks = checks_of(&draft.rail);
+    }
     if r.mode == was.mode {
         set_mode(&mut next, rail_id, draft.rail.brain, now, effects);
     }
@@ -540,6 +554,7 @@ fn apply(
         (new.job, new.does) = job_of(d);
         new.processor = d.processor;
         new.pace = d.pace;
+        new.checks = checks_of(d);
         if d.brain {
             new.mode = RailMode::Brain;
         }

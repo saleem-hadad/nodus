@@ -133,5 +133,12 @@ pub const ATTACHMENTS: &str = nodus_domain::FEATURE_ATTACHMENTS;
 /// device made ([`PAIR_CODE_PATH`], [`PAIR_REDEEM_PATH`]).
 pub const PAIRING: &str = nodus_domain::FEATURE_PAIRING;
 
+/// 28 CHECK-130, CHECK-134: a server runs its boards' rail checks, and
+/// Claude drafts and changes them there (`rails:draft-checks`,
+/// `rails:change-checks`). Not in [`FEATURES`] yet: a server doesn't run
+/// checks through its host and its GitHub App (CHECK-130…CHECK-132), so
+/// until it does its own drafts leave checks out and apps refuse these.
+pub const CHECKS: &str = nodus_domain::FEATURE_CHECKS;
+
 /// What this version's server says it does, in its hello (SRV-222).
 pub const FEATURES: &[&str] = &[RAILS, COORDINATORS, RAIL_SETUP, ATTACHMENTS, PAIRING];

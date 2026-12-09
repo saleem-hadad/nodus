@@ -33,6 +33,7 @@ use futures_util::{SinkExt, StreamExt};
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
 use indexmap::IndexMap;
+use nodus_core::Nodus;
 use nodus_domain::{CallPerson, CallRoster, Event};
 use nodus_wire::call_socket::{
     CALL_FULL, Datagram, MAX_CALL_FRAME, MAX_DATAGRAM, ProbeKind, SLOT_AT, TICKET_LEN, Ticket, UDP_SILENCE, UdpOffer,
@@ -48,9 +49,8 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{Bytes, Error as WsError, Message};
 
-use crate::auth::Who;
+use crate::listener::{BoardMachine, Closer, Gate};
 use crate::presence::{Identity, Presences};
-use crate::serve::Server;
 
 /// Audio frames that may wait to go out on one socket, about a second of
 /// one person talking. Past that the oldest goes.
@@ -629,7 +629,7 @@ impl Outbox {
 
 /// `GET /api/call` once upgraded. A plain TCP connection sends each frame
 /// at once and keeps a small send buffer (SRV-188).
-pub(crate) async fn serve_upgraded(server: Arc<Server>, upgraded: Upgraded, who: Who) {
+pub(crate) async fn serve_upgraded<G: Gate>(machine: Arc<BoardMachine<G>>, upgraded: Upgraded, who: G::Who) {
     // SRV-188: a bigger frame is an error, which closes the socket, and a
     // frame goes to the kernel as it's written.
     let config = WebSocketConfig::default()
@@ -642,11 +642,11 @@ pub(crate) async fn serve_upgraded(server: Arc<Server>, upgraded: Upgraded, who:
             tune(&stream);
             let read = parts.read_buf.to_vec();
             let socket = WebSocketStream::from_partially_read(stream, read, Role::Server, Some(config)).await;
-            serve(server, socket, who).await;
+            serve(machine, socket, who).await;
         }
         Err(upgraded) => {
             let socket = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(config)).await;
-            serve(server, socket, who).await;
+            serve(machine, socket, who).await;
         }
     }
 }
@@ -673,25 +673,24 @@ fn tune(stream: &TcpStream) {
 }
 
 /// Serves one call socket, made with `who`'s token, until either side
-/// closes it, or the server does when its device is revoked or its member
-/// removed (SRV-042).
-async fn serve<S>(server: Arc<Server>, socket: WebSocketStream<S>, who: Who)
+/// closes it, or the gate does: on a server, when its device is revoked or
+/// its member removed (SRV-042).
+async fn serve<G, S>(machine: Arc<BoardMachine<G>>, socket: WebSocketStream<S>, who: G::Who)
 where
+    G: Gate,
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (sink, mut frames) = socket.split();
     let (stop, mut stopped) = watch::channel(None);
-    let connection = server.auth.connected(who.clone(), stop.clone());
-    let Some(identity) = crate::socket::identity(&server, &who, connection) else {
-        server.auth.disconnected(connection);
+    let connection = machine.connection();
+    machine.gate.connected(connection, &who, Closer(stop.clone()));
+    let Some(identity) = machine.gate.identity(&who, connection) else {
+        machine.gate.disconnected(connection);
         return;
     };
-    let member = match who {
-        Who::Device { github_id, .. } => Some(github_id),
-        Who::Dev | Who::Setup { .. } => None,
-    };
+    let member = machine.gate.member(&who);
     let out = Arc::new(Outbox::new(stop));
-    server.calls.connect(connection, identity, member, Arc::clone(&out));
+    machine.calls.connect(connection, identity, member, Arc::clone(&out));
     let writer = tokio::spawn(write(sink, Arc::clone(&out)));
 
     let mut close = None;
@@ -704,11 +703,11 @@ where
             }
         };
         match message {
-            Some(Ok(Message::Binary(frame))) => server.calls.audio(connection, &frame),
+            Some(Ok(Message::Binary(frame))) => machine.calls.audio(connection, &frame),
             Some(Ok(Message::Text(text))) => match CallControl::read(text.as_str()) {
                 Some(CallControl::Join { project }) => {
-                    if has_project(&server, &project).await {
-                        server.calls.join(connection, &project);
+                    if has_project(&machine.core, &project).await {
+                        machine.calls.join(connection, &project);
                     } else {
                         out.reply(&CallReply::Refused {
                             message: format!("Unknown project {project}"),
@@ -716,8 +715,8 @@ where
                         });
                     }
                 }
-                Some(CallControl::Leave {}) => server.calls.leave(connection),
-                Some(CallControl::Prompting { on }) => server.calls.prompting(connection, on),
+                Some(CallControl::Leave {}) => machine.calls.leave(connection),
+                Some(CallControl::Prompting { on }) => machine.calls.prompting(connection, on),
                 // A newer app's.
                 None => {}
             },
@@ -735,8 +734,8 @@ where
         }
     }
 
-    server.auth.disconnected(connection);
-    server.calls.disconnect(connection);
+    machine.gate.disconnected(connection);
+    machine.calls.disconnect(connection);
     out.close(close);
     let writing = writer.abort_handle();
     if tokio::time::timeout(CLOSE_GRACE, writer).await.is_err() {
@@ -744,9 +743,9 @@ where
     }
 }
 
-/// Whether the server has the project.
-async fn has_project(server: &Server, project: &str) -> bool {
-    server.nodus.projects().list().await.iter().any(|p| p.id == project)
+/// Whether the core has the project.
+async fn has_project(core: &Nodus, project: &str) -> bool {
+    core.projects().list().await.iter().any(|p| p.id == project)
 }
 
 /// Sends what the outbox gives until the last frame, flushing whenever

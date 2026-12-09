@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use crate::auth::Who;
-use crate::serve::Server;
+use crate::serve::Machine;
 
 /// The public key releases are signed with (SRV-201): the one file
 /// `scripts/server-signing-key.sh` writes, beside the copy in
@@ -203,13 +203,14 @@ impl Updates {
 /// `server:update`, asked by `who`: one at a time. Every member's app hears
 /// how it goes, and the audit log gets a line. Once the new version is in
 /// place the server stops, a moment after this has answered.
-pub(crate) async fn update(server: Arc<Server>, who: Who) -> Result<ServerUpdateStatus, String> {
+pub(crate) async fn update(machine: Arc<Machine>, who: Who) -> Result<ServerUpdateStatus, String> {
+    let server = &machine.gate;
     let updates = &server.updates;
     if updates.busy.swap(true, Ordering::SeqCst) {
         return Err(BUSY.to_owned());
     }
     let tell = |status: ServerUpdateStatus| {
-        server.nodus.emit(Event::ServerUpdate {
+        machine.core.emit(Event::ServerUpdate {
             server_id: String::new(),
             status,
         });
@@ -235,10 +236,10 @@ pub(crate) async fn update(server: Arc<Server>, who: Who) -> Result<ServerUpdate
         // It stays busy: nothing else until it's gone.
         Ok(status @ ServerUpdateStatus::Restarting { .. }) => {
             tell(status.clone());
-            let server = Arc::clone(&server);
+            let machine = Arc::clone(&machine);
             tokio::spawn(async move {
                 tokio::time::sleep(RESTART_AFTER).await;
-                server.updates.restart.notify_one();
+                machine.gate.updates.restart.notify_one();
             });
         }
         Ok(status) => {

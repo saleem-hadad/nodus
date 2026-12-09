@@ -33,6 +33,9 @@
 //!   binary covers both.
 //! - `git-credential`: git's credential helper in sessions, which asks the
 //!   server through the host (SRV-084); and the `gh` shim (SRV-083).
+//!
+//! What `serve` listens with is [`listener`], which any board machine can
+//! run around its own core, behind a gate of its own (MOB-030).
 
 mod app_key;
 mod audit;
@@ -46,6 +49,7 @@ mod files;
 mod github;
 mod hosting;
 mod http;
+pub mod listener;
 mod manifest;
 mod net;
 mod pool;

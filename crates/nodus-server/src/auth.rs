@@ -10,7 +10,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use nodus_wire::{
@@ -18,13 +17,12 @@ use nodus_wire::{
     SetupStep, SignInPoll, SignInStarted, TAILSCALE_TAG, TailscaleIdentity, TailscaleStatus,
 };
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, watch};
-use tokio_tungstenite::tungstenite::protocol::CloseFrame;
-use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio::sync::broadcast;
 
 use crate::app_key::AppKey;
 use crate::audit::Audit;
 use crate::github::{Conversion, GitHub, GitHubUser, TokenPoll};
+use crate::listener::Closer;
 use crate::net::{same_token, tailscale};
 use crate::setup;
 use crate::store::{
@@ -82,7 +80,7 @@ struct PendingSignIn {
 /// An open socket.
 struct Connection {
     who: Who,
-    close: watch::Sender<Option<CloseFrame>>,
+    closer: Closer,
 }
 
 /// Why a route failed: its HTTP status and what to show.
@@ -98,7 +96,6 @@ pub(crate) struct Auth {
     nonces: Mutex<HashMap<String, NonceEntry>>,
     sign_ins: Mutex<HashMap<String, PendingSignIn>>,
     connections: Mutex<HashMap<u64, Connection>>,
-    next_connection: AtomicU64,
     notices: broadcast::Sender<Notice>,
 }
 
@@ -115,7 +112,6 @@ impl Auth {
             nonces: Mutex::new(HashMap::new()),
             sign_ins: Mutex::new(HashMap::new()),
             connections: Mutex::new(HashMap::new()),
-            next_connection: AtomicU64::new(1),
             notices: broadcast::channel(64).0,
         })
     }
@@ -880,11 +876,10 @@ impl Auth {
 
     // ---- open sockets and notices
 
-    /// Keeps track of a socket, so revoking its device can close it.
-    pub(crate) fn connected(&self, who: Who, close: watch::Sender<Option<CloseFrame>>) -> u64 {
-        let id = self.next_connection.fetch_add(1, Ordering::Relaxed);
-        lock(&self.connections).insert(id, Connection { who, close });
-        id
+    /// Keeps track of a socket, by the id its machine gave it, so revoking
+    /// its device can close it.
+    pub(crate) fn connected(&self, id: u64, who: Who, closer: Closer) {
+        lock(&self.connections).insert(id, Connection { who, closer });
     }
 
     pub(crate) fn disconnected(&self, id: u64) {
@@ -895,10 +890,7 @@ impl Auth {
     pub(crate) fn close_where(&self, which: impl Fn(&Who) -> bool, why: &str) {
         for connection in lock(&self.connections).values() {
             if which(&connection.who) {
-                connection.close.send_replace(Some(CloseFrame {
-                    code: CloseCode::Policy,
-                    reason: why.to_owned().into(),
-                }));
+                connection.closer.close(why);
             }
         }
     }

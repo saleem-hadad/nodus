@@ -1,25 +1,28 @@
 //! `nodus-server serve`: the core with no window (SRV-002), on the
 //! network (SRV-020), until the service stops it.
 
-use std::collections::HashMap;
+use std::future::Future;
 use std::io;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
+use hyper::Request as HttpRequest;
+use hyper::body::Incoming;
 use nodus_core::{EnvSource, HostMode, Nodus, NodusConfig, RunnerSource, SafeStorage};
-use nodus_domain::Event;
 use nodus_host::Logger;
 use nodus_updater::{BoxFuture, HttpResponse, Platform, RunOutput, System};
+use nodus_wire::{Hello, Notice, Request, SETUP_CALLS};
 use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::broadcast;
 
-use crate::auth::Auth;
+use crate::auth::{Auth, SetupUse, Who};
 use crate::call::Calls;
 use crate::data::{self, ServerEnv};
 use crate::hosting::ServerHosting;
 use crate::http;
-use crate::net::{self, Hosts, Tailscale};
-use crate::presence::Presences;
-use crate::terminals::Terminals;
+use crate::listener::{self, Admit, Answering, BoardMachine, Closer, Door, Gate, Identity, Refusal, Reply};
+use crate::net::{self, Tailscale};
 
 /// What `serve` was asked.
 pub(crate) struct ServeOptions {
@@ -41,13 +44,11 @@ pub(crate) struct ServeOptions {
     pub uploads: Option<PathBuf>,
 }
 
-/// What every connection shares.
+/// A server's own part, beyond its board machine: who may use it, and
+/// what only a server does. It's the machine's gate.
 pub(crate) struct Server {
-    pub nodus: Nodus,
     /// The data folder (SRV-003).
     pub data: PathBuf,
-    /// Where uploads are kept (SRV-163): `--uploads`, else `<data>/uploads`.
-    pub uploads: PathBuf,
     /// Members, devices, tokens, the GitHub App and the audit log.
     pub auth: Arc<Auth>,
     /// Sessions' tokens, commit identities and installation tokens, and
@@ -56,44 +57,123 @@ pub(crate) struct Server {
     /// The sessions' home: projects are cloned into its `projects/`
     /// (SRV-003).
     pub run_home: PathBuf,
-    pub hosts: Hosts,
-    /// Who is on which board (SRV-180).
-    pub presences: Arc<Presences>,
-    /// Each board's call (SRV-187).
-    pub calls: Arc<Calls>,
-    /// Whose size each session's terminal follows (SRV-144).
-    pub terminals: Terminals,
     /// Updating the server from the app (SRV-200).
     pub updates: crate::update::Updates,
-    /// Each session's project, once looked up: a session never moves.
-    sessions: Mutex<HashMap<String, String>>,
 }
 
-impl Server {
-    /// The project whose board has the session (SRV-026).
-    pub(crate) fn session_project(&self, session_id: &str) -> Option<String> {
-        let mut known = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(project_id) = known.get(session_id) {
-            return Some(project_id.clone());
-        }
-        let project_id = self.nodus.board().session_project(session_id)?;
-        known.insert(session_id.to_owned(), project_id.clone());
-        Some(project_id)
+/// A server's board machine: its core, behind its members' tokens.
+pub(crate) type Machine = BoardMachine<Server>;
+
+/// What a setup token's call that isn't the wizard's first steps gets.
+const SIGN_IN_FIRST: &str = "Sign in to do that: a setup token only names the server and sets up GitHub";
+/// What a setup token gets once it has expired or setup is over.
+const SETUP_OVER: &str =
+    "The setup token has expired, or setup is done: sign in, or run nodus setup-code for a new code";
+
+impl Gate for Server {
+    type Who = Who;
+
+    fn hello(&self) -> Hello {
+        self.auth.hello()
     }
-}
 
-/// A session's process ended: its next one starts at its opener's
-/// terminal size (SRV-144).
-async fn follow_exits(server: std::sync::Weak<Server>, mut events: tokio::sync::broadcast::Receiver<Event>) {
-    loop {
-        match events.recv().await {
-            Ok(Event::PtyExit { session_id, .. }) => match server.upgrade() {
-                Some(server) => server.terminals.exited(&session_id),
-                None => return,
-            },
-            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+    fn prove(&self, nonce: &str, hint: &str) -> Option<String> {
+        self.auth.prove(nonce, hint)
+    }
+
+    /// A device's token, or the dev token; and at the app's socket a setup
+    /// token too, for the wizard's first steps, which using it there keeps
+    /// alive. Anywhere else a setup token gets 403 (SRV-060).
+    fn admit(&self, token: &str, _peer: SocketAddr, door: Door) -> Admit<Who> {
+        let setup = match door {
+            Door::Socket => SetupUse::Take,
+            Door::Call | Door::Files => SetupUse::Refuse,
+        };
+        match self.auth.authenticate(token, setup) {
+            Some(Who::Setup { .. }) if setup == SetupUse::Refuse => Admit::Forbidden,
+            Some(who) => Admit::In(who),
+            None => Admit::Unknown,
         }
+    }
+
+    fn connected(&self, connection: u64, who: &Who, closer: Closer) {
+        self.auth.connected(connection, who.clone(), closer);
+    }
+
+    fn disconnected(&self, connection: u64) {
+        self.auth.disconnected(connection);
+    }
+
+    /// SRV-060: a setup token is for the wizard's steps 1 and 2, and only
+    /// while it holds.
+    fn refuse(&self, who: &Who, call: &str) -> Option<Refusal> {
+        if !matches!(who, Who::Setup { .. }) {
+            return None;
+        }
+        let (message, close) = if !SETUP_CALLS.contains(&call) {
+            (SIGN_IN_FIRST, false)
+        } else if !self.auth.still_good(who) {
+            (SETUP_OVER, true)
+        } else {
+            return None;
+        };
+        Some(Refusal {
+            message: message.to_owned(),
+            close,
+        })
+    }
+
+    /// Its member's login and its device, from its token. A development
+    /// token is `dev`, each connection a device of its own; a setup token
+    /// is on no board.
+    fn identity(&self, who: &Who, connection: u64) -> Option<Identity> {
+        match who {
+            Who::Device { id, .. } => Some(Identity {
+                login: self.auth.login_of(who)?,
+                device: id.clone(),
+            }),
+            Who::Dev => Some(Identity {
+                login: "dev".into(),
+                device: format!("dev-{connection}"),
+            }),
+            Who::Setup { .. } => None,
+        }
+    }
+
+    fn member(&self, who: &Who) -> Option<u64> {
+        match who {
+            Who::Device { github_id, .. } => Some(*github_id),
+            Who::Dev | Who::Setup { .. } => None,
+        }
+    }
+
+    fn login(&self, who: &Who) -> Option<String> {
+        self.auth.login_of(who)
+    }
+
+    /// SRV-042: members hear the server's notices; a setup token doesn't.
+    fn notices(&self, who: &Who) -> Option<broadcast::Receiver<Notice>> {
+        (!matches!(who, Who::Setup { .. })).then(|| self.auth.notices())
+    }
+
+    /// The server's own calls (`calls`), and `views:approve`, recorded as
+    /// theirs and in the audit log (SRV-145); the rest the core answers.
+    fn answer(machine: &Arc<Machine>, who: &Who, request: Request) -> Answering {
+        if request.is_server_call() {
+            Box::pin(crate::calls::answer(Arc::clone(machine), who.clone(), request))
+        } else if let Request::ViewsApprove { .. } = request {
+            Box::pin(crate::calls::approve_view(Arc::clone(machine), who.clone(), request))
+        } else {
+            machine.on_core(who, request)
+        }
+    }
+
+    fn route(
+        machine: Arc<Machine>,
+        req: HttpRequest<Incoming>,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Reply> + Send {
+        http::server_route(machine, req, peer)
     }
 }
 
@@ -151,43 +231,32 @@ async fn run(options: ServeOptions, log: &Logger) -> Result<(), String> {
     tokio::spawn(crate::pool::run(Arc::clone(&hosting.pool), nodus.clone()));
 
     let updates = crate::update::Updates::new(auth.github.api());
-    let presences = Presences::start();
-    // SRV-192: `ev:call` reaches the main sockets as the core's events do.
-    let calls = Calls::start(Arc::clone(&presences), {
-        let nodus = nodus.clone();
-        move |event| nodus.emit(event)
-    });
-    listen_for_calls(&calls, address, log).await;
-    let server = Arc::new(Server {
-        nodus: nodus.clone(),
-        uploads,
+    let server = Server {
         data: data.clone(),
         auth,
         hosting,
         run_home,
-        hosts: Hosts::new(&tailscale, address.ip()),
-        presences,
-        calls,
-        terminals: Terminals::default(),
         updates,
-        sessions: Mutex::new(HashMap::new()),
-    });
-    tokio::spawn(follow_exits(Arc::downgrade(&server), nodus.subscribe()));
+    };
+    let machine = BoardMachine::new(nodus.clone(), server, &data, uploads);
+    machine.hosts.add(&tailscale, address.ip());
+    listen_for_calls(&machine.calls, address, log).await;
     // Tailscale may come up after the server at boot: it's looked for
     // until it's there, and listened on then too.
     let late_tailscale = (options.bind.is_none() && tailscale.ip.is_none())
-        .then(|| tokio::spawn(listen_on_tailscale_once_up(Arc::clone(&server), log.clone())));
+        .then(|| tokio::spawn(listen_on_tailscale_once_up(Arc::clone(&machine), log.clone())));
     log.log(&["data in", &data.to_string_lossy()]);
-    if server.auth.needs_setup() {
+    if machine.gate.auth.needs_setup() {
         log.log(&["not set up yet", "run nodus-server setup-code for a setup code"]);
     }
     log.log(&["listening", &format!("http://{address}")]);
+    let listening = listener::listen_on(&machine, listener).map_err(|err| err.to_string())?;
     tokio::select! {
-        () = http::accept(Arc::clone(&server), listener) => {}
         () = stopped() => {}
         // SRV-200: the new version is in place; systemd starts it.
-        () = server.updates.restart.notified() => log.log(&["restarting", "for the new version"]),
+        () = machine.gate.updates.restart.notified() => log.log(&["restarting", "for the new version"]),
     }
+    drop(listening);
     if let Some(late) = late_tailscale {
         late.abort();
     }
@@ -294,20 +363,24 @@ const TAILSCALE_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 /// boot, looks every few seconds until Tailscale has an address, then
 /// listens there too (port 7420) and answers to its names, without a
 /// restart. Loopback stays, for an SSH tunnel.
-async fn listen_on_tailscale_once_up(server: Arc<Server>, log: Logger) {
+async fn listen_on_tailscale_once_up(machine: Arc<Machine>, log: Logger) {
     loop {
         tokio::time::sleep(TAILSCALE_RETRY).await;
         let tailscale = Tailscale::detect().await;
         let Some(ip) = tailscale.ip else { continue };
-        let address = std::net::SocketAddr::new(std::net::IpAddr::V4(ip), nodus_wire::PORT);
-        match TcpListener::bind(address).await {
+        let address = SocketAddr::new(std::net::IpAddr::V4(ip), nodus_wire::PORT);
+        let listening = match TcpListener::bind(address).await {
             Ok(listener) => {
-                server.hosts.add(&tailscale, address.ip());
+                machine.hosts.add(&tailscale, address.ip());
                 log.log(&["listening", &format!("http://{address}")]);
-                listen_for_calls(&server.calls, address, &log).await;
-                http::accept(server, listener).await;
-                return;
+                listen_for_calls(&machine.calls, address, &log).await;
+                listener::listen_on(&machine, listener)
             }
+            Err(err) => Err(err),
+        };
+        match listening {
+            // Until the server stops, which aborts this.
+            Ok(_listening) => std::future::pending().await,
             Err(err) => log.log(&["can't listen on Tailscale yet", &format!("{address}: {err}")]),
         }
     }
@@ -315,7 +388,7 @@ async fn listen_on_tailscale_once_up(server: Arc<Server>, log: Logger) {
 
 /// SRV-194: the calls' audio over UDP too, at the address and port the
 /// server takes HTTP on. Without it, calls stay on their call sockets.
-async fn listen_for_calls(calls: &Arc<Calls>, address: std::net::SocketAddr, log: &Logger) {
+async fn listen_for_calls(calls: &Arc<Calls>, address: SocketAddr, log: &Logger) {
     match UdpSocket::bind(address).await {
         Ok(socket) => calls.listen_udp(socket),
         Err(err) => log.log(&["no call audio over UDP", &format!("{address}: {err}")]),

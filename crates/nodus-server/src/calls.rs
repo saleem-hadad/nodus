@@ -10,11 +10,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::auth::Who;
-use crate::serve::Server;
+use crate::serve::Machine;
 
 /// Answers one of the server's own calls ([`Request::is_server_call`]).
-pub(crate) async fn answer(server: Arc<Server>, who: Who, request: Request) -> Result<Value, CallError> {
+pub(crate) async fn answer(machine: Arc<Machine>, who: Who, request: Request) -> Result<Value, CallError> {
     let channel = request.name();
+    let server = &machine.gate;
     let auth = &server.auth;
     let answered = match request {
         Request::SetupStatus {} => give(auth.setup_status()),
@@ -36,27 +37,27 @@ pub(crate) async fn answer(server: Arc<Server>, who: Who, request: Request) -> R
         Request::DevicesRevoke { id } => auth.revoke(&who, &id).map(|()| Value::Null),
         Request::AuditList {} => give(auth.audit.last()),
         Request::ServerInfo {} => give(auth.info().await),
-        Request::ServerUpdate {} => crate::update::update(Arc::clone(&server), who).await.and_then(give),
+        Request::ServerUpdate {} => crate::update::update(Arc::clone(&machine), who).await.and_then(give),
         Request::GithubInstallations {} => auth.installations().await.and_then(give),
         Request::GithubReplaceKey { pem } => auth.replace_key(&who, &pem).await.and_then(give),
         Request::GithubRepos {} => server.hosting.repos().await.and_then(give),
         Request::ProjectsAddGithub { full_name, name, color } => {
-            crate::hosting::add_github(&server, &full_name, name, color)
+            crate::hosting::add_github(&machine, &full_name, name, color)
                 .await
                 .and_then(give)
         }
         // SRV-100, SRV-105: no answer holds a token.
-        Request::AccountsList {} => give(server.hosting.pool.list(&server.nodus)),
+        Request::AccountsList {} => give(server.hosting.pool.list(&machine.core)),
         Request::AccountsAdd { label, token } => server
             .hosting
             .pool
-            .add(&server.nodus, &who, &label, &token)
+            .add(&machine.core, &who, &label, &token)
             .await
             .and_then(give),
         Request::AccountsRename { id, label } => server
             .hosting
             .pool
-            .rename(&server.nodus, &who, &id, &label)
+            .rename(&machine.core, &who, &id, &label)
             .and_then(give),
         Request::AccountsRemove { id } => server.hosting.pool.remove(&who, &id).map(|()| Value::Null),
         _ => Err(nodus_wire::NOT_AVAILABLE.to_owned()),
@@ -67,7 +68,7 @@ pub(crate) async fn answer(server: Arc<Server>, who: Who, request: Request) -> R
 /// `views:approve` (SRV-145): any member may allow or turn down a view's
 /// command. The command records who allowed it (`approvedBy`), and the
 /// audit log has a line for each (SRV-210).
-pub(crate) async fn approve_view(server: Arc<Server>, who: Who, request: Request) -> Result<Value, CallError> {
+pub(crate) async fn approve_view(machine: Arc<Machine>, who: Who, request: Request) -> Result<Value, CallError> {
     let channel = request.name();
     let Request::ViewsApprove {
         project_id,
@@ -78,9 +79,10 @@ pub(crate) async fn approve_view(server: Arc<Server>, who: Who, request: Request
     else {
         return Err(CallError::new(channel, nodus_wire::NOT_AVAILABLE));
     };
-    let member = server.auth.login_of(&who);
-    let approved = server
-        .nodus
+    let auth = &machine.gate.auth;
+    let member = auth.login_of(&who);
+    let approved = machine
+        .core
         .by(member.as_deref())
         .views()
         .approve(&project_id, &view_id, &name, allow)
@@ -88,9 +90,9 @@ pub(crate) async fn approve_view(server: Arc<Server>, who: Who, request: Request
     let run = approved
         .as_ref()
         .ok()
-        .and_then(|()| server.nodus.views().command_line(&project_id, &view_id, &name));
+        .and_then(|()| machine.core.views().command_line(&project_id, &view_id, &name));
     approved.map_err(|err| CallError::new(err.channel, err.message))?;
-    server.auth.record(
+    auth.record(
         &who,
         if allow {
             "view.command-approved"

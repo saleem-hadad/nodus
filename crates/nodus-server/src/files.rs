@@ -13,6 +13,7 @@
 //! SRV-251) in that folder too, under `attachments/<uuid>/<name>`, for its
 //! sessions' Claude to read by path; it's never served back.
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use http_body_util::{BodyExt as _, Full};
@@ -22,11 +23,8 @@ use hyper::{Method, Request, Response, StatusCode};
 use nodus_wire::files::{ATTACHMENTS_DIR, attachment_name, file_id_ok, is_uuid, name_from_query, upload_ext};
 use nodus_wire::{ATTACHMENTS_PATH, FILES_PATH, HttpError, MAX_UPLOAD, TOO_BIG, UPLOADS_PATH, Upload};
 
-use crate::auth::{SetupUse, Who};
-use crate::net::bearer;
-use crate::serve::Server;
-
-type Reply = Response<Full<Bytes>>;
+use crate::http::admit;
+use crate::listener::{BoardMachine, Door, Gate, Reply};
 
 /// Whether a path is one of the files' routes.
 pub(crate) fn handles(path: &str) -> bool {
@@ -35,19 +33,17 @@ pub(crate) fn handles(path: &str) -> bool {
 
 /// A request on one of the files' routes, once its `Host` was checked:
 /// the token first, in the Authorization header and nowhere else (SRV-022),
-/// as `/api/ws` takes it. A setup token is for the wizard's first steps
-/// only (SRV-060), so it gets 403 here.
-pub(crate) async fn route(server: &Server, req: Request<Incoming>) -> Reply {
-    match bearer(req.headers()).and_then(|token| server.auth.authenticate(token, SetupUse::Refuse)) {
-        Some(Who::Dev | Who::Device { .. }) => {}
-        Some(Who::Setup { .. }) => return status(StatusCode::FORBIDDEN),
-        None => return status(StatusCode::UNAUTHORIZED),
+/// as `/api/ws` takes it. A server's setup token is for the wizard's first
+/// steps only (SRV-060), so it gets 403 here.
+pub(crate) async fn route<G: Gate>(machine: &BoardMachine<G>, req: Request<Incoming>, peer: SocketAddr) -> Reply {
+    if let Err(code) = admit(machine, req.headers(), peer, Door::Files) {
+        return status(code);
     }
     let path = req.uri().path().to_owned();
     match (req.method(), path.strip_prefix(FILES_PATH)) {
-        (&Method::PUT, None) if path == ATTACHMENTS_PATH => attach(server, req).await,
-        (&Method::PUT, None) => upload(server, req).await,
-        (&Method::GET, Some(id)) => download(server, id).await,
+        (&Method::PUT, None) if path == ATTACHMENTS_PATH => attach(&machine.uploads, req).await,
+        (&Method::PUT, None) => upload(&machine.uploads, req).await,
+        (&Method::GET, Some(id)) => download(machine, id).await,
         _ => status(StatusCode::NOT_FOUND),
     }
 }
@@ -112,7 +108,7 @@ async fn read_upload(req: Request<Incoming>) -> Result<(String, Vec<u8>), Unread
 
 /// `PUT /api/uploads?name=<name>`: the body kept as `<uuid>[.<ext>]`, the
 /// name only a label. Over [`MAX_UPLOAD`] it's refused with 413.
-async fn upload(server: &Server, req: Request<Incoming>) -> Reply {
+async fn upload(dir: &Path, req: Request<Incoming>) -> Reply {
     let (name, bytes) = match read_upload(req).await {
         Ok(read) => read,
         Err(Unread::TooBig) => return status(StatusCode::PAYLOAD_TOO_LARGE),
@@ -122,11 +118,10 @@ async fn upload(server: &Server, req: Request<Incoming>) -> Reply {
         Some(ext) => format!("{}.{ext}", uuid::Uuid::new_v4()),
         None => uuid::Uuid::new_v4().to_string(),
     };
-    let dir = &server.uploads;
     let file = dir.join(&id);
     let size = bytes.len() as u64;
     let kept = {
-        let (dir, file) = (dir.clone(), file.clone());
+        let (dir, file) = (dir.to_path_buf(), file.clone());
         tokio::task::spawn_blocking(move || keep(&dir, &file, &bytes))
     };
     if !matches!(kept.await, Ok(Ok(()))) {
@@ -150,7 +145,7 @@ async fn upload(server: &Server, req: Request<Incoming>) -> Reply {
 /// file, kept as `<uploads>/attachments/<uuid>/<name>` with its name made
 /// safe, for a session's Claude to read by the path it answers. Over
 /// [`MAX_UPLOAD`] it's refused with 413 and [`TOO_BIG`].
-async fn attach(server: &Server, req: Request<Incoming>) -> Reply {
+async fn attach(uploads: &Path, req: Request<Incoming>) -> Reply {
     let (name, bytes) = match read_upload(req).await {
         Ok(read) => read,
         Err(Unread::TooBig) => return said(StatusCode::PAYLOAD_TOO_LARGE, TOO_BIG),
@@ -160,7 +155,7 @@ async fn attach(server: &Server, req: Request<Incoming>) -> Reply {
     let id = uuid::Uuid::new_v4().to_string();
     let size = bytes.len() as u64;
     let kept = {
-        let (uploads, id, name) = (server.uploads.clone(), id.clone(), name.clone());
+        let (uploads, id, name) = (uploads.to_path_buf(), id.clone(), name.clone());
         tokio::task::spawn_blocking(move || keep_attachment(&uploads, &id, &name, &bytes))
     };
     let file = match kept.await {
@@ -214,12 +209,11 @@ fn keep_attachment(uploads: &Path, id: &str, name: &str, bytes: &[u8]) -> std::i
 
 /// `GET /api/files/<id>`: an upload, else a board picture, else (for a bare
 /// UUID) a view's page as its frame would get it; 404 for anything else.
-async fn download(server: &Server, id: &str) -> Reply {
+async fn download<G: Gate>(machine: &BoardMachine<G>, id: &str) -> Reply {
     if !file_id_ok(id) {
         return status(StatusCode::NOT_FOUND);
     }
-    let images = nodus_core::board_images_dir(&server.data);
-    for dir in [server.uploads.clone(), images] {
+    for dir in [machine.uploads.clone(), machine.pictures.clone()] {
         let path = dir.join(id);
         if let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || read_own(&path)).await {
             let mut reply = Response::new(Full::new(Bytes::from(bytes)));
@@ -235,7 +229,7 @@ async fn download(server: &Server, id: &str) -> Reply {
         }
     }
     if is_uuid(id) {
-        let page = server.nodus.views().serve_page(&format!("nodus-view://{id}/"));
+        let page = machine.core.views().serve_page(&format!("nodus-view://{id}/"));
         if page.status != 404 {
             let mut reply = Response::new(Full::new(Bytes::from(page.body)));
             *reply.status_mut() = StatusCode::from_u16(page.status).unwrap_or(StatusCode::OK);

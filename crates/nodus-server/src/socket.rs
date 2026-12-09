@@ -1,5 +1,6 @@
 //! One app's WebSocket (SRV-023, SRV-026): its calls answered by the core,
-//! and the core's events it asked for, in the order the core sent them.
+//! or by the machine's gate, and the core's events it asked for, in the
+//! order the core sent them.
 //!
 //! Three tasks share a connection. The reader takes frames and starts each
 //! call in the order they came, as 0.9.4's handlers started: up to its first
@@ -20,10 +21,9 @@ use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
+use nodus_core::Nodus;
 use nodus_domain::Event;
-use nodus_wire::{
-    Answer, CALLS, CallError, CallFrame, Frame, NOT_AVAILABLE, Notice, PresenceFrame, Request, SETUP_CALLS,
-};
+use nodus_wire::{Answer, CALLS, CallError, CallFrame, Frame, NOT_AVAILABLE, Notice, PresenceFrame, Request};
 use serde_json::Value;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -32,11 +32,9 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
-use crate::auth::Who;
-use crate::presence::Identity;
-use crate::serve::Server;
+use crate::dispatch;
+use crate::listener::{Answering, BoardMachine, Closer, Gate, Identity};
 use crate::terminals::Size;
-use crate::{calls, dispatch};
 
 pub(crate) type Socket = WebSocketStream<TokioIo<Upgraded>>;
 
@@ -45,8 +43,6 @@ pub(crate) type Socket = WebSocketStream<TokioIo<Upgraded>>;
 const OUTBOX: usize = 256;
 /// How long the last frames and the close get once the connection ends.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
-
-type Answering = Pin<Box<dyn Future<Output = Result<Value, CallError>> + Send>>;
 
 enum Outgoing {
     Text(String),
@@ -78,36 +74,37 @@ enum Control {
 }
 
 /// One connection, as its frames are read.
-struct Me {
-    who: Who,
-    /// The id the server keeps it by.
+struct Me<W> {
+    who: W,
+    /// The id the machine keeps it by.
     connection: u64,
-    /// Who it is on a board, from its token (SRV-180); none for a setup
-    /// token, which is on none.
+    /// Who it is on a board, from its token (SRV-180); none for one on no
+    /// board, as a server's setup token is.
     identity: Option<Identity>,
 }
 
 /// Serves one connection, made with `who`'s token, until either side
-/// closes it, or the server does: when its device is revoked or its member
-/// removed (SRV-042), or a setup token's setup is over (SRV-060).
-pub(crate) async fn serve(server: Arc<Server>, socket: Socket, who: Who) {
+/// closes it, or the gate does: on a server, when its device is revoked or
+/// its member removed (SRV-042), or a setup token's setup is over (SRV-060).
+pub(crate) async fn serve<G: Gate>(machine: Arc<BoardMachine<G>>, socket: Socket, who: G::Who) {
     let (sink, mut frames) = socket.split();
     let (outbox, outgoing) = mpsc::channel(OUTBOX);
     let writer = tokio::spawn(write(sink, outgoing));
     let (control, controls) = mpsc::unbounded_channel();
-    // The forwarder, and the server, end the connection by sending why here.
+    // The forwarder, and the gate, end the connection by sending why here.
     let (stop, mut stopped) = watch::channel(None);
-    let connection = server.auth.connected(who.clone(), stop.clone());
+    let connection = machine.connection();
+    machine.gate.connected(connection, &who, Closer(stop.clone()));
     let me = Me {
-        identity: identity(&server, &who, connection),
+        identity: machine.gate.identity(&who, connection),
         who,
         connection,
     };
-    // SRV-042: members hear the server's notices; a setup token doesn't.
-    let notices = (!matches!(me.who, Who::Setup { .. })).then(|| server.auth.notices());
-    let presence = me.identity.is_some().then(|| server.presences.connect(connection));
+    // SRV-042: a server's members hear its notices; a setup token doesn't.
+    let notices = machine.gate.notices(&me.who);
+    let presence = me.identity.is_some().then(|| machine.presences.connect(connection));
     let forwarder = Forwarder {
-        server: Arc::clone(&server),
+        machine: Arc::clone(&machine),
         connection,
         outbox: outbox.clone(),
         stop,
@@ -115,7 +112,7 @@ pub(crate) async fn serve(server: Arc<Server>, socket: Socket, who: Who) {
         watched: HashSet::new(),
         open: HashSet::new(),
     };
-    let events = tokio::spawn(forwarder.run(server.nodus.subscribe(), controls, notices, presence));
+    let events = tokio::spawn(forwarder.run(machine.core.subscribe(), controls, notices, presence));
 
     let mut close = None;
     loop {
@@ -128,7 +125,7 @@ pub(crate) async fn serve(server: Arc<Server>, socket: Socket, who: Who) {
         };
         match message {
             Some(Ok(Message::Text(text))) => {
-                if let Some(why) = receive(&server, &me, text.as_str(), &outbox, &control).await {
+                if let Some(why) = receive(&machine, &me, text.as_str(), &outbox, &control).await {
                     close = Some(why);
                     break;
                 }
@@ -150,9 +147,9 @@ pub(crate) async fn serve(server: Arc<Server>, socket: Socket, who: Who) {
 
     // SRV-026: what it opened and watched goes with it, and it leaves its
     // board at once (SRV-180).
-    server.auth.disconnected(connection);
-    server.presences.disconnect(connection);
-    server.terminals.disconnected(connection);
+    machine.gate.disconnected(connection);
+    machine.presences.disconnect(connection);
+    machine.terminals.disconnected(connection);
     events.abort();
     let _ = outbox.try_send(Outgoing::Close(close));
     drop((outbox, control));
@@ -162,29 +159,12 @@ pub(crate) async fn serve(server: Arc<Server>, socket: Socket, who: Who) {
     }
 }
 
-/// Who a connection is on a board (SRV-180) and in a call (SRV-189): its
-/// member's login and its device, from its token. A development token is
-/// `dev`, each connection a device of its own.
-pub(crate) fn identity(server: &Server, who: &Who, connection: u64) -> Option<Identity> {
-    match who {
-        Who::Device { id, .. } => Some(Identity {
-            login: server.auth.login_of(who)?,
-            device: id.clone(),
-        }),
-        Who::Dev => Some(Identity {
-            login: "dev".into(),
-            device: format!("dev-{connection}"),
-        }),
-        Who::Setup { .. } => None,
-    }
-}
-
 /// One frame from the app: a call, or where it is on a board (SRV-180).
 /// Frames only an app reads are ignored. Why to close the connection, when
 /// it's to close.
-async fn receive(
-    server: &Arc<Server>,
-    me: &Me,
+async fn receive<G: Gate>(
+    machine: &Arc<BoardMachine<G>>,
+    me: &Me<G::Who>,
     text: &str,
     outbox: &mpsc::Sender<Outgoing>,
     control: &mpsc::UnboundedSender<Control>,
@@ -195,7 +175,7 @@ async fn receive(
         Ok(Frame::Presence(value)) => {
             // Named by its token: a login in the frame is ignored.
             if let (Some(identity), Some(frame)) = (&me.identity, PresenceFrame::read(&value)) {
-                server.presences.frame(me.connection, identity.clone(), frame);
+                machine.presences.frame(me.connection, identity.clone(), frame);
             }
             return None;
         }
@@ -206,20 +186,14 @@ async fn receive(
         answer(outbox, id, Err(CallError::new(call, NOT_AVAILABLE))).await;
         return None;
     }
-    // SRV-060: a setup token is for the wizard's steps 1 and 2, and only
-    // while it holds.
-    if matches!(who, Who::Setup { .. }) {
-        if !SETUP_CALLS.contains(&call.as_str()) {
-            answer(outbox, id, Err(CallError::new(call, SIGN_IN_FIRST))).await;
-            return None;
-        }
-        if !server.auth.still_good(who) {
-            answer(outbox, id, Err(CallError::new(call, SETUP_OVER))).await;
-            return Some(CloseFrame {
-                code: CloseCode::Policy,
-                reason: SETUP_OVER.into(),
-            });
-        }
+    // SRV-060: on a server, a setup token is for the wizard's steps 1 and
+    // 2, and only while it holds.
+    if let Some(refusal) = machine.gate.refuse(who, &call) {
+        answer(outbox, id, Err(CallError::new(call, refusal.message.clone()))).await;
+        return refusal.close.then(|| CloseFrame {
+            code: CloseCode::Policy,
+            reason: refusal.message.into(),
+        });
     }
     let request = match Request::from_call(&call, args) {
         Ok(request) => request,
@@ -243,13 +217,13 @@ async fn receive(
             rows,
         }),
         Request::SessionClose { session_id } => {
-            server.terminals.closed(me.connection, &session_id);
+            machine.terminals.closed(me.connection, &session_id);
             control.send(Control::Close { id, session_id })
         }
         // SRV-144: the terminal takes this size only from whoever it follows.
         Request::SessionResize { session_id, cols, rows } => {
-            if let Some(size) = server.terminals.resized(me.connection, &session_id, (cols, rows)) {
-                resize(server, &session_id, size);
+            if let Some(size) = machine.terminals.resized(me.connection, &session_id, (cols, rows)) {
+                resize(&machine.core, &session_id, size);
             }
             answer(outbox, id, Ok(Value::Null)).await;
             Ok(())
@@ -258,19 +232,11 @@ async fn receive(
             // SRV-144: typing from a terminal of another size resizes the
             // session's to it first.
             if let Request::SessionWrite { session_id, .. } | Request::SessionSend { session_id, .. } = &request
-                && let Some(size) = server.terminals.typed(me.connection, session_id)
+                && let Some(size) = machine.terminals.typed(me.connection, session_id)
             {
-                resize(server, session_id, size);
+                resize(&machine.core, session_id, size);
             }
-            let mut answering: Answering = if request.is_server_call() {
-                Box::pin(calls::answer(Arc::clone(server), who.clone(), request))
-            } else if let Request::ViewsApprove { .. } = request {
-                // SRV-145: recorded as theirs, and in the audit log.
-                Box::pin(calls::approve_view(Arc::clone(server), who.clone(), request))
-            } else {
-                let member = server.auth.login_of(who);
-                Box::pin(dispatch::answer(server.nodus.clone(), member, request))
-            };
+            let mut answering = G::answer(machine, who, request);
             match poll_once(&mut answering) {
                 Some(result) => answer(outbox, id, result).await,
                 None => {
@@ -285,25 +251,19 @@ async fn receive(
 }
 
 /// Resizes a session's terminal, and tells everyone with it open (SRV-144).
-fn resize(server: &Server, session_id: &str, (cols, rows): Size) {
-    server.nodus.sessions().resize(session_id, cols, rows);
-    server.nodus.emit(Event::PtySize {
+fn resize(core: &Nodus, session_id: &str, (cols, rows): Size) {
+    core.sessions().resize(session_id, cols, rows);
+    core.emit(Event::PtySize {
         session_id: session_id.to_owned(),
         cols,
         rows,
     });
 }
 
-/// What a setup token's call that isn't the wizard's first steps gets.
-const SIGN_IN_FIRST: &str = "Sign in to do that: a setup token only names the server and sets up GitHub";
-/// What a setup token gets once it has expired or setup is over.
-const SETUP_OVER: &str =
-    "The setup token has expired, or setup is done: sign in, or run nodus setup-code for a new code";
-
 /// Passes on the core's events this connection gets (SRV-026), and who
 /// else is on its board (SRV-180).
-struct Forwarder {
-    server: Arc<Server>,
+struct Forwarder<G: Gate> {
+    machine: Arc<BoardMachine<G>>,
     connection: u64,
     outbox: mpsc::Sender<Outgoing>,
     stop: watch::Sender<Option<CloseFrame>>,
@@ -314,7 +274,7 @@ struct Forwarder {
     open: HashSet<String>,
 }
 
-impl Forwarder {
+impl<G: Gate> Forwarder<G> {
     async fn run(
         mut self,
         mut events: broadcast::Receiver<Event>,
@@ -399,7 +359,7 @@ impl Forwarder {
     fn watches_session(&self, session_id: &str) -> bool {
         !self.watched.is_empty()
             && self
-                .server
+                .machine
                 .session_project(session_id)
                 .is_some_and(|project_id| self.watched.contains(&project_id))
     }
@@ -414,7 +374,7 @@ impl Forwarder {
                 // SRV-192: who's in the call of each project it starts
                 // watching, before the answer.
                 for project in started {
-                    let text = Frame::Event(Event::Call(self.server.calls.roster(&project))).to_text();
+                    let text = Frame::Event(Event::Call(self.machine.calls.roster(&project))).to_text();
                     if self.outbox.send(Outgoing::Text(text)).await.is_err() {
                         return false;
                     }
@@ -450,10 +410,10 @@ impl Forwarder {
         size: (f64, f64),
         events: &mut broadcast::Receiver<Event>,
     ) -> bool {
-        let opened = self.server.terminals.opened(self.connection, &session_id, size);
+        let opened = self.machine.terminals.opened(self.connection, &session_id, size);
         let (cols, rows) = opened.size;
         if opened.resized {
-            self.server.nodus.emit(Event::PtySize {
+            self.machine.core.emit(Event::PtySize {
                 session_id: session_id.clone(),
                 cols,
                 rows,
@@ -474,7 +434,7 @@ impl Forwarder {
             cols,
             rows,
         };
-        let mut opening: Answering = Box::pin(dispatch::answer(self.server.nodus.clone(), None, request));
+        let mut opening: Answering = Box::pin(dispatch::answer(self.machine.core.clone(), None, request));
         match poll_once(&mut opening) {
             // A live session answers at once, and its replay holds all it
             // sent before (HOST-119): its output already waiting here was

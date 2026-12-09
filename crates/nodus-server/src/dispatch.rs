@@ -518,6 +518,9 @@ pub(crate) async fn answer(nodus: Nodus, member: Option<String>, request: Reques
             global,
         } => done(channel, nodus.actions().draft(&project_id, &description, global).await),
 
+        // MOB-060, MOB-067: what needs the member, on every project here.
+        Request::NeedsList {} => give(channel, by.needs()),
+
         Request::Watch { .. } | Request::SessionClose { .. } => DONE,
 
         // The server's own, answered by calls.rs with who's asking.

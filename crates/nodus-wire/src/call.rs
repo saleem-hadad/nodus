@@ -422,6 +422,13 @@ calls! {
     /// `null` (COORD-013): `Stop coordinating`.
     CoordinatorStop = "coordinator:stop" { project_id: String },
 
+    // ---- what needs the user (27 MOB-060…MOB-069), answered by a server
+    // and by the Mac alike
+
+    /// `Need[]`, oldest first: what needs the asker on every project the
+    /// machine answers for. `needs` events carry it again whenever it changes.
+    NeedsList = "needs:list" {},
+
     // ---- the connection
 
     /// `null`: this connection gets these projects' events from now on,
@@ -867,6 +874,18 @@ mod tests {
             Request::CoordinatorStop { project_id: "p".into() }
         );
         assert!(!create.is_server_call());
+    }
+
+    /// MOB-060: a machine's own call, with no arguments, which a server
+    /// from before doesn't know (MOB-070).
+    #[test]
+    fn what_needs_you_is_a_call_of_its_own() {
+        assert!(CALLS.contains(&"needs:list"));
+        for args in [Value::Null, json!({})] {
+            assert_eq!(Request::from_call("needs:list", args).unwrap(), Request::NeedsList {});
+        }
+        assert_eq!(Request::NeedsList {}.name(), "needs:list");
+        assert!(!Request::NeedsList {}.is_server_call());
     }
 
     #[test]

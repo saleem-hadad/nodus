@@ -7,11 +7,13 @@
 //! - `members.json`, `devices.json` (token hashes only);
 //! - `github-app.pem`, the App's private key;
 //! - `setup.json`, the setup code's hash and the setup tokens' (setup.rs);
+//! - `pairing.json`, the pairing codes' hashes and the redeem tries
+//!   (pairing.rs);
 //! - `audit.jsonl`, appended to and never rewritten (audit.rs).
 
 use std::path::Path;
 
-use nodus_wire::{GithubApp, Member, SetupStep, TailscaleIdentity};
+use nodus_wire::{GithubApp, Member, Platform, SetupStep, TailscaleIdentity};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -86,6 +88,9 @@ pub(crate) struct DeviceRecord {
     pub name: String,
     #[serde(default)]
     pub tailscale: Option<TailscaleIdentity>,
+    /// A paired phone's (27 MOB-025); none for an app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<Platform>,
     pub created_at: f64,
     pub last_seen_at: f64,
 }

@@ -4382,6 +4382,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "tracing",
  "url",
  "uuid",
 ]
@@ -4489,6 +4490,7 @@ dependencies = [
  "nodus-feedback",
  "nodus-git",
  "nodus-platform",
+ "nodus-server",
  "nodus-sessions",
  "nodus-terminal",
  "nodus-transcripts",

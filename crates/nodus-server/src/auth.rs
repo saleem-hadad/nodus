@@ -1,7 +1,8 @@
 //! Who may use a server, and what they did (SRV-040…045, SRV-060…063,
 //! SRV-210): the tokens a request carries, members and their devices, the
-//! wizard's state, the GitHub App, the sockets open now, and the notices
-//! every member hears.
+//! wizard's state, the GitHub App, the codes that pair phones (27
+//! MOB-021…MOB-025), the sockets open now, and the notices every member
+//! hears.
 //!
 //! All members are equal: there's no per-call check beyond being one,
 //! because a member can type into any terminal and so is in effect the
@@ -13,8 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use nodus_wire::{
-    AuditDevice, AuditMember, Device, Hello, Installation, Member, Nonce, Notice, PROTOCOL, ServerInfo, SetupStatus,
-    SetupStep, SignInPoll, SignInStarted, TAILSCALE_TAG, TailscaleIdentity, TailscaleStatus,
+    AuditDevice, AuditMember, Device, Hello, Installation, MachineKind, Member, Nonce, Notice, PROTOCOL, PairCode,
+    PairRedeem, PairRedeemed, ServerInfo, SetupStatus, SetupStep, SignInPoll, SignInStarted, TAILSCALE_TAG,
+    TailscaleIdentity, TailscaleStatus,
 };
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -24,6 +26,7 @@ use crate::audit::Audit;
 use crate::github::{Conversion, GitHub, GitHubUser, TokenPoll};
 use crate::listener::Closer;
 use crate::net::{same_token, tailscale};
+use crate::pairing::{Pairing, Redeem};
 use crate::setup;
 use crate::store::{
     self, APP_KEY_FILE, AppConfig, DEVICES_FILE, DeviceRecord, MEMBERS_FILE, People, SERVER_FILE, now_ms, random_hex,
@@ -38,6 +41,12 @@ const SEEN_EVERY_MS: f64 = 60.0 * 1000.0;
 const NAME_CHARS: usize = 64;
 /// The only host avatars load from (SRV-045).
 const AVATAR_HOST: &str = "avatars.githubusercontent.com";
+/// What a setup token or the dev token gets for a pairing code (27 MOB-021).
+const NO_MEMBER: &str = "Only a member's device can make a pairing code: sign in first";
+/// What a code that's unknown, used or expired gets (27 MOB-022).
+pub(crate) const CODE_GONE: &str = "That code has expired or was used. Show a new one on your Mac.";
+/// What a redeem past the limit gets (27 MOB-023).
+pub(crate) const TOO_MANY_TRIES: &str = "Too many tries. Wait an hour, then show a new code.";
 
 /// Who a request or socket is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +104,8 @@ pub(crate) struct Auth {
     pub audit: Audit,
     nonces: Mutex<HashMap<String, NonceEntry>>,
     sign_ins: Mutex<HashMap<String, PendingSignIn>>,
+    /// Codes that pair phones (27 MOB-021).
+    pairing: Pairing,
     connections: Mutex<HashMap<u64, Connection>>,
     notices: broadcast::Sender<Notice>,
 }
@@ -111,6 +122,7 @@ impl Auth {
             audit: Audit::new(data),
             nonces: Mutex::new(HashMap::new()),
             sign_ins: Mutex::new(HashMap::new()),
+            pairing: Pairing::new(data),
             connections: Mutex::new(HashMap::new()),
             notices: broadcast::channel(64).0,
         })
@@ -268,6 +280,7 @@ impl Auth {
     pub(crate) fn hello(&self) -> Hello {
         Hello {
             name: self.name(),
+            kind: MachineKind::Server,
             version: nodus_core::VERSION.to_owned(),
             protocol: PROTOCOL,
             needs_setup: self.needs_setup(),
@@ -696,6 +709,7 @@ impl Auth {
                 github_id: member.github_id,
                 name: pending.device_name.clone(),
                 tailscale,
+                platform: None,
                 created_at: now,
                 last_seen_at: now,
             };
@@ -728,17 +742,105 @@ impl Auth {
             "member.signed-in",
             json!({ "deviceId": device.id, "device": device.name, "tailscale": device.tailscale }),
         );
-        // SRV-042: how a phished device code would be noticed.
-        let shown = member.name.clone().filter(|name| !name.is_empty());
+        self.tell_signed_in(&member, &device);
+        Ok(SignInPoll::SignedIn { token, member, device })
+    }
+
+    /// SRV-042: every member hears of a new device. It's how a phished
+    /// device code, or a photographed pairing code, would be noticed.
+    fn tell_signed_in(&self, member: &Member, device: &Device) {
+        let shown = member.name.as_deref().filter(|name| !name.is_empty());
         let _ = self.notices.send(Notice {
             kind: nodus_wire::DEVICE_SIGNED_IN.to_owned(),
-            message: format!(
-                "{} signed in on {}",
-                shown.as_deref().unwrap_or(&member.login),
-                device.name
-            ),
+            message: format!("{} signed in on {}", shown.unwrap_or(&member.login), device.name),
         });
-        Ok(SignInPoll::SignedIn { token, member, device })
+    }
+
+    // ---- pairing phones (27 MOB-021…MOB-025)
+
+    /// `POST /api/pair/code`: a code bound to the member whose device asks.
+    /// A setup token or the dev token has no member to bind one to.
+    pub(crate) fn pair_code(&self, who: &Who) -> Result<PairCode, Refusal> {
+        let Who::Device { id, github_id } = who else {
+            return Err((403, NO_MEMBER.to_owned()));
+        };
+        let made = self.pairing.make(*github_id, id, now_ms()).map_err(|err| (500, err))?;
+        self.record(who, "pair.code-made", json!({ "expiresAt": made.expires_at }));
+        Ok(made)
+    }
+
+    /// `POST /api/pair/redeem`: a live code for a device token of the
+    /// phone's own, for the code's member, while that member and the
+    /// device that asked for the code are still here. The code is used up.
+    pub(crate) async fn redeem(&self, asked: &PairRedeem, peer: IpAddr) -> Result<PairRedeemed, Refusal> {
+        let name = clean_name(&asked.device_name).ok_or((400, "Give the device a name".to_owned()))?;
+        let refused = |reason: &str| {
+            let details = json!({ "reason": reason, "device": name, "platform": asked.platform, "address": peer });
+            self.audit.record("pair.refused", None, None, details);
+        };
+        let code = match self.pairing.redeem(&asked.code, now_ms()).map_err(|err| (500, err))? {
+            Redeem::Live(code) => code,
+            Redeem::TooMany => {
+                refused("too-many");
+                return Err((429, TOO_MANY_TRIES.to_owned()));
+            }
+            Redeem::Expired => {
+                refused("expired");
+                return Err((401, CODE_GONE.to_owned()));
+            }
+            Redeem::Unknown => {
+                refused("unknown");
+                return Err((401, CODE_GONE.to_owned()));
+            }
+        };
+        let tailscale = whois(peer).await;
+        let token = random_hex(32);
+        let now = now_ms();
+        let (member, device) = {
+            let mut people = self.lock();
+            let member = people
+                .members
+                .iter()
+                .find(|member| member.github_id == code.github_id)
+                .cloned();
+            let asker = people.devices.iter().any(|device| device.id == code.device_id);
+            let Some(member) = member.filter(|_| asker) else {
+                drop(people);
+                refused("revoked");
+                return Err((401, CODE_GONE.to_owned()));
+            };
+            let record = DeviceRecord {
+                id: random_hex(8),
+                token_hash: sha256_hex(&token),
+                github_id: member.github_id,
+                name: name.clone(),
+                tailscale,
+                platform: Some(asked.platform),
+                created_at: now,
+                last_seen_at: now,
+            };
+            people.devices.push(record.clone());
+            self.save_devices(&people);
+            let device = public_device(&record, &member.login, None);
+            (member, device)
+        };
+        let actor = Who::Device {
+            id: device.id.clone(),
+            github_id: member.github_id,
+        };
+        self.record(
+            &actor,
+            "device.paired",
+            json!({
+                "deviceId": device.id,
+                "device": device.name,
+                "platform": device.platform,
+                "tailscale": device.tailscale,
+                "codeFrom": code.device_id,
+            }),
+        );
+        self.tell_signed_in(&member, &device);
+        Ok(PairRedeemed { token })
     }
 
     // ---- members (SRV-040, SRV-044)
@@ -949,6 +1051,7 @@ fn public_device(device: &DeviceRecord, login: &str, current: Option<&str>) -> D
         github_id: device.github_id,
         login: login.to_owned(),
         tailscale: device.tailscale.clone(),
+        platform: device.platform,
         created_at: device.created_at,
         last_seen_at: device.last_seen_at,
         current: current == Some(device.id.as_str()),
@@ -956,7 +1059,7 @@ fn public_device(device: &DeviceRecord, login: &str, current: Option<&str>) -> D
 }
 
 /// A device's name, trimmed and cut to [`NAME_CHARS`]; none when empty.
-fn clean_name(name: &str) -> Option<String> {
+pub(crate) fn clean_name(name: &str) -> Option<String> {
     let name: String = name
         .trim()
         .chars()

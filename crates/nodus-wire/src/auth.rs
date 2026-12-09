@@ -14,6 +14,9 @@
 //! POST /api/auth/device           { deviceName }           → { userCode, verificationUri, handle, interval, expiresIn }
 //!                                 (Bearer setup token while there are no members)
 //! POST /api/auth/device/poll      { handle }               → SignInPoll
+//! POST /api/pair/code             Bearer member's device   → { code, expiresAt }   (27 MOB-021)
+//! POST /api/pair/redeem           { code, deviceName,      → { token }             (27 MOB-022)
+//!                                   platform }
 //! ```
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +34,11 @@ pub const GITHUB_CALLBACK_PATH: &str = "/github/setup/callback";
 pub const SIGN_IN_PATH: &str = "/api/auth/device";
 /// `POST`: [`SignInPollRequest`] → [`SignInPoll`].
 pub const SIGN_IN_POLL_PATH: &str = "/api/auth/device/poll";
+
+/// `POST`, with a member's device token: [`PairCode`] (27 MOB-021).
+pub const PAIR_CODE_PATH: &str = "/api/pair/code";
+/// `POST`: [`PairRedeem`] → [`PairRedeemed`] (27 MOB-022).
+pub const PAIR_REDEEM_PATH: &str = "/api/pair/redeem";
 
 /// What a route that failed answers, with its HTTP status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,6 +218,45 @@ pub enum SignInPoll {
     Expired { message: String },
 }
 
+// ---- pairing a phone (27 MOB-021…MOB-025)
+
+/// A code a phone redeems for a device token of its own: single-use, dead
+/// 10 minutes after it was made, and bound to the member whose device
+/// asked for it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairCode {
+    /// 32 random bytes as base64url, unpadded.
+    pub code: String,
+    /// Milliseconds since the epoch.
+    pub expires_at: f64,
+}
+
+/// What a phone redeems a code with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRedeem {
+    pub code: String,
+    /// The phone's name, shown in Devices.
+    pub device_name: String,
+    pub platform: Platform,
+}
+
+/// The phone's device token: `Authorization: Bearer` from now on. Shown once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairRedeemed {
+    pub token: String,
+}
+
+/// What a paired device is (27 MOB-025). An app that signed in with
+/// GitHub has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Platform {
+    Iphone,
+    Ipad,
+}
+
 // ---- people (SRV-040, SRV-042)
 
 /// A member, matched by `githubId`; `login` is for showing, refreshed at
@@ -247,6 +294,9 @@ pub struct Device {
     /// Its member's login.
     pub login: String,
     pub tailscale: Option<TailscaleIdentity>,
+    /// A paired phone's platform (27 MOB-025); none for an app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<Platform>,
     pub created_at: f64,
     pub last_seen_at: f64,
     /// Whether it's the device asking.
@@ -332,3 +382,44 @@ pub const NOTICE_EVENT: &str = "server-notice";
 
 /// A notice's kind: a device signed in for the first time.
 pub const DEVICE_SIGNED_IN: &str = "device-signed-in";
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// 27 MOB-022, MOB-025: what a phone redeems a code with, and a device
+    /// with its platform; an app's device has none, and says none.
+    #[test]
+    fn a_phone_redeems_with_its_platform() {
+        let redeem = PairRedeem {
+            code: "abc".into(),
+            device_name: "iPhone".into(),
+            platform: Platform::Iphone,
+        };
+        assert_eq!(
+            serde_json::to_value(&redeem).unwrap(),
+            json!({ "code": "abc", "deviceName": "iPhone", "platform": "iphone" })
+        );
+        let ipad: PairRedeem =
+            serde_json::from_value(json!({ "code": "c", "deviceName": "iPad", "platform": "ipad" })).unwrap();
+        assert_eq!(ipad.platform, Platform::Ipad);
+        let mac = json!({ "code": "c", "deviceName": "d", "platform": "mac" });
+        assert!(serde_json::from_value::<PairRedeem>(mac).is_err());
+        let made: PairCode = serde_json::from_value(json!({ "code": "c", "expiresAt": 1.0 })).unwrap();
+        assert_eq!(made.expires_at, 1.0);
+
+        let app = json!({
+            "id": "d1", "name": "Studio", "githubId": 1, "login": "octo", "tailscale": null,
+            "createdAt": 1.0, "lastSeenAt": 2.0, "current": true,
+        });
+        let device: Device = serde_json::from_value(app.clone()).unwrap();
+        assert_eq!(device.platform, None);
+        assert_eq!(serde_json::to_value(&device).unwrap(), app);
+        let mut phone = app;
+        phone["platform"] = json!("ipad");
+        let device: Device = serde_json::from_value(phone).unwrap();
+        assert_eq!(device.platform, Some(Platform::Ipad));
+    }
+}

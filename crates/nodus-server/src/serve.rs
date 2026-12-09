@@ -84,16 +84,16 @@ impl Gate for Server {
     /// A device's token, or the dev token; and at the app's socket a setup
     /// token too, for the wizard's first steps, which using it there keeps
     /// alive. Anywhere else a setup token gets 403 (SRV-060).
-    fn admit(&self, token: &str, _peer: SocketAddr, door: Door) -> Admit<Who> {
+    fn admit(&self, token: &str, _peer: SocketAddr, door: Door) -> impl Future<Output = Admit<Who>> + Send {
         let setup = match door {
             Door::Socket => SetupUse::Take,
             Door::Call | Door::Files => SetupUse::Refuse,
         };
-        match self.auth.authenticate(token, setup) {
+        std::future::ready(match self.auth.authenticate(token, setup) {
             Some(Who::Setup { .. }) if setup == SetupUse::Refuse => Admit::Forbidden,
             Some(who) => Admit::In(who),
             None => Admit::Unknown,
-        }
+        })
     }
 
     fn connected(&self, connection: u64, who: &Who, closer: Closer) {

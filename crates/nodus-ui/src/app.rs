@@ -61,6 +61,8 @@ pub fn run(user_data: PathBuf) -> anyhow::Result<()> {
     let secrets = std::env::var_os("NODUS_AUTOMATION")
         .filter(|socket| !socket.is_empty())
         .map(|_| Arc::new(nodus_core::SafeStorage::with_mac_password(b"nodus-automation")));
+    #[cfg(target_os = "macos")]
+    let phones_data = user_data.clone();
     let nodus = Nodus::start(NodusConfig {
         dialogs: Some(Arc::new(WindowDialogs { requests })),
         shell: Some(Arc::new(shell)),
@@ -68,6 +70,12 @@ pub fn run(user_data: PathBuf) -> anyhow::Result<()> {
         secrets,
         ..NodusConfig::new(user_data, runtime.handle().clone())
     })?;
+    // 27 MOB-030: the Mac answers its paired phones, in the core's runtime.
+    #[cfg(target_os = "macos")]
+    let phones = {
+        let _runtime = runtime.enter();
+        crate::phones::start(&nodus, &phones_data)
+    };
 
     // UI-004: the saved settings, read before the window exists.
     let settings = runtime.block_on(nodus.settings().get());
@@ -97,6 +105,10 @@ pub fn run(user_data: PathBuf) -> anyhow::Result<()> {
         #[cfg(target_os = "macos")]
         crate::mac::watch_scroll_devices();
         cx.set_global(window::Core(nodus.clone()));
+        #[cfg(target_os = "macos")]
+        if let Some(phones) = phones {
+            cx.set_global(crate::phones::AppPhones(phones));
+        }
         cx.set_global(Flags(flags));
         core_shell::serve(shell_requests, cx);
         theme::apply_preference(settings.theme, cx);

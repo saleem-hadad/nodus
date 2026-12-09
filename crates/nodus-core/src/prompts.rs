@@ -65,6 +65,8 @@ impl SessionInput for PromptInput {
             core.coordinator_hook(event, session_id, payload);
             if event == "UserPromptSubmit" {
                 core.rail_turn_started(session_id, payload, at.is_none());
+                // MOB-063: a form's answers reached Claude.
+                core.prompt_answers(session_id, payload);
             }
         }
         self.status.receive_hook(event, session_id, payload, at);

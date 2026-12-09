@@ -38,7 +38,7 @@ mod proof;
 use serde::{Deserialize, Serialize};
 
 pub use auth::*;
-pub use call::{CALLS, NOT_AVAILABLE, Request, SETUP_CALLS, Spot};
+pub use call::{CALLS, NOT_AVAILABLE, NOT_ON_A_MAC, Request, SETUP_CALLS, Spot, VOICE_TRANSCRIBE, VoiceTranscribe};
 pub use call_socket::{CALL_LIMIT, CALL_PATH, CallControl, CallReply};
 pub use files::{ATTACHMENTS_PATH, FILES_PATH, MAX_UPLOAD, TOO_BIG, UPLOADS_PATH, Upload};
 pub use frame::{Answer, CallError, CallFrame, Frame, FrameError};
@@ -69,8 +69,12 @@ pub const SOCKET_PATH: &str = "/api/ws";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hello {
-    /// The server's name, shown in the app.
+    /// The server's name, shown in the app; a Mac's computer name.
     pub name: String,
+    /// What kind of machine answers (27 MOB-041). A server leaves it out,
+    /// which reads as a server.
+    #[serde(default, skip_serializing_if = "MachineKind::is_server")]
+    pub kind: MachineKind,
     /// The Nodus version it runs.
     pub version: String,
     /// Its [`PROTOCOL`].
@@ -90,6 +94,27 @@ pub struct Hello {
     pub calls: bool,
 }
 
+/// What kind of board machine a [`Hello`] comes from (27 MOB-041).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MachineKind {
+    /// A Nodus server (SRV-001).
+    #[default]
+    Server,
+    /// The Mac app, answering its paired phones (MOB-030).
+    Mac,
+}
+
+impl MachineKind {
+    pub fn is_server(&self) -> bool {
+        *self == Self::Server
+    }
+}
+
+/// The port a Mac listens for its paired phones on, so a server on the
+/// same Mac keeps [`PORT`] (27 MOB-031).
+pub const MAC_PORT: u16 = 7421;
+
 /// SRV-222: a server's boards have rails, which its core steps.
 pub const RAILS: &str = nodus_domain::FEATURE_RAILS;
 
@@ -104,5 +129,9 @@ pub const RAIL_SETUP: &str = nodus_domain::FEATURE_RAIL_SETUP;
 /// [`ATTACHMENTS_PATH`] for its sessions to read.
 pub const ATTACHMENTS: &str = nodus_domain::FEATURE_ATTACHMENTS;
 
+/// 27 MOB-026: a phone can pair with a server, with a code a member's
+/// device made ([`PAIR_CODE_PATH`], [`PAIR_REDEEM_PATH`]).
+pub const PAIRING: &str = nodus_domain::FEATURE_PAIRING;
+
 /// What this version's server says it does, in its hello (SRV-222).
-pub const FEATURES: &[&str] = &[RAILS, COORDINATORS, RAIL_SETUP, ATTACHMENTS];
+pub const FEATURES: &[&str] = &[RAILS, COORDINATORS, RAIL_SETUP, ATTACHMENTS, PAIRING];

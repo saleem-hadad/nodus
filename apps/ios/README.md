@@ -17,7 +17,7 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 apps/ios/scripts/build-rust.sh --debug
 ```
 
-From then on, the scheme runs it before every build, and it's near instant when nothing changed.
+From then on, the scheme runs it before every build, and it's near instant when nothing changed. If it fails, the build fails with cargo's errors, which also go to `target/nodus-mobile/pre-build.log`.
 
 ## Running against a machine
 

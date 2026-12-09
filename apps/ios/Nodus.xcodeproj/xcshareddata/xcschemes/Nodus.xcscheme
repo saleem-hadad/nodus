@@ -10,7 +10,7 @@
             ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
             <ActionContent
                title = "Build the Rust core"
-               scriptText = "# NodusKit compiles before the app&apos;s own build phases, so the Rust core&#10;# and its bindings are made here first (27 MOB-191). A scheme&apos;s action&#10;# can&apos;t stop the build: the app&apos;s first build phase runs the script again,&#10;# near instant, and fails the build with cargo&apos;s errors if this failed.&#10;log=&quot;$SRCROOT/../../target/nodus-mobile/pre-build.log&quot;&#10;mkdir -p &quot;$(dirname &quot;$log&quot;)&quot;&#10;if [ &quot;$CONFIGURATION&quot; = Debug ]; then&#10;  &quot;$SRCROOT/scripts/build-rust.sh&quot; --debug &gt;&quot;$log&quot; 2&gt;&amp;1&#10;else&#10;  &quot;$SRCROOT/scripts/build-rust.sh&quot; &gt;&quot;$log&quot; 2&gt;&amp;1&#10;fi&#10;"
+               scriptText = "# The Rust core and its bindings (27 MOB-191), made before anything&#10;# compiles: NodusKit, a package, compiles before the app&apos;s own phases.&#10;# When it fails, so does the build, with cargo&apos;s words printed here.&#10;log=&quot;$SRCROOT/../../target/nodus-mobile/pre-build.log&quot;&#10;mkdir -p &quot;$(dirname &quot;$log&quot;)&quot;&#10;debug=&#10;[ &quot;$CONFIGURATION&quot; = Debug ] &amp;&amp; debug=--debug&#10;if ! &quot;$SRCROOT/scripts/build-rust.sh&quot; $debug &gt;&quot;$log&quot; 2&gt;&amp;1; then&#10;  cat &quot;$log&quot; &gt;&amp;2&#10;  exit 1&#10;fi&#10;"
                shellToInvoke = "/bin/sh">
                <EnvironmentBuildable>
                   <BuildableReference

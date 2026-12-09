@@ -19,7 +19,11 @@ set -euo pipefail
 # between Xcode and a terminal would build everything again. Start over
 # with a terminal's environment.
 if [ -n "${XCODE_VERSION_ACTUAL:-}" ]; then
-  clean=(HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.cargo/bin")
+  # Keeping cargo where the PATH found it: rustup's own ~/.cargo/bin, or
+  # Homebrew's rustup, as on GitHub's runners. Xcode's app gets launchd's
+  # bare PATH, which finds neither.
+  tools=$(dirname "$(command -v cargo || echo "$HOME/.cargo/bin/cargo")")
+  clean=(HOME="$HOME" PATH="$tools:$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/usr/bin:/bin:/usr/sbin:/sbin")
   for name in TMPDIR USER LANG DEVELOPER_DIR CARGO_HOME RUSTUP_HOME RUSTUP_TOOLCHAIN; do
     [ -z "${!name:-}" ] || clean+=("$name=${!name}")
   done

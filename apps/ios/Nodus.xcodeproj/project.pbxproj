@@ -255,7 +255,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "# crates/nodus-mobile, NodusCore.xcframework and its bindings (27 MOB-191).\n# Near instant when nothing changed.\nif [ \"$CONFIGURATION\" = Debug ]; then\n  exec \"$SRCROOT/scripts/build-rust.sh\" --debug\nfi\nexec \"$SRCROOT/scripts/build-rust.sh\"\n";
+			shellScript = "# crates/nodus-mobile, NodusCore.xcframework and its bindings (27 MOB-191).\n# The scheme's pre-build action makes them before anything compiles; this\n# makes sure of them in a build that doesn't go through it, such as\n# xcodebuild -target. Near instant when nothing changed.\nif [ \"$CONFIGURATION\" = Debug ]; then\n  exec \"$SRCROOT/scripts/build-rust.sh\" --debug\nfi\nexec \"$SRCROOT/scripts/build-rust.sh\"\n";
 			showEnvVarsInLog = 0;
 		};
 /* End PBXShellScriptBuildPhase section */

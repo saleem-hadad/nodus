@@ -18,7 +18,11 @@
 //! POST /api/pair/redeem           { code, deviceName,      → { token }             (27 MOB-022)
 //!                                   platform }
 //! ```
+//!
+//! The pairing QR holds a [`PairLink`] (27 MOB-011).
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -257,6 +261,64 @@ pub enum Platform {
     Ipad,
 }
 
+/// How a pairing link starts: the `nodus` scheme, then the payload in the
+/// fragment, which never goes in a request (27 MOB-011).
+pub const PAIR_LINK_START: &str = "nodus://pair#";
+
+/// The pairing link's version, `v`.
+pub const PAIR_LINK_VERSION: u32 = 1;
+
+/// What a link with a `v` this Nodus doesn't know says (MOB-011).
+pub const PAIR_LINK_NEWER: &str = "This code is from a newer Nodus. Update the app.";
+
+/// What a link that isn't a pairing link, or can't be read, says.
+pub const NOT_A_PAIR_LINK: &str = "That isn’t a Nodus pairing code.";
+
+/// What the pairing QR holds (27 MOB-011): `nodus://pair#<payload>`, the
+/// payload this as JSON in base64url, unpadded. Each machine in it takes
+/// its own code once (MOB-014).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairLink {
+    pub v: u32,
+    /// The Mac; null when it can't listen (MOB-057).
+    pub mac: Option<PairMachine>,
+    /// The servers that gave a code, in the order the Mac added them.
+    pub servers: Vec<PairMachine>,
+}
+
+/// A machine in a pairing link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairMachine {
+    /// `http://<address>:<port>`.
+    pub url: String,
+    /// The Mac's computer name, or the server's name from its hello.
+    pub name: String,
+    /// Its pairing code (MOB-012).
+    pub code: String,
+}
+
+impl PairLink {
+    /// The link, as the QR holds it.
+    pub fn to_link(&self) -> String {
+        let json = serde_json::to_string(self).unwrap_or_default();
+        format!("{PAIR_LINK_START}{}", URL_SAFE_NO_PAD.encode(json))
+    }
+
+    /// A link read back, by the phone ([`NOT_A_PAIR_LINK`], or
+    /// [`PAIR_LINK_NEWER`] for a `v` it doesn't know).
+    pub fn from_link(link: &str) -> Result<Self, &'static str> {
+        let payload = link.trim().strip_prefix(PAIR_LINK_START).ok_or(NOT_A_PAIR_LINK)?;
+        let json = URL_SAFE_NO_PAD.decode(payload).map_err(|_| NOT_A_PAIR_LINK)?;
+        let read: Value = serde_json::from_slice(&json).map_err(|_| NOT_A_PAIR_LINK)?;
+        match read["v"].as_u64() {
+            Some(v) if v == u64::from(PAIR_LINK_VERSION) => {}
+            Some(v) if v > u64::from(PAIR_LINK_VERSION) => return Err(PAIR_LINK_NEWER),
+            _ => return Err(NOT_A_PAIR_LINK),
+        }
+        serde_json::from_value(read).map_err(|_| NOT_A_PAIR_LINK)
+    }
+}
+
 // ---- people (SRV-040, SRV-042)
 
 /// A member, matched by `githubId`; `login` is for showing, refreshed at
@@ -388,6 +450,66 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// 27 MOB-011: the QR's link is the scheme, then base64url JSON with no
+    /// padding, `mac` null when the Mac can't listen; a phone reads it back,
+    /// and says so for a newer `v` or a link that isn't one.
+    #[test]
+    fn a_pairing_link_is_base64url_json_in_the_fragment() {
+        let machine = |url: &str, name: &str, code: &str| PairMachine {
+            url: url.into(),
+            name: name.into(),
+            code: code.into(),
+        };
+        let link = PairLink {
+            v: PAIR_LINK_VERSION,
+            mac: Some(machine(
+                "http://100.101.102.103:7421",
+                "Saleem’s MacBook Pro",
+                "mac-code",
+            )),
+            servers: vec![machine("http://box:7420", "Box", "box-code")],
+        };
+        let text = link.to_link();
+        let payload = text.strip_prefix("nodus://pair#").unwrap();
+        assert!(
+            payload
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+            "{payload}"
+        );
+        let json: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
+        assert_eq!(
+            json,
+            json!({
+                "v": 1,
+                "mac": { "url": "http://100.101.102.103:7421", "name": "Saleem’s MacBook Pro", "code": "mac-code" },
+                "servers": [{ "url": "http://box:7420", "name": "Box", "code": "box-code" }],
+            })
+        );
+        assert_eq!(PairLink::from_link(&text), Ok(link));
+
+        let servers_only = PairLink {
+            v: PAIR_LINK_VERSION,
+            mac: None,
+            servers: Vec::new(),
+        };
+        assert!(
+            servers_only
+                .to_link()
+                .ends_with(&URL_SAFE_NO_PAD.encode(r#"{"v":1,"mac":null,"servers":[]}"#))
+        );
+        assert_eq!(PairLink::from_link(&servers_only.to_link()), Ok(servers_only));
+
+        let newer = format!(
+            "nodus://pair#{}",
+            URL_SAFE_NO_PAD.encode(r#"{"v":2,"mac":null,"servers":[]}"#)
+        );
+        assert_eq!(PairLink::from_link(&newer), Err(PAIR_LINK_NEWER));
+        for wrong in ["https://example.com", "nodus://pair#***", "nodus://pair#e30"] {
+            assert_eq!(PairLink::from_link(wrong), Err(NOT_A_PAIR_LINK), "{wrong}");
+        }
+    }
 
     /// 27 MOB-022, MOB-025: what a phone redeems a code with, and a device
     /// with its platform; an app's device has none, and says none.

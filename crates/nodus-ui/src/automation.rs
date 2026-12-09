@@ -26,6 +26,13 @@
 //!                                                  adds a server (SRV-060) and links its projects by
 //!                                                  name or id ("link":"all" for every one); gives
 //!                                                  {server, linked}
+//! {"cmd":"phones"}                                 the Mac's paired phones and where it listens
+//!                                                  (27 MOB-030): {url, phones}; "action": "code"
+//!                                                  puts the pairing QR up and gives {code,
+//!                                                  expiresAt, url} once it listens, "hide" takes it
+//!                                                  down, "remove" with "id" forgets a phone (Mac
+//!                                                  only; NODUS_PHONES_BIND=127.0.0.1:0 listens on
+//!                                                  loopback in a debug build)
 //! {"cmd":"call"}                                   this app's board call (UI-343…UI-349):
 //!                                                  {mine: {phase, slot, muted, prompting,
 //!                                                  talkingWhileMuted, mutedHint, me, levels…} | null,
@@ -609,6 +616,8 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
             screenshot(cx, &path).await
         }
         "connect" => connect(&nodus, command, cx).await,
+        #[cfg(target_os = "macos")]
+        "phones" => crate::phones::drive(command, cx).await,
         // UI-343…UI-347: this app's call, the board on show's call as its
         // server last said, and each sender's jitter buffer counts.
         "call" => Ok(call_state(&nodus, cx)),

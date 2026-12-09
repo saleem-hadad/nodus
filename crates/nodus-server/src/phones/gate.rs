@@ -286,27 +286,21 @@ impl Gate for MacGate {
     }
 
     /// MOB-028: `POST /api/pair/redeem`, and no `POST /api/pair/code`.
-    fn route(
-        machine: Arc<MacMachine>,
-        req: hyper::Request<Incoming>,
-        peer: SocketAddr,
-    ) -> impl Future<Output = Reply> + Send {
-        async move {
-            if req.method() != Method::POST || req.uri().path() != PAIR_REDEEM_PATH {
-                // Read, or closing on a body unread would cut the answer off.
-                if let Err(reply) = http::read_body(req).await {
-                    return *reply;
-                }
-                return http::empty(StatusCode::NOT_FOUND);
+    async fn route(machine: Arc<MacMachine>, req: hyper::Request<Incoming>, peer: SocketAddr) -> Reply {
+        if req.method() != Method::POST || req.uri().path() != PAIR_REDEEM_PATH {
+            // Read, or closing on a body unread would cut the answer off.
+            if let Err(reply) = http::read_body(req).await {
+                return *reply;
             }
-            let asked: PairRedeem = match http::read_json(req).await {
-                Ok(asked) => asked,
-                Err(reply) => return *reply,
-            };
-            match machine.gate.redeem(&asked, peer).await {
-                Ok(redeemed) => http::json(&redeemed),
-                Err((status, message)) => http::failed(status, &message),
-            }
+            return http::empty(StatusCode::NOT_FOUND);
+        }
+        let asked: PairRedeem = match http::read_json(req).await {
+            Ok(asked) => asked,
+            Err(reply) => return *reply,
+        };
+        match machine.gate.redeem(&asked, peer).await {
+            Ok(redeemed) => http::json(&redeemed),
+            Err((status, message)) => http::failed(status, &message),
         }
     }
 }

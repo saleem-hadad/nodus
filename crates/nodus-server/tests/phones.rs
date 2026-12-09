@@ -90,7 +90,7 @@ async fn transcriber() -> (String, Arc<Mutex<Vec<(String, usize)>>>) {
                 let kept = Arc::clone(&kept);
                 async move {
                     let key = req.headers()["authorization"].to_str().unwrap_or("").to_owned();
-                    let body = req.into_body().collect().await.map(|b| b.to_bytes().len()).unwrap_or(0);
+                    let body = req.into_body().collect().await.map_or(0, |b| b.to_bytes().len());
                     kept.lock().unwrap().push((key, body));
                     let answer = Full::new(Bytes::from(r#"{"text":"Ship the search page"}"#));
                     Ok::<_, Infallible>(Response::new(answer))

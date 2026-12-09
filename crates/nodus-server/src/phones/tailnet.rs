@@ -17,7 +17,10 @@ use crate::net::tailscale;
 /// How long what whois said of an address holds.
 const WHOIS_FOR: Duration = Duration::from_secs(60);
 
-pub(crate) type Checking<'a> = Pin<Box<dyn Future<Output = Result<Option<TailscaleIdentity>, String>> + Send + 'a>>;
+/// A peer's identity when it may reach the Mac, else why not.
+pub(crate) type Said = Result<Option<TailscaleIdentity>, String>;
+
+pub(crate) type Checking<'a> = Pin<Box<dyn Future<Output = Said> + Send + 'a>>;
 
 /// Says whether a peer may reach the Mac, and who it is on the tailnet.
 pub(crate) trait Peers: Send + Sync + 'static {
@@ -30,7 +33,7 @@ pub(crate) trait Peers: Send + Sync + 'static {
 /// `tailscale whois` for the peer's.
 #[derive(Default)]
 pub(crate) struct Tailnet {
-    seen: Mutex<HashMap<IpAddr, (Instant, Result<Option<TailscaleIdentity>, String>)>>,
+    seen: Mutex<HashMap<IpAddr, (Instant, Said)>>,
 }
 
 impl Peers for Tailnet {
@@ -55,7 +58,7 @@ impl Peers for Tailnet {
 }
 
 /// Asks Tailscale who the Mac's user is, and who is at `peer`.
-async fn ask(peer: IpAddr) -> Result<Option<TailscaleIdentity>, String> {
+async fn ask(peer: IpAddr) -> Said {
     let peer = peer.to_string();
     let (status_args, whois_args) = (["status", "--json"], ["whois", "--json", peer.as_str()]);
     let (status, whois) = tokio::join!(tailscale(&status_args), tailscale(&whois_args));

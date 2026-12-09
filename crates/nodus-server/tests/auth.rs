@@ -23,7 +23,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HttpRequest, Response};
 use hyper_util::rt::TokioIo;
 use nodus_core::domain::{Event, ServerState};
-use nodus_core::hosted::{SETUP_EXPIRED, install_url};
+use nodus_core::hosted::{PAIR_OFFLINE, SETUP_EXPIRED, install_url};
 use nodus_core::{EnvSource, HostLauncher, Nodus, NodusConfig, SafeStorage, SignIn};
 use nodus_host_proto::HostPaths;
 use nodus_remote::{Remote, RemoteEvent, RemoteEvents};
@@ -1682,4 +1682,63 @@ async fn a_paired_phone_is_revoked_like_any_device() {
 fn hex_sha256(text: &str) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
     digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 27 MOB-051, MOB-052: Settings → Phones asks each server the Mac added
+/// for a code, through the app's core. A member's device gets one, which
+/// pairs a phone there; a server added with the dev token has no member to
+/// bind one to, and says so in its own words; one that's away is left out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_mac_asks_each_server_it_added_for_a_code() {
+    let world = World::new().await;
+    let server = world.serve(&[]);
+    let token = world.set_up(&server).await;
+    let other = World::new().await;
+    let bare = other.serve(&["--dev-token", "a-dev-token"]);
+    let app = world.app().await;
+    let servers = app.servers();
+    let studio = servers.add(&server.url, &token).await.unwrap();
+    let dev = servers.add(&bare.url, "a-dev-token").await.unwrap();
+    for id in [&studio.id, &dev.id] {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while servers.status(id).unwrap().state != ServerState::Connected {
+            assert!(tokio::time::Instant::now() < deadline, "{id} never connected");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    let codes = servers.pair_codes().await;
+    let named: Vec<(&str, &str)> = codes.iter().map(|c| (c.url.as_str(), c.name.as_str())).collect();
+    assert_eq!(
+        named,
+        [
+            (server.url.as_str(), studio.name.as_str()),
+            (bare.url.as_str(), dev.name.as_str())
+        ]
+    );
+    let made = codes[0].code.as_ref().unwrap();
+    assert_eq!(made.code.len(), 43, "{}", made.code);
+    let phone = redeem(&server.url, &made.code, "Saleem's iPhone", Platform::Iphone)
+        .await
+        .unwrap();
+    let (phone_app, _) = server.connect(&phone.token).await;
+    let devices: Vec<Device> = call(&phone_app, Request::DevicesList {}).await;
+    assert_eq!(
+        devices.iter().filter(|d| d.platform == Some(Platform::Iphone)).count(),
+        1
+    );
+    assert_eq!(
+        codes[1].code,
+        Err("Only a member's device can make a pairing code: sign in first".to_owned())
+    );
+
+    drop(bare);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while servers.status(&dev.id).unwrap().state == ServerState::Connected {
+        assert!(tokio::time::Instant::now() < deadline, "still connected");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let codes = servers.pair_codes().await;
+    assert!(codes[0].code.is_ok(), "{:?}", codes[0].code);
+    assert_eq!(codes[1].code, Err(PAIR_OFFLINE.to_owned()));
 }

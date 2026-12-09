@@ -39,6 +39,8 @@ const TAILSCALE_EVERY: Duration = Duration::from_secs(5);
 /// The Mac's listener for its phones, until it's dropped.
 pub struct Phones {
     machine: Arc<MacMachine>,
+    /// Where a debug build listens instead of Tailscale (MOB-048).
+    bind: Option<SocketAddr>,
     address: watch::Receiver<Option<SocketAddr>>,
     following: JoinHandle<()>,
 }
@@ -66,6 +68,7 @@ impl Phones {
         let following = tokio::spawn(follow(Arc::clone(&machine), bind, changes, address_tx));
         Self {
             machine,
+            bind,
             address,
             following,
         }
@@ -94,6 +97,13 @@ impl Phones {
     /// that isn't paired.
     pub fn remove(&self, id: &str) -> bool {
         self.machine.gate.remove(id)
+    }
+
+    /// Whether it can listen: Tailscale is up on this Mac, or a debug build
+    /// was given a loopback address (MOB-048). While it can't, Settings →
+    /// Phones says so, and the QR carries the servers only (MOB-057).
+    pub async fn tailscale_up(&self) -> bool {
+        self.bind.is_some() || Tailscale::detect().await.ip.is_some()
     }
 
     /// Where it listens now: none while it doesn't.

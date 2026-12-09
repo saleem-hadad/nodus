@@ -29,7 +29,9 @@ mod chat;
 mod people;
 
 pub(crate) use chat::fetch_queue;
-pub use people::{SETUP_EXPIRED, SetupSession, SignIn, install_url};
+pub use people::{
+    PAIR_NEEDS_UPDATE, PAIR_OFFLINE, PAIR_SERVER_NEWER, SETUP_EXPIRED, ServerPairing, SetupSession, SignIn, install_url,
+};
 
 /// How long the grid waits on a server for its projects' names, colours
 /// and counts before it shows what it last had.
@@ -1191,6 +1193,24 @@ mod tests {
         nodus.inner.remotes.chat_unavailable("srv");
         assert!(!sessions.has_chat("p1"));
         assert_eq!(sessions.chat_source("p1", "c1"), Some(crate::ChatSource::Server));
+    }
+
+    /// 27 MOB-052: a server that can't be reached isn't asked for a
+    /// pairing code, and says why it's left out of the QR.
+    #[tokio::test]
+    async fn an_offline_server_is_left_out_of_the_pairing_code() {
+        let (dir, nodus) = crate::tests::nodus();
+        linked(&dir, &nodus);
+        let codes = nodus.servers().pair_codes().await;
+        assert_eq!(
+            codes,
+            [ServerPairing {
+                id: "srv".into(),
+                url: "http://127.0.0.1:9".into(),
+                name: "box".into(),
+                code: Err(PAIR_OFFLINE.into()),
+            }]
+        );
     }
 
     #[tokio::test]

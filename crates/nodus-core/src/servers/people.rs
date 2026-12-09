@@ -12,17 +12,17 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nodus_domain::{Event, ServerInfo, ServerState, ServerUpdateStatus};
+use nodus_domain::{Event, FEATURE_PAIRING, ServerInfo, ServerState, ServerUpdateStatus};
 use nodus_remote::wire::client::{self as http, Client, ConnectError};
 use nodus_remote::wire::{
-    self, AuditLine, ClaudeAccount, Device, GithubApp, Hello, Installation, Member, Nonce, NonceRequest, Request,
-    SetupStatus, SetupStep, SignInStarted,
+    self, AuditLine, ClaudeAccount, Device, GithubApp, Hello, Installation, Member, Nonce, NonceRequest, PairCode,
+    Request, SetupStatus, SetupStep, SignInStarted,
 };
-use nodus_remote::{CheckError, DISCONNECTED, PROTOCOL, Remote};
+use nodus_remote::{CheckError, DISCONNECTED, OFFLINE, PROTOCOL, Remote};
 use serde::de::DeserializeOwned;
 use tokio::runtime::Handle;
 
-use super::{ServersApi, server_url};
+use super::{ServerVersion, ServersApi, server_url, server_version};
 use crate::nodus::{OnCore, lock};
 use crate::{CommandError, CommandResult};
 
@@ -37,6 +37,27 @@ const AVATAR_HOST: &str = "https://avatars.githubusercontent.com/";
 
 /// How long fetching an avatar may take.
 const AVATAR_WAIT: Duration = Duration::from_secs(15);
+
+/// Why a server isn't in the pairing QR (27 MOB-052), after `<name> isn’t
+/// in this code: `: it isn't connected…
+pub const PAIR_OFFLINE: &str = "it’s offline";
+/// …it runs a Nodus from before phones paired…
+pub const PAIR_NEEDS_UPDATE: &str = "it needs an update";
+/// …or one newer than this app, which can't talk to it (SRV-027).
+pub const PAIR_SERVER_NEWER: &str = "it runs a newer Nodus than this Mac";
+
+/// What a server gives the pairing QR (27 MOB-051, MOB-052).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServerPairing {
+    pub id: String,
+    /// The address this app connects to it on, which the phone uses too.
+    pub url: String,
+    /// Its name, from its hello.
+    pub name: String,
+    /// Its code, or why it isn't in the QR: [`PAIR_OFFLINE`],
+    /// [`PAIR_NEEDS_UPDATE`], [`PAIR_SERVER_NEWER`] or the server's words.
+    pub code: Result<PairCode, String>,
+}
 
 /// What a setup session says once its token is no good: used up by the
 /// first sign-in, an hour idle, or cancelled by a newer code.
@@ -502,6 +523,38 @@ impl ServersApi<'_> {
         Ok(())
     }
 
+    /// The pairing QR's servers (27 MOB-051, MOB-052): every server added
+    /// here, in the order it was added, each asked at once for a code
+    /// that pairs a phone as one more of this member's devices (MOB-021).
+    /// A server that isn't connected, or doesn't say `pairing` in its hello
+    /// (MOB-026), isn't asked, and says why it's left out.
+    pub async fn pair_codes(&self) -> Vec<ServerPairing> {
+        let asking: Vec<_> = self
+            .list()
+            .await
+            .into_iter()
+            .map(|server| {
+                let remote = self.nodus.inner.remotes.get(&server.id);
+                let asked = self.nodus.inner.runtime.spawn(pair_code(server.clone(), remote));
+                (server, asked)
+            })
+            .collect();
+        let mut codes = Vec::with_capacity(asking.len());
+        for (server, asked) in asking {
+            let code = asked.await.unwrap_or_else(|_| Err(PAIR_OFFLINE.to_owned()));
+            if let Err(why) = &code {
+                tracing::info!("[phones] {} isn't in the pairing code: {why}", server.name);
+            }
+            codes.push(ServerPairing {
+                id: server.id,
+                url: server.url,
+                name: server.name,
+                code,
+            });
+        }
+        codes
+    }
+
     /// `audit:list` (SRV-210): the last 200 lines, newest first.
     pub async fn audit(&self, server_id: &str) -> CommandResult<Vec<AuditLine>> {
         let mut lines: Vec<AuditLine> = self.server_call(server_id, "audit:list", Request::AuditList {}).await?;
@@ -651,6 +704,34 @@ impl ServersApi<'_> {
             .await
             .map_err(|err| CommandError::new(channel, err.message))
     }
+}
+
+/// One server's pairing code (MOB-052), once a server that's still
+/// connecting has connected or failed to.
+async fn pair_code(server: ServerInfo, remote: Option<Arc<Remote>>) -> Result<PairCode, String> {
+    let remote = remote.ok_or(PAIR_OFFLINE)?;
+    connected(&remote).await;
+    let status = remote.status();
+    let pairs = status
+        .hello
+        .as_ref()
+        .is_some_and(|hello| hello.features.iter().any(|f| f == FEATURE_PAIRING));
+    match status.state {
+        ServerState::Connected if pairs => {}
+        ServerState::Connected => return Err(PAIR_NEEDS_UPDATE.to_owned()),
+        ServerState::ProtocolMismatch if server_version(&server) == ServerVersion::Newer => {
+            return Err(PAIR_SERVER_NEWER.to_owned());
+        }
+        ServerState::ProtocolMismatch => return Err(PAIR_NEEDS_UPDATE.to_owned()),
+        ServerState::Offline | ServerState::Connecting => return Err(PAIR_OFFLINE.to_owned()),
+    }
+    remote.pair_code().await.map_err(|err| {
+        if err.message == OFFLINE {
+            PAIR_OFFLINE.to_owned()
+        } else {
+            err.message
+        }
+    })
 }
 
 /// Waits, at most [`CONNECT_WAIT`], for a remote that's still connecting.

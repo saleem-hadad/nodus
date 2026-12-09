@@ -93,6 +93,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # GPUI's single-colour svg() can't draw.
 raw-window-handle = "0.6.2"
 resvg = { version = "0.46.0", default-features = false }
+# The pairing QR in Settings → Phones (27 MOB-058), and reading it back in tests.
+qrcode = { version = "0.15", default-features = false }
+rqrr = "0.11"
 # Round caps and joins for the board's ink (GPUI tessellates paths with lyon).
 lyon = "1.0"
 indexmap = { version = "2.14", features = ["serde"] }

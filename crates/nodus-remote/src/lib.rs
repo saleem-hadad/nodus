@@ -38,8 +38,8 @@ pub use call::{CALL_CHANNEL, CallEnd, CallLink, CallLinkEvent, CallLinkEvents, N
 pub use nodus_wire as wire;
 pub use nodus_wire::client::{DISCONNECTED, FileBody};
 pub use nodus_wire::{
-    CallError, Device, GithubRepo, Hello, MAX_UPLOAD, NOT_AVAILABLE, Notice, PRESENCE_EVERY, PROTOCOL, PresenceFrame,
-    Request, Upload,
+    CallError, Device, GithubRepo, Hello, MAX_UPLOAD, NOT_AVAILABLE, Notice, PRESENCE_EVERY, PROTOCOL, PairCode,
+    PresenceFrame, Request, Upload,
 };
 
 /// What a call fails with while the server isn't connected.
@@ -63,6 +63,9 @@ pub const NO_ATTACHMENTS: &str =
 /// How long an upload may take, and a download.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a server gets to make a pairing code (27 MOB-051).
+const PAIR_CODE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long reaching the server may take: its hello, then the WebSocket.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -354,6 +357,25 @@ impl Remote {
         let asked = nodus_wire::client::download(&self.shared.url, &self.shared.token, id);
         match tokio::time::timeout(DOWNLOAD_TIMEOUT, asked).await {
             Ok(Ok(file)) => Ok(file),
+            Ok(Err(err)) => Err(CallError::new(CHANNEL, err.to_string())),
+            Err(_) => Err(CallError::new(CHANNEL, TIMED_OUT)),
+        }
+    }
+
+    /// `POST /api/pair/code` (27 MOB-021): a code that pairs a phone with
+    /// the server as one more of this member's devices, over the device's
+    /// token, which the connection has had the server prove it keeps
+    /// (SRV-030). Fails with [`OFFLINE`] while it isn't connected, else in
+    /// the server's words.
+    pub async fn pair_code(&self) -> Result<PairCode, CallError> {
+        const CHANNEL: &str = "pair:code";
+        if !self.is_connected() {
+            return Err(CallError::new(CHANNEL, OFFLINE));
+        }
+        let asked = nodus_wire::client::pair_code(&self.shared.url, &self.shared.token);
+        match tokio::time::timeout(PAIR_CODE_TIMEOUT, asked).await {
+            Ok(Ok(code)) => Ok(code),
+            Ok(Err(ConnectError::Refused(401))) => Err(CallError::new(CHANNEL, TOKEN_REFUSED)),
             Ok(Err(err)) => Err(CallError::new(CHANNEL, err.to_string())),
             Err(_) => Err(CallError::new(CHANNEL, TIMED_OUT)),
         }

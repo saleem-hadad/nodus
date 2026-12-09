@@ -59,6 +59,8 @@ raw-window-handle.workspace = true
 # The Mac answers its paired phones (spec 27 MOB-030): the server's
 # listener around the app's core. Mac only.
 nodus-server.workspace = true
+# Settings → Phones draws the pairing QR (spec 27 MOB-058).
+qrcode.workspace = true
 
 # A ticket a view's page hands to the board follows the OS's pointer (spec 04 VIEW-170).
 [target.'cfg(windows)'.dependencies]
@@ -66,6 +68,8 @@ raw-window-handle.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
+# Reads the pairing QR back, as a phone's camera would (spec 27 MOB-058).
+rqrr.workspace = true
 tempfile.workspace = true
 
 # Runs on the main thread, as the Mac platform's text system needs.

@@ -130,16 +130,19 @@ pub use notifications::Notifications;
 pub use pool::{AccountSession, CONTINUE, PoolAccount, TOKEN_VAR as CLAUDE_TOKEN_VAR};
 pub use projects::{OnServer, ProjectsApi};
 pub use rails::{RailGuess, RailGuesses, RailsApi, TicketDraft, from_value as rail_args};
-pub use servers::{ServersApi, SetupSession, SignIn};
+pub use servers::{ServerPairing, ServersApi, SetupSession, SignIn};
 /// What a Nodus server says of itself and its people, as `nodus.servers()`
 /// hands it out (SRV-040…063, SRV-210): setting it up, signing in, its
 /// members, devices, audit and GitHub App.
 pub mod hosted {
-    pub use crate::servers::{SETUP_EXPIRED, ServerVersion, install_url, server_version};
+    pub use crate::servers::{
+        PAIR_NEEDS_UPDATE, PAIR_OFFLINE, PAIR_SERVER_NEWER, SETUP_EXPIRED, ServerVersion, install_url, server_version,
+    };
     pub use nodus_remote::wire::{
         ACCOUNT_FAILED, AccountState, AuditDevice, AuditLine, AuditMember, ClaudeAccount, DEVICE_SIGNED_IN, Device,
-        GithubApp, Hello, Installation, Member, Nonce, ServerInfo as ServerDetails, SetupStatus, SetupStep,
-        SignInStarted, TAILSCALE_TAG, TailscaleIdentity, TailscaleStatus, UsageWindow,
+        GithubApp, Hello, Installation, MAC_PORT, Member, Nonce, PAIR_LINK_VERSION, PairCode, PairLink, PairMachine,
+        Platform, ServerInfo as ServerDetails, SetupStatus, SetupStep, SignInStarted, TAILSCALE_TAG, TailscaleIdentity,
+        TailscaleStatus, UsageWindow,
     };
 }
 pub use sessions::{ChatSource, Delivery, SessionsApi};

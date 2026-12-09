@@ -27,10 +27,16 @@
 //!                                                  name or id ("link":"all" for every one); gives
 //!                                                  {server, linked}
 //! {"cmd":"phones"}                                 the Mac's paired phones and where it listens
-//!                                                  (27 MOB-030): {url, phones}; "action": "code"
+//!                                                  (27 MOB-030): {url, phones, pairing}, pairing
+//!                                                  what Settings → Phones last drew of its QR:
+//!                                                  {state: none | making | code | expired |
+//!                                                  nothing | paired | removed, link, caption,
+//!                                                  leftOut, tailscale}; "action": "code"
 //!                                                  puts the pairing QR up and gives {code,
 //!                                                  expiresAt, url} once it listens, "hide" takes it
-//!                                                  down, "remove" with "id" forgets a phone (Mac
+//!                                                  down, "remove" with "id" forgets a phone,
+//!                                                  "tailscale" with "up" stands in for Tailscale
+//!                                                  (MOB-057; without "up", Tailscale again) (Mac
 //!                                                  only; NODUS_PHONES_BIND=127.0.0.1:0 listens on
 //!                                                  loopback in a debug build)
 //! {"cmd":"call"}                                   this app's board call (UI-343…UI-349):

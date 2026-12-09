@@ -14,7 +14,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nodus_domain::{BoardSnapshot, Event, OpenSessionResult, Project, SessionCard, SessionStatus};
+use nodus_domain::{BoardSnapshot, Event, Need, NeedKind, OpenSessionResult, Project, SessionCard, SessionStatus};
 use nodus_wire::client::{Client, ConnectError, Events, hello};
 use nodus_wire::{MAX_FRAME, NOT_AVAILABLE, PROTOCOL, Request};
 use serde_json::{Value, json};
@@ -203,16 +203,27 @@ fn git(dir: &Path, args: &[&str]) {
 
 /// The stand-in `claude`: `--version` answers at once, and leaves
 /// `version-asked` in the log folder; otherwise it turns on bracketed
-/// paste, says it's ready and echoes every line it reads.
+/// paste, says it's ready and echoes every line it reads. A line with
+/// `ASK-ME` in it stops at a permission prompt, and one with `CARRY-ON`
+/// ends the turn, as Claude Code tells Nodus's hooks.
 fn write_stand_in(file: &Path, log: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let script = format!(
         r#"#!/bin/sh
 if [ "$1" = "--version" ]; then touch "{log}/version-asked"; echo "9.9.9 (Claude Code)"; exit 0; fi
 env > "{log}/env.$NODUS_SESSION"
+post() {{ # event
+  printf '{{"hook_event_name":"%s"}}' "$1" | curl -s -m 5 -X POST -H 'Content-Type: application/json' --data-binary @- -K "$NODUS_HOOK_CONFIG" "http://127.0.0.1:$NODUS_PORT/hook?evt=$1&sid=$NODUS_SESSION" >/dev/null 2>&1
+}}
 printf '\033[?2004h'
 echo "stand-in ready"
-while IFS= read -r line; do echo "got: $line"; done
+while IFS= read -r line; do
+  echo "got: $line"
+  case "$line" in
+    *ASK-ME*) post PermissionRequest ;;
+    *CARRY-ON*) post Stop ;;
+  esac
+done
 "#,
         log = log.display()
     );
@@ -683,6 +694,88 @@ async fn a_session_runs_on_the_server_and_streams_to_the_app() {
     assert_eq!(board.cards[0].node.title.as_deref(), Some("Fix login"));
     drop(app);
     server.stop();
+}
+
+/// 27 MOB-060, MOB-062, MOB-069: a session waiting on the user is in
+/// `needs:list`, and `ev:needs` says so to every app, even one watching
+/// nothing; once it carries on, both say nothing needs them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiting_session_needs_you_until_it_carries_on() {
+    let world = World::new();
+    let server = world.serve();
+    let bare = world.bare_repo("shop");
+    let project = world
+        .add_project(&server, &world.root().join("projects/shop/main"), Some(&bare))
+        .await;
+    let (app, mut events) = server.connect().await;
+    let (_other, mut elsewhere) = server.connect().await;
+    let nothing: Vec<Need> = app.call_as(&Request::NeedsList {}).await.unwrap();
+    assert!(nothing.is_empty());
+
+    let card: SessionCard = app
+        .call_as(&Request::SessionCreate {
+            project_id: project.id.clone(),
+            opts: serde_json::from_value(json!({ "x": 0, "y": 0, "name": "Fix login", "initialPrompt": "look" }))
+                .unwrap(),
+        })
+        .await
+        .unwrap();
+    let id = card.node.session_id.clone();
+    let opened: OpenSessionResult = app
+        .call_as(&Request::SessionOpen {
+            project_id: project.id.clone(),
+            session_id: id.clone(),
+            cols: 100.0,
+            rows: 30.0,
+        })
+        .await
+        .unwrap();
+    events.output.insert(id.clone(), opened.replay);
+    events.printed(&id, "stand-in ready").await;
+
+    app.call(&Request::SessionWrite {
+        session_id: id.clone(),
+        data: "ASK-ME\r".into(),
+    })
+    .await
+    .unwrap();
+    let needs = heard_needs(&mut events).await;
+    assert_eq!(
+        needs,
+        [Need {
+            kind: NeedKind::Waiting,
+            project_id: project.id.clone(),
+            project_name: "shop".into(),
+            session_id: Some(id.clone()),
+            ticket_id: None,
+            view_id: None,
+            title: "Fix login".into(),
+            since: needs[0].since,
+        }]
+    );
+    assert_eq!(heard_needs(&mut elsewhere).await, needs);
+    let listed: Vec<Need> = app.call_as(&Request::NeedsList {}).await.unwrap();
+    assert_eq!(listed, needs);
+
+    app.call(&Request::SessionWrite {
+        session_id: id.clone(),
+        data: "CARRY-ON\r".into(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(heard_needs(&mut events).await, []);
+    assert_eq!(heard_needs(&mut elsewhere).await, []);
+    let listed: Vec<Need> = app.call_as(&Request::NeedsList {}).await.unwrap();
+    assert!(listed.is_empty());
+    server.stop();
+}
+
+/// The next `ev:needs`'s list.
+async fn heard_needs(events: &mut Watcher) -> Vec<Need> {
+    match events.until(|e| matches!(e, Event::Needs { .. })).await {
+        Event::Needs { needs } => needs,
+        _ => unreachable!(),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

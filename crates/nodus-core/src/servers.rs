@@ -880,6 +880,9 @@ async fn pass_on(core: Weak<Inner>, server_id: String, mut events: RemoteEvents)
                     status,
                 });
             }
+            // MOB-069: a server's list is for the phones that ask it; this
+            // app's own events say what needs the user here.
+            RemoteEvent::Event(Event::Needs { .. }) => {}
             RemoteEvent::Event(event) => {
                 // SRV-192: this app's call forgets who left it.
                 if let Event::Call(roster) = &event {

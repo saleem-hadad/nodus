@@ -237,6 +237,12 @@ impl<'a> By<'a> {
             by: self.member,
         }
     }
+
+    /// [`Nodus::needs`], the member's own (27 MOB-067): the rows of the
+    /// sessions they started or nobody did, and every ticket and view.
+    pub fn needs(&self) -> Vec<nodus_domain::Need> {
+        self.nodus.inner.needs_of(self.member)
+    }
 }
 
 /// The user chose Quit when sessions from another version were running: the
@@ -314,6 +320,9 @@ pub(crate) struct Inner {
     pub(crate) doc_claudes: crate::docs::DocClaudes,
     /// This app's board call, one at a time across servers (UI-343).
     pub(crate) calls: crate::calls::Calls,
+    /// The forms nobody has answered, and since when sessions wait, for
+    /// what needs the user (27 MOB-060).
+    pub(crate) needs: crate::needs::Needs,
 }
 
 impl Nodus {
@@ -423,7 +432,11 @@ impl Nodus {
                 events: Arc::clone(&sink),
                 status: session_input,
                 endpoint: Arc::clone(&endpoint),
-                board_tools: Arc::new(McpRelay(server)),
+                // MOB-063: with the forms its calls put up.
+                board_tools: Arc::new(crate::needs::FormRelay {
+                    relay: McpRelay(server),
+                    core: core.clone(),
+                }),
                 prompt: Arc::new(ShellPrompt(Arc::clone(&shell))),
                 launcher: host_launcher,
                 server: config
@@ -527,6 +540,7 @@ impl Nodus {
                 docs,
                 doc_claudes: crate::docs::DocClaudes::default(),
                 calls: crate::calls::Calls::new(config.call_audio.clone()),
+                needs: crate::needs::Needs::default(),
             }
         });
         config
@@ -569,6 +583,12 @@ impl Nodus {
             .inner
             .runtime
             .spawn(crate::rails::follow_rails(Arc::downgrade(&nodus.inner)));
+        // MOB-069: and what needs the user, from how it is now.
+        nodus.inner.runtime.spawn(crate::needs::follow_needs(
+            Arc::downgrade(&nodus.inner),
+            nodus.subscribe(),
+            nodus.needs(),
+        ));
         // PLAT-010 step 7.
         nodus.inner.updater.start();
         Ok(nodus)
@@ -688,6 +708,15 @@ impl Nodus {
     /// [`Nodus::board`] and the rest make.
     pub fn by<'a>(&'a self, member: Option<&'a str>) -> By<'a> {
         By { nodus: self, member }
+    }
+
+    /// What needs the user on this machine's own projects, oldest first
+    /// (27 MOB-060…MOB-068): Claude sessions waiting on them, forms and
+    /// pages nobody has answered, tickets that need them and views whose
+    /// brains wait on them. `Event::Needs` carries it again whenever it
+    /// changes (MOB-069).
+    pub fn needs(&self) -> Vec<nodus_domain::Need> {
+        self.inner.needs_of(None)
     }
 
     /// `window.api.updates`.

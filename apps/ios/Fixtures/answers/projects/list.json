@@ -1,0 +1,28 @@
+[
+  {
+    "id": "p-shop",
+    "name": "Shop",
+    "repoPath": "/Users/example/Code/shop",
+    "color": "orange",
+    "createdAt": 1762678800000,
+    "openedAt": 1765270500000,
+    "worktrees": true
+  },
+  {
+    "id": "p-site",
+    "name": "Website",
+    "repoPath": "/Users/example/Code/website",
+    "color": "blue",
+    "createdAt": 1762678800000,
+    "groupId": "g-web",
+    "focused": true
+  },
+  {
+    "id": "p-old",
+    "name": "Prototype",
+    "repoPath": "/Users/example/Code/prototype",
+    "color": "graphite",
+    "createdAt": 1762678800000,
+    "archived": true
+  }
+]

@@ -1,0 +1,5 @@
+{"type":"user","uuid":"u-1","timestamp":"2026-12-09T09:50:00Z","message":{"role":"user","content":"The checkout total is a cent off sometimes. Can you find out why?"}}
+{"type":"assistant","uuid":"a-1","timestamp":"2026-12-09T09:50:04Z","message":{"role":"assistant","content":[{"type":"text","text":"I'll look at how the total is rounded."}]}}
+{"type":"assistant","uuid":"a-2","timestamp":"2026-12-09T09:50:05Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01","name":"Read","input":{"file_path":"/Users/example/Code/shop/src/checkout/total.ts"}}]}}
+{"type":"user","uuid":"u-2","timestamp":"2026-12-09T09:50:06Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01","is_error":false,"content":[{"type":"text","text":"export const total = (lines: Line[]) =>\n  lines.reduce((sum, line) => sum + round(line.price * line.qty), 0);"}]}]}}
+{"type":"assistant","uuid":"a-3","timestamp":"2026-12-09T09:50:15Z","message":{"role":"assistant","content":[{"type":"text","text":"Each line is **rounded before** the lines are added up, so the cents drift. Rounding once, at the end, fixes it.\n\nShall I make the change?"}]}}

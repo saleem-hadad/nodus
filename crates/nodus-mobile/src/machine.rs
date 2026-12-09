@@ -1,0 +1,198 @@
+//! One board machine the phone has paired with, a Nodus server or a Mac
+//! (27 MOB-101, MOB-190), kept connected while the app wants it.
+//!
+//! A [`Machine`] is a `nodus-remote` [`Remote`]: it checks the machine's
+//! hello, has it prove it keeps the token's hash before the token goes
+//! (SRV-030), opens the WebSocket and reconnects after 1, 2, 4… seconds, at
+//! most every 30 (SRV-028). Calls go by name with JSON arguments, so the
+//! phone can make any of the wire's calls and a Mac's `voice:transcribe`,
+//! and come back as JSON. Events, notices and status changes go to the
+//! [`MachineListener`] Swift gives it.
+
+use std::sync::Arc;
+
+use nodus_domain::ServerState;
+use nodus_remote::{CallError, DISCONNECTED, Remote, RemoteEvent, Status};
+use serde_json::{Map, Value};
+use tokio::task::AbortHandle;
+
+/// Why a call failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum MachineError {
+    /// The machine turned the call down, or no answer came: it isn't
+    /// connected, it didn't answer in time, or the connection closed.
+    /// `channel` is the call's name, and `message` is what to show, in the
+    /// machine's words where it answered.
+    #[error("{message}")]
+    Call { channel: String, message: String },
+    /// The arguments weren't JSON, so nothing was sent.
+    #[error("{message}")]
+    BadArguments { message: String },
+}
+
+impl From<CallError> for MachineError {
+    fn from(err: CallError) -> Self {
+        Self::Call {
+            channel: err.channel,
+            message: err.message,
+        }
+    }
+}
+
+/// How the connection is doing: `nodus_domain::ServerState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ConnectionState {
+    /// The first attempt since it was made.
+    Connecting,
+    Connected,
+    /// It can't be reached, or turned the token down; tried again after
+    /// 1, 2, 4… seconds, at most every 30.
+    Offline,
+    /// It speaks another protocol, so the two don't talk (SRV-027).
+    ProtocolMismatch,
+}
+
+/// A [`Machine`]'s connection, as [`Machine::status`] gives it and its
+/// listener hears each change of it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MachineStatus {
+    pub state: ConnectionState,
+    /// The machine's last hello, as JSON (`nodus_wire::Hello`): its name,
+    /// kind, version and features. None until it has answered one.
+    pub hello: Option<String>,
+    /// Why it's offline, when it is.
+    pub error: Option<String>,
+}
+
+impl From<Status> for MachineStatus {
+    fn from(status: Status) -> Self {
+        Self {
+            state: match status.state {
+                ServerState::Connecting => ConnectionState::Connecting,
+                ServerState::Connected => ConnectionState::Connected,
+                ServerState::Offline => ConnectionState::Offline,
+                ServerState::ProtocolMismatch => ConnectionState::ProtocolMismatch,
+            },
+            hello: status.hello.as_ref().map(json),
+            error: status.error,
+        }
+    }
+}
+
+/// What a [`Machine`] tells the app, in the order it happened, from the
+/// Rust runtime's threads.
+#[uniffi::export(foreign)]
+pub trait MachineListener: Send + Sync {
+    /// The connection's status changed.
+    fn status(&self, status: MachineStatus);
+    /// One of the machine's events as the wire sends it, `{ "ev", "p" }`
+    /// (`nodus_domain::Event`): a session's status, `needs`, a board that
+    /// changed, others' presence, the call's roster…
+    fn event(&self, event: String);
+    /// The machine's news for every member, `{ "kind", "message" }`, such
+    /// as a device signing in (SRV-042).
+    fn notice(&self, notice: String);
+}
+
+/// One board machine, kept connected until it's closed or dropped.
+#[derive(uniffi::Object)]
+pub struct Machine {
+    remote: Arc<Remote>,
+    /// Hands the remote's events to the listener.
+    passing: AbortHandle,
+}
+
+#[uniffi::export]
+impl Machine {
+    /// Starts connecting to the machine at `url` (`http://host:port`) with
+    /// the device's `token`, and keeps at it until closed. Its status starts
+    /// as connecting, and the listener hears every change after that.
+    #[uniffi::constructor]
+    pub fn connect(url: &str, token: &str, listener: Arc<dyn MachineListener>) -> Arc<Self> {
+        let runtime = crate::runtime();
+        let (remote, mut events) = Remote::start(runtime.handle(), url, token);
+        let passing = runtime
+            .spawn(async move {
+                while let Some(event) = events.next().await {
+                    match event {
+                        RemoteEvent::Status(status) => listener.status(status.into()),
+                        RemoteEvent::Event(event) => listener.event(json(&event)),
+                        RemoteEvent::Notice(notice) => listener.notice(json(&notice)),
+                    }
+                }
+            })
+            .abort_handle();
+        Arc::new(Self {
+            remote: Arc::new(remote),
+            passing,
+        })
+    }
+
+    /// The machine's address, as it was given.
+    pub fn url(&self) -> String {
+        self.remote.url().to_owned()
+    }
+
+    pub fn status(&self) -> MachineStatus {
+        self.remote.status().into()
+    }
+
+    /// Makes the call `name` with `args`, a JSON object (`""` for none),
+    /// and gives its answer's JSON. It waits as long as the Mac app waits
+    /// for that call (`nodus_remote::timeout_named`), and fails at once
+    /// while the machine isn't connected.
+    pub async fn call(&self, name: String, args: String) -> Result<String, MachineError> {
+        let args = arguments(&args)?;
+        let remote = Arc::clone(&self.remote);
+        let channel = name.clone();
+        let answer = crate::runtime()
+            .spawn(async move { remote.call_named(&name, args).await })
+            .await;
+        match answer {
+            Ok(answer) => Ok(json(&answer?)),
+            Err(_) => Err(MachineError::Call {
+                channel,
+                message: DISCONNECTED.to_owned(),
+            }),
+        }
+    }
+
+    /// Gets these projects' events from now on, and no others' (SRV-026),
+    /// on this connection and every one after it.
+    pub fn watch(&self, projects: Vec<String>) {
+        self.remote.watch(projects);
+    }
+
+    /// Stops: the connection closes, calls waiting fail, and the listener
+    /// hears nothing more.
+    pub fn close(&self) {
+        self.passing.abort();
+        self.remote.close();
+    }
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// A call's arguments: an empty object for `""` or `null`, as the wire's
+/// calls with none take.
+fn arguments(args: &str) -> Result<Value, MachineError> {
+    if args.trim().is_empty() {
+        return Ok(Value::Object(Map::new()));
+    }
+    match nodus_domain::json::from_str(args) {
+        Ok(Value::Null) => Ok(Value::Object(Map::new())),
+        Ok(args) => Ok(args),
+        Err(err) => Err(MachineError::BadArguments {
+            message: format!("The call's arguments aren't JSON: {err}"),
+        }),
+    }
+}
+
+/// JSON as the wire writes it (`nodus_domain::json`).
+fn json<T: serde::Serialize>(value: &T) -> String {
+    nodus_domain::json::to_string(value).expect("the wire's values are always JSON")
+}

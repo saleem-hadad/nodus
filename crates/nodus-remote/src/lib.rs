@@ -103,6 +103,18 @@ pub fn timeout_for(request: &Request) -> Duration {
     }
 }
 
+/// How long a call by name waits for its answer: [`timeout_for`] it when
+/// it's one of the wire's calls, two minutes for a Mac's `voice:transcribe`
+/// (27 MOB-038), whose words come from xAI, and 30 seconds for the rest.
+pub fn timeout_named(call: &str, args: &Value) -> Duration {
+    let frame = serde_json::json!({ "call": call, "args": args });
+    match serde_json::from_value::<Request>(frame) {
+        Ok(request) => timeout_for(&request),
+        Err(_) if call == nodus_wire::VOICE_TRANSCRIBE => Duration::from_secs(120),
+        Err(_) => Duration::from_secs(30),
+    }
+}
+
 /// The wait before attempt `attempt + 1`, counting from 0: 1, 2, 4… seconds,
 /// at most 30 (SRV-028).
 pub fn backoff(attempt: u32) -> Duration {
@@ -260,6 +272,21 @@ impl Remote {
         tokio::time::timeout(within, answer)
             .await
             .unwrap_or_else(|_| Err(CallError::new(request.name(), TIMED_OUT)))
+    }
+
+    /// Makes a call by any name, with its arguments as they are, and waits
+    /// at most [`timeout_named`] it: the phone's calls, which come as JSON,
+    /// and a Mac's `voice:transcribe`, which isn't a [`Request`] (27 MOB-190).
+    /// Fails at once with [`OFFLINE`] while it isn't connected.
+    pub async fn call_named(&self, call: &str, args: Value) -> Result<Value, CallError> {
+        let within = timeout_named(call, &args);
+        let Some(client) = self.shared.client() else {
+            return Err(CallError::new(call, OFFLINE));
+        };
+        let answer = client.begin_named(call, args);
+        tokio::time::timeout(within, answer)
+            .await
+            .unwrap_or_else(|_| Err(CallError::new(call, TIMED_OUT)))
     }
 
     /// Makes a call and reads its answer as `T`.
@@ -739,6 +766,15 @@ mod tests {
             data: "x".into(),
         };
         assert_eq!(timeout_for(&write), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn times_calls_by_name_as_their_requests_and_transcribing_in_minutes() {
+        let summarize = serde_json::json!({ "projectId": "p", "sessionIds": [], "requestId": "r" });
+        assert_eq!(timeout_named("session:summarize", &summarize), Duration::from_secs(600));
+        let audio = serde_json::json!({ "audio": "", "mimeType": "audio/mp4" });
+        assert_eq!(timeout_named("voice:transcribe", &audio), Duration::from_secs(120));
+        assert_eq!(timeout_named("whatever:else", &Value::Null), Duration::from_secs(30));
     }
 
     /// A server that answers every request with this hello, and nothing else.

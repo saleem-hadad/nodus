@@ -132,6 +132,9 @@ unicode-linebreak = "0.1.5"
 unicode-segmentation = "1.13"
 # The widths alacritty_terminal gives characters (the same crate it uses).
 unicode-width = "0.2"
+# The iOS app's bridge to Swift (27 MOB-190): proc-macro scaffolding in
+# nodus-mobile, and its Swift bindings generator.
+uniffi = { version = "0.33", default-features = false }
 # WHATWG URL parsing, as `new URL()` does.
 url = "2.5"
 uuid = { version = "1.29", features = ["serde", "v4"] }

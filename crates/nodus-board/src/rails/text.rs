@@ -6,14 +6,18 @@
 
 use nodus_domain::js::{slice_utf16, trim};
 use nodus_domain::{
-    BoardLink, BoardRail, BoardTicket, RailMode, RailProcessor, TicketReport, Transfer, branch_slug, parse_label,
+    BoardLink, BoardRail, BoardTicket, CheckEnd, CheckRun, CheckState, CheckStep, CheckStepKind, RailMode,
+    RailProcessor, TicketReport, Transfer, branch_slug, parse_label,
 };
+
+use super::checks::CheckPlan;
 
 /// RAIL-060: a ticket's session's name, at most.
 const SESSION_NAME_MAX: usize = 60;
 
-/// RAIL-061: what ends a ticket's first prompt.
-pub const FINISH_RULES: &str = "Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each check went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them.";
+/// RAIL-061: what ends a ticket's first prompt (28 CHECK-031: “done when”,
+/// so "checks" only means a rail's).
+pub const FINISH_RULES: &str = "Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each “done when” went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them.";
 
 /// RAIL-068: what a rail's one session is told with each ticket.
 pub const ONE_SESSION: &str = "This session takes the rail’s tickets in turn: finish this one before the next comes.";
@@ -126,6 +130,8 @@ pub fn first_prompt(
     if let Some(job) = rail.and_then(|r| r.job.as_deref()).map(trim).filter(|j| !j.is_empty()) {
         sections.push(format!("On this rail: {job}"));
     }
+    // CHECK-032: the rail's checks, so its session runs them first.
+    sections.extend(rail.and_then(|r| checks_section(&CheckPlan::of(r))));
     let mut earlier = Vec::new();
     if let (Some(name), Some(summary)) = (earlier_rail, ticket.results.summary.as_deref()) {
         earlier.push(format!("Earlier, on “{name}”: {summary}"));
@@ -189,30 +195,159 @@ pub fn step_prompt(ticket: &BoardTicket, rail: &BoardRail, step: &str) -> String
 }
 
 /// RAIL-081: a first failed try's second go, with the brain's note when it
-/// asked for it (RAIL-134).
-pub fn retry_prompt(ticket: &BoardTicket, why: &str, brain_note: Option<&str>) -> String {
+/// asked for it (RAIL-134). `checks_run` says its rail's checks run
+/// (CHECK-004): then it's told to run them too (CHECK-033). After the
+/// rail's checks failed, it's told what failed, from its check run
+/// (CHECK-024).
+pub fn retry_prompt(ticket: &BoardTicket, failure: &TryFailure, checks_run: bool, brain_note: Option<&str>) -> String {
+    let again = match failure {
+        TryFailure::RailChecks(_) => {
+            "fix what failed, run the rail’s checks again, check each “done when” again, then call finish_ticket"
+        }
+        _ if checks_run => "fix what failed, check each “done when” again and run the rail’s checks, then call finish_ticket",
+        _ => "fix what failed, check each “done when” again, then call finish_ticket",
+    };
     let mut out = format!(
-        "[Nodus] {} isn’t finished: {}. Have one more go: fix what failed, check each “done when” again, then call finish_ticket.",
+        "[Nodus] {} isn’t finished: {}. Have one more go: {again}.",
         ticket.label(),
-        clause(why)
+        clause(&failure.for_claude())
     );
+    if let TryFailure::RailChecks(_) = failure
+        && let Some(blocks) = ticket.check_run.as_ref().filter(|r| ran_here(ticket, r)).and_then(failed_blocks)
+    {
+        out.push_str("\n\n");
+        out.push_str(&blocks);
+    }
     if let Some(note) = brain_note.map(trim).filter(|n| !n.is_empty()) {
         out.push_str(&format!("\n\nThe rail’s brain says: {note}"));
     }
     out
 }
 
-/// RAIL-084: the user's `Retry`, and `Retry with a note…`.
-pub fn user_retry_prompt(ticket: &BoardTicket, note: Option<&str>) -> String {
+/// RAIL-084: the user's `Retry`, and `Retry with a note…`. On a rail whose
+/// checks run, it's told to run them (CHECK-033); after they failed, to
+/// run them first, with what failed (CHECK-024).
+pub fn user_retry_prompt(ticket: &BoardTicket, note: Option<&str>, checks_run: bool) -> String {
     let mut out = format!("[Nodus] The user asked you to try {} again.", ticket.label());
     if let Some(reason) = ticket.reason.as_deref().map(clause).filter(|r| !r.is_empty()) {
         out.push_str(&format!(" Last time: {reason}."));
     }
-    out.push_str(" Check each “done when” again, then call finish_ticket.");
+    let failed = ticket
+        .check_run
+        .as_ref()
+        .filter(|r| ran_here(ticket, r) && r.end == Some(CheckEnd::Failed))
+        .filter(|_| ticket.reason.as_deref().is_some_and(|r| r.starts_with(CHECKS_FAILED)));
+    match failed {
+        Some(run) => {
+            out.push_str(" Run the rail’s checks, check each “done when” again, then call finish_ticket.");
+            if let Some(blocks) = failed_blocks(run) {
+                out.push_str("\n\n");
+                out.push_str(&blocks);
+            }
+        }
+        None if checks_run => {
+            out.push_str(" Check each “done when” again and run the rail’s checks, then call finish_ticket.");
+        }
+        None => out.push_str(" Check each “done when” again, then call finish_ticket."),
+    }
     if let Some(note) = note.map(trim).filter(|n| !n.is_empty()) {
         out.push_str(&format!("\n\nThe user says: {note}"));
     }
     out
+}
+
+/// Whether a check run was its ticket's on the rail it's on now.
+fn ran_here(ticket: &BoardTicket, run: &CheckRun) -> bool {
+    run.rail == ticket.rail
+}
+
+/// CHECK-024: a block for each check that failed in a run, blank lines
+/// between them; none when no step failed.
+fn failed_blocks(run: &CheckRun) -> Option<String> {
+    let blocks: Vec<String> = run
+        .steps
+        .iter()
+        .filter(|s| s.state == CheckState::Failed)
+        .map(failed_block)
+        .collect();
+    (!blocks.is_empty()).then(|| blocks.join("\n\n"))
+}
+
+/// CHECK-024: what a session hears of one failed step: a command's exit
+/// and last lines, or an agent check's reason.
+fn failed_block(step: &CheckStep) -> String {
+    if step.kind == CheckStepKind::Agent {
+        let reason = step.reason.as_deref().map(trim).unwrap_or_default();
+        return format!("A fresh Claude checked “{}” and says: {reason}", step.text);
+    }
+    let what = match step.exit {
+        Some(exit) => format!(
+            "`{}` failed with exit code {exit} after {}.",
+            step.text,
+            took(step.ms.unwrap_or_default())
+        ),
+        None => format!("`{}` was stopped after 20 minutes.", step.text),
+    };
+    match step.tail.as_deref().filter(|t| !trim(t).is_empty()) {
+        Some(tail) => format!("{what} Its last lines:\n{}", fenced(tail)),
+        None => format!("{what} It printed nothing."),
+    }
+}
+
+/// Lines in a fenced block whose fence is longer than any run of
+/// backticks in them.
+fn fenced(lines: &str) -> String {
+    let mut longest = 0;
+    let mut run = 0;
+    for c in lines.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    let fence = "`".repeat((longest + 1).max(3));
+    format!("{fence}\n{lines}\n{fence}")
+}
+
+/// CHECK-024: how long a check took: `45s`, `1m 12s` under 10 minutes,
+/// `12m` under an hour, then `1h 5m`.
+pub fn took(ms: f64) -> String {
+    let secs = (ms.max(0.0) / 1000.0).round() as u64;
+    let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
+    match secs {
+        0..60 => format!("{s}s"),
+        60..600 => format!("{m}m {s}s"),
+        600..3600 => format!("{m}m"),
+        _ => format!("{h}h {m}m"),
+    }
+}
+
+/// CHECK-032: the first prompt's section on the rail's checks, while they
+/// run: the Before line, each command that runs here, each `ciOnly` one
+/// while it waits for CI, each agent check and CI; none when it checks
+/// nothing.
+pub fn checks_section(plan: &CheckPlan<'_>) -> Option<String> {
+    if !plan.runs() {
+        return None;
+    }
+    let mut lines = vec!["Before it’s done, Nodus runs this rail’s checks itself:".to_owned()];
+    if let Some(before) = plan.before {
+        lines.push(format!("- First, to set up: {before}"));
+    }
+    lines.extend(plan.commands.iter().map(|c| format!("- {}", c.text)));
+    lines.extend(
+        plan.ci_only
+            .iter()
+            .map(|c| format!("- {} (CI runs this one; don’t run it here)", c.text)),
+    );
+    lines.extend(plan.agents.iter().map(|c| format!("- A fresh Claude checks: {}", c.text)));
+    if plan.ci {
+        lines.push("- CI on your pull request passes, so push every commit.".to_owned());
+    }
+    lines.push(if plan.commands.is_empty() {
+        "Make sure of these before you call finish_ticket.".to_owned()
+    } else {
+        "Run the commands yourself and fix what fails before you call finish_ticket.".to_owned()
+    });
+    Some(lines.join("\n"))
 }
 
 /// RAIL-068: the number of the ticket a prompt is for, when it's one of a
@@ -259,8 +394,10 @@ pub enum TryFailure {
     NoReport,
     /// It said it isn't done, with its summary.
     NotDone(String),
-    /// These checks failed.
-    ChecksFailed(Vec<String>),
+    /// It said these done-when lines failed (28 CHECK-030).
+    DoneWhen(Vec<String>),
+    /// The rail's checks failed, by their labels (28 CHECK-022).
+    RailChecks(Vec<String>),
     /// The turn ended on an API error that isn't the usage limit.
     Error(String),
     /// Its session stopped (RAIL-067).
@@ -273,7 +410,8 @@ impl TryFailure {
         match self {
             Self::NoReport => "you ended your turn without calling finish_ticket".to_owned(),
             Self::NotDone(summary) => format!("you said it isn’t done: {}", trim(summary)),
-            Self::ChecksFailed(checks) => format!("these checks failed: {}", checks.join("; ")),
+            Self::DoneWhen(lines) => format!("you said these “done when” lines failed: {}", lines.join("; ")),
+            Self::RailChecks(labels) => format!("the rail’s checks failed: {}", labels.join(", ")),
             Self::Error(message) => format!("your turn ended on an error: {}", trim(message)),
             Self::Stopped => "your session stopped".to_owned(),
         }
@@ -284,7 +422,8 @@ impl TryFailure {
         let text = match self {
             Self::NoReport => NO_REPORT.to_owned(),
             Self::NotDone(summary) => format!("{NOT_DONE}{}", trim(summary)),
-            Self::ChecksFailed(checks) => format!("{CHECKS_FAILED}{}", checks.join("; ")),
+            Self::DoneWhen(lines) => format!("{DONE_WHEN}{}", lines.join("; ")),
+            Self::RailChecks(labels) => format!("{CHECKS_FAILED}{}", labels.join(", ")),
             Self::Error(message) => format!("{ERROR}{}", trim(message)),
             Self::Stopped => STOPPED.to_owned(),
         };
@@ -295,7 +434,9 @@ impl TryFailure {
     /// ([`Self::for_user`]), so a rail's brain can retry it with what its
     /// session is told. None for a reason that isn't a failed try: the
     /// account's own error (RAIL-083), a session waiting for the user, one
-    /// that couldn't start.
+    /// that couldn't start, checks that couldn't run (CHECK-021). A reason
+    /// from before Checks, `Checks failed: <done-when lines>`, reads as the
+    /// rail's checks failing (CHECK-030).
     pub fn from_reason(reason: &str) -> Option<Self> {
         let reason = trim(reason);
         match reason {
@@ -306,8 +447,11 @@ impl TryFailure {
         if let Some(summary) = reason.strip_prefix(NOT_DONE) {
             return Some(Self::NotDone(summary.to_owned()));
         }
-        if let Some(checks) = reason.strip_prefix(CHECKS_FAILED) {
-            return Some(Self::ChecksFailed(checks.split("; ").map(str::to_owned).collect()));
+        if let Some(lines) = reason.strip_prefix(DONE_WHEN) {
+            return Some(Self::DoneWhen(lines.split("; ").map(str::to_owned).collect()));
+        }
+        if let Some(labels) = reason.strip_prefix(CHECKS_FAILED) {
+            return Some(Self::RailChecks(labels.split(", ").map(str::to_owned).collect()));
         }
         reason
             .strip_prefix(ERROR)
@@ -318,13 +462,18 @@ impl TryFailure {
 /// RAIL-080: the user's words for why a try failed.
 const NO_REPORT: &str = "Ended its turn without saying it’s done";
 const NOT_DONE: &str = "Not done: ";
-const CHECKS_FAILED: &str = "Checks failed: ";
+/// CHECK-030: done-when lines its session said failed.
+const DONE_WHEN: &str = "Done when not met: ";
+/// CHECK-022: the rail's checks that failed.
+pub const CHECKS_FAILED: &str = "Checks failed: ";
+/// CHECK-021: checks that couldn't run, which aren't a failed try.
+pub const CHECKS_COULDNT_RUN: &str = "Checks couldn’t run: ";
 const ERROR: &str = "Its turn ended on an error: ";
 const STOPPED: &str = "Its session stopped";
 
 /// RAIL-064, RAIL-080: how a turn went, from the report its session made
 /// in that turn (none when it made none): done when it says so and no
-/// check failed.
+/// done-when line failed.
 pub fn verdict(report: Option<&TicketReport>) -> Result<(), TryFailure> {
     let Some(report) = report else {
         return Err(TryFailure::NoReport);
@@ -341,7 +490,7 @@ pub fn verdict(report: Option<&TicketReport>) -> Result<(), TryFailure> {
     if failed.is_empty() {
         Ok(())
     } else {
-        Err(TryFailure::ChecksFailed(failed))
+        Err(TryFailure::DoneWhen(failed))
     }
 }
 
@@ -581,7 +730,7 @@ pub fn plain(bits: &[Bit]) -> String {
 mod tests {
     use super::*;
     use crate::rails::tests::{rail, ticket};
-    use nodus_domain::{TicketCheck, TicketWorktree};
+    use nodus_domain::{CheckKind, RailCheck, RailChecks, TicketCheck, TicketWorktree};
 
     fn t41() -> BoardTicket {
         BoardTicket {
@@ -633,7 +782,7 @@ mod tests {
              It waits for: T-40 Orders API\n\n\
              Related: RAIL-061, src/export.rs\n\n\
              You’re in a worktree of your own, on the branch nodus/t-41-csv-export, which starts from origin/main. Work only on this ticket. When it’s done, commit, push the branch, and open a pull request with gh pr create --base main.\n\n\
-             Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each check went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them."
+             Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each “done when” went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them."
         );
         // With pull requests already, it's told to push to that branch.
         t.results.prs = vec!["https://github.com/a/b/pull/93".into()];
@@ -759,20 +908,20 @@ mod tests {
     fn rail_081_rail_084_retries() {
         let mut t = t41();
         assert_eq!(
-            retry_prompt(&t, &TryFailure::NoReport.for_claude(), None),
+            retry_prompt(&t, &TryFailure::NoReport, false, None),
             "[Nodus] T-41 isn’t finished: you ended your turn without calling finish_ticket. Have one more go: fix what failed, check each “done when” again, then call finish_ticket."
         );
         assert!(
-            retry_prompt(&t, "these checks failed: a", Some("Mock the clock."))
+            retry_prompt(&t, &TryFailure::DoneWhen(vec!["a".into()]), false, Some("Mock the clock."))
                 .ends_with("then call finish_ticket.\n\nThe rail’s brain says: Mock the clock.")
         );
         assert_eq!(
-            user_retry_prompt(&t, None),
+            user_retry_prompt(&t, None, false),
             "[Nodus] The user asked you to try T-41 again. Check each “done when” again, then call finish_ticket."
         );
         t.reason = Some("Not done: the tests fail.".into());
         assert_eq!(
-            user_retry_prompt(&t, Some("Use the fixture.")),
+            user_retry_prompt(&t, Some("Use the fixture."), false),
             "[Nodus] The user asked you to try T-41 again. Last time: Not done: the tests fail. Check each “done when” again, then call finish_ticket.\n\nThe user says: Use the fixture."
         );
     }
@@ -783,10 +932,9 @@ mod tests {
         let first = first_prompt(&t, Some(&code()), None, &[], &[], Checkout::OneSession);
         assert_eq!(prompt_ticket(&first), Some(41));
         assert_eq!(prompt_ticket(&step_prompt(&t, &code(), "Go on")), Some(41));
-        let why = TryFailure::NoReport.for_claude();
-        assert_eq!(prompt_ticket(&retry_prompt(&t, &why, Some("Run it."))), Some(41));
+        assert_eq!(prompt_ticket(&retry_prompt(&t, &TryFailure::NoReport, true, Some("Run it."))), Some(41));
         t.reason = Some("Not done: the tests fail.".into());
-        assert_eq!(prompt_ticket(&user_retry_prompt(&t, Some("Use it."))), Some(41));
+        assert_eq!(prompt_ticket(&user_retry_prompt(&t, Some("Use it."), true)), Some(41));
         // A ticket's title naming another, as the rail's name may.
         t.title = "Fix T-12's footer".into();
         let rail = BoardRail {
@@ -850,8 +998,8 @@ mod tests {
         );
         assert_eq!(not_done.for_user(), "Not done: The parser is half done.");
         let failed = verdict(Some(&report(true, &[("a", false), ("b", true), ("c", false)]))).unwrap_err();
-        assert_eq!(failed.for_claude(), "these checks failed: a; c");
-        assert_eq!(failed.for_user(), "Checks failed: a; c");
+        assert_eq!(failed.for_claude(), "you said these “done when” lines failed: a; c");
+        assert_eq!(failed.for_user(), "Done when not met: a; c");
         let error = TryFailure::Error("Overloaded".into());
         assert_eq!(error.for_claude(), "your turn ended on an error: Overloaded");
         assert_eq!(error.for_user(), "Its turn ended on an error: Overloaded");
@@ -867,7 +1015,8 @@ mod tests {
         for failure in [
             TryFailure::NoReport,
             TryFailure::NotDone("The parser is half done.".into()),
-            TryFailure::ChecksFailed(vec!["a".into(), "c".into()]),
+            TryFailure::DoneWhen(vec!["a".into(), "c".into()]),
+            TryFailure::RailChecks(vec!["cargo clippy".into(), "CI on #93".into()]),
             TryFailure::Error("Overloaded".into()),
             TryFailure::Stopped,
         ] {
@@ -876,6 +1025,190 @@ mod tests {
         assert_eq!(TryFailure::from_reason("Its session is waiting for you"), None);
         assert_eq!(TryFailure::from_reason("Credit balance is too low"), None);
         assert_eq!(TryFailure::from_reason("Couldn’t start its session: no claude"), None);
+        // CHECK-021: checks that couldn't run aren't a failed try.
+        assert_eq!(TryFailure::from_reason("Checks couldn’t run: cargo test"), None);
+        // CHECK-030: a reason from before Checks reads as the rail's checks.
+        let old = TryFailure::from_reason("Checks failed: the export test passes; lint").unwrap();
+        assert_eq!(old, TryFailure::RailChecks(vec!["the export test passes; lint".into()]));
+        assert_eq!(
+            old.for_claude(),
+            "the rail’s checks failed: the export test passes; lint"
+        );
+    }
+
+    fn checks_rail() -> BoardRail {
+        let mut fmt = RailCheck::new("0000000a", CheckKind::Command, "cargo fmt --all --check");
+        fmt.name = Some("cargo fmt".into());
+        let mut e2e = RailCheck::new("0000000b", CheckKind::Command, "npm run e2e");
+        e2e.ci_only = true;
+        BoardRail {
+            checks: Some(RailChecks {
+                list: vec![
+                    fmt,
+                    RailCheck::new("0000000c", CheckKind::Command, "cargo test"),
+                    e2e,
+                    RailCheck::new("0000000d", CheckKind::Agent, "Its Done when"),
+                ],
+                before: Some("docker compose up -d postgres".into()),
+                ..RailChecks::default()
+            }),
+            ..code()
+        }
+    }
+
+    #[test]
+    fn check_032_the_first_prompt_lists_the_rails_checks() {
+        let t = BoardTicket {
+            links: Vec::new(),
+            ..t41()
+        };
+        let prompt = first_prompt(&t, Some(&checks_rail()), None, &[], &[], Checkout::Folder);
+        assert!(
+            prompt.contains(
+                "On this rail: Write it with tests.\n\n\
+                 Before it’s done, Nodus runs this rail’s checks itself:\n\
+                 - First, to set up: docker compose up -d postgres\n\
+                 - cargo fmt --all --check\n\
+                 - cargo test\n\
+                 Run the commands yourself and fix what fails before you call finish_ticket.\n\n\
+                 Work only on this ticket."
+            ),
+            "{prompt}"
+        );
+        // CHECK-035: agent checks, CI and what only CI runs come with parts
+        // B and C; the words for them are ready.
+        let rail = checks_rail();
+        let list = &rail.checks.as_ref().unwrap().list;
+        let plan = CheckPlan {
+            before: None,
+            commands: Vec::new(),
+            ci_only: vec![&list[2]],
+            agents: vec![&list[3]],
+            ci: true,
+        };
+        assert_eq!(
+            checks_section(&plan).unwrap(),
+            "Before it’s done, Nodus runs this rail’s checks itself:\n\
+             - npm run e2e (CI runs this one; don’t run it here)\n\
+             - A fresh Claude checks: Its Done when\n\
+             - CI on your pull request passes, so push every commit.\n\
+             Make sure of these before you call finish_ticket."
+        );
+        // A rail that checks nothing says nothing.
+        assert!(!first_prompt(&t, Some(&code()), None, &[], &[], Checkout::Folder).contains("Nodus runs"));
+        assert_eq!(checks_section(&CheckPlan::default()), None);
+    }
+
+    /// T-41 after a run on "code" where cargo fmt passed, cargo clippy
+    /// failed, cargo test was stopped at its limit and an agent check said
+    /// no.
+    fn failed_run() -> BoardTicket {
+        let step = |id: &str, kind: CheckStepKind, text: &str, state: CheckState| CheckStep {
+            state,
+            ..CheckStep::pending(id, kind, text, text)
+        };
+        let mut clippy = step("b", CheckStepKind::Command, "cargo clippy -- -D warnings", CheckState::Failed);
+        clippy.label = "cargo clippy".into();
+        clippy.exit = Some(101);
+        clippy.ms = Some(72_400.0);
+        clippy.tail = Some("error: unused import: `std::fmt`\n --> src/lib.rs:1:5".into());
+        let mut test = step("c", CheckStepKind::Command, "cargo test", CheckState::Failed);
+        test.ms = Some(1_200_000.0);
+        test.tail = Some("test export ... ```".into());
+        let mut quiet = step("d", CheckStepKind::Command, "make lint", CheckState::Failed);
+        quiet.exit = Some(2);
+        quiet.ms = Some(400.0);
+        let mut agent = step("e", CheckStepKind::Agent, "Its Done when", CheckState::Failed);
+        agent.reason = Some("The export test isn’t there.".into());
+        BoardTicket {
+            reason: Some("Checks failed: cargo clippy, cargo test, make lint, Its Done when".into()),
+            check_run: Some(CheckRun {
+                rail: "code".into(),
+                commit: Some("c1".into()),
+                at: 1.0,
+                before: None,
+                steps: vec![
+                    step("a", CheckStepKind::Command, "cargo fmt", CheckState::Passed),
+                    clippy,
+                    test,
+                    quiet,
+                    agent,
+                ],
+                ci: None,
+                end: Some(CheckEnd::Failed),
+                ended_at: Some(2.0),
+            }),
+            ..t41()
+        }
+    }
+
+    const BLOCKS: &str = "`cargo clippy -- -D warnings` failed with exit code 101 after 1m 12s. Its last lines:\n\
+         ```\nerror: unused import: `std::fmt`\n --> src/lib.rs:1:5\n```\n\n\
+         `cargo test` was stopped after 20 minutes. Its last lines:\n\
+         ````\ntest export ... ```\n````\n\n\
+         `make lint` failed with exit code 2 after 0s. It printed nothing.\n\n\
+         A fresh Claude checked “Its Done when” and says: The export test isn’t there.";
+
+    #[test]
+    fn check_024_a_failed_runs_second_try_says_what_failed() {
+        let t = failed_run();
+        let failure = TryFailure::RailChecks(vec!["cargo clippy".into(), "cargo test".into()]);
+        assert_eq!(
+            retry_prompt(&t, &failure, true, None),
+            format!(
+                "[Nodus] T-41 isn’t finished: the rail’s checks failed: cargo clippy, cargo test. Have one more go: fix what failed, run the rail’s checks again, check each “done when” again, then call finish_ticket.\n\n{BLOCKS}"
+            )
+        );
+        // The brain's retry adds its note last (RAIL-134).
+        assert!(
+            retry_prompt(&t, &failure, true, Some("Run clippy first."))
+                .ends_with("says: The export test isn’t there.\n\nThe rail’s brain says: Run clippy first.")
+        );
+        // A run on another rail, or none, gives the reason alone.
+        let moved = BoardTicket {
+            rail: "review".into(),
+            ..t.clone()
+        };
+        assert!(retry_prompt(&moved, &failure, true, None).ends_with("then call finish_ticket."));
+        // The user's Retry after the checks failed runs them first, with the
+        // same blocks, then the user's note.
+        assert_eq!(
+            user_retry_prompt(&t, Some("Use the fixture."), true),
+            format!(
+                "[Nodus] The user asked you to try T-41 again. Last time: Checks failed: cargo clippy, cargo test, make lint, Its Done when. Run the rail’s checks, check each “done when” again, then call finish_ticket.\n\n{BLOCKS}\n\nThe user says: Use the fixture."
+            )
+        );
+    }
+
+    #[test]
+    fn check_033_other_retries_on_a_checked_rail_run_its_checks() {
+        let t = t41();
+        assert_eq!(
+            retry_prompt(&t, &TryFailure::NoReport, true, None),
+            "[Nodus] T-41 isn’t finished: you ended your turn without calling finish_ticket. Have one more go: fix what failed, check each “done when” again and run the rail’s checks, then call finish_ticket."
+        );
+        assert_eq!(
+            user_retry_prompt(&t, None, true),
+            "[Nodus] The user asked you to try T-41 again. Check each “done when” again and run the rail’s checks, then call finish_ticket."
+        );
+        // After another failure, a run that failed before isn't told again.
+        let mut later = failed_run();
+        later.reason = Some("Ended its turn without saying it’s done".into());
+        assert!(user_retry_prompt(&later, None, true).ends_with("and run the rail’s checks, then call finish_ticket."));
+    }
+
+    #[test]
+    fn check_024_times_read_short() {
+        for (ms, said) in [
+            (0.0, "0s"),
+            (45_000.0, "45s"),
+            (72_400.0, "1m 12s"),
+            (599_000.0, "9m 59s"),
+            (720_000.0, "12m"),
+            (3_900_000.0, "1h 5m"),
+        ] {
+            assert_eq!(took(ms), said, "{ms}");
+        }
     }
 
     #[test]

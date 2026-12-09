@@ -129,6 +129,7 @@ pub fn status_word(status: TicketStatus) -> &'static str {
     match status {
         TicketStatus::Waiting => "waiting",
         TicketStatus::Working => "working",
+        TicketStatus::Checking => "checking",
         TicketStatus::Done => "done",
         TicketStatus::NeedsYou => "needs me",
     }

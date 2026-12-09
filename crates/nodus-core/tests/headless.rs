@@ -2098,7 +2098,7 @@ async fn rails_start_tickets_in_order_and_give_a_failed_one_a_second_try() {
          Add a CSV export to the orders page.\n\n\
          Done when:\n- the export test passes\n\n\
          Work only on this ticket.\n\n\
-         Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each check went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them."
+         Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each “done when” went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them."
     );
     // RAIL-140: its card is kept, not drawn, and works for the rail.
     let board = nodus.board().load(&project.id).await.unwrap();
@@ -2729,7 +2729,7 @@ async fn a_loose_tickets_play_runs_it_where_it_is_and_its_report_finishes_it() {
          Add a search box to the orders page.\n\n\
          Done when:\n- the search test passes\n\n\
          Work only on this ticket.\n\n\
-         Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each check went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them."
+         Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each “done when” went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them."
     );
     let board = nodus.board().load(&project.id).await.unwrap();
     let node = &board.cards.iter().find(|c| c.node.session_id == session).unwrap().node;
@@ -3219,7 +3219,7 @@ async fn rails_pass_tickets_on_or_take_them_in_one_session() {
         "[Nodus] Ticket T-1 on the rail “Review”: Add a CSV export\n\n\
          Add a CSV export\n\n\
          This session takes the rail’s tickets in turn: finish this one before the next comes.\n\n\
-         Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each check went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them."
+         Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each “done when” went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them."
     );
     let board = nodus.board().load(&project.id).await.unwrap();
     let rail = board.rails.iter().find(|r| r.id == review.id).unwrap();

@@ -48,12 +48,15 @@ string_enum! {
 }
 
 string_enum! {
-    /// Where a ticket stands on its rail (TICKET-001).
+    /// Where a ticket stands on its rail (TICKET-001). `checking`: its
+    /// session reported it done, and Nodus runs its rail's checks (28
+    /// CHECK-005).
     pub enum TicketStatus {
         Waiting = "waiting",
         Working = "working",
         Done = "done",
         NeedsYou = "needsYou",
+        Checking = "checking",
     }
 }
 
@@ -120,6 +123,10 @@ pub struct BoardRail {
     /// sentence (RAIL-172): one line, written only by a draft.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub does: Option<String>,
+    /// What Nodus runs before its tickets count as done (28 CHECK-001);
+    /// none while it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<RailChecks>,
     /// The one session of a `session` rail (RAIL-068).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -182,6 +189,7 @@ impl BoardRail {
             processor: RailProcessor::Fresh,
             job: None,
             does: None,
+            checks: None,
             session_id: None,
             brain_id: None,
             paused: None,
@@ -318,6 +326,356 @@ pub struct TicketWorktree {
     pub base: String,
 }
 
+string_enum! {
+    /// What a rail's check is (28 CHECK-002): a shell line run in the
+    /// ticket's worktree, or a sentence a small Claude run judges.
+    pub enum CheckKind {
+        Command = "command",
+        Agent = "agent",
+    }
+}
+
+/// One line of a rail's checks (CHECK-002).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RailCheck {
+    /// 8 lowercase hex digits, unique among the rail's checks, kept as
+    /// long as the line is.
+    pub id: String,
+    pub kind: CheckKind,
+    /// A command's shell line, or an agent check's sentence.
+    pub text: String,
+    /// A command's short name, which Claude gives it (CHECK-003).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// A command that never runs here: CI's result counts for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ci_only: bool,
+    /// An agent check judged by Sonnet instead of Haiku.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub careful: bool,
+    /// Ticked off: it stays in the list and doesn't run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+    /// Fields this version doesn't know, written back as they were read.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl RailCheck {
+    /// CHECK-002: what a line keeps, at most, in UTF-16 units.
+    pub const COMMAND_MAX: usize = 1000;
+    pub const AGENT_MAX: usize = 300;
+    pub const NAME_MAX: usize = 40;
+
+    /// A line with nothing but its id, kind and text.
+    pub fn new(id: &str, kind: CheckKind, text: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            kind,
+            text: text.to_owned(),
+            name: None,
+            ci_only: false,
+            careful: false,
+            off: false,
+            extra: Map::new(),
+        }
+    }
+
+    /// CHECK-003: how the app names it.
+    pub fn label(&self) -> String {
+        match self.kind {
+            CheckKind::Command => match self.name.as_deref().map(crate::js::trim).filter(|n| !n.is_empty()) {
+                Some(name) => name.to_owned(),
+                None => command_label(&self.text),
+            },
+            CheckKind::Agent => cut(&self.text, AGENT_LABEL_MAX),
+        }
+    }
+
+    /// CHECK-004: a command that runs in the ticket's worktree: ticked on,
+    /// and not CI's only.
+    pub fn runs_here(&self) -> bool {
+        self.kind == CheckKind::Command && !self.off && !self.ci_only
+    }
+}
+
+/// CHECK-003: an agent check's label, at most.
+const AGENT_LABEL_MAX: usize = 40;
+
+/// `text` cut to `max` UTF-16 units, the last of them `…` when it's cut.
+fn cut(text: &str, max: usize) -> String {
+    if crate::js::utf16_len(text) <= max {
+        return text.to_owned();
+    }
+    let kept = crate::js::slice_utf16(text, 0, max.saturating_sub(1));
+    format!("{}…", crate::js::trim_end(&kept))
+}
+
+/// CHECK-003: a command's label without a name: its first two words that
+/// aren't `NAME=value` assignments or `-flags`, or its first three when
+/// the second is `run` or `exec` (`npm run lint`).
+pub fn command_label(text: &str) -> String {
+    let assignment = |word: &str| {
+        word.split_once('=').is_some_and(|(name, _)| {
+            name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    };
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .filter(|w| !w.starts_with('-') && !assignment(w))
+        .collect();
+    let count = match words.get(1) {
+        Some(&"run" | &"exec") => 3,
+        _ => 2,
+    };
+    words.into_iter().take(count).collect::<Vec<_>>().join(" ")
+}
+
+/// CHECK-003: CI's label: `CI on #93`, or `CI` with no pull request.
+pub fn ci_label(number: Option<u32>) -> String {
+    match number {
+        Some(n) => format!("CI on #{n}"),
+        None => "CI".to_owned(),
+    }
+}
+
+/// A rail's checks (CHECK-001): what Nodus runs before a ticket on it
+/// counts as done. Kept on the board, never in the repository.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RailChecks {
+    /// The checks, in the order they run.
+    #[serde(default)]
+    pub list: Vec<RailCheck>,
+    /// The Before line: one shell line that sets the worktree up first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// It waits for CI on the ticket's pull request (part B).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ci: bool,
+    /// What Claude read them from, in a few words (CHECK-101).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Fields this version doesn't know, written back as they were read.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl RailChecks {
+    /// CHECK-001: a rail holds at most this many checks, and a Before line
+    /// and `from` of at most these many UTF-16 units.
+    pub const MAX: usize = 20;
+    pub const BEFORE_MAX: usize = 2000;
+    pub const FROM_MAX: usize = 200;
+
+    /// CHECK-001: a rail has checks while its list has a line or it waits
+    /// for CI.
+    pub fn any(&self) -> bool {
+        !self.list.is_empty() || self.ci
+    }
+}
+
+string_enum! {
+    /// What a step of a check run is (CHECK-006).
+    pub enum CheckStepKind {
+        Before = "before",
+        Command = "command",
+        Agent = "agent",
+    }
+}
+
+string_enum! {
+    /// How a step of a check run, or a CI job, stands (CHECK-006).
+    pub enum CheckState {
+        Pending = "pending",
+        Running = "running",
+        Passed = "passed",
+        Failed = "failed",
+        CouldntRun = "couldntRun",
+        Skipped = "skipped",
+    }
+}
+
+string_enum! {
+    /// How a check run ended (CHECK-006, CHECK-020…CHECK-023, CHECK-046).
+    pub enum CheckEnd {
+        Passed = "passed",
+        Failed = "failed",
+        CouldntRun = "couldntRun",
+        CiTooLong = "ciTooLong",
+    }
+}
+
+string_enum! {
+    /// How the wait for CI stands (CHECK-006, part B).
+    pub enum CiState {
+        Pending = "pending",
+        Passed = "passed",
+        Failed = "failed",
+        Skipped = "skipped",
+        TooLong = "tooLong",
+        CouldntRun = "couldntRun",
+    }
+}
+
+string_enum! {
+    /// What passed on a commit (CHECK-006, CHECK-016).
+    pub enum PassKind {
+        Command = "command",
+        Agent = "agent",
+        Ci = "ci",
+    }
+}
+
+/// A step of a check run (CHECK-006): the Before line, a command or an
+/// agent check, and how it went.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckStep {
+    /// The rail's check's id; `before` for the Before line.
+    pub id: String,
+    pub kind: CheckStepKind,
+    pub label: String,
+    pub text: String,
+    pub state: CheckState,
+    /// How long it took, or has taken so far.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ms: Option<f64>,
+    /// A command's exit code; none when it was stopped at its limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
+    /// A command's last lines once it didn't pass (CHECK-015).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<String>,
+    /// An agent check's one sentence (part C), or why a step was skipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The name of the rail whose pass it reused (CHECK-016).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+impl CheckStep {
+    /// The Before step's id.
+    pub const BEFORE: &str = "before";
+
+    /// A step not run yet.
+    pub fn pending(id: &str, kind: CheckStepKind, label: &str, text: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            kind,
+            label: label.to_owned(),
+            text: text.to_owned(),
+            state: CheckState::Pending,
+            ms: None,
+            exit: None,
+            tail: None,
+            reason: None,
+            from: None,
+        }
+    }
+}
+
+/// A ticket's latest run of a rail's checks (CHECK-006).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckRun {
+    /// The rail whose checks they are.
+    pub rail: String,
+    /// The worktree's `HEAD` they ran on; none outside a git repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// When it began (ms).
+    pub at: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<CheckStep>,
+    /// The commands that run here, then the agent checks, in the rail's
+    /// order.
+    #[serde(default)]
+    pub steps: Vec<CheckStep>,
+    /// The wait for CI (part B).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci: Option<CiWait>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<CheckEnd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<f64>,
+}
+
+impl CheckRun {
+    /// The step with this id: `before`, or one of `steps`.
+    pub fn step_mut(&mut self, id: &str) -> Option<&mut CheckStep> {
+        if id == CheckStep::BEFORE {
+            return self.before.as_mut();
+        }
+        self.steps.iter_mut().find(|s| s.id == id)
+    }
+}
+
+/// The wait for CI on a ticket's pull requests (CHECK-006, part B).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CiWait {
+    pub state: CiState,
+    /// When the wait began (ms).
+    pub since: f64,
+    #[serde(default)]
+    pub prs: Vec<CiPr>,
+    /// Why CI passed or was skipped without its jobs (CHECK-040, CHECK-044).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// One of a ticket's pull requests, and its CI jobs (CHECK-006).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CiPr {
+    pub url: String,
+    pub number: u32,
+    /// The commit GitHub says its head is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub jobs: Vec<CiJob>,
+}
+
+/// A CI job on a pull request's head (CHECK-006, CHECK-043): a check run
+/// or a commit status.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CiJob {
+    pub name: String,
+    pub state: CheckState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Its GitHub Actions workflow run, to rerun it (CHECK-045).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<u64>,
+    /// Its GitHub Actions job, to read its log (CHECK-047).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<u64>,
+    /// It was rerun once (CHECK-045).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reran: bool,
+    /// A failed job's last lines (CHECK-047).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<String>,
+}
+
+/// What passed on which commit (CHECK-006, CHECK-016): a check's text, or
+/// CI (whose `text` is empty), on a rail, by id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckPass {
+    pub commit: String,
+    pub kind: PassKind,
+    pub text: String,
+    pub rail: String,
+}
+
 /// A ticket on a rail (TICKET-001): the work, and how it has gone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -394,6 +752,17 @@ pub struct BoardTicket {
     /// When it was last done (ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done_at: Option<f64>,
+    /// CHECK-017: the commit its worktree was at when its first try on
+    /// this rail started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_commit: Option<String>,
+    /// CHECK-006: its latest run of a rail's checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_run: Option<CheckRun>,
+    /// CHECK-006, CHECK-016: what passed on which commit, oldest first, so
+    /// later rails reuse it. Kept wherever it goes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passes: Vec<CheckPass>,
     pub created_at: f64,
     /// Fields this version doesn't know, written back as they were read.
     #[serde(flatten)]
@@ -423,6 +792,8 @@ impl BoardTicket {
     pub const URL_MAX: usize = 2000;
     /// TICKET-050: a view holds at most this many tickets.
     pub const IN_A_VIEW_MAX: usize = 200;
+    /// CHECK-006: the passes it keeps, at most.
+    pub const PASSES_MAX: usize = 100;
 
     /// TICKET-002: `T-41`; TICKET-052: its key while it has no number yet.
     pub fn label(&self) -> String {
@@ -704,6 +1075,110 @@ mod tests {
         ]);
         let snapshot: crate::BoardSnapshot = serde_json::from_value(with).unwrap();
         assert_eq!(snapshot.rails.len(), 1);
+    }
+
+    #[test]
+    fn check_001_a_rails_checks_are_read_and_written_back() {
+        let raw = json!({
+            "id": "r1", "name": "Building", "x": 0, "y": 0, "w": 286, "h": 470,
+            "mode": "simple", "pace": 1, "processor": "fresh", "does": "builds each ticket",
+            "checks": {
+                "list": [
+                    { "id": "0a1b2c3d", "kind": "command", "text": "cargo clippy --workspace -- -D warnings", "name": "cargo clippy" },
+                    { "id": "1a1b2c3d", "kind": "command", "text": "npm run e2e", "ciOnly": true, "off": true },
+                    { "id": "2a1b2c3d", "kind": "agent", "text": "The PR shows the change in light and dark", "careful": true, "later": 1 }
+                ],
+                "before": "npm ci", "ci": true, "from": ".github/workflows/ci.yml", "soon": "x"
+            },
+            "createdAt": 1.0
+        });
+        let rail: BoardRail = serde_json::from_value(raw.clone()).unwrap();
+        let checks = rail.checks.as_ref().unwrap();
+        assert!(checks.any() && checks.ci);
+        assert_eq!(
+            checks.list.iter().map(|c| (c.kind, c.ci_only, c.careful, c.off)).collect::<Vec<_>>(),
+            [
+                (CheckKind::Command, false, false, false),
+                (CheckKind::Command, true, false, true),
+                (CheckKind::Agent, false, true, false)
+            ]
+        );
+        assert_eq!(text(&rail), text(&raw), "written after does, fields it doesn't know kept");
+        // Left out while it has none; an empty list is no checks.
+        let none = RailChecks::default();
+        assert!(!none.any());
+        assert!(!text(&BoardRail::new("r", "R", 0.0, 0.0, 1.0)).contains("checks"));
+        assert_eq!(text(&none), r#"{"list":[]}"#);
+    }
+
+    #[test]
+    fn check_003_labels_a_check() {
+        let mut check = RailCheck::new("0a1b2c3d", CheckKind::Command, "cargo clippy --workspace --all-targets -- -D warnings");
+        assert_eq!(check.label(), "cargo clippy");
+        check.name = Some(" clippy ".into());
+        assert_eq!(check.label(), "clippy");
+        for (text, label) in [
+            ("npm run lint", "npm run lint"),
+            ("bun run test --watch=false", "bun run test"),
+            ("cargo test", "cargo test"),
+            ("RUST_LOG=debug CI=1 cargo test -p nodus-core", "cargo test"),
+            ("pnpm exec playwright test", "pnpm exec playwright"),
+            ("make", "make"),
+            ("cat fixed.txt", "cat fixed.txt"),
+        ] {
+            assert_eq!(command_label(text), label, "{text}");
+        }
+        let agent = RailCheck::new(
+            "1a1b2c3d",
+            CheckKind::Agent,
+            "The PR shows the change in light and dark, with pictures of both",
+        );
+        assert_eq!(agent.label(), "The PR shows the change in light and da…");
+        assert_eq!(agent.label().encode_utf16().count(), 40);
+        assert_eq!((ci_label(Some(93)), ci_label(None)), ("CI on #93".to_owned(), "CI".to_owned()));
+        // CHECK-004: a command runs here while it's on and not CI's only.
+        let mut command = RailCheck::new("2a1b2c3d", CheckKind::Command, "cargo test");
+        assert!(command.runs_here() && !agent.runs_here());
+        command.ci_only = true;
+        assert!(!command.runs_here());
+    }
+
+    #[test]
+    fn check_005_check_006_a_checking_ticket_and_its_run_are_read_and_written_back() {
+        let raw = json!({
+            "id": "t1", "number": 41, "title": "Export", "brief": "Add CSV export.",
+            "source": { "kind": "you" }, "rail": "r1", "status": "checking", "since": 2.0, "tries": 1,
+            "report": { "at": 3.0, "done": true, "summary": "Built it." },
+            "startCommit": "aaaaaaa",
+            "checkRun": {
+                "rail": "r1", "commit": "bbbbbbb", "at": 4.0,
+                "before": { "id": "before", "kind": "before", "label": "Before", "text": "npm ci", "state": "passed", "ms": 900 },
+                "steps": [
+                    { "id": "0a1b2c3d", "kind": "command", "label": "cargo clippy", "text": "cargo clippy", "state": "failed",
+                      "ms": 5000, "exit": 101, "tail": "error: unused import" },
+                    { "id": "1a1b2c3d", "kind": "command", "label": "cargo fmt", "text": "cargo fmt --check", "state": "passed", "from": "Building" },
+                    { "id": "2a1b2c3d", "kind": "agent", "label": "Its Done when", "text": "Its Done when", "state": "skipped", "reason": "no commits on this rail" }
+                ],
+                "ci": { "state": "pending", "since": 4.0, "prs": [{ "url": "https://github.com/a/b/pull/93", "number": 93, "commit": "bbbbbbb",
+                        "jobs": [{ "name": "test", "state": "failed", "ms": 60000, "url": "https://x", "run": 7, "job": 8, "reran": true, "tail": "boom" }] }],
+                        "note": "no CI ran on bbbbbbb" },
+                "end": "failed", "endedAt": 9.0
+            },
+            "passes": [{ "commit": "aaaaaaa", "kind": "ci", "text": "", "rail": "r0" }],
+            "createdAt": 1.0
+        });
+        let ticket: BoardTicket = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(ticket.status, TicketStatus::Checking);
+        assert!(!ticket.is_done());
+        let run = ticket.check_run.as_ref().unwrap();
+        assert_eq!((run.end, run.steps[0].exit), (Some(CheckEnd::Failed), Some(101)));
+        assert_eq!(run.ci.as_ref().unwrap().prs[0].jobs[0].state, CheckState::Failed);
+        assert_eq!(ticket.passes[0].kind, PassKind::Ci);
+        assert_eq!(text(&ticket), text(&raw));
+        let mut run = run.clone();
+        assert_eq!(run.step_mut("before").unwrap().text, "npm ci");
+        assert_eq!(run.step_mut("1a1b2c3d").unwrap().from.as_deref(), Some("Building"));
+        assert!(run.step_mut("nope").is_none());
     }
 
     #[test]

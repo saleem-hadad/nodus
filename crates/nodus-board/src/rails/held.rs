@@ -562,6 +562,9 @@ fn made(view_id: &str, view_title: &str, index: usize, item: &ViewItem, now: f64
         passed: Vec::new(),
         step: None,
         done_at: None,
+        start_commit: None,
+        check_run: None,
+        passes: Vec::new(),
         created_at: now,
         extra: Map::new(),
     }
@@ -653,6 +656,10 @@ fn check_into(board: &BoardState, ticket_id: &str, view_id: &str) -> Result<bool
     // TICKET-061: on a rail or loose, working where it is.
     if ticket.status == TicketStatus::Working {
         return Err(STILL_WORKING.into());
+    }
+    // 28 CHECK-011: nor while its rail's checks run.
+    if ticket.status == TicketStatus::Checking {
+        return Err(super::BEING_CHECKED.into());
     }
     if holds(board, view_id) >= BoardTicket::IN_A_VIEW_MAX {
         return Err(VIEW_FULL.into());

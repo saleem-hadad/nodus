@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use nodus_domain::js::{slice_utf16, trim};
 use nodus_domain::{
-    BoardNode, BoardRail, BoardTicket, PrRef, TicketCheck, TicketReport, TicketSource, TicketSourceKind, TicketStatus,
-    label, parse_label,
+    BoardNode, BoardRail, BoardTicket, CheckKind, PrRef, RailCheck, RailChecks, TicketCheck, TicketReport, TicketSource,
+    TicketSourceKind, TicketStatus, label, parse_label,
 };
 use nodus_store::BoardState;
 use serde_json::{Map, Value, json};
@@ -183,8 +183,43 @@ pub(super) fn rail_json(board: &BoardState, rail: &BoardRail, tickets: &Tickets<
     if let Some(job) = &rail.job {
         out.insert("job".into(), json!(job));
     }
+    if let Some(checks) = &rail.checks {
+        out.insert("checks".into(), checks_json(checks));
+    }
     out.insert("after".into(), Value::Array(after));
     out.insert("tickets".into(), Value::Array(listed));
+    Value::Object(out)
+}
+
+/// 28 CHECK-036: a rail's checks as `list_rails` gives them: its Before
+/// line, the commands that run in each ticket's worktree, those CI runs
+/// instead, its agent checks, and whether it waits for CI. Lines ticked
+/// off are left out.
+fn checks_json(checks: &RailChecks) -> Value {
+    let texts = |keep: &dyn Fn(&RailCheck) -> bool| -> Vec<&str> {
+        checks
+            .list
+            .iter()
+            .filter(|c| !c.off && keep(c))
+            .map(|c| c.text.as_str())
+            .collect()
+    };
+    let mut out = Map::new();
+    if let Some(before) = &checks.before {
+        out.insert("before".into(), json!(before));
+    }
+    out.insert("commands".into(), json!(texts(&|c| c.kind == CheckKind::Command && !c.ci_only)));
+    let ci_only = texts(&|c| c.kind == CheckKind::Command && c.ci_only);
+    if !ci_only.is_empty() {
+        out.insert("ci_only".into(), json!(ci_only));
+    }
+    let agents = texts(&|c| c.kind == CheckKind::Agent);
+    if !agents.is_empty() {
+        out.insert("agent_checks".into(), json!(agents));
+    }
+    if checks.ci {
+        out.insert("ci".into(), json!(true));
+    }
     Value::Object(out)
 }
 

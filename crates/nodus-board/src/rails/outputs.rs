@@ -175,9 +175,10 @@ pub fn move_ticket(board: &mut BoardState, ticket_id: &str, to_rail: &str, now: 
 
 /// RAIL-103, TICKET-027: a ticket on `to_rail`, waiting there from now,
 /// as an arrow or a drag moves it. Its work and what it has come to stay
-/// (title, brief, checks, needs, results, sessions, worktree, `passed`);
-/// its tries, report, reason, `looked` and a dropped session's step go,
-/// since they were the last rail's.
+/// (title, brief, done-when lines, needs, results, sessions, worktree,
+/// `passed`, `passes`); its tries, report, reason, `looked`, a dropped
+/// session's step, `startCommit` and check run go, since they were the
+/// last rail's (CHECK-006).
 pub fn moved_on(ticket: &mut BoardTicket, to_rail: &str, now: f64) {
     ticket.rail = to_rail.to_owned();
     ticket.x = None;
@@ -189,6 +190,8 @@ pub fn moved_on(ticket: &mut BoardTicket, to_rail: &str, now: f64) {
     ticket.reason = None;
     ticket.looked = false;
     ticket.step = None;
+    ticket.start_commit = None;
+    ticket.check_run = None;
 }
 
 /// TICKET-030: a ticket off its rail, loose on the board with its chip's
@@ -244,6 +247,10 @@ pub fn copy_ticket(board: &mut BoardState, ticket_id: &str, to_rail: &str, now: 
         passed: Vec::new(),
         step: None,
         done_at: None,
+        // CHECK-006: a copy starts with what passed on its original.
+        start_commit: None,
+        check_run: None,
+        passes: original.passes.clone(),
         created_at: now,
         extra: Map::new(),
     };
@@ -290,6 +297,8 @@ pub struct FooterCounts {
     /// Its done tickets and those places.
     pub finished: usize,
     pub running: usize,
+    /// Its tickets whose rail's checks run (28 CHECK-005).
+    pub checking: usize,
     pub waiting: usize,
     pub need_you: usize,
 }
@@ -314,6 +323,7 @@ pub fn footer_counts(rail: &BoardRail, tickets: &Tickets<'_>) -> FooterCounts {
         total: on.len() + moved,
         finished: count(TicketStatus::Done) + moved,
         running: count(TicketStatus::Working),
+        checking: count(TicketStatus::Checking),
         waiting: count(TicketStatus::Waiting),
         need_you: count(TicketStatus::NeedsYou),
     }
@@ -321,7 +331,9 @@ pub fn footer_counts(rail: &BoardRail, tickets: &Tickets<'_>) -> FooterCounts {
 
 /// RAIL-025: the footer's line: `1 of 5 moved on · 2 running · 2 waiting`,
 /// `… done` on a rail with no arrow to another rail, `No tickets yet` with
-/// none. The `need you` part is drawn in the waiting status colour.
+/// none. The `need you` part is drawn in the waiting status colour. Until
+/// the board draws checks (28 CHECK-034), a checking ticket counts as
+/// running.
 pub fn footer_text(counts: &FooterCounts, moves_on: bool) -> String {
     if counts.total == 0 {
         return "No tickets yet".to_owned();
@@ -332,8 +344,9 @@ pub fn footer_text(counts: &FooterCounts, moves_on: bool) -> String {
         counts.total,
         if moves_on { "moved on" } else { "done" }
     );
-    if counts.running > 0 {
-        out.push_str(&format!(" · {} running", counts.running));
+    let running = counts.running + counts.checking;
+    if running > 0 {
+        out.push_str(&format!(" · {running} running"));
     }
     if counts.waiting > 0 {
         out.push_str(&format!(" · {} waiting", counts.waiting));
@@ -360,6 +373,7 @@ pub fn footer_lines(counts: &FooterCounts, moves_on: bool) -> Vec<(String, Strin
     }
     let without = |running: bool, waiting: bool| FooterCounts {
         running: if running { counts.running } else { 0 },
+        checking: if running { counts.checking } else { 0 },
         waiting: if waiting { counts.waiting } else { 0 },
         need_you: 0,
         ..*counts
@@ -734,6 +748,12 @@ mod tests {
         let counts = footer_counts(&code, &all);
         assert_eq!(footer_text(&counts, true), "1 of 5 moved on · 2 running · 2 waiting");
         assert_eq!(counts.share(), 0.2);
+        // 28 CHECK-005, CHECK-034: a checking ticket is counted apart, and
+        // said as running until the board draws checks.
+        running2.status = TicketStatus::Checking;
+        let counts = footer_counts(&code, &Tickets::new([&moved, &running, &running2, &w1, &w2]));
+        assert_eq!((counts.running, counts.checking), (1, 1));
+        assert_eq!(footer_text(&counts, true), "1 of 5 moved on · 2 running · 2 waiting");
         let mut stuck = ticket("s", 6, "code");
         stuck.status = TicketStatus::NeedsYou;
         let counts = footer_counts(&code, &Tickets::new([&stuck]));
@@ -763,7 +783,8 @@ mod tests {
         let counts = FooterCounts {
             total: 10,
             finished: 3,
-            running: 2,
+            running: 1,
+            checking: 1,
             waiting: 4,
             need_you: 1,
         };
@@ -784,6 +805,7 @@ mod tests {
         let calm = FooterCounts {
             need_you: 0,
             running: 0,
+            checking: 0,
             ..counts
         };
         let lines: Vec<String> = footer_lines(&calm, false).into_iter().map(|(a, _)| a).collect();

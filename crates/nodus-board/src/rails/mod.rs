@@ -16,6 +16,7 @@
 
 mod arrows;
 pub mod brain;
+pub mod checks;
 mod create_rail;
 mod create_ticket;
 pub mod diagram;
@@ -33,7 +34,7 @@ use std::collections::HashSet;
 use nodus_domain::js::{self, slice_utf16, trim};
 use nodus_domain::{
     BoardNode, BoardNote, BoardRail, BoardSnapshot, BoardTicket, CreatedBy, Event, PauseWhy, RailEventKind, RailMode,
-    RailPause, RailProcessor, Rect, SessionKind, TicketSource, TicketSourceKind, TicketStatus, TicketWorktree,
+    RailChecks, RailPause, RailProcessor, Rect, SessionKind, TicketSource, TicketSourceKind, TicketStatus, TicketWorktree,
     Transfer,
 };
 use nodus_store::BoardState;
@@ -76,6 +77,8 @@ pub const MOVES_ALONE: &str =
     "Moves when a ticket goes only this way. Sent along more than one arrow that moves, it’s copied.";
 /// TICKET-028: why a working ticket can't be dragged to another rail.
 pub const STILL_WORKING: &str = "It’s working. Wait for it, or use Mark done.";
+/// 28 CHECK-011: why a checking ticket can't be moved.
+pub const BEING_CHECKED: &str = "It’s being checked. Wait for it, or use Mark done.";
 /// TICKET-032: why a loose ticket can't be retried or marked done.
 pub const NOT_ON_A_RAIL: &str = "It isn’t on a rail. Drop it on one first.";
 
@@ -255,6 +258,9 @@ pub struct RailPatch {
     pub mode: Option<RailMode>,
     /// The user's pause, or going on, also from the usage limit (RAIL-093).
     pub paused: Option<bool>,
+    /// 28 CHECK-007: its whole checks, or `null` for none.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "nodus_domain::nullable")]
+    pub checks: Option<Option<RailChecks>>,
 }
 
 /// `rails:change-ticket`'s patch (RAIL-006).
@@ -359,23 +365,38 @@ pub(crate) fn finish_on(
     brain::heard(board, &ticket.rail, ticket_id, RailEventKind::Done, &summary, now);
     // VIEW-178: and the brain of the view it was made in.
     held::heard_done(board, &ticket, now);
+    release_session(board, &ticket, working && stop_working, asking, effects);
+    board.tickets.insert(ticket.id.clone(), ticket.clone());
+    Ok(ticket)
+}
+
+/// RAIL-066, 28 CHECK-010: a ticket's latest session lets go of it as its
+/// try is over: a rail's one session goes on to its next ticket, and any
+/// other session on a rail has its process stopped. `stop_turn` stops a
+/// rail's one session too, mid-turn (`Mark done`); `asking`, the session
+/// that asked for it mid-turn, is never stopped.
+pub(crate) fn release_session(
+    board: &mut BoardState,
+    ticket: &BoardTicket,
+    stop_turn: bool,
+    asking: Option<&str>,
+    effects: &mut Effects,
+) {
     let rails_own = board
         .rails
         .get(&ticket.rail)
         .is_some_and(|r| r.session_id.as_deref() == ticket.latest_session());
     if let Some(session) = ticket.latest_session()
         && let Some(node) = board.nodes.get_mut(session)
-        && node.ticket().as_deref() == Some(ticket_id)
+        && node.ticket().as_deref() == Some(ticket.id.as_str())
     {
         if rails_own {
             node.set_ticket(None);
         }
-        if ((working && stop_working) || (!rails_own && ticket.on_rail())) && asking != Some(session) {
+        if (stop_turn || (!rails_own && ticket.on_rail())) && asking != Some(session) {
             effects.stop.push(session.to_owned());
         }
     }
-    board.tickets.insert(ticket.id.clone(), ticket.clone());
-    Ok(ticket)
 }
 
 /// TICKET-027, TICKET-030: a ticket taken off its rail by hand lets go of a
@@ -523,6 +544,9 @@ fn make(board: &mut BoardState, rail_id: &str, new: &[NewTicket], now: f64) -> R
             passed: Vec::new(),
             step: None,
             done_at: None,
+            start_commit: None,
+            check_run: None,
+            passes: Vec::new(),
             created_at: now,
             extra: Map::new(),
         });
@@ -720,6 +744,14 @@ impl Board {
             }
             if let Some(does) = &patch.does {
                 rail.does = setup::does_line(does);
+            }
+            // CHECK-007: its whole checks; a ticket already checking keeps
+            // the run it began with.
+            if let Some(given) = &patch.checks {
+                rail.checks = match given {
+                    Some(given) => checks::cleaned(given, rail.checks.as_ref()).map_err(BoardError::Invalid)?,
+                    None => None,
+                };
             }
             if let Some(mode) = patch.mode {
                 // RAIL-129: `Make it simple` archives its brain; the needs
@@ -1024,7 +1056,7 @@ impl Board {
                 .latest_session()
                 .filter(|s| board.nodes.get(*s).is_some_and(|n| !n.archived))
                 .map(str::to_owned);
-            let prompt = text::user_retry_prompt(&ticket, note);
+            let prompt = text::user_retry_prompt(&ticket, note, checks::checks_run(board, &ticket));
             let t = board.tickets.get_mut(ticket_id).expect("just found");
             t.reason = None;
             match session {
@@ -1089,6 +1121,9 @@ impl Board {
             if ticket.status == TicketStatus::Working {
                 return Err(BoardError::Invalid(STILL_WORKING.into()));
             }
+            if ticket.status == TicketStatus::Checking {
+                return Err(BoardError::Invalid(BEING_CHECKED.into()));
+            }
             // A loose one let go of its session as it left its rail; one
             // its ▶ started lets go of that one now (TICKET-038).
             if ticket.on_rail() || loose::runs_here(board, &ticket) {
@@ -1127,6 +1162,9 @@ impl Board {
             };
             if ticket.status == TicketStatus::Working && !ticket.is_loose() {
                 return Err(BoardError::Invalid(STILL_WORKING.into()));
+            }
+            if ticket.status == TicketStatus::Checking {
+                return Err(BoardError::Invalid(BEING_CHECKED.into()));
             }
             if ticket.on_rail() {
                 let_go(board, &ticket, &mut effects);
@@ -1238,6 +1276,9 @@ pub(crate) mod tests {
             passed: Vec::new(),
             step: None,
             done_at: None,
+            start_commit: None,
+            check_run: None,
+            passes: Vec::new(),
             created_at: f64::from(number) * 10.0,
             extra: Map::new(),
         }

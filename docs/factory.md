@@ -2,7 +2,7 @@
 
 Nodus is growing into a production line for software. An idea goes in at one end, and working, reviewed, shipped software comes out at the other, with Claude doing most of the work and people making the calls. It's built one part at a time, and each part has to be useful on its own before the next one starts.
 
-This page is the map: the loop the parts serve, what each part is, and the order they're built in. Each part gets a behavior spec in [`specs/`](specs/) when it's built; [rails](specs/23-rails.md) are the first.
+This page is the map: the loop the parts serve, what each part is, and the order they're built in. Each part gets a behavior spec in [`specs/`](specs/) when it's built; [rails](specs/23-rails.md) are the first, and [checks](specs/28-checks.md) the second.
 
 ## The loop
 
@@ -31,7 +31,7 @@ Alongside the loop, the repository's `CLAUDE.md` holds the standing rules for an
 - **Small slices.** The loop runs per slice, a few days of work, not per project. Something running is shown every day or two.
 - **As much process as the work needs.** A typo needs nothing written down. A schema change needs a written reason and a real debate.
 - **Throwaway until promoted.** A spike stays marked as one until someone promotes it on purpose, and promoting it brings the full bar.
-- **Done means checked.** Claude saying it's done isn't enough; the repository's own checks have to pass.
+- **Done means checked.** Claude saying it's done isn't enough; Nodus runs the rail's checks itself, and they have to pass.
 - **Everything on the board.** Each part is a thing on the board, made from what's already there (session cards, notes, arrows, views), not a screen of its own.
 
 ## The parts
@@ -39,7 +39,7 @@ Alongside the loop, the repository's `CLAUDE.md` holds the standing rules for an
 | # | Part | Stage | Status | Spec |
 | --- | --- | --- | --- | --- |
 | 1 | Rails | Build | Shipped in 1.0.38 | [23](specs/23-rails.md) |
-| 2 | Checks | Build | Next | |
+| 2 | Checks | Build | Specified; being built (T-207…T-211) | [28](specs/28-checks.md) |
 | 3 | Doc cards | Intent, spec, plan | Next | |
 | 4 | Show bay | Show | Next | |
 | 5 | Spec session | Spec | Later | |
@@ -58,11 +58,21 @@ The full behavior is in [spec 23](specs/23-rails.md).
 
 ### 2. Checks
 
-Before a ticket counts as done, Nodus runs the repository's own build, lint and test commands in the ticket's worktree, and reads CI on its pull request. A failure sends the ticket back for its second try, with the failing output.
+Before a ticket on a rail counts as done, Nodus runs the rail's own checks itself, instead of taking Claude's word, and waits for CI on the ticket's pull request. A check is a command run in the ticket's worktree, or an agent check: a sentence, such as "The PR shows the change in light and dark", that a small Claude run judges. A check that fails sends the ticket back for its second try with the failing output. A check that couldn't run isn't the session's fault: Claude fixes the rail's setup and Nodus runs it again, with no try spent.
 
-- **On the board:** the ticket's card lists each check with its time and result, beside what Claude reported.
-- **Builds on:** a ticket's "done when" and `finish_ticket` report, and the pull requests the card drawer already finds.
-- **Open questions:** where the commands come from (a section of `CLAUDE.md`, the rail, or both); how long to wait on a slow CI; checks that need services running.
+- **On the board:** `4 checks ⌄` in a rail's header opens its list, and its sentence says `It’s done once cargo fmt, clippy and test pass in its worktree and CI is green.` A ticket being checked has a hollow, breathing ring and a thin bar with a segment per check. Its card lists each check with its result and time, a failed command's last lines, an agent check's reason, and CI's jobs.
+- **Builds on:** a ticket's `finish_ticket` report, a rail's one-line draft, and the pull requests the card drawer already finds.
+
+What was decided:
+
+- **Where the checks come from.** Each rail keeps its own list on the board, never in the repository. Claude fills it in from `CLAUDE.md`, `AGENTS.md`, the CI workflows and the package scripts.
+- **Which rails have them.** None until they get them. A rail's one-line draft adds checks to rails whose tickets change code, and none to rails that review, triage, release or write notes. `Add checks` in any rail's menu has Claude pick them, applied at once; one ⌘Z takes them back. `Add a check…` and `Change them…` take words, and each line can be ticked off.
+- **Slow CI.** The ticket is `checking`, with no session running and no place taken in the rail's pace. Nodus waits up to 60 minutes for CI on the pull request's head commit and reruns a failed job once, for flakes. A commit that passed on one rail isn't checked again on the next.
+- **Checks that need services.** A rail has a `Before the checks` line for setup, and a command can be marked `CI only`. When a check couldn't run, Claude rewrites the Before line and Nodus tries again.
+- **Agent checks.** They read the changes, the files and the pull request, and only read. They run on Haiku, or on Sonnet when marked careful, after the commands pass and while CI runs.
+- **Fewer failed tries.** The ticket's prompt lists the rail's checks so its session runs them first. A ticket's own `Done when` lines stay Claude's word.
+
+The full behavior is in [spec 28](specs/28-checks.md).
 
 ### 3. Doc cards
 

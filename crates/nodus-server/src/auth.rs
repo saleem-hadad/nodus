@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use nodus_wire::{
-    AuditDevice, AuditMember, Device, Hello, Installation, Member, Nonce, Notice, PROTOCOL, PairCode, PairRedeem,
-    PairRedeemed, ServerInfo, SetupStatus, SetupStep, SignInPoll, SignInStarted, TAILSCALE_TAG, TailscaleIdentity,
-    TailscaleStatus,
+    AuditDevice, AuditMember, Device, Hello, Installation, MachineKind, Member, Nonce, Notice, PROTOCOL, PairCode,
+    PairRedeem, PairRedeemed, ServerInfo, SetupStatus, SetupStep, SignInPoll, SignInStarted, TAILSCALE_TAG,
+    TailscaleIdentity, TailscaleStatus,
 };
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -44,9 +44,9 @@ const AVATAR_HOST: &str = "avatars.githubusercontent.com";
 /// What a setup token or the dev token gets for a pairing code (27 MOB-021).
 const NO_MEMBER: &str = "Only a member's device can make a pairing code: sign in first";
 /// What a code that's unknown, used or expired gets (27 MOB-022).
-const CODE_GONE: &str = "That code has expired or was used. Show a new one on your Mac.";
+pub(crate) const CODE_GONE: &str = "That code has expired or was used. Show a new one on your Mac.";
 /// What a redeem past the limit gets (27 MOB-023).
-const TOO_MANY_TRIES: &str = "Too many tries. Wait an hour, then show a new code.";
+pub(crate) const TOO_MANY_TRIES: &str = "Too many tries. Wait an hour, then show a new code.";
 
 /// Who a request or socket is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,6 +280,7 @@ impl Auth {
     pub(crate) fn hello(&self) -> Hello {
         Hello {
             name: self.name(),
+            kind: MachineKind::Server,
             version: nodus_core::VERSION.to_owned(),
             protocol: PROTOCOL,
             needs_setup: self.needs_setup(),
@@ -1058,7 +1059,7 @@ fn public_device(device: &DeviceRecord, login: &str, current: Option<&str>) -> D
 }
 
 /// A device's name, trimmed and cut to [`NAME_CHARS`]; none when empty.
-fn clean_name(name: &str) -> Option<String> {
+pub(crate) fn clean_name(name: &str) -> Option<String> {
     let name: String = name
         .trim()
         .chars()

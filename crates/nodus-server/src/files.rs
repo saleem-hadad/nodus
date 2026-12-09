@@ -36,7 +36,7 @@ pub(crate) fn handles(path: &str) -> bool {
 /// as `/api/ws` takes it. A server's setup token is for the wizard's first
 /// steps only (SRV-060), so it gets 403 here.
 pub(crate) async fn route<G: Gate>(machine: &BoardMachine<G>, req: Request<Incoming>, peer: SocketAddr) -> Reply {
-    if let Err(code) = admit(machine, req.headers(), peer, Door::Files) {
+    if let Err(code) = admit(machine, req.headers(), peer, Door::Files).await {
         return status(code);
     }
     let path = req.uri().path().to_owned();

@@ -33,7 +33,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 use crate::dispatch;
-use crate::listener::{Answering, BoardMachine, Closer, Gate, Identity};
+use crate::listener::{Answering, BoardMachine, Closer, Gate, Identity, Refusal};
 use crate::terminals::Size;
 
 pub(crate) type Socket = WebSocketStream<TokioIo<Upgraded>>;
@@ -190,6 +190,12 @@ async fn receive<G: Gate>(
         }
         _ => return None,
     };
+    // 27 MOB-038: what the gate answers that the wire leaves out.
+    if let Some(answering) = G::own_call(machine, who, &call, &args) {
+        let outbox = outbox.clone();
+        tokio::spawn(async move { answer(&outbox, id, answering.await).await });
+        return None;
+    }
     // SRV-025: what stays on the app isn't answered here.
     if !CALLS.contains(&call.as_str()) {
         answer(outbox, id, Err(CallError::new(call, NOT_AVAILABLE))).await;
@@ -198,11 +204,7 @@ async fn receive<G: Gate>(
     // SRV-060: on a server, a setup token is for the wizard's steps 1 and
     // 2, and only while it holds.
     if let Some(refusal) = machine.gate.refuse(who, &call) {
-        answer(outbox, id, Err(CallError::new(call, refusal.message.clone()))).await;
-        return refusal.close.then(|| CloseFrame {
-            code: CloseCode::Policy,
-            reason: refusal.message.into(),
-        });
+        return refused(outbox, id, call, refusal).await;
     }
     let request = match Request::from_call(&call, args) {
         Ok(request) => request,
@@ -211,6 +213,10 @@ async fn receive<G: Gate>(
             return None;
         }
     };
+    // 27 MOB-040: on a Mac, a call about one of its server projects.
+    if let Some(refusal) = machine.gate.refuse_request(who, &request) {
+        return refused(outbox, id, call, refusal).await;
+    }
     let _ = match request {
         Request::Watch { projects } => control.send(Control::Watch { id, projects }),
         Request::SessionOpen {
@@ -257,6 +263,16 @@ async fn receive<G: Gate>(
         }
     };
     None
+}
+
+/// Answers a call the gate turned down, and says why to close the
+/// connection, when it's to close.
+async fn refused(outbox: &mpsc::Sender<Outgoing>, id: u64, call: String, refusal: Refusal) -> Option<CloseFrame> {
+    answer(outbox, id, Err(CallError::new(call, refusal.message.clone()))).await;
+    refusal.close.then(|| CloseFrame {
+        code: CloseCode::Policy,
+        reason: refusal.message.into(),
+    })
 }
 
 /// Resizes a session's terminal, and tells everyone with it open (SRV-144).

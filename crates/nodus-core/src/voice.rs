@@ -88,6 +88,43 @@ impl VoiceApi<'_> {
             .await
     }
 
+    /// `voice:transcribe` for a paired phone (27 MOB-038): with the names of
+    /// `project_id` as hints when it's one of this app's own projects, and
+    /// none for any other, whichever machine the words are for.
+    pub async fn transcribe_for_phone(
+        &self,
+        project_id: Option<&str>,
+        audio: Vec<u8>,
+        mime_type: &str,
+    ) -> TranscribeResult {
+        let project = project_id.and_then(|id| {
+            self.nodus
+                .inner
+                .store
+                .read(|state| state.project(id).ok().filter(|p| p.server.is_none()).cloned())
+        });
+        if let Some(project) = project {
+            return self
+                .transcribe(&project.id, audio, mime_type)
+                .await
+                .unwrap_or_else(|err| TranscribeResult::Failed {
+                    error: err.message,
+                    key_problem: None,
+                });
+        }
+        self.nodus
+            .on_core(async {
+                let env = self.nodus.env().await;
+                let key = shell_key(&env);
+                self.nodus
+                    .inner
+                    .voice
+                    .transcribe_with(&[], audio, mime_type, key.as_deref())
+                    .await
+            })
+            .await
+    }
+
     /// Runs a mic's own work (`VoiceController::record`, `stop`, `retry`)
     /// in the core's runtime, whose clock and tasks it uses, whichever
     /// executor awaits it.

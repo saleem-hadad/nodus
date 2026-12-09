@@ -23,6 +23,8 @@ pub mod git;
 pub mod mac;
 pub mod model_menu;
 pub mod parity;
+#[cfg(target_os = "macos")]
+pub mod phones;
 pub mod platform;
 pub mod projects;
 pub mod servers;

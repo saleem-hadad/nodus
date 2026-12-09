@@ -31,19 +31,34 @@ impl Tailscale {
     }
 }
 
+/// Where `tailscale` is: on the PATH, and on a Mac in the app, whose PATH
+/// rarely has it (27 MOB-031).
+const TAILSCALE_PROGRAMS: &[&str] = if cfg!(target_os = "macos") {
+    &["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]
+} else {
+    &["tailscale"]
+};
+
 /// What `tailscale <args>` prints, when it runs and succeeds in time.
 pub(crate) async fn tailscale(args: &[&str]) -> Option<String> {
-    let run = tokio::process::Command::new("tailscale")
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let output = tokio::time::timeout(TAILSCALE_WAIT, run).await.ok()?.ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    for program in TAILSCALE_PROGRAMS {
+        let run = tokio::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let output = match tokio::time::timeout(TAILSCALE_WAIT, run).await.ok()? {
+            Ok(output) => output,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        return output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+    None
 }
 
 /// The first line of `tailscale ip -4`.

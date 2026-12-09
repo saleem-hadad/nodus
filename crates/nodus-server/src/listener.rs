@@ -153,8 +153,9 @@ pub trait Gate: Send + Sync + Sized + 'static {
     /// `hint` names; none for a secret it doesn't keep.
     fn prove(&self, nonce: &str, hint: &str) -> Option<String>;
 
-    /// Who a request's Bearer token is, from `peer`, at `door`.
-    fn admit(&self, token: &str, peer: SocketAddr, door: Door) -> Admit<Self::Who>;
+    /// Who a request's Bearer token is, from `peer`, at `door`. A Mac asks
+    /// Tailscale who the peer is first (27 MOB-034).
+    fn admit(&self, token: &str, peer: SocketAddr, door: Door) -> impl Future<Output = Admit<Self::Who>> + Send;
 
     /// A socket that came in as `who`, kept by `connection`: `closer`
     /// closes it, as when its token is revoked (SRV-042).
@@ -170,6 +171,22 @@ pub trait Gate: Send + Sync + Sized + 'static {
     /// Why `who` may not make `call` now, when they may not.
     fn refuse(&self, who: &Self::Who, call: &str) -> Option<Refusal> {
         let _ = (who, call);
+        None
+    }
+
+    /// Why `who` may not make this call, read: as a call about a project
+    /// the machine doesn't answer for (27 MOB-040). Every call, `watch` and
+    /// the terminal's too.
+    fn refuse_request(&self, who: &Self::Who, request: &Request) -> Option<Refusal> {
+        let _ = (who, request);
+        None
+    }
+
+    /// A call the gate answers itself that the wire doesn't list (`CALLS`),
+    /// which would otherwise get SRV-025's answer: a Mac's
+    /// `voice:transcribe` (27 MOB-038). None for the rest.
+    fn own_call(machine: &Arc<BoardMachine<Self>>, who: &Self::Who, call: &str, args: &Value) -> Option<Answering> {
+        let _ = (machine, who, call, args);
         None
     }
 

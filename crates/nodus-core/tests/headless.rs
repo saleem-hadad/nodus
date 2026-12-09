@@ -2610,6 +2610,176 @@ async fn rails_check_one_ticket_at_a_time_skip_no_commits_and_stop_on_mark_done(
     world.stop(nodus).await;
 }
 
+/// A stand-in `gh` beside the stand-in `claude`: it logs each call's
+/// arguments to `<log>/gh.log`, answers `gh api graphql` with
+/// `<log>/gh.json`, and refuses anything else.
+fn write_stand_in_gh(world: &World) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let log = world.root().join("log");
+    let file = world.root().join("bin/gh");
+    let script = format!(
+        r#"#!/bin/sh
+echo "$*" >> "{log}/gh.log"
+if [ "$1 $2" = "api graphql" ]; then cat "{log}/gh.json"; exit 0; fi
+echo "the stand-in doesn't know gh $1 $2" >&2; exit 1
+"#,
+        log = log.display()
+    );
+    std::fs::write(&file, script).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    log
+}
+
+/// GitHub's answer about PR #7 of o/shop, its head `head`, with these
+/// checks on it.
+fn pr_7(head: &str, contexts: &Value) -> String {
+    json!({ "data": { "repository": { "p7": {
+        "number": 7, "url": "https://github.com/o/shop/pull/7", "state": "OPEN", "headRefOid": head,
+        "commits": { "nodes": [{ "commit": { "oid": head,
+            "statusCheckRollup": { "state": "PENDING", "contexts": { "nodes": contexts } } } }] }
+    } } } })
+    .to_string()
+}
+
+/// 28 CHECK-040…CHECK-047, CHECK-050: on a rail that waits for CI, a
+/// reported ticket's commands run, then CI on its pull request's head is
+/// read through `gh`, with no session running. A failed job sends it back
+/// to its session with the job's name and link; once CI passes it's done,
+/// and CI's pass is kept on the commit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rails_wait_for_ci_on_a_tickets_pull_request() {
+    use nodus_core::domain::{CheckEnd, CheckState, CiState, PassKind, TicketStatus};
+    let world = World::new().await;
+    let log = write_stand_in_gh(&world);
+    let nodus = world.start().await;
+    let repo = world.repo("shop").await;
+    std::fs::write(repo.join("README.md"), "shop\n").unwrap();
+    git(&repo, &["add", "-A"]).await;
+    git(&repo, &["commit", "-qm", "First"]).await;
+    let config = json!({ "projects": { repo.to_string_lossy(): { "hasTrustDialogAccepted": true } } });
+    std::fs::write(world.home.join(".claude.json"), config.to_string()).unwrap();
+    let project = nodus
+        .projects()
+        .add(Some(repo.to_string_lossy().into_owned()))
+        .await
+        .unwrap()
+        .unwrap();
+    let rails = nodus.rails();
+    let rail = rails.create(&project.id, None, None).await.unwrap();
+    let patch: nodus_core::RailPatch = serde_json::from_value(json!({
+        "checks": { "list": [{ "id": "", "kind": "command", "text": "sleep 1" }], "ci": true }
+    }))
+    .unwrap();
+    rails.change(&project.id, &rail.id, &patch).await.unwrap();
+    let ticket = rails
+        .add_ticket(&project.id, &rail.id, &new_ticket("Lint", "Fix the lint.", &[], &[]))
+        .await
+        .unwrap();
+    let working = ticket_until(&nodus, &project.id, &ticket.id, |t| !t.sessions.is_empty()).await;
+    let session = working.sessions[0].clone();
+    let worktree = PathBuf::from(&working.worktree.clone().expect("its worktree").path);
+    runs(&world, &session, 1).await;
+    // CHECK-032: its prompt says CI on its pull request has to pass.
+    assert!(
+        world.argvs(&session)[0]
+            .last()
+            .unwrap()
+            .contains("- CI on your pull request passes, so push every commit."),
+    );
+
+    // Its first try commits, and CI fails a status on its head.
+    std::fs::write(worktree.join("lint.txt"), "one\n").unwrap();
+    git(&worktree, &["add", "-A"]).await;
+    git(&worktree, &["commit", "-qm", "One"]).await;
+    let first = git(&worktree, &["rev-parse", "HEAD"]).await.trim().to_owned();
+    let failing = json!([
+        { "__typename": "StatusContext", "context": "ci/lint", "state": "FAILURE",
+          "targetUrl": "https://ci.example/7", "createdAt": "2026-12-10T10:00:00Z" }
+    ]);
+    std::fs::write(log.join("gh.json"), pr_7(&first, &failing)).unwrap();
+    let report = json!({ "done": true, "summary": "Fixed it.", "pull_requests": ["https://github.com/o/shop/pull/7"] });
+    let (port, token) = hook_target(&world.env_of(&session));
+    hook(port, &token, &session, "UserPromptSubmit", &json!({ "prompt": "go" })).await;
+    tool(port, &token, &session, "finish_ticket", report.clone())
+        .await
+        .unwrap();
+    hook(port, &token, &session, "Stop", &json!({})).await;
+
+    // CHECK-022, CHECK-047: a failed try, back to its session with the job.
+    let again = ticket_until(&nodus, &project.id, &ticket.id, |t| t.tries == 2).await;
+    let run = again.check_run.clone().unwrap();
+    assert_eq!(run.end, Some(CheckEnd::Failed));
+    assert_eq!(run.steps[0].state, CheckState::Passed);
+    let ci = run.ci.unwrap();
+    assert_eq!((ci.state, ci.prs.len()), (CiState::Failed, 1));
+    assert_eq!(
+        (
+            ci.prs[0].number,
+            ci.prs[0].commit.as_deref(),
+            ci.prs[0].jobs[0].name.as_str()
+        ),
+        (7, Some(first.as_str()), "ci/lint")
+    );
+    let retry = runs(&world, &session, 2)
+        .await
+        .iter()
+        .map(|r| r[r.len() - 1].clone())
+        .find(|p| p.starts_with("[Nodus] T-1 isn’t finished:"))
+        .expect("its second try");
+    assert_eq!(
+        retry,
+        "[Nodus] T-1 isn’t finished: the rail’s checks failed: CI on #7. Have one more go: fix what failed, run the rail’s checks again, check each “done when” again, then call finish_ticket.\n\n\
+         CI on #7 failed: ci/lint (https://ci.example/7)."
+    );
+    let asked = std::fs::read_to_string(log.join("gh.log")).unwrap();
+    assert!(
+        asked
+            .lines()
+            .any(|l| l.starts_with("api graphql --hostname github.com -f query=")),
+        "{asked}"
+    );
+    assert!(!asked.contains("run rerun"), "a status isn't rerun: {asked}");
+
+    // Its second try pushes a fix; CI passes on it, and it's done.
+    std::fs::write(worktree.join("lint.txt"), "two\n").unwrap();
+    git(&worktree, &["add", "-A"]).await;
+    git(&worktree, &["commit", "-qm", "Two"]).await;
+    let fixed = git(&worktree, &["rev-parse", "HEAD"]).await.trim().to_owned();
+    let passing = json!([
+        { "__typename": "CheckRun", "databaseId": 2, "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS",
+          "startedAt": "2026-12-10T10:00:00Z", "completedAt": "2026-12-10T10:00:45Z",
+          "detailsUrl": "https://github.com/o/shop/actions/runs/1/job/2",
+          "checkSuite": { "workflowRun": { "databaseId": 1 } } },
+        { "__typename": "StatusContext", "context": "ci/lint", "state": "SUCCESS",
+          "targetUrl": "https://ci.example/7", "createdAt": "2026-12-10T10:00:00Z" }
+    ]);
+    std::fs::write(log.join("gh.json"), pr_7(&fixed, &passing)).unwrap();
+    let (port, token) = hook_target(&world.env_of(&session));
+    hook(port, &token, &session, "UserPromptSubmit", &json!({ "prompt": "go" })).await;
+    tool(port, &token, &session, "finish_ticket", report).await.unwrap();
+    hook(port, &token, &session, "Stop", &json!({})).await;
+    let done = ticket_until(&nodus, &project.id, &ticket.id, |t| t.status == TicketStatus::Done).await;
+    let run = done.check_run.clone().unwrap();
+    assert_eq!(run.end, Some(CheckEnd::Passed));
+    let ci = run.ci.unwrap();
+    assert_eq!(ci.state, CiState::Passed);
+    let test = &ci.prs[0].jobs[0];
+    assert_eq!(
+        (test.name.as_str(), test.state, test.ms, test.run, test.job),
+        ("test", CheckState::Passed, Some(45_000.0), Some(1), Some(2))
+    );
+    assert_eq!(done.results.prs, ["https://github.com/o/shop/pull/7"]);
+    assert!(
+        done.passes
+            .iter()
+            .any(|p| p.kind == PassKind::Ci && p.commit == fixed && p.rail == rail.id),
+        "{:?}",
+        done.passes
+    );
+
+    world.stop(nodus).await;
+}
+
 /// A rail named `name`, `pace` at a time, with `processor` working it.
 async fn named_rail(
     nodus: &Nodus,

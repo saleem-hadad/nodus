@@ -1,16 +1,18 @@
-//! A rail's checks, the board's side (spec 28, part A): which of a rail's
-//! checks run on its tickets (CHECK-004), a rail's checks as `rails:change`
-//! keeps them (CHECK-001, CHECK-002, CHECK-007), and a ticket's run of
-//! them: begun when its session reports it done (CHECK-010), the steps it
-//! skips or reuses (CHECK-016), each step as it changes (CHECK-015), and
-//! its end: done, a failed try, or the user's when a check couldn't run
-//! (CHECK-020…CHECK-023). `Check again` runs them anew (CHECK-025). The
-//! core runs the commands (`nodus-core` `rails/checks.rs`).
+//! A rail's checks, the board's side (spec 28, parts A and B): which of a
+//! rail's checks run on its tickets (CHECK-004), a rail's checks as
+//! `rails:change` keeps them (CHECK-001, CHECK-002, CHECK-007), and a
+//! ticket's run of them: begun when its session reports it done
+//! (CHECK-010), the steps it skips or reuses (CHECK-016), each step and the
+//! wait for CI as they change (CHECK-015, CHECK-042), and its end: done, a
+//! failed try, or the user's when a check couldn't run or CI took too long
+//! (CHECK-020…CHECK-023, CHECK-046). `Check again` runs them anew
+//! (CHECK-025). The core runs the commands and asks GitHub about CI
+//! (`nodus-core` `rails/checks.rs`, `rails/ci.rs`).
 
 use nodus_domain::js::{slice_utf16, trim, utf16_len};
 use nodus_domain::{
-    BoardRail, BoardTicket, CheckEnd, CheckKind, CheckPass, CheckRun, CheckState, CheckStep, CheckStepKind, PassKind,
-    RailCheck, RailChecks, RailProcessor, TicketStatus,
+    BoardNode, BoardRail, BoardTicket, CheckEnd, CheckKind, CheckPass, CheckRun, CheckState, CheckStep, CheckStepKind,
+    CiPr, CiState, CiWait, PassKind, RailCheck, RailChecks, RailProcessor, TicketStatus,
 };
 use nodus_store::BoardState;
 
@@ -32,14 +34,46 @@ pub const BEFORE_FAILED: &str = "the Before line failed";
 pub const TAIL_LINES: usize = 40;
 const TAIL_LINE_MAX: usize = 300;
 const TAIL_MAX: usize = 8000;
+/// CHECK-040: why CI was skipped for a ticket with no pull request.
+pub const NO_PR_NO_CHANGES: &str = "no pull request and no changes";
+/// CHECK-040: what a session hears when it has changes and no pull request.
+pub const NO_PR: &str = "There’s no pull request for CI to run on. Open one with gh pr create.";
+/// CHECK-048: the start of why CI couldn't run.
+pub const CI_UNREADABLE: &str = "CI couldn’t be read: ";
+
+/// A commit as people read it: its first 7 digits.
+pub fn short_commit(commit: &str) -> &str {
+    commit.get(..7).unwrap_or(commit)
+}
+
+/// CHECK-044: the note on CI that passed with no jobs on its commit.
+pub fn no_ci_ran(commit: &str) -> String {
+    format!("no CI ran on {}", short_commit(commit))
+}
+
+/// CHECK-041: a pull request whose head is a commit other than the one its
+/// ticket's checks ran on.
+pub fn ran_elsewhere(pr: &CiPr, commit: Option<&str>) -> bool {
+    matches!((pr.commit.as_deref(), commit), (Some(head), Some(commit)) if head != commit)
+}
+
+/// CHECK-041: what a session hears of a pull request whose head isn't the
+/// commit it checked.
+pub fn push_it(pr: &CiPr, commit: &str) -> String {
+    format!(
+        "{} ran on {}, but your branch is at {}. Push it.",
+        pr.label(),
+        short_commit(pr.commit.as_deref().unwrap_or_default()),
+        short_commit(commit)
+    )
+}
 
 /// CHECK-004: which of a rail's checks run on its tickets: its commands
 /// that aren't off or CI's only, run here, its agent checks that aren't
 /// off, and CI when it waits for it. A `none` rail never checks.
 ///
-/// Until parts B and C are built, a run leaves out agent checks and CI
-/// (CHECK-035): they're kept on the rail and not run, so `agents` is empty,
-/// `ci` false and `ci_only` empty.
+/// Until part C is built, a run leaves out agent checks (CHECK-035): they're
+/// kept on the rail and not run, so `agents` is empty.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CheckPlan<'a> {
     /// The Before line, when it has one.
@@ -60,10 +94,18 @@ impl<'a> CheckPlan<'a> {
         let Some(checks) = rail.checks.as_ref().filter(|_| rail.processor != RailProcessor::None) else {
             return Self::default();
         };
+        // CHECK-049: what only CI runs counts while the rail waits for CI.
+        let ci_only = checks
+            .list
+            .iter()
+            .filter(|c| checks.ci && c.kind == CheckKind::Command && c.ci_only && !c.off)
+            .collect();
         Self {
             before: checks.before.as_deref().map(trim).filter(|b| !b.is_empty()),
             commands: checks.list.iter().filter(|c| c.runs_here()).collect(),
-            ..Self::default()
+            ci_only,
+            agents: Vec::new(),
+            ci: checks.ci,
         }
     }
 
@@ -165,7 +207,8 @@ pub fn cleaned(given: &RailChecks, had: Option<&RailChecks>) -> Result<Option<Ra
 
 /// CHECK-010, CHECK-012: a ticket's new run of its rail's checks, begun
 /// `now`, every step pending: the Before line when there is one and a
-/// command runs, then the commands that run here, then the agent checks.
+/// command runs, then the commands that run here, then the agent checks;
+/// and CI, pending, when the rail waits for it.
 fn new_run(rail: &BoardRail, now: f64) -> CheckRun {
     let plan = CheckPlan::of(rail);
     let step = |c: &RailCheck| {
@@ -184,7 +227,7 @@ fn new_run(rail: &BoardRail, now: f64) -> CheckRun {
             .filter(|_| !plan.commands.is_empty())
             .map(|b| CheckStep::pending(CheckStep::BEFORE, CheckStepKind::Before, "Before", b)),
         steps: plan.commands.iter().chain(&plan.agents).map(|c| step(c)).collect(),
-        ci: None,
+        ci: plan.ci.then(|| CiWait::pending(now)),
         end: None,
         ended_at: None,
     }
@@ -204,9 +247,21 @@ fn pass_kind(kind: CheckStepKind) -> Option<PassKind> {
 /// started from, it made no commits: its steps are skipped. Otherwise a
 /// step whose text already passed on this commit, on any rail, has passed,
 /// from that rail (`rail_name` names it). The Before line is skipped when
-/// no command is left to run.
+/// no command is left to run. CI that passed on this commit has passed
+/// too (CHECK-050); with no commits it's still waited for.
 pub fn mark_commit(run: &mut CheckRun, commit: Option<&str>, ticket: &BoardTicket, rail_name: impl Fn(&str) -> String) {
     run.commit = commit.map(str::to_owned);
+    if let (Some(commit), Some(ci)) = (commit, run.ci.as_mut()) {
+        let reused = ticket
+            .passes
+            .iter()
+            .rev()
+            .find(|p| p.commit == commit && p.kind == PassKind::Ci);
+        if let Some(pass) = reused {
+            ci.state = CiState::Passed;
+            ci.from = Some(rail_name(&pass.rail));
+        }
+    }
     if let Some(commit) = commit {
         let unchanged = ticket.start_commit.as_deref() == Some(commit);
         for step in &mut run.steps {
@@ -238,35 +293,103 @@ pub fn mark_commit(run: &mut CheckRun, commit: Option<&str>, ticket: &BoardTicke
     }
 }
 
-/// CHECK-020…CHECK-023: how a run whose steps are over ends: it couldn't
-/// run when its Before line failed or a step couldn't run, which outweighs
-/// a step that failed; failed when one did; else it passed.
+/// CHECK-020…CHECK-023, CHECK-046: how a run whose steps and CI wait are
+/// over ends: it couldn't run when its Before line failed, a step couldn't
+/// run or CI couldn't be read, which outweighs a check that failed; failed
+/// when a step or CI did; `ciTooLong` when CI took over 60 minutes; else
+/// it passed.
 pub fn run_end(run: &CheckRun) -> CheckEnd {
-    let before_failed = run
-        .before
-        .as_ref()
-        .is_some_and(|b| matches!(b.state, CheckState::Failed | CheckState::CouldntRun));
-    if before_failed || run.steps.iter().any(|s| s.state == CheckState::CouldntRun) {
+    let ci = run.ci.as_ref().map(|c| c.state);
+    if before_failed(run)
+        || run.steps.iter().any(|s| s.state == CheckState::CouldntRun)
+        || ci == Some(CiState::CouldntRun)
+    {
         CheckEnd::CouldntRun
-    } else if run.steps.iter().any(|s| s.state == CheckState::Failed) {
+    } else if run.steps.iter().any(|s| s.state == CheckState::Failed) || ci == Some(CiState::Failed) {
         CheckEnd::Failed
+    } else if ci == Some(CiState::TooLong) {
+        CheckEnd::CiTooLong
     } else {
         CheckEnd::Passed
     }
 }
 
-/// CHECK-021: the user's words for a run that couldn't run.
-pub fn couldnt_run_reason(run: &CheckRun) -> String {
-    let before_failed = run
-        .before
+/// CHECK-012: whether a run's Before line and commands passed (or were
+/// skipped or reused), so CI is waited for and the agent checks run.
+pub fn commands_passed(run: &CheckRun) -> bool {
+    !before_failed(run)
+        && run
+            .steps
+            .iter()
+            .filter(|s| s.kind == CheckStepKind::Command)
+            .all(|s| matches!(s.state, CheckState::Passed | CheckState::Skipped))
+}
+
+/// CHECK-020: its Before line failed, so no command could run.
+fn before_failed(run: &CheckRun) -> bool {
+    run.before
         .as_ref()
-        .is_some_and(|b| matches!(b.state, CheckState::Failed | CheckState::CouldntRun));
-    let what = if before_failed {
+        .is_some_and(|b| matches!(b.state, CheckState::Failed | CheckState::CouldntRun))
+}
+
+/// CHECK-021, CHECK-048: the user's words for a run that couldn't run.
+pub fn couldnt_run_reason(run: &CheckRun) -> String {
+    let couldnt = labels(run, CheckState::CouldntRun);
+    let what = if before_failed(run) {
         BEFORE_FAILED.to_owned()
+    } else if !couldnt.is_empty() {
+        couldnt
     } else {
-        labels(run, CheckState::CouldntRun)
+        let why = run.ci.as_ref().and_then(|c| c.note.as_deref()).unwrap_or_default();
+        format!("{CI_UNREADABLE}{why}")
     };
     slice_utf16(&format!("{CHECKS_COULDNT_RUN}{what}"), 0, BoardTicket::REASON_MAX)
+}
+
+/// CHECK-022: the labels of what failed in a run: its steps, then CI on
+/// each pull request whose jobs failed or that ran on another commit
+/// (`CI` with none).
+pub fn failed_labels(run: &CheckRun) -> Vec<String> {
+    let mut out: Vec<String> = run
+        .steps
+        .iter()
+        .filter(|s| s.state == CheckState::Failed)
+        .map(|s| s.label.clone())
+        .collect();
+    if let Some(ci) = run.ci.as_ref().filter(|c| c.state == CiState::Failed) {
+        let prs: Vec<String> = ci
+            .prs
+            .iter()
+            .filter(|pr| {
+                ran_elsewhere(pr, run.commit.as_deref()) || pr.jobs.iter().any(|j| j.state == CheckState::Failed)
+            })
+            .map(CiPr::label)
+            .collect();
+        if prs.is_empty() {
+            out.push(nodus_domain::ci_label(None));
+        } else {
+            out.extend(prs);
+        }
+    }
+    out
+}
+
+/// CHECK-046: the user's words for CI that took over 60 minutes, naming
+/// the pull requests it hadn't passed on.
+pub fn too_long_reason(run: &CheckRun) -> String {
+    let waiting: Vec<String> = run
+        .ci
+        .iter()
+        .flat_map(|c| &c.prs)
+        .filter(|pr| pr.jobs.is_empty() || pr.jobs.iter().any(|j| j.state != CheckState::Passed))
+        .map(CiPr::label)
+        .collect();
+    let what = if waiting.is_empty() {
+        nodus_domain::ci_label(None)
+    } else {
+        waiting.join(", ")
+    };
+    slice_utf16(&format!("{what} took over 60 minutes"), 0, BoardTicket::REASON_MAX)
 }
 
 /// The labels of a run's steps in `state`, joined by ", ".
@@ -280,24 +403,31 @@ fn labels(run: &CheckRun, state: CheckState) -> String {
     labels.join(", ")
 }
 
-/// CHECK-023: the checks that ran and passed, joined to a ticket's passes
-/// on the run's commit and rail, each once, the oldest going past 100.
+/// CHECK-023, CHECK-050: the checks that ran and passed, CI among them,
+/// joined to a ticket's passes on the run's commit and rail, each once,
+/// the oldest going past 100.
 fn add_passes(ticket: &mut BoardTicket, run: &CheckRun) {
     let Some(commit) = run.commit.as_deref() else {
         return;
     };
-    for step in &run.steps {
-        let Some(kind) = pass_kind(step.kind).filter(|_| step.state == CheckState::Passed && step.from.is_none())
-        else {
-            continue;
-        };
+    let steps = run
+        .steps
+        .iter()
+        .filter(|s| s.state == CheckState::Passed && s.from.is_none())
+        .filter_map(|s| Some((pass_kind(s.kind)?, s.text.as_str())));
+    let ci = run
+        .ci
+        .as_ref()
+        .filter(|c| c.state == CiState::Passed && c.from.is_none())
+        .map(|_| (PassKind::Ci, ""));
+    for (kind, text) in steps.chain(ci) {
         ticket
             .passes
-            .retain(|p| !(p.commit == commit && p.kind == kind && p.text == step.text));
+            .retain(|p| !(p.commit == commit && p.kind == kind && p.text == text));
         ticket.passes.push(CheckPass {
             commit: commit.to_owned(),
             kind,
-            text: step.text.clone(),
+            text: text.to_owned(),
             rail: run.rail.clone(),
         });
     }
@@ -366,8 +496,9 @@ pub enum RunEnded {
     Passed,
     /// CHECK-022: a failed try, handled as any (RAIL-081, RAIL-126).
     Failed(TryFailure),
-    /// CHECK-021: the user's, with why; no try spent.
-    CouldntRun(String),
+    /// CHECK-021, CHECK-046: the user's, with why, when a check couldn't
+    /// run or CI took too long; no try spent.
+    NeedsYou(String),
 }
 
 /// What a step of the rails finds a checking ticket to need (CHECK-026).
@@ -494,16 +625,9 @@ impl Board {
                     finish_on(board, ticket_id, false, None, now, &mut effects).ok()?;
                     RunEnded::Passed
                 }
-                CheckEnd::CouldntRun => RunEnded::CouldntRun(couldnt_run_reason(&run)),
-                CheckEnd::Failed | CheckEnd::CiTooLong => {
-                    let labels = run
-                        .steps
-                        .iter()
-                        .filter(|s| s.state == CheckState::Failed)
-                        .map(|s| s.label.clone())
-                        .collect();
-                    RunEnded::Failed(TryFailure::RailChecks(labels))
-                }
+                CheckEnd::CouldntRun => RunEnded::NeedsYou(couldnt_run_reason(&run)),
+                CheckEnd::CiTooLong => RunEnded::NeedsYou(too_long_reason(&run)),
+                CheckEnd::Failed => RunEnded::Failed(TryFailure::RailChecks(failed_labels(&run))),
             })
         });
         if ended.is_some() {
@@ -513,10 +637,60 @@ impl Board {
         ended
     }
 
+    /// CHECK-042: a checking ticket's wait for CI, in its run begun at
+    /// `at`, as it changed, saved at once. Whether the ticket is still on
+    /// that run.
+    pub fn ci_wait(&self, project_id: &str, ticket_id: &str, at: f64, wait: &CiWait) -> bool {
+        let saved = self.store.update(|state| {
+            let board = state.board_mut(project_id);
+            checking(board, ticket_id)?;
+            let run = board
+                .tickets
+                .get_mut(ticket_id)?
+                .check_run
+                .as_mut()
+                .filter(|r| r.at == at && r.end.is_none())?;
+            if run.ci.as_ref() != Some(wait) {
+                run.ci = Some(wait.clone());
+                return Some(true);
+            }
+            Some(false)
+        });
+        if saved == Some(true) {
+            self.rails_changed(project_id);
+        }
+        saved.is_some()
+    }
+
+    /// CHECK-040: a ticket's pull requests, as RAIL-065 gathers them: its
+    /// report's, its results', then those its sessions' cards keep, each
+    /// once.
+    pub fn ticket_prs(&self, project_id: &str, ticket_id: &str) -> Vec<String> {
+        self.read_board(project_id, |_, board| {
+            let Some(ticket) = board.tickets.get(ticket_id) else {
+                return Vec::new();
+            };
+            let report = ticket.report.iter().flat_map(|r| r.prs.iter().cloned());
+            let cards = ticket
+                .sessions
+                .iter()
+                .filter_map(|s| board.nodes.get(s))
+                .flat_map(BoardNode::prs)
+                .map(|pr| pr.url);
+            let mut out: Vec<String> = Vec::new();
+            for url in report.chain(ticket.results.prs.iter().cloned()).chain(cards) {
+                if !out.contains(&url) {
+                    out.push(url);
+                }
+            }
+            out
+        })
+    }
+
     /// CHECK-025 `rails:check-again`: a ticket on a rail that needs the
-    /// user after its checks (they couldn't run, or failed on its second
-    /// try) has them run anew from the start, no try spent and its tries
-    /// as they are. It's `checking`, with a new run.
+    /// user after its checks (they couldn't run, CI took too long, or they
+    /// failed on its second try) has them run anew from the start, no try
+    /// spent and its tries as they are. It's `checking`, with a new run.
     pub fn check_again(&self, project_id: &str, ticket_id: &str) -> Result<BoardTicket, BoardError> {
         let now = self.now();
         let ticket = self.store.update(|state| {
@@ -524,15 +698,18 @@ impl Board {
             let Some(ticket) = board.tickets.get(ticket_id) else {
                 return Err(BoardError::Invalid(TICKET_GONE.into()));
             };
+            let run = ticket
+                .check_run
+                .as_ref()
+                .filter(|r| r.rail == ticket.rail && r.end.is_some_and(|e| e != CheckEnd::Passed));
+            let checks_reason = |r: &str| {
+                r.starts_with(CHECKS_FAILED)
+                    || r.starts_with(CHECKS_COULDNT_RUN)
+                    || run.is_some_and(|run| run.end == Some(CheckEnd::CiTooLong) && r == too_long_reason(run))
+            };
             let after_checks = ticket.status == TicketStatus::NeedsYou
-                && ticket
-                    .check_run
-                    .as_ref()
-                    .is_some_and(|r| r.rail == ticket.rail && r.end.is_some_and(|e| e != CheckEnd::Passed))
-                && ticket
-                    .reason
-                    .as_deref()
-                    .is_some_and(|r| r.starts_with(CHECKS_FAILED) || r.starts_with(CHECKS_COULDNT_RUN));
+                && run.is_some()
+                && ticket.reason.as_deref().is_some_and(checks_reason);
             let rail = board.rails.get(&ticket.rail).filter(|r| CheckPlan::of(r).runs());
             let (Some(rail), true) = (rail, after_checks) else {
                 return Err(BoardError::Invalid(NOT_AFTER_CHECKS.into()));
@@ -628,9 +805,30 @@ mod tests {
         assert_eq!(plan.before, Some("npm ci"));
         let texts: Vec<&str> = plan.commands.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, ["cargo fmt --check", "cargo test"]);
-        // CHECK-035: agent checks and CI aren't run before parts B and C.
+        // CHECK-035: agent checks aren't run before part C. CHECK-049: on a
+        // rail that doesn't wait for CI, what only CI runs doesn't count.
         assert!(plan.agents.is_empty() && plan.ci_only.is_empty() && !plan.ci);
         assert!(plan.runs());
+        let mut waits = r.clone();
+        waits.checks.as_mut().unwrap().ci = true;
+        let plan = CheckPlan::of(&waits);
+        assert!(plan.ci);
+        assert_eq!(
+            plan.ci_only.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+            ["npm run e2e"]
+        );
+        // CI alone is checks.
+        let ci_only = BoardRail {
+            checks: Some(RailChecks {
+                ci: true,
+                ..RailChecks::default()
+            }),
+            ..rail("code")
+        };
+        assert!(CheckPlan::of(&ci_only).runs());
+        let run = new_run(&ci_only, 7.0);
+        assert!(run.steps.is_empty() && run.before.is_none());
+        assert_eq!(run.ci, Some(CiWait::pending(7.0)));
         // A rail with no checks, or with only those that don't run here,
         // checks nothing; a `none` rail never checks.
         assert!(!CheckPlan::of(&rail("code")).runs());
@@ -821,6 +1019,121 @@ mod tests {
         assert_eq!(couldnt_run_reason(&run), "Checks couldn’t run: the Before line failed");
         run.steps.truncate(2);
         assert_eq!(run_end(&run), CheckEnd::CouldntRun, "a failed Before line");
+    }
+
+    fn ci_pr(number: u32, commit: &str, states: &[CheckState]) -> CiPr {
+        let jobs = states
+            .iter()
+            .enumerate()
+            .map(|(i, state)| nodus_domain::CiJob {
+                name: format!("job {i}"),
+                state: *state,
+                ms: None,
+                url: None,
+                run: None,
+                job: None,
+                reran: false,
+                tail: None,
+            })
+            .collect();
+        CiPr {
+            url: format!("https://github.com/o/r/pull/{number}"),
+            number,
+            commit: Some(commit.into()),
+            jobs,
+        }
+    }
+
+    #[test]
+    fn check_040_check_046_check_048_how_a_run_with_ci_ends() {
+        let mut run = new_run(&checked_rail(vec![command("0000000a", "x")], None), 1.0);
+        run.commit = Some("c1".into());
+        run.steps = vec![step_in(CheckState::Passed, "cargo test")];
+        let mut ci = CiWait::pending(1.0);
+        ci.state = CiState::Passed;
+        run.ci = Some(ci);
+        assert_eq!(run_end(&run), CheckEnd::Passed);
+        assert!(commands_passed(&run));
+        // CI that failed fails the run, named by its pull request.
+        let ci = run.ci.as_mut().unwrap();
+        ci.state = CiState::Failed;
+        ci.prs = vec![
+            ci_pr(93, "c1", &[CheckState::Passed, CheckState::Failed]),
+            ci_pr(94, "c1", &[CheckState::Passed]),
+        ];
+        assert_eq!(run_end(&run), CheckEnd::Failed);
+        assert_eq!(failed_labels(&run), ["CI on #93"]);
+        run.steps.push(step_in(CheckState::Failed, "cargo clippy"));
+        assert!(!commands_passed(&run));
+        assert_eq!(failed_labels(&run), ["cargo clippy", "CI on #93"]);
+        // CHECK-046: too long, the user's, naming what it waited for.
+        run.steps.truncate(1);
+        let ci = run.ci.as_mut().unwrap();
+        ci.state = CiState::TooLong;
+        ci.prs[0].jobs[1].state = CheckState::Running;
+        assert_eq!(run_end(&run), CheckEnd::CiTooLong);
+        assert_eq!(too_long_reason(&run), "CI on #93 took over 60 minutes");
+        // CHECK-048: CI that couldn't be read outweighs a failure.
+        run.steps.push(step_in(CheckState::Failed, "cargo clippy"));
+        let ci = run.ci.as_mut().unwrap();
+        ci.state = CiState::CouldntRun;
+        ci.note = Some("gh isn’t installed".into());
+        assert_eq!(run_end(&run), CheckEnd::CouldntRun);
+        assert_eq!(
+            couldnt_run_reason(&run),
+            "Checks couldn’t run: CI couldn’t be read: gh isn’t installed"
+        );
+        // A command that couldn't run is named first.
+        run.steps.push(step_in(CheckState::CouldntRun, "make e2e"));
+        assert_eq!(couldnt_run_reason(&run), "Checks couldn’t run: make e2e");
+        // Skipped (no pull request and no changes) passes.
+        run.steps.clear();
+        run.ci.as_mut().unwrap().state = CiState::Skipped;
+        assert_eq!(run_end(&run), CheckEnd::Passed);
+    }
+
+    #[test]
+    fn check_016_check_050_ci_that_passed_on_a_commit_is_reused() {
+        let r = BoardRail {
+            checks: Some(RailChecks {
+                ci: true,
+                ..RailChecks::default()
+            }),
+            ..rail("code")
+        };
+        let mut t = ticket("t", 41, "code");
+        t.start_commit = Some("c1".into());
+        let mut run = new_run(&r, 1.0);
+        run.commit = Some("c1".into());
+        run.ci.as_mut().unwrap().state = CiState::Passed;
+        add_passes(&mut t, &run);
+        assert_eq!(
+            t.passes,
+            [CheckPass {
+                commit: "c1".into(),
+                kind: PassKind::Ci,
+                text: String::new(),
+                rail: "code".into(),
+            }]
+        );
+        // The next rail's run on the same commit passes CI at once, even
+        // with no commits on it; on another commit it waits.
+        let mut next = new_run(&r, 2.0);
+        mark_commit(&mut next, Some("c1"), &t, |id| format!("Rail {id}"));
+        let ci = next.ci.as_ref().unwrap();
+        assert_eq!((ci.state, ci.from.as_deref()), (CiState::Passed, Some("Rail code")));
+        // A reused pass isn't added again.
+        add_passes(&mut t, &next);
+        assert_eq!(t.passes.len(), 1);
+        let mut other = new_run(&r, 2.0);
+        mark_commit(&mut other, Some("c2"), &t, str::to_owned);
+        assert_eq!(other.ci.as_ref().unwrap().state, CiState::Pending);
+        // CI that was skipped isn't a pass.
+        let mut skipped = new_run(&r, 3.0);
+        skipped.commit = Some("c3".into());
+        skipped.ci.as_mut().unwrap().state = CiState::Skipped;
+        add_passes(&mut t, &skipped);
+        assert_eq!(t.passes.len(), 1);
     }
 
     #[test]

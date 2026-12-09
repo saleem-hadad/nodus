@@ -1,14 +1,17 @@
-//! Running a rail's checks (spec 28, part A). A ticket whose session
+//! Running a rail's checks (spec 28, parts A and B). A ticket whose session
 //! reports it done on a rail whose checks run is `checking` (CHECK-010,
 //! `engine.rs`); a run of its own then reads the commit it checks, runs the
 //! rail's Before line and then each command in the ticket's worktree,
 //! through the user's shell with their environment, one ticket at a time a
 //! project, 20 minutes each (CHECK-012…CHECK-015), and saves each step as
-//! it changes. Once the commands are done it ends, under the rails' step:
-//! done and sent along the rail's arrows, a failed try, or the user's when
-//! a check couldn't run (CHECK-020…CHECK-023). Each step of the rails
-//! stops the runs of tickets that aren't checking on them any more (`Mark
-//! done`, deleted) and starts again those that have none (CHECK-026).
+//! it changes. On a rail that waits for CI, CI on the ticket's pull
+//! requests is read meanwhile, and waited for once the commands passed
+//! (`ci.rs`). Then it ends, under the rails' step: done and sent along the
+//! rail's arrows, a failed try, or the user's when a check couldn't run or
+//! CI took too long (CHECK-020…CHECK-023, CHECK-046). Each step of the
+//! rails stops the runs of tickets that aren't checking on them any more
+//! (`Mark done`, deleted) and starts again those that have none
+//! (CHECK-026).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,12 +19,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nodus_board::rails::checks::{self, Restart, RunEnded};
-use nodus_domain::{CheckState, CheckStep, CheckStepKind, label};
+use nodus_domain::{CheckState, CheckStep, CheckStepKind, CiState, CiWait, label};
 use nodus_platform::Env;
 use nodus_platform::process::{Exit, Output};
 use nodus_platform::runner::{RunRequest, Runner};
 use tokio::task::AbortHandle;
 
+use super::ci::CiWatch;
 use super::worktrees::GitIn;
 use crate::Nodus;
 use crate::nodus::{Inner, lock};
@@ -268,8 +272,9 @@ impl Nodus {
 
     /// CHECK-012…CHECK-023: a ticket's run, begun at `at`: the commit it
     /// checks, then, in the project's turn, its Before line and each
-    /// command; then its end. It stops as soon as the ticket isn't on this
-    /// run any more.
+    /// command, while CI is read (CHECK-042); once they passed, the wait for
+    /// CI (part B); then its end. It stops as soon as the ticket isn't on
+    /// this run any more.
     async fn run_checks(&self, project_id: &str, ticket_id: &str, at: f64) {
         let board = &self.inner.board;
         let Some(dir) = self.check_dir(project_id, ticket_id) else {
@@ -279,14 +284,59 @@ impl Nodus {
         let Some(run) = board.check_commit(project_id, ticket_id, at, commit.as_deref()) else {
             return;
         };
+        // CHECK-016: CI that passed on this commit isn't waited for again.
+        let mut ci = match run.ci.clone().filter(|c| c.state == CiState::Pending) {
+            Some(wait) => Some(self.ci_watch(project_id, ticket_id, &dir, commit, wait).await),
+            None => None,
+        };
+        let prs = || board.ticket_prs(project_id, ticket_id);
+        let save = |wait: &CiWait| board.ci_wait(project_id, ticket_id, at, wait);
         let commands = run
             .steps
             .iter()
             .any(|s| s.kind == CheckStepKind::Command && s.state == CheckState::Pending);
-        if commands && self.run_commands(project_id, ticket_id, at, &run, &dir).await.is_none() {
-            return;
+        if commands {
+            let ran = match ci.as_mut() {
+                Some(ci) => {
+                    let (done, finished) = tokio::sync::oneshot::channel::<()>();
+                    let commands = async {
+                        let ran = self.run_commands(project_id, ticket_id, at, &run, &dir).await;
+                        let _ = done.send(());
+                        ran
+                    };
+                    let finished = async {
+                        let _ = finished.await;
+                    };
+                    let (ran, followed) = tokio::join!(commands, ci.follow(prs, save, finished));
+                    ran.filter(|()| followed)
+                }
+                None => self.run_commands(project_id, ticket_id, at, &run, &dir).await,
+            };
+            if ran.is_none() {
+                return;
+            }
         }
-        // Parts B and C wait for CI and run the agent checks here.
+        if let Some(ci) = ci.as_mut() {
+            let Some(run) = board
+                .ticket(project_id, ticket_id)
+                .and_then(|t| t.check_run)
+                .filter(|r| r.at == at)
+            else {
+                return;
+            };
+            // CHECK-022: after a command failed, CI isn't waited for.
+            if checks::commands_passed(&run) {
+                if !ci.wait(prs, save).await {
+                    return;
+                }
+            } else {
+                ci.give_up().await;
+                if !save(&ci.wait) {
+                    return;
+                }
+            }
+        }
+        // Part C runs the agent checks while CI is waited for.
         let _step = self.inner.rails.step.lock().await;
         if self.inner.rails_closed() {
             return;
@@ -298,10 +348,43 @@ impl Nodus {
                     self.try_failed(project_id, &ticket, &failure).await;
                 }
             }
-            Some(RunEnded::CouldntRun(reason)) => board.ticket_needs_you(project_id, ticket_id, &reason),
+            Some(RunEnded::NeedsYou(reason)) => board.ticket_needs_you(project_id, ticket_id, &reason),
             None => {}
         }
         self.inner.poke_rails(project_id);
+    }
+
+    /// CHECK-040…CHECK-048: a ticket's wait for CI, for its run on
+    /// `commit` in `dir`: `gh` and `git` there, with the user's
+    /// environment; its changes counted from its worktree's base, or the
+    /// commit its first try on the rail started from.
+    async fn ci_watch(
+        &self,
+        project_id: &str,
+        ticket_id: &str,
+        dir: &Path,
+        commit: Option<String>,
+        wait: CiWait,
+    ) -> CiWatch {
+        let env = self.env().await;
+        let count_from = self
+            .inner
+            .board
+            .ticket(project_id, ticket_id)
+            .map(|t| match (t.worktree, t.start_commit) {
+                (Some(w), _) => vec![format!("origin/{}", w.base), w.base],
+                (None, Some(start)) => vec![start],
+                (None, None) => Vec::new(),
+            })
+            .unwrap_or_default();
+        CiWatch::new(
+            Arc::clone(&self.inner.runner),
+            env.spawn_env(),
+            dir.to_owned(),
+            commit,
+            count_from,
+            wait,
+        )
     }
 
     /// CHECK-012…CHECK-014: in the project's turn, the Before line, then

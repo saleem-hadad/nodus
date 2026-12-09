@@ -4207,6 +4207,7 @@ dependencies = [
 name = "nodus-core"
 version = "1.0.59"
 dependencies = [
+ "chrono",
  "indexmap",
  "libc",
  "nodus-actions",

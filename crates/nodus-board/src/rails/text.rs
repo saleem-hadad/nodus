@@ -6,11 +6,11 @@
 
 use nodus_domain::js::{slice_utf16, trim};
 use nodus_domain::{
-    BoardLink, BoardRail, BoardTicket, CheckEnd, CheckRun, CheckState, CheckStep, CheckStepKind, RailMode,
+    BoardLink, BoardRail, BoardTicket, CheckEnd, CheckRun, CheckState, CheckStep, CheckStepKind, CiState, RailMode,
     RailProcessor, TicketReport, Transfer, branch_slug, parse_label,
 };
 
-use super::checks::CheckPlan;
+use super::checks::{self, CheckPlan};
 
 /// RAIL-060: a ticket's session's name, at most.
 const SESSION_NAME_MAX: usize = 60;
@@ -268,15 +268,44 @@ fn ran_here(ticket: &BoardTicket, run: &CheckRun) -> bool {
 }
 
 /// CHECK-024: a block for each check that failed in a run, blank lines
-/// between them; none when no step failed.
+/// between them, CI's last; none when nothing failed.
 fn failed_blocks(run: &CheckRun) -> Option<String> {
-    let blocks: Vec<String> = run
+    let mut blocks: Vec<String> = run
         .steps
         .iter()
         .filter(|s| s.state == CheckState::Failed)
         .map(failed_block)
         .collect();
+    blocks.extend(ci_blocks(run));
     (!blocks.is_empty()).then(|| blocks.join("\n\n"))
+}
+
+/// CHECK-040, CHECK-041, CHECK-047: what a session hears of CI that
+/// failed: that it has no pull request, that one ran on another commit,
+/// or each failed job with its link and last lines.
+fn ci_blocks(run: &CheckRun) -> Vec<String> {
+    let Some(ci) = run.ci.as_ref().filter(|c| c.state == CiState::Failed) else {
+        return Vec::new();
+    };
+    if ci.prs.is_empty() {
+        return vec![checks::NO_PR.to_owned()];
+    }
+    let mut out = Vec::new();
+    for pr in &ci.prs {
+        if let Some(commit) = run.commit.as_deref().filter(|c| checks::ran_elsewhere(pr, Some(c))) {
+            out.push(checks::push_it(pr, commit));
+            continue;
+        }
+        for job in pr.jobs.iter().filter(|j| j.state == CheckState::Failed) {
+            let link = job.url.as_deref().map(|u| format!(" ({u})")).unwrap_or_default();
+            let first = format!("{} failed: {}{link}.", pr.label(), job.name);
+            out.push(match job.tail.as_deref().filter(|t| !trim(t).is_empty()) {
+                Some(tail) => format!("{first} Its last lines:\n{}", fenced(tail)),
+                None => first,
+            });
+        }
+    }
+    out
 }
 
 /// CHECK-024: what a session hears of one failed step: a command's exit
@@ -1093,8 +1122,21 @@ mod tests {
             ),
             "{prompt}"
         );
-        // CHECK-035: agent checks, CI and what only CI runs come with parts
-        // B and C; the words for them are ready.
+        // CHECK-049: on a rail that waits for CI, what only CI runs is
+        // listed, and CI; agent checks come with part C (CHECK-035).
+        let mut waits = checks_rail();
+        waits.checks.as_mut().unwrap().ci = true;
+        let prompt = first_prompt(&t, Some(&waits), None, &[], &[], Checkout::Folder);
+        assert!(
+            prompt.contains(
+                "- cargo test\n\
+                 - npm run e2e (CI runs this one; don’t run it here)\n\
+                 - CI on your pull request passes, so push every commit.\n\
+                 Run the commands yourself"
+            ),
+            "{prompt}"
+        );
+        // The words for agent checks are ready.
         let rail = checks_rail();
         let list = &rail.checks.as_ref().unwrap().list;
         let plan = CheckPlan {
@@ -1199,6 +1241,76 @@ mod tests {
             user_retry_prompt(&t, Some("Use the fixture."), true),
             format!(
                 "[Nodus] The user asked you to try T-41 again. Last time: Checks failed: cargo clippy, cargo test, make lint, Its Done when. Run the rail’s checks, check each “done when” again, then call finish_ticket.\n\n{BLOCKS}\n\nThe user says: Use the fixture."
+            )
+        );
+    }
+
+    #[test]
+    fn check_040_check_041_check_047_ci_that_failed_in_the_second_try() {
+        use nodus_domain::{CiJob, CiPr, CiWait};
+        let job = |name: &str, state: CheckState, url: Option<&str>, tail: Option<&str>| CiJob {
+            name: name.into(),
+            state,
+            ms: None,
+            url: url.map(str::to_owned),
+            run: None,
+            job: None,
+            reran: false,
+            tail: tail.map(str::to_owned),
+        };
+        let pr = |number: u32, commit: &str, jobs: Vec<CiJob>| CiPr {
+            url: format!("https://github.com/o/r/pull/{number}"),
+            number,
+            commit: Some(commit.into()),
+            jobs,
+        };
+        let mut t = failed_run();
+        let run = t.check_run.as_mut().unwrap();
+        run.commit = Some("abc1234def".into());
+        run.steps.truncate(2);
+        run.ci = Some(CiWait {
+            state: CiState::Failed,
+            prs: vec![
+                pr(
+                    93,
+                    "abc1234def",
+                    vec![
+                        job("build", CheckState::Passed, None, None),
+                        job(
+                            "test",
+                            CheckState::Failed,
+                            Some("https://github.com/o/r/actions/runs/1/job/2"),
+                            Some("test export ... FAILED"),
+                        ),
+                        job("ci/lint", CheckState::Failed, None, None),
+                    ],
+                ),
+                pr(94, "0ld0000aaa", vec![job("x", CheckState::Failed, None, Some("old"))]),
+            ],
+            ..CiWait::pending(1.0)
+        });
+        assert_eq!(checks::failed_labels(run), ["cargo clippy", "CI on #93", "CI on #94"]);
+        let failure = TryFailure::RailChecks(checks::failed_labels(run));
+        let prompt = retry_prompt(&t, &failure, true, None);
+        assert!(
+            prompt.ends_with(
+                "Its last lines:\n```\nerror: unused import: `std::fmt`\n --> src/lib.rs:1:5\n```\n\n\
+                 CI on #93 failed: test (https://github.com/o/r/actions/runs/1/job/2). Its last lines:\n\
+                 ```\ntest export ... FAILED\n```\n\n\
+                 CI on #93 failed: ci/lint.\n\n\
+                 CI on #94 ran on 0ld0000, but your branch is at abc1234. Push it."
+            ),
+            "{prompt}"
+        );
+        // With no pull request, its label is CI, and it's told to open one.
+        let run = t.check_run.as_mut().unwrap();
+        run.steps.clear();
+        run.ci.as_mut().unwrap().prs.clear();
+        assert_eq!(checks::failed_labels(run), ["CI"]);
+        assert!(
+            retry_prompt(&t, &TryFailure::RailChecks(vec!["CI".into()]), true, None).ends_with(
+                "the rail’s checks failed: CI. Have one more go: fix what failed, run the rail’s checks again, check each “done when” again, then call finish_ticket.\n\n\
+                 There’s no pull request for CI to run on. Open one with gh pr create."
             )
         );
     }

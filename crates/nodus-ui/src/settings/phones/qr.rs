@@ -38,7 +38,7 @@ pub(super) fn pixels(link: &str, side: u32) -> Option<Vec<u8>> {
         let (row, col) = (at / width, at % width);
         for y in margin + row * module..margin + (row + 1) * module {
             let start = (y * side + margin + col * module) * 4;
-            for pixel in out[start..start + module * 4].chunks_exact_mut(4) {
+            for pixel in out[start..start + module * 4].as_chunks_mut::<4>().0 {
                 pixel.copy_from_slice(&[0, 0, 0, 0xff]);
             }
         }
@@ -88,7 +88,13 @@ mod tests {
         for side in [400, 200] {
             let pixels = pixels(&link, side).unwrap();
             assert_eq!(read(&pixels, side as usize), link, "at {side}px");
-            assert!(pixels.chunks_exact(4).all(|p| p == [0, 0, 0, 0xff] || p == [0xff; 4]));
+            assert!(
+                pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| *p == [0, 0, 0, 0xff] || *p == [0xff; 4])
+            );
             let (_, width) = modules(&link).unwrap();
             let edge = (side as usize / (width + 2 * QUIET)) * QUIET;
             let side = side as usize;

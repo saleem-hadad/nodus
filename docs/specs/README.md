@@ -32,6 +32,8 @@ When you change a behavior, change its entry in the same commit, and say what 0.
 | `24-doc-cards.md` | doc cards: markdown files in the repo as cards that follow the file, their roles and faces, opening in place or in a pane, a slim editor that renders as you type and saves without committing, New doc and dropped files, each doc's own Claude, comments kept in Nodus, and the tools sessions write docs with |
 | [`25-consultants.md`](25-consultants.md) | consultants: experts on one topic that a project's people write, kept in Nodus's data folder and never in the repo, run as a read-only Claude Code agent in the project's own copy of Nodus's plugin, which any session consults mid-work instead of guessing; how a copy answers and its closing block; its card; its owner's review of the lessons and assumptions it proposes |
 | [`26-selection-asks.md`](26-selection-asks.md) | selection asks: picking things on the board and asking about them, answered in a bubble, changed by Claude or taken to a session; what a session reads of what was picked, each thing with its id |
+| [`27-mobile.md`](27-mobile.md) | Nodus on iPhone and iPad: pairing by one QR with the Mac and its servers, the Mac's listener for paired phones, Settings → Phones, what needs you, reading and answering a session, Claude's dialogs, one line to start something, rails, the board (changed on iPad by finger and by Pencil), the board's call; not built yet |
+| [`27-mobile-plan.md`](27-mobile-plan.md) | how spec 27 gets built: the decisions, the facts they rest on, the risks, and slices S1…S21 with a check for each step, which every slice's session resumes from |
 
 ## Compatibility with 0.9.4
 

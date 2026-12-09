@@ -151,6 +151,8 @@ pub struct NodusConfig {
     /// Where a board call's audio comes from (UI-344). None for the Mac's
     /// voice unit, after asking for the microphone (VOICE-009, VOICE-046).
     pub call_audio: Option<Arc<dyn crate::CallAudio>>,
+    /// Where `voice:transcribe` sends recordings instead of xAI: for tests.
+    pub voice_url: Option<String>,
 }
 
 impl NodusConfig {
@@ -175,6 +177,7 @@ impl NodusConfig {
             hosting: None,
             picture_dirs: Vec::new(),
             call_audio: None,
+            voice_url: None,
         }
     }
 }
@@ -516,7 +519,11 @@ impl Nodus {
                 notify,
                 updater,
                 actions: Actions::new(Arc::clone(&store)),
-                voice: Voice::new(Arc::clone(&store), Arc::clone(&secrets)),
+                voice: match &config.voice_url {
+                    Some(url) => Voice::new(Arc::clone(&store), Arc::clone(&secrets))
+                        .with_endpoint(url, nodus_voice::stt::TIMEOUT),
+                    None => Voice::new(Arc::clone(&store), Arc::clone(&secrets)),
+                },
                 capture,
                 secrets,
                 remotes: Remotes::new(&config.user_data),

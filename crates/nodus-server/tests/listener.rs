@@ -7,7 +7,7 @@ use nodus_core::{EnvSource, Nodus, NodusConfig};
 use nodus_domain::BoardSnapshot;
 use nodus_server::listener::{Admit, BoardMachine, Door, Gate, listen};
 use nodus_wire::client::{Client, ConnectError, hello};
-use nodus_wire::{Hello, PROTOCOL, Request};
+use nodus_wire::{Hello, MachineKind, PROTOCOL, Request};
 
 /// The token the fake gate lets in.
 const TOKEN: &str = "a-paired-phones-token";
@@ -24,6 +24,7 @@ impl Gate for FakeGate {
     fn hello(&self) -> Hello {
         Hello {
             name: "Test machine".into(),
+            kind: MachineKind::Server,
             version: nodus_core::VERSION.into(),
             protocol: PROTOCOL,
             needs_setup: false,
@@ -40,12 +41,12 @@ impl Gate for FakeGate {
             .map(|hash| nodus_wire::proof(&hash, nonce))
     }
 
-    fn admit(&self, token: &str, _peer: SocketAddr, _door: Door) -> Admit<()> {
-        match token {
+    fn admit(&self, token: &str, _peer: SocketAddr, _door: Door) -> impl Future<Output = Admit<()>> + Send {
+        std::future::ready(match token {
             TOKEN => Admit::In(()),
             TURNED_AWAY => Admit::Forbidden,
             _ => Admit::Unknown,
-        }
+        })
     }
 }
 

@@ -21,6 +21,29 @@ use serde_json::{Map, Value};
 /// What a server answers a call it doesn't take (SRV-025).
 pub const NOT_AVAILABLE: &str = "Not available on a server";
 
+/// What a Mac's listener answers a call only a server takes (27 MOB-039).
+pub const NOT_ON_A_MAC: &str = "Not available on a Mac";
+
+/// A recording to text, which only a Mac's listener answers, with its own
+/// key (27 MOB-038). It isn't in [`CALLS`]: a server has no key (SRV-025).
+pub const VOICE_TRANSCRIBE: &str = "voice:transcribe";
+
+/// [`VOICE_TRANSCRIBE`]'s arguments. It answers a
+/// `nodus_domain::TranscribeResult`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceTranscribe {
+    /// The recording, in standard base64.
+    pub audio: String,
+    /// Its type, as `audio/mp4` (VOICE-019).
+    #[serde(default)]
+    pub mime_type: String,
+    /// The project the words are for, when it's one of the Mac's: its
+    /// names hint the words (VOICE-012). Any other gets no hints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+}
+
 /// A spot on a board, in board units: `{ x, y }`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Spot {
@@ -824,6 +847,29 @@ mod tests {
         assert!(text.ends_with(r#""needsSetup":false,"calls":true}"#), "{text}");
         assert_eq!(serde_json::from_str::<crate::Hello>(&text).unwrap(), new);
         assert_eq!(crate::PROTOCOL, 2);
+    }
+
+    /// 27 MOB-041: a server leaves `kind` out, which reads as a server; a
+    /// Mac says `"kind": "mac"`.
+    #[test]
+    fn a_hello_says_when_a_mac_answers() {
+        let server: crate::Hello =
+            serde_json::from_value(json!({ "name": "Box", "version": "1.0.45", "protocol": 2, "needsSetup": false }))
+                .unwrap();
+        assert_eq!(server.kind, crate::MachineKind::Server);
+        assert!(!nodus_domain::json::to_string(&server).unwrap().contains("kind"));
+        let mac = crate::Hello {
+            kind: crate::MachineKind::Mac,
+            ..server
+        };
+        let text = nodus_domain::json::to_string(&mac).unwrap();
+        assert!(text.contains(r#""kind":"mac""#), "{text}");
+        assert_eq!(serde_json::from_str::<crate::Hello>(&text).unwrap(), mac);
+        // MOB-038: the Mac's own call, which the wire's list leaves out.
+        assert!(!CALLS.contains(&VOICE_TRANSCRIBE));
+        let args: VoiceTranscribe =
+            serde_json::from_value(json!({ "audio": "AAEC", "mimeType": "audio/mp4" })).unwrap();
+        assert_eq!(args.project_id, None);
     }
 
     /// SRV-241: the coordinator's four commands, with their arguments named

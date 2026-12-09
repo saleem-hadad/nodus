@@ -84,15 +84,15 @@ async fn route<G: Gate>(machine: &Arc<BoardMachine<G>>, req: Request<Incoming>, 
                 None => empty(StatusCode::NOT_FOUND),
             }
         }
-        (&Method::GET, SOCKET_PATH) => upgrade(machine, req, peer),
-        (&Method::GET, CALL_PATH) => upgrade_call(machine, req, peer),
+        (&Method::GET, SOCKET_PATH) => upgrade(machine, req, peer).await,
+        (&Method::GET, CALL_PATH) => upgrade_call(machine, req, peer).await,
         _ => G::route(Arc::clone(machine), req, peer).await,
     }
 }
 
 /// Who a request's token is at `door`, else the status that turns it
 /// away: the token in the Authorization header, and nowhere else (SRV-022).
-pub(crate) fn admit<G: Gate>(
+pub(crate) async fn admit<G: Gate>(
     machine: &BoardMachine<G>,
     headers: &HeaderMap,
     peer: SocketAddr,
@@ -101,7 +101,7 @@ pub(crate) fn admit<G: Gate>(
     let Some(token) = bearer(headers) else {
         return Err(StatusCode::UNAUTHORIZED);
     };
-    match machine.gate.admit(token, peer, door) {
+    match machine.gate.admit(token, peer, door).await {
         Admit::In(who) => Ok(who),
         Admit::Forbidden => Err(StatusCode::FORBIDDEN),
         Admit::Unknown => Err(StatusCode::UNAUTHORIZED),
@@ -233,8 +233,8 @@ async fn pair_code(server: &Server, req: Request<Incoming>) -> Reply {
 /// `GET /api/ws`: the token first, then the WebSocket handshake (RFC 6455).
 /// On a server, a device's token, or a setup token for the wizard's first
 /// steps.
-fn upgrade<G: Gate>(machine: &Arc<BoardMachine<G>>, mut req: Request<Incoming>, peer: SocketAddr) -> Reply {
-    let who = match admit(machine, req.headers(), peer, Door::Socket) {
+async fn upgrade<G: Gate>(machine: &Arc<BoardMachine<G>>, mut req: Request<Incoming>, peer: SocketAddr) -> Reply {
+    let who = match admit(machine, req.headers(), peer, Door::Socket).await {
         Ok(who) => who,
         Err(status) => return empty(status),
     };
@@ -261,8 +261,8 @@ fn upgrade<G: Gate>(machine: &Arc<BoardMachine<G>>, mut req: Request<Incoming>, 
 /// `GET /api/call` (SRV-188): a board's call socket, with a token as
 /// `/api/ws` takes it. A server's setup token gets 403, as the files'
 /// routes do.
-fn upgrade_call<G: Gate>(machine: &Arc<BoardMachine<G>>, mut req: Request<Incoming>, peer: SocketAddr) -> Reply {
-    let who = match admit(machine, req.headers(), peer, Door::Call) {
+async fn upgrade_call<G: Gate>(machine: &Arc<BoardMachine<G>>, mut req: Request<Incoming>, peer: SocketAddr) -> Reply {
+    let who = match admit(machine, req.headers(), peer, Door::Call).await {
         Ok(who) => who,
         Err(status) => return empty(status),
     };
@@ -315,7 +315,7 @@ pub(crate) fn empty(status: StatusCode) -> Reply {
     reply
 }
 
-fn json(value: &impl serde::Serialize) -> Reply {
+pub(crate) fn json(value: &impl serde::Serialize) -> Reply {
     json_status(200, value)
 }
 
@@ -330,7 +330,7 @@ fn json_status(status: u16, value: &impl serde::Serialize) -> Reply {
 }
 
 /// A route that failed, saying why.
-fn failed(status: u16, message: &str) -> Reply {
+pub(crate) fn failed(status: u16, message: &str) -> Reply {
     json_status(
         status,
         &HttpError {
@@ -354,7 +354,7 @@ fn html(status: u16, page: String) -> Reply {
 }
 
 /// A JSON body of at most [`MAX_BODY`] bytes, or the reply saying why not.
-async fn read_json<T: DeserializeOwned>(req: Request<Incoming>) -> Result<T, Box<Reply>> {
+pub(crate) async fn read_json<T: DeserializeOwned>(req: Request<Incoming>) -> Result<T, Box<Reply>> {
     let bytes = read_body(req).await?;
     nodus_domain::json::from_str(&String::from_utf8_lossy(&bytes))
         .map_err(|err| Box::new(failed(400, &format!("Bad request: {err}"))))
@@ -370,7 +370,7 @@ async fn read_json_or_default<T: DeserializeOwned + Default>(req: Request<Incomi
         .map_err(|err| Box::new(failed(400, &format!("Bad request: {err}"))))
 }
 
-async fn read_body(req: Request<Incoming>) -> Result<Bytes, Box<Reply>> {
+pub(crate) async fn read_body(req: Request<Incoming>) -> Result<Bytes, Box<Reply>> {
     match Limited::new(req.into_body(), MAX_BODY).collect().await {
         Ok(body) => Ok(body.to_bytes()),
         Err(_) => Err(Box::new(failed(413, "The request is too big"))),

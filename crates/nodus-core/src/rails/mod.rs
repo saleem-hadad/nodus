@@ -17,6 +17,7 @@
 //! server board's commands to its server (`rails:*`, SRV-221) and steps
 //! none of them. The usage limit there is the pool's (`limits.rs`).
 
+mod agents;
 mod brain;
 mod checks;
 mod ci;

@@ -41,7 +41,7 @@ pub const GUESSES_MAX: usize = 3;
 pub const LABEL_MAX: usize = 40;
 
 /// RAIL-180, BUBBLE-020: `JSON.stringify({ alwaysThinkingEnabled: false })`.
-const THINKING_OFF: &str = r#"{"alwaysThinkingEnabled":false}"#;
+pub(crate) const THINKING_OFF: &str = r#"{"alwaysThinkingEnabled":false}"#;
 
 /// What the prompt says about the board (RAIL-180): the rail's name,
 /// whether the guesses are for the rail after it, the board's rails as

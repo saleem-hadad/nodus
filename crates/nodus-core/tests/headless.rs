@@ -16,7 +16,7 @@ use nodus_core::domain::{
     CreateSessionOptions, CreateViewOptions, Event, Project, QueuedPrompt, Review, SessionKind, SessionStatus,
     SettingsPatch, ViewEvent,
 };
-use nodus_core::{AppShell, BoxFuture, EnvSource, HostLauncher, Nodus, NodusConfig, ReplaceChoice};
+use nodus_core::{AppShell, BoxFuture, EnvSource, HostLauncher, Nodus, NodusConfig, ReplaceChoice, RunnerSource};
 use nodus_host_proto::HostPaths;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
@@ -180,12 +180,18 @@ impl World {
 
     /// The app, started and launched as index.ts does it.
     async fn start(&self) -> Nodus {
+        self.start_with(RunnerSource::Local).await
+    }
+
+    /// The app, with its git and background `claude -p` calls run by `runner`.
+    async fn start_with(&self, runner: RunnerSource) -> Nodus {
         let env = nodus_platform::Env::with_vars(self.env.clone(), Some(&self.home)).await;
         let nodus = Nodus::start(NodusConfig {
             env: EnvSource::Given(env),
             home: self.home.clone(),
             shell: Some(Arc::clone(&self.shell) as _),
             host_launcher: Some(Arc::clone(&self.host) as _),
+            runner,
             ..NodusConfig::new(&self.user_data, tokio::runtime::Handle::current())
         })
         .unwrap();
@@ -248,13 +254,14 @@ impl World {
 /// one (`env >` empties the file before it fills it). A headless `-p` run
 /// answers with `<log>/answer.json` when a test wrote one, after
 /// `<log>/answer.delay` seconds when that's there too, and leaves its
-/// arguments in `<log>/p-argv.<pid>`.
+/// arguments in `<log>/p-argv.<pid>` and its folder in `<log>/p-cwd.<pid>`.
 fn write_stand_in(file: &Path, log: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let script = format!(
         r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "9.9.9 (Claude Code)"; exit 0; fi
 if [ "$1" = "-p" ] && [ -f "{log}/answer.json" ]; then
+  pwd > "{log}/tmp.c.$$" && mv "{log}/tmp.c.$$" "{log}/p-cwd.$$"
   for a in "$@"; do printf '%s\000' "$a"; done > "{log}/tmp.p.$$" && mv "{log}/tmp.p.$$" "{log}/p-argv.$$"
   [ -f "{log}/answer.delay" ] && sleep "$(cat "{log}/answer.delay")"
   cat "{log}/answer.json"; exit 0
@@ -2612,7 +2619,8 @@ async fn rails_check_one_ticket_at_a_time_skip_no_commits_and_stop_on_mark_done(
 
 /// A stand-in `gh` beside the stand-in `claude`: it logs each call's
 /// arguments to `<log>/gh.log`, answers `gh api graphql` with
-/// `<log>/gh.json`, and refuses anything else.
+/// `<log>/gh.json` and `gh pr view` with `<log>/pr.json` when that's
+/// there, and refuses anything else.
 fn write_stand_in_gh(world: &World) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let log = world.root().join("log");
@@ -2621,6 +2629,7 @@ fn write_stand_in_gh(world: &World) -> PathBuf {
         r#"#!/bin/sh
 echo "$*" >> "{log}/gh.log"
 if [ "$1 $2" = "api graphql" ]; then cat "{log}/gh.json"; exit 0; fi
+if [ "$1 $2" = "pr view" ] && [ -f "{log}/pr.json" ]; then cat "{log}/pr.json"; exit 0; fi
 echo "the stand-in doesn't know gh $1 $2" >&2; exit 1
 "#,
         log = log.display()
@@ -2776,6 +2785,320 @@ async fn rails_wait_for_ci_on_a_tickets_pull_request() {
         "{:?}",
         done.passes
     );
+
+    world.stop(nodus).await;
+}
+
+/// Each agent check the stand-in judged (28 CHECK-062): its arguments and
+/// the folder it ran in, oldest first.
+fn judged(log: &Path) -> Vec<(Vec<String>, PathBuf)> {
+    let mut runs = Vec::new();
+    for entry in std::fs::read_dir(log).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let Some(pid) = name.strip_prefix("p-argv.") else {
+            continue;
+        };
+        let args = std::fs::read_to_string(&path).unwrap();
+        let args: Vec<String> = args.trim_end_matches('\0').split('\0').map(str::to_owned).collect();
+        if !args.iter().any(|a| a == nodus_actions::AGENT_SYSTEM_PROMPT) {
+            continue;
+        }
+        let cwd = std::fs::read_to_string(log.join(format!("p-cwd.{pid}"))).unwrap();
+        let at = std::fs::metadata(&path).unwrap().modified().unwrap();
+        runs.push((at, args, PathBuf::from(cwd.trim())));
+    }
+    runs.sort_by_key(|(at, ..)| *at);
+    runs.into_iter().map(|(_, args, cwd)| (args, cwd)).collect()
+}
+
+/// The stand-in's answer to the next agent check.
+fn verdict(log: &Path, passed: bool, reason: &str) {
+    let answer = json!({ "type": "result", "is_error": false, "result": "",
+        "structured_output": { "passed": passed, "reason": reason } });
+    std::fs::write(log.join("answer.json"), answer.to_string()).unwrap();
+}
+
+/// 28 CHECK-060…CHECK-065: once a reported ticket's commands pass, its
+/// rail's agent check is judged by a headless `claude -p` on Haiku in its
+/// worktree, told the ticket, its base and its pull request, while CI is
+/// waited for. A check that says no is a failed try: the session hears its
+/// reason, and the wait stops. Once it says yes and CI passes, the ticket
+/// is done, with the reason kept on the step and the pass on the commit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rails_judge_agent_checks_while_ci_is_waited_for() {
+    use nodus_core::domain::{CheckEnd, CheckState, CheckStepKind, CiState, PassKind, TicketStatus};
+    let world = World::new().await;
+    let log = write_stand_in_gh(&world);
+    let nodus = world.start().await;
+    let repo = world.repo("shop").await;
+    std::fs::write(repo.join("README.md"), "shop\n").unwrap();
+    git(&repo, &["add", "-A"]).await;
+    git(&repo, &["commit", "-qm", "First"]).await;
+    let config = json!({ "projects": { repo.to_string_lossy(): { "hasTrustDialogAccepted": true } } });
+    std::fs::write(world.home.join(".claude.json"), config.to_string()).unwrap();
+    let project = nodus
+        .projects()
+        .add(Some(repo.to_string_lossy().into_owned()))
+        .await
+        .unwrap()
+        .unwrap();
+    let rails = nodus.rails();
+    let rail = rails.create(&project.id, None, None).await.unwrap();
+    let patch: nodus_core::RailPatch = serde_json::from_value(json!({
+        "checks": { "list": [
+            { "id": "", "kind": "command", "text": "test -f notes.txt" },
+            { "id": "", "kind": "agent", "text": "The notes say why" }
+        ], "ci": true }
+    }))
+    .unwrap();
+    rails.change(&project.id, &rail.id, &patch).await.unwrap();
+    let ticket = rails
+        .add_ticket(
+            &project.id,
+            &rail.id,
+            &new_ticket("Write notes", "Write notes.txt, saying why.", &[], &[]),
+        )
+        .await
+        .unwrap();
+    let working = ticket_until(&nodus, &project.id, &ticket.id, |t| !t.sessions.is_empty()).await;
+    let session = working.sessions[0].clone();
+    let worktree = working.worktree.clone().expect("its worktree");
+    let dir = PathBuf::from(&worktree.path);
+    runs(&world, &session, 1).await;
+    // CHECK-032: its prompt says what the agent check will judge.
+    let prompt = world.argvs(&session)[0].last().unwrap().clone();
+    assert!(
+        prompt.contains(
+            "- test -f notes.txt\n\
+             - A fresh Claude checks: The notes say why\n\
+             - CI on your pull request passes, so push every commit.\n\
+             Run the commands yourself"
+        ),
+        "{prompt}"
+    );
+
+    // Its first try writes notes that don't say why and opens #7, whose
+    // CI is still running.
+    std::fs::write(dir.join("notes.txt"), "notes.txt\n").unwrap();
+    git(&dir, &["add", "-A"]).await;
+    git(&dir, &["commit", "-qm", "Notes"]).await;
+    let first = git(&dir, &["rev-parse", "HEAD"]).await.trim().to_owned();
+    let running = json!([
+        { "__typename": "CheckRun", "databaseId": 2, "name": "test", "status": "IN_PROGRESS", "conclusion": null,
+          "startedAt": "2026-12-10T10:00:00Z", "completedAt": null,
+          "detailsUrl": "https://github.com/o/shop/actions/runs/1/job/2",
+          "checkSuite": { "workflowRun": { "databaseId": 1 } } }
+    ]);
+    std::fs::write(log.join("gh.json"), pr_7(&first, &running)).unwrap();
+    let view = json!({ "number": 7, "title": "Write the notes", "url": "https://github.com/o/shop/pull/7",
+        "body": "Adds notes.txt.", "reviews": [],
+        "comments": [{ "author": { "login": "alice" }, "body": "Why?", "createdAt": "2026-12-10T10:00:00Z" }] });
+    std::fs::write(log.join("pr.json"), view.to_string()).unwrap();
+    verdict(&log, false, "The notes don’t say why.\nThey only name the file.");
+    let report =
+        json!({ "done": true, "summary": "Wrote them.", "pull_requests": ["https://github.com/o/shop/pull/7"] });
+    let (port, token) = hook_target(&world.env_of(&session));
+    hook(port, &token, &session, "UserPromptSubmit", &json!({ "prompt": "go" })).await;
+    tool(port, &token, &session, "finish_ticket", report.clone())
+        .await
+        .unwrap();
+    hook(port, &token, &session, "Stop", &json!({})).await;
+
+    // CHECK-022, CHECK-065: a failed try, the session told why, and CI,
+    // with no job failed, skipped.
+    let again = ticket_until(&nodus, &project.id, &ticket.id, |t| t.tries == 2).await;
+    let run = again.check_run.clone().unwrap();
+    assert_eq!(run.end, Some(CheckEnd::Failed));
+    assert_eq!(run.steps[0].state, CheckState::Passed);
+    let agent = &run.steps[1];
+    assert_eq!(
+        (agent.kind, agent.state, agent.reason.as_deref()),
+        (
+            CheckStepKind::Agent,
+            CheckState::Failed,
+            Some("The notes don’t say why.")
+        )
+    );
+    assert!(agent.ms.is_some());
+    assert_eq!(run.ci.unwrap().state, CiState::Skipped);
+    let retry = runs(&world, &session, 2)
+        .await
+        .iter()
+        .map(|r| r[r.len() - 1].clone())
+        .find(|p| p.starts_with("[Nodus] T-1 isn’t finished:"))
+        .expect("its second try");
+    assert_eq!(
+        retry,
+        "[Nodus] T-1 isn’t finished: the rail’s checks failed: The notes say why. Have one more go: fix what failed, run the rail’s checks again, check each “done when” again, then call finish_ticket.\n\n\
+         A fresh Claude checked “The notes say why” and says: The notes don’t say why."
+    );
+    // CHECK-061…CHECK-064: judged once, on Haiku, in its worktree, told
+    // the ticket, its base and its pull request.
+    let runs_so_far = judged(&log);
+    assert_eq!(runs_so_far.len(), 1);
+    let (args, cwd) = &runs_so_far[0];
+    assert_eq!(&args[..3], ["-p", "--model", "haiku"]);
+    assert_eq!(cwd, &dir);
+    let base = &worktree.base;
+    assert_eq!(
+        args.last().unwrap(),
+        &format!(
+            "The check: The notes say why\n\n\
+             The ticket, T-1: Write notes\nWrite notes.txt, saying why.\n\n\
+             Its base is {base}: see its changes with git diff {base}...HEAD.\n\n\
+             Its pull request: https://github.com/o/shop/pull/7\n\
+             Its description and comments:\n\
+             Write the notes\n\nAdds notes.txt.\n\nalice: Why?"
+        )
+    );
+    let asked = std::fs::read_to_string(log.join("gh.log")).unwrap();
+    assert!(
+        asked
+            .lines()
+            .any(|l| l == "pr view https://github.com/o/shop/pull/7 --json number,title,url,body,comments,reviews"),
+        "{asked}"
+    );
+
+    // Its second try says why; the check passes, CI passes, and it's done.
+    std::fs::write(dir.join("notes.txt"), "notes.txt, so the shop knows why.\n").unwrap();
+    git(&dir, &["add", "-A"]).await;
+    git(&dir, &["commit", "-qm", "Why"]).await;
+    let fixed = git(&dir, &["rev-parse", "HEAD"]).await.trim().to_owned();
+    let passing = json!([
+        { "__typename": "CheckRun", "databaseId": 3, "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS",
+          "startedAt": "2026-12-10T10:00:00Z", "completedAt": "2026-12-10T10:00:45Z",
+          "detailsUrl": "https://github.com/o/shop/actions/runs/1/job/3",
+          "checkSuite": { "workflowRun": { "databaseId": 1 } } }
+    ]);
+    std::fs::write(log.join("gh.json"), pr_7(&fixed, &passing)).unwrap();
+    verdict(&log, true, " The notes say the shop needs them. ");
+    let (port, token) = hook_target(&world.env_of(&session));
+    hook(port, &token, &session, "UserPromptSubmit", &json!({ "prompt": "go" })).await;
+    tool(port, &token, &session, "finish_ticket", report).await.unwrap();
+    hook(port, &token, &session, "Stop", &json!({})).await;
+    let done = ticket_until(&nodus, &project.id, &ticket.id, |t| t.status == TicketStatus::Done).await;
+    let run = done.check_run.clone().unwrap();
+    assert_eq!(run.end, Some(CheckEnd::Passed));
+    assert_eq!(
+        (run.steps[1].state, run.steps[1].reason.as_deref()),
+        (CheckState::Passed, Some("The notes say the shop needs them."))
+    );
+    assert_eq!(run.ci.unwrap().state, CiState::Passed);
+    assert_eq!(judged(&log).len(), 2);
+    assert!(
+        done.passes
+            .iter()
+            .any(|p| p.kind == PassKind::Agent && p.text == "The notes say why" && p.commit == fixed),
+        "{:?}",
+        done.passes
+    );
+
+    world.stop(nodus).await;
+}
+
+/// Runs everything here, as the app's runner does, but gives an agent
+/// check's `claude -p` 1 s in place of 2 minutes, counting them.
+#[derive(Default)]
+struct QuickJudge {
+    judged: AtomicUsize,
+}
+
+impl nodus_platform::runner::Runner for QuickJudge {
+    fn run(
+        &self,
+        mut request: nodus_platform::runner::RunRequest,
+    ) -> nodus_platform::runner::BoxFuture<Result<nodus_platform::process::Output, nodus_platform::process::SpawnError>>
+    {
+        if request.args.iter().any(|a| a == nodus_actions::AGENT_SCHEMA) {
+            assert_eq!(request.timeout, Some(nodus_actions::AGENT_TIMEOUT));
+            request.timeout = Some(Duration::from_secs(1));
+            self.judged.fetch_add(1, Ordering::SeqCst);
+        }
+        nodus_platform::runner::LocalRunner.run(request)
+    }
+
+    fn claude(
+        &self,
+        env: &nodus_platform::Env,
+    ) -> Result<nodus_platform::runner::Program, nodus_platform::ClaudeNotFound> {
+        nodus_platform::runner::LocalRunner.claude(env)
+    }
+}
+
+/// 28 CHECK-062, CHECK-066: a careful agent check is judged by Sonnet. One
+/// whose run times out couldn't run: it's run once more at once, and then
+/// the ticket needs the user, with no try spent. `Check again` judges it
+/// anew (CHECK-025).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rails_an_agent_check_that_times_out_couldnt_run() {
+    use nodus_core::domain::{CheckEnd, CheckState, TicketStatus};
+    let world = World::new().await;
+    let quick = Arc::new(QuickJudge::default());
+    let nodus = world.start_with(RunnerSource::Given(quick.clone())).await;
+    let log = world.root().join("log");
+    let repo = world.repo("shop").await;
+    std::fs::write(repo.join("README.md"), "shop\n").unwrap();
+    git(&repo, &["add", "-A"]).await;
+    git(&repo, &["commit", "-qm", "First"]).await;
+    let config = json!({ "projects": { repo.to_string_lossy(): { "hasTrustDialogAccepted": true } } });
+    std::fs::write(world.home.join(".claude.json"), config.to_string()).unwrap();
+    let project = nodus
+        .projects()
+        .add(Some(repo.to_string_lossy().into_owned()))
+        .await
+        .unwrap()
+        .unwrap();
+    let rails = nodus.rails();
+    let rail = rails.create(&project.id, None, None).await.unwrap();
+    let patch: nodus_core::RailPatch = serde_json::from_value(json!({
+        "checks": { "list": [{ "id": "", "kind": "agent", "text": "The notes say why", "careful": true }] }
+    }))
+    .unwrap();
+    rails.change(&project.id, &rail.id, &patch).await.unwrap();
+    let ticket = rails
+        .add_ticket(
+            &project.id,
+            &rail.id,
+            &new_ticket("Write notes", "Write notes.txt.", &[], &[]),
+        )
+        .await
+        .unwrap();
+    verdict(&log, true, "They do.");
+    std::fs::write(log.join("answer.delay"), "5").unwrap();
+    report_done(&world, &nodus, &project.id, &ticket.id, Some("notes.txt")).await;
+
+    let stuck = ticket_until(&nodus, &project.id, &ticket.id, |t| t.status == TicketStatus::NeedsYou).await;
+    assert_eq!(
+        (stuck.reason.as_deref(), stuck.tries),
+        (Some("Checks couldn’t run: The notes say why"), 1)
+    );
+    let run = stuck.check_run.clone().unwrap();
+    assert_eq!(run.end, Some(CheckEnd::CouldntRun));
+    let step = &run.steps[0];
+    assert_eq!(
+        (step.state, step.reason.as_deref()),
+        (CheckState::CouldntRun, Some("Checking it took over 2 minutes"))
+    );
+    assert!(step.ms.unwrap() >= 2000.0, "both runs: {step:?}");
+    assert_eq!(quick.judged.load(Ordering::SeqCst), 2, "run once more");
+    let runs_so_far = judged(&log);
+    assert_eq!(runs_so_far.len(), 2);
+    for (args, _) in &runs_so_far {
+        assert_eq!(&args[..5], ["-p", "--model", "sonnet", "--effort", "medium"]);
+        assert!(args.last().unwrap().ends_with("\n\nIt has no pull request."));
+    }
+
+    // Answered in time, Check again judges it anew, and it's done.
+    std::fs::remove_file(log.join("answer.delay")).unwrap();
+    rails.check_again(&project.id, &ticket.id).await.unwrap();
+    let done = ticket_until(&nodus, &project.id, &ticket.id, |t| t.status == TicketStatus::Done).await;
+    let step = &done.check_run.unwrap().steps[0];
+    assert_eq!(
+        (step.state, step.reason.as_deref()),
+        (CheckState::Passed, Some("They do."))
+    );
+    assert_eq!((done.tries, quick.judged.load(Ordering::SeqCst)), (0, 3));
 
     world.stop(nodus).await;
 }

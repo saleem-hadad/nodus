@@ -1,8 +1,9 @@
-//! The server's HTTP side on port 7420 (SRV-021, SRV-022): `/api/hello`,
-//! the setup code's claim, signing in, the GitHub App's manifest flow,
-//! `/api/ws` upgraded to the WebSocket for a request with a token, `/api/call`
-//! to a board's call socket (SRV-188), and the files' routes, which `files`
-//! answers (SRV-163).
+//! A board machine's HTTP side (SRV-021, SRV-022): `/api/hello`, the proof
+//! (SRV-030), `/api/ws` upgraded to the WebSocket for a request with a
+//! token, `/api/call` to a board's call socket (SRV-188), the files' routes,
+//! which `files` answers (SRV-163), and the gate's own routes. A server's
+//! own, on port 7420: the setup code's claim, signing in, and the GitHub
+//! App's manifest flow.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -26,32 +27,31 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
-use crate::auth::{SetupUse, Who};
+use crate::auth::SetupUse;
+use crate::listener::{Admit, BoardMachine, Door, Gate, Reply};
 use crate::manifest;
 use crate::net::bearer;
-use crate::serve::Server;
+use crate::serve::{Machine, Server};
 use crate::setup::{self, Claim};
 use crate::store::now_ms;
 use crate::{call, files, socket};
 
-type Reply = Response<Full<Bytes>>;
-
 /// The largest request body a route reads: a PEM key is a few KB.
 const MAX_BODY: usize = 64 * 1024;
 
-/// Serves every connection `listener` accepts, until the server stops.
-pub(crate) async fn accept(server: Arc<Server>, listener: TcpListener) {
+/// Serves every connection `listener` accepts, until it's dropped.
+pub(crate) async fn accept<G: Gate>(machine: Arc<BoardMachine<G>>, listener: TcpListener) {
     loop {
         let Ok((stream, peer)) = listener.accept().await else {
             // Out of file descriptors, most likely: give it a moment.
             tokio::time::sleep(Duration::from_millis(10)).await;
             continue;
         };
-        let server = Arc::clone(&server);
+        let machine = Arc::clone(&machine);
         tokio::spawn(async move {
             let service = hyper::service::service_fn(move |req| {
-                let server = Arc::clone(&server);
-                async move { Ok::<_, Infallible>(route(&server, req, peer).await) }
+                let machine = Arc::clone(&machine);
+                async move { Ok::<_, Infallible>(route(&machine, req, peer).await) }
             });
             let _ = hyper::server::conn::http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service)
@@ -61,32 +61,61 @@ pub(crate) async fn accept(server: Arc<Server>, listener: TcpListener) {
     }
 }
 
-async fn route(server: &Arc<Server>, req: Request<Incoming>, peer: SocketAddr) -> Reply {
-    // SRV-021: only a request that calls the server by one of its own
+async fn route<G: Gate>(machine: &Arc<BoardMachine<G>>, req: Request<Incoming>, peer: SocketAddr) -> Reply {
+    // SRV-021: only a request that calls the machine by one of its own
     // names, so a page whose name was pointed here (DNS rebinding) can't.
     let host = req.headers().get(HOST).and_then(|host| host.to_str().ok());
-    if !server.hosts.allows(host) {
+    if !machine.hosts.allows(host) {
         return empty(StatusCode::FORBIDDEN);
     }
     // SRV-163: the files' routes are their module's.
     if files::handles(req.uri().path()) {
-        return files::route(server, req).await;
+        return files::route(machine, req, peer).await;
     }
-    let host = host.unwrap_or_default().to_owned();
-    let auth = &server.auth;
-    match (req.method().clone(), req.uri().path()) {
-        (Method::GET, HELLO_PATH) => json(&auth.hello()),
+    let gate = &machine.gate;
+    match (req.method(), req.uri().path()) {
+        (&Method::GET, HELLO_PATH) => json(&gate.hello()),
         // SRV-030: before a secret comes on this connection.
-        (Method::GET, PROVE_PATH) => {
+        (&Method::GET, PROVE_PATH) => {
             let query = manifest::query(req.uri());
             let (nonce, hint) = (query.get("nonce"), query.get("hint"));
-            match nonce.zip(hint).and_then(|(nonce, hint)| auth.prove(nonce, hint)) {
+            match nonce.zip(hint).and_then(|(nonce, hint)| gate.prove(nonce, hint)) {
                 Some(proof) => json(&Proof { proof }),
                 None => empty(StatusCode::NOT_FOUND),
             }
         }
-        (Method::GET, SOCKET_PATH) => upgrade(server, req),
-        (Method::GET, CALL_PATH) => upgrade_call(server, req),
+        (&Method::GET, SOCKET_PATH) => upgrade(machine, req, peer),
+        (&Method::GET, CALL_PATH) => upgrade_call(machine, req, peer),
+        _ => G::route(Arc::clone(machine), req, peer).await,
+    }
+}
+
+/// Who a request's token is at `door`, else the status that turns it
+/// away: the token in the Authorization header, and nowhere else (SRV-022).
+pub(crate) fn admit<G: Gate>(
+    machine: &BoardMachine<G>,
+    headers: &HeaderMap,
+    peer: SocketAddr,
+    door: Door,
+) -> Result<G::Who, StatusCode> {
+    let Some(token) = bearer(headers) else {
+        return Err(StatusCode::UNAUTHORIZED);
+    };
+    match machine.gate.admit(token, peer, door) {
+        Admit::In(who) => Ok(who),
+        Admit::Forbidden => Err(StatusCode::FORBIDDEN),
+        Admit::Unknown => Err(StatusCode::UNAUTHORIZED),
+    }
+}
+
+/// A server's own routes (SRV-041, SRV-060, SRV-062): the setup code's
+/// claim, signing in, and the GitHub App's manifest flow.
+pub(crate) async fn server_route(machine: Arc<Machine>, req: Request<Incoming>, peer: SocketAddr) -> Reply {
+    let server = &machine.gate;
+    let auth = &server.auth;
+    let host = req.headers().get(HOST).and_then(|host| host.to_str().ok());
+    let host = host.unwrap_or_default().to_owned();
+    match (req.method().clone(), req.uri().path()) {
         (Method::POST, SETUP_CLAIM_PATH) => claim(server, req).await,
         (Method::POST, GITHUB_NONCE_PATH) => nonce(server, req).await,
         (Method::GET, GITHUB_START_PATH) => {
@@ -131,7 +160,7 @@ async fn route(server: &Arc<Server>, req: Request<Incoming>, peer: SocketAddr) -
 
 /// `POST /api/setup/claim` (SRV-060): the setup code, single-use, 10 tries
 /// an hour, for a setup token.
-async fn claim(server: &Arc<Server>, req: Request<Incoming>) -> Reply {
+async fn claim(server: &Server, req: Request<Incoming>) -> Reply {
     let auth = &server.auth;
     let claim: SetupClaim = match read_json(req).await {
         Ok(claim) => claim,
@@ -159,7 +188,7 @@ async fn claim(server: &Arc<Server>, req: Request<Incoming>) -> Reply {
 
 /// `POST /api/github/setup/nonce` (SRV-022, SRV-062): with a setup or
 /// device token.
-async fn nonce(server: &Arc<Server>, req: Request<Incoming>) -> Reply {
+async fn nonce(server: &Server, req: Request<Incoming>) -> Reply {
     let Some(who) = bearer(req.headers()).and_then(|token| server.auth.authenticate(token, SetupUse::Take)) else {
         return failed(401, "Sign in, or claim the setup code, first");
     };
@@ -171,18 +200,19 @@ async fn nonce(server: &Arc<Server>, req: Request<Incoming>) -> Reply {
 }
 
 /// `GET /api/ws`: the token first, then the WebSocket handshake (RFC 6455).
-/// A device's token, or a setup token for the wizard's first steps.
-fn upgrade(server: &Arc<Server>, mut req: Request<Incoming>) -> Reply {
-    // SRV-022: in the Authorization header, and nowhere else.
-    let Some(who) = bearer(req.headers()).and_then(|token| server.auth.authenticate(token, SetupUse::Take)) else {
-        return empty(StatusCode::UNAUTHORIZED);
+/// On a server, a device's token, or a setup token for the wizard's first
+/// steps.
+fn upgrade<G: Gate>(machine: &Arc<BoardMachine<G>>, mut req: Request<Incoming>, peer: SocketAddr) -> Reply {
+    let who = match admit(machine, req.headers(), peer, Door::Socket) {
+        Ok(who) => who,
+        Err(status) => return empty(status),
     };
     let Some(key) = websocket_key(req.headers()) else {
         return empty(StatusCode::BAD_REQUEST);
     };
     let accept = derive_accept_key(key.as_bytes());
     let upgrading = hyper::upgrade::on(&mut req);
-    let server = Arc::clone(server);
+    let machine = Arc::clone(machine);
     tokio::spawn(async move {
         let Ok(upgraded) = upgrading.await else {
             return;
@@ -192,28 +222,28 @@ fn upgrade(server: &Arc<Server>, mut req: Request<Incoming>) -> Reply {
             .max_message_size(Some(MAX_FRAME))
             .max_frame_size(Some(MAX_FRAME));
         let socket = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(config)).await;
-        socket::serve(server, socket, who).await;
+        socket::serve(machine, socket, who).await;
     });
     switching(&accept)
 }
 
-/// `GET /api/call` (SRV-188): a board's call socket, with a device's token
-/// as `/api/ws` takes it. A setup token gets 403, as the files' routes do.
-fn upgrade_call(server: &Arc<Server>, mut req: Request<Incoming>) -> Reply {
-    let who = match bearer(req.headers()).and_then(|token| server.auth.authenticate(token, SetupUse::Refuse)) {
-        Some(Who::Setup { .. }) => return empty(StatusCode::FORBIDDEN),
-        Some(who) => who,
-        None => return empty(StatusCode::UNAUTHORIZED),
+/// `GET /api/call` (SRV-188): a board's call socket, with a token as
+/// `/api/ws` takes it. A server's setup token gets 403, as the files'
+/// routes do.
+fn upgrade_call<G: Gate>(machine: &Arc<BoardMachine<G>>, mut req: Request<Incoming>, peer: SocketAddr) -> Reply {
+    let who = match admit(machine, req.headers(), peer, Door::Call) {
+        Ok(who) => who,
+        Err(status) => return empty(status),
     };
     let Some(key) = websocket_key(req.headers()) else {
         return empty(StatusCode::BAD_REQUEST);
     };
     let accept = derive_accept_key(key.as_bytes());
     let upgrading = hyper::upgrade::on(&mut req);
-    let server = Arc::clone(server);
+    let machine = Arc::clone(machine);
     tokio::spawn(async move {
         if let Ok(upgraded) = upgrading.await {
-            call::serve_upgraded(server, upgraded, who).await;
+            call::serve_upgraded(machine, upgraded, who).await;
         }
     });
     switching(&accept)
@@ -248,7 +278,7 @@ fn websocket_key(headers: &HeaderMap) -> Option<String> {
     Some(key.to_owned())
 }
 
-fn empty(status: StatusCode) -> Reply {
+pub(crate) fn empty(status: StatusCode) -> Reply {
     let mut reply = Response::new(Full::new(Bytes::new()));
     *reply.status_mut() = status;
     reply

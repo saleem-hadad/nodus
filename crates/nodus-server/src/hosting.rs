@@ -343,11 +343,12 @@ pub(crate) fn repo_color(full_name: &str) -> FolderColor {
 /// now, cloned through the session host into the run home's `projects/`,
 /// and added.
 pub(crate) async fn add_github(
-    server: &crate::serve::Server,
+    machine: &crate::serve::Machine,
     full_name: &str,
     name: Option<String>,
     color: Option<FolderColor>,
 ) -> Result<Project, String> {
+    let server = &machine.gate;
     let repo = server.hosting.repo(full_name).await?;
     // Two members adding the same repository at once clone it once: the
     // second waits, then gets the first's project.
@@ -364,8 +365,8 @@ pub(crate) async fn add_github(
         installation_id: repo.installation_id,
     };
     let color = color.unwrap_or_else(|| repo_color(&repo.full_name));
-    server
-        .nodus
+    machine
+        .core
         .add_github_project(github, &folder, &name, Some(color))
         .await
         .map_err(|err| err.message)

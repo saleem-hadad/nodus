@@ -26,7 +26,7 @@ const SWEEP_EVERY: Duration = Duration::from_millis(250);
 
 /// Who a connection is, from its token.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Identity {
+pub struct Identity {
     pub login: String,
     pub device: String,
 }

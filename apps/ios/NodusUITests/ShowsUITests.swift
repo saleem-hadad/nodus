@@ -96,6 +96,54 @@ final class ShowsUITests: XCTestCase {
         }
     }
 
+    @MainActor func testThePageInLight() throws { try page(.light, submit: true) }
+    @MainActor func testThePageInDark() throws { try page(.dark, submit: false) }
+
+    /// MOB-142, MOB-143: the page card opens the page full screen, loaded
+    /// from the machine with the board's theme, and the page's
+    /// `nodus.submit` reaches the machine as `views:call`'s `submit`
+    /// (CHAT-031).
+    @MainActor
+    private func page(_ look: Look, submit: Bool) throws {
+        continueAfterFailure = false
+        let spare = try FakeMachine.spare()
+        let app = launch(spare, look: look)
+        try open(in: app)
+        let card = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'chat-page-'"))
+            .firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 20), "no page card")
+        reveal(card, in: app)
+        XCTAssertTrue(card.label.contains("Hero options"), card.label)
+        card.tap()
+
+        let pick = app.webViews.buttons["Pick Dusk"]
+        XCTAssertTrue(pick.waitForExistence(timeout: 30), "the page didn't load: \(app.webViews.debugDescription)")
+        XCTAssertTrue(app.webViews.staticTexts["Hero options"].exists, "the page's heading")
+        // The page covers the window, so its own ground says the look: the
+        // board's theme.css, white or the dark theme's raised surface.
+        let ground: (UInt8, UInt8, UInt8) = look == .dark ? (42, 42, 45) : (255, 255, 255)
+        XCTAssertTrue(waitUntil { Look.background() == ground }, "the page's ground is \(Look.background())")
+        Thread.sleep(forTimeInterval: 1)
+        Screenshots.take("page", look: look, in: self)
+        guard submit else { return }
+
+        XCTAssertTrue(pick.waitForExistence(timeout: 10))
+        pick.tap()
+        let sent = app.webViews.staticTexts["Sent to Claude: Dusk"]
+        XCTAssertTrue(sent.waitForExistence(timeout: 15), "the page didn't hear back")
+        let calls = try FakeMachine.calls(of: spare).filter { $0["call"] as? String == "views:call" }
+        let args = try XCTUnwrap(calls.last?["args"] as? [String: Any], "no views:call: \(calls)")
+        XCTAssertEqual(args["method"] as? String, "submit")
+        XCTAssertEqual(args["viewId"] as? String, "6f1c2a9e-3b4d-4e8f-9a7c-2d5e8b1f0c34")
+        XCTAssertEqual(args["projectId"] as? String, "p-site")
+        let answers = (args["args"] as? [String: Any])?["answers"] as? [String: Any]
+        XCTAssertEqual(answers?["hero"] as? String, "Dusk", "\(args)")
+        Screenshots.take("page-submitted", look: look, in: self)
+
+        element("page-done", in: app).tap()
+        XCTAssertTrue(waitUntil { !app.webViews.firstMatch.exists }, "Done left the page up")
+    }
+
     /// Scrolls the chat to its start, then drags `element` up to just under
     /// the navigation bar, held so nothing glides on.
     @MainActor

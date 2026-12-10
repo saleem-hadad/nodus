@@ -11,6 +11,8 @@ struct ChatRowView: View {
     /// What a form sends with, and keeps its answers in (MOB-140); a chat
     /// that can't send has none, and its forms only show.
     var reply: ReplyModel?
+    /// Opens a page full screen (MOB-142); none while its machine is away.
+    var openPage: ((ChatEntry.Page) -> Void)?
 
     var body: some View {
         switch row.body {
@@ -68,9 +70,20 @@ struct ChatRowView: View {
                 .accessibilityIdentifier("chat-form-\(row.id)")
             }
         case .page(let page):
-            ShowCard(
+            let card = ShowCard(
                 systemImage: "macwindow", title: page.title, state: ChatWords.page(page),
-                answered: page.answered != nil)
+                answered: page.answered != nil, opens: openPage != nil && page.viewId != nil)
+            if let openPage, page.viewId != nil {
+                Button {
+                    openPage(page)
+                } label: {
+                    card
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chat-page-\(row.id)")
+            } else {
+                card
+            }
         case .consult(let consult):
             ShowCard(
                 systemImage: "person.2", title: "Asked \(consult.consult.consultant)",
@@ -487,6 +500,8 @@ private struct ShowCard: View {
     let state: String
     var answered = false
     var detail: String?
+    /// A tap opens it: a chevron at its end.
+    var opens = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -518,6 +533,11 @@ private struct ShowCard: View {
                 }
             }
             Spacer(minLength: 0)
+            if opens {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.text3)
+            }
         }
         .padding(12)
         .background(Theme.elevated, in: RoundedRectangle(cornerRadius: 12))

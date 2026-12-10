@@ -679,20 +679,9 @@ impl ChatView {
         }
         let registry = Terminals::global(cx).read(cx).registry.clone();
         let text = registry
-            .with_terminal(&self.session_id, |t| {
-                let s = t.snapshot();
-                s.cells
-                    .iter()
-                    .map(|row| {
-                        row.iter()
-                            .map(|c| if c.text.is_empty() { " " } else { c.text.as_str() })
-                            .collect::<String>()
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
+            .with_terminal(&self.session_id, |t| nodus_terminal::screen_text(t))
             .unwrap_or_default();
-        let dialog = shows_dialog(&text);
+        let dialog = nodus_terminal::shows_dialog(&text);
         if dialog == self.dialog {
             return;
         }
@@ -1374,28 +1363,6 @@ impl ChatView {
     }
 }
 
-/// CHAT-033: what Claude Code's dialogs say at their foot, or their
-/// highlighted numbered choice.
-pub(crate) fn shows_dialog(screen: &str) -> bool {
-    const FEET: [&str; 7] = [
-        "Enter to confirm",
-        "Enter to select",
-        "Enter to continue",
-        "Esc to cancel",
-        "Esc to exit",
-        "Esc to go back",
-        "Press Enter to",
-    ];
-    FEET.iter().any(|f| screen.contains(f))
-        || screen.lines().any(|line| {
-            let line = line.trim_start();
-            line.strip_prefix('❯').map(str::trim_start).is_some_and(|rest| {
-                rest.split_once(". ")
-                    .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-            })
-        })
-}
-
 fn rgba_white(a: f32) -> gpui::Rgba {
     theme::tokens::rgba(255, 255, 255, a)
 }
@@ -1522,16 +1489,6 @@ mod tests {
         // Words straight after a consultation sum the turn up too.
         let rows = rows_of(&[user("u"), entries[2].clone(), text("a")]);
         assert!(rows[2].summary);
-    }
-
-    #[test]
-    fn chat_033_dialogs_are_seen_on_the_screen() {
-        assert!(shows_dialog(
-            " ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel"
-        ));
-        assert!(shows_dialog(" Do you want to proceed?\n ❯ 1. Yes\n   2. No"));
-        assert!(!shows_dialog("╭──────╮\n│ >    │\n╰──────╯\n  ? for shortcuts"));
-        assert!(!shows_dialog("❯ fix the tests"));
     }
 
     #[test]

@@ -28,7 +28,8 @@ use nodus_capture::{
 use nodus_domain::{
     Attaching, BoardNote, BoardSnapshot, BubbleGuess, CaptureAttachment, CaptureContext, CaptureGuess, CaptureReceipt,
     CaptureShortcut, CaptureSubmission, CaptureTargets, CreateSessionOptions, CreateViewOptions, Event, EventSink,
-    MenuCommand, OpenCardRequest, Rect, ServerInfo, SessionMeta, SessionStatus, TabAttachment,
+    GuessProject, MenuCommand, OpenCardRequest, ProjectGuess, Rect, ServerInfo, SessionMeta, SessionStatus,
+    TabAttachment,
 };
 use nodus_platform::runner::{Program, Runner};
 use nodus_platform::{ClaudeNotFound, Env};
@@ -781,6 +782,32 @@ impl CaptureApi<'_> {
         })
         .await
         .on("capture:guess")
+    }
+
+    /// `capture:guess` from a phone (27 MOB-071…MOB-073): floating
+    /// capture's guess on this machine, over the projects the phone sends
+    /// from all its machines, with this machine's Claude (on a server,
+    /// through its host with an account from the pool, MOB-072). No
+    /// project when Claude can't say, and why. Asks run side by side.
+    pub async fn guess_for_phone(
+        &self,
+        text: &str,
+        projects: &[GuessProject],
+        default_project_id: Option<&str>,
+    ) -> ProjectGuess {
+        let capture = self.service();
+        let (text, projects) = (text.to_owned(), projects.to_vec());
+        let default_project_id = default_project_id.map(str::to_owned);
+        let failed = ProjectGuess {
+            project_id: None,
+            why: nodus_capture::guess::NO_GUESS.to_owned(),
+        };
+        self.run(failed, async move {
+            capture
+                .guess_for_phone(&text, &projects, default_project_id.as_deref())
+                .await
+        })
+        .await
     }
 
     /// Where the board bubble's text goes (BUBBLE-023): None when Claude

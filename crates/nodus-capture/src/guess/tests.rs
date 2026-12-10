@@ -2,8 +2,8 @@
 //! guess: the prompt's edges, and the process run against a stand-in `claude`.
 
 use nodus_domain::{
-    CaptureProject, CaptureServer, CaptureSession, FileAttachment, FolderColor, ImageAttachment, TabAttachment,
-    TextAttachment,
+    CaptureProject, CaptureServer, CaptureSession, FileAttachment, FolderColor, GuessProject, ImageAttachment,
+    TabAttachment, TextAttachment,
 };
 use serde_json::json;
 
@@ -420,6 +420,46 @@ fn reads_the_reply() {
     assert_eq!(read_reply(r#"{"result":"hi"}"#, &t), None);
 }
 
+fn phone_projects() -> Vec<GuessProject> {
+    vec![
+        GuessProject {
+            id: "p-shop".into(),
+            name: "Shop".into(),
+            machine: "Studio".into(),
+        },
+        GuessProject {
+            id: "p-shop-2".into(),
+            name: "Shop".into(),
+            machine: "Box".into(),
+        },
+    ]
+}
+
+/// 27 MOB-072: a phone's guess reads its projects, each with its machine,
+/// and nothing else; a default that isn't one of them is none.
+#[test]
+fn a_phones_guess_reads_its_projects_and_their_machines() {
+    let targets = phone_targets(&phone_projects(), Some("p-shop-2"));
+    let input = GuessInput {
+        text: "fix the checkout total",
+        attachments: &[],
+        app: None,
+        targets: &targets,
+    };
+    assert_eq!(
+        build_guess_prompt(&input, NOW),
+        "Projects (default: Shop, p-shop-2):\n\
+         - project p-shop: Shop (on the server Studio)\n  (no sessions)\n\
+         - project p-shop-2: Shop (on the server Box)\n  (no sessions)\n\
+         \n\nThe capture:\n\"\"\"\nfix the checkout total\n\"\"\""
+    );
+    assert_eq!(
+        phone_targets(&phone_projects(), Some("elsewhere")).default_project_id,
+        None
+    );
+    assert_eq!(phone_targets(&phone_projects(), None).default_project_id, None);
+}
+
 // A shell script stands in for `claude`, so these run on macOS and Linux.
 #[cfg(unix)]
 mod process {
@@ -599,5 +639,98 @@ mod process {
         assert!(!guesser.is_running());
         // Cancelling with nothing running does nothing.
         guesser.cancel();
+    }
+
+    fn phone_stand_in(dir: &Path, body: &str) -> StandIn {
+        let _ = stand_in(dir, body);
+        StandIn {
+            claude: Some(dir.join("claude")),
+        }
+    }
+
+    const SHOP_2: &str = r#"echo '{"type":"result","is_error":false,"structured_output":{"kind":"session","project":"p-shop-2","session":"","reason":"It names the shop on Box."}}'"#;
+
+    /// 27 MOB-071: a phone's guess asks as the panel does, and answers the
+    /// project with Claude's reason as why.
+    #[tokio::test]
+    async fn a_phone_gets_the_project_and_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = phone_stand_in(dir.path(), SHOP_2);
+        let got = guess_for_phone(&env, "the shop on Box", &phone_projects(), None).await;
+        assert_eq!(
+            got,
+            ProjectGuess {
+                project_id: Some("p-shop-2".into()),
+                why: "It names the shop on Box.".into(),
+            }
+        );
+        let logged = std::fs::read_to_string(dir.path().join("argv.log")).unwrap();
+        let argv: Vec<&str> = logged.split('\0').collect();
+        let targets = phone_targets(&phone_projects(), None);
+        let input = GuessInput {
+            text: "the shop on Box",
+            attachments: &[],
+            app: None,
+            targets: &targets,
+        };
+        assert_eq!(argv[..argv.len() - 1], guess_args(&input, 0.0));
+    }
+
+    /// MOB-073: with no answer it says why, with no project; a project
+    /// Claude made up is the default, when there is one.
+    #[tokio::test]
+    async fn a_phone_with_no_answer_keeps_its_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let no_guess = ProjectGuess {
+            project_id: None,
+            why: NO_GUESS.into(),
+        };
+        let made_up = phone_stand_in(
+            dir.path(),
+            r#"echo '{"structured_output":{"kind":"session","project":"p-nowhere","session":"","reason":"Hm."}}'"#,
+        );
+        assert_eq!(guess_for_phone(&made_up, "x", &phone_projects(), None).await, no_guess);
+        assert_eq!(
+            guess_for_phone(&made_up, "x", &phone_projects(), Some("p-shop")).await,
+            ProjectGuess {
+                project_id: Some("p-shop".into()),
+                why: "Hm.".into(),
+            }
+        );
+        let failed = phone_stand_in(dir.path(), "echo 'Error: not logged in'; exit 1");
+        assert_eq!(guess_for_phone(&failed, "x", &phone_projects(), None).await, no_guess);
+        let slow = phone_stand_in(dir.path(), "sleep 30");
+        let started = Instant::now();
+        let got = guess_for_phone_within(&slow, "x", &phone_projects(), None, Duration::from_millis(300)).await;
+        assert_eq!(got, no_guess);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // Nothing to guess from asks nothing.
+        std::fs::remove_file(dir.path().join("argv.log")).unwrap();
+        assert_eq!(guess_for_phone(&made_up, "  ", &phone_projects(), None).await, no_guess);
+        assert_eq!(guess_for_phone(&made_up, "x", &[], None).await, no_guess);
+        assert!(!dir.path().join("argv.log").exists());
+        let missing = StandIn { claude: None };
+        assert_eq!(
+            guess_for_phone(&missing, "x", &phone_projects(), None).await,
+            ProjectGuess {
+                project_id: None,
+                why: NO_CLAUDE.into(),
+            }
+        );
+    }
+
+    /// Two phones asking at once each get their answer: a phone's guess
+    /// never stops another's, as the panel's do (CAP-074).
+    #[tokio::test]
+    async fn phones_guess_side_by_side() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = phone_stand_in(dir.path(), &format!("sleep 0.3; {SHOP_2}"));
+        let projects = phone_projects();
+        let (a, b) = tokio::join!(
+            guess_for_phone(&env, "one", &projects, None),
+            guess_for_phone(&env, "two", &projects, None),
+        );
+        assert_eq!(a.project_id.as_deref(), Some("p-shop-2"));
+        assert_eq!(b.project_id.as_deref(), Some("p-shop-2"));
     }
 }

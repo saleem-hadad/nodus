@@ -475,6 +475,18 @@ impl Capture {
         self.guesser.guess(input, (self.deps.clock)()).await
     }
 
+    /// A phone's guess at which of the projects it sends `text` goes to
+    /// (27 MOB-071…MOB-073), with this machine's Claude: each ask on its
+    /// own, and the panel's guess is left alone.
+    pub async fn guess_for_phone(
+        &self,
+        text: &str,
+        projects: &[nodus_domain::GuessProject],
+        default_project_id: Option<&str>,
+    ) -> nodus_domain::ProjectGuess {
+        crate::guess::guess_for_phone(self.deps.claude.as_ref(), text, projects, default_project_id).await
+    }
+
     /// Where the board bubble's text goes, in `project` (BUBBLE-023): each
     /// ask on its own. Fails when Claude Code isn't installed.
     pub async fn route_bubble(&self, text: &str, project: &str) -> Result<Option<BubbleGuess>, ClaudeNotFound> {

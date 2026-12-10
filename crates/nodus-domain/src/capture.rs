@@ -192,6 +192,29 @@ pub struct CaptureGuess {
     pub reason: String,
 }
 
+/// A project a phone asks a machine to guess over (27 MOB-071), from any
+/// of the phone's machines.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuessProject {
+    pub id: String,
+    pub name: String,
+    /// The name of the machine it's on, so two projects of the same name
+    /// can be told apart.
+    pub machine: String,
+}
+
+/// A machine's guess at which of a phone's projects one line goes to
+/// (27 MOB-071, MOB-073): no project when Claude couldn't say.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectGuess {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// One short line saying why, for the user.
+    pub why: String,
+}
+
 /// What the board's bubble makes of what was typed into it: where it goes,
 /// and for a session, the model that suits the ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

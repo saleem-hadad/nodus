@@ -13,7 +13,10 @@ use std::time::Duration;
 
 use nodus_domain::js;
 use nodus_domain::json::number_to_string;
-use nodus_domain::{CaptureAttachment, CaptureGuess, CaptureKind, CaptureProject, CaptureTargets, SessionStatus};
+use nodus_domain::{
+    CaptureAttachment, CaptureGuess, CaptureKind, CaptureProject, CaptureServer, CaptureTargets, FolderColor,
+    GuessProject, ProjectGuess, SessionStatus,
+};
 use nodus_platform::ClaudeNotFound;
 use nodus_platform::env::EnvMap;
 use nodus_platform::process::Capture;
@@ -271,6 +274,87 @@ pub fn read_reply(stdout: &str, targets: &CaptureTargets) -> Option<CaptureGuess
         return None;
     }
     read_guess(parsed.get("structured_output").unwrap_or(&Value::Null), targets)
+}
+
+/// A phone's guess when Claude couldn't say (27 MOB-073).
+pub const NO_GUESS: &str = "Claude couldn’t say where it goes.";
+/// A phone's guess when the machine asked has no Claude Code (MOB-073).
+pub const NO_CLAUDE: &str = "Claude Code isn’t installed on this machine.";
+
+/// What a phone's guess goes on (27 MOB-072): the projects it sent, each
+/// marked with its machine as a server project is (CAP-075), and nothing
+/// else: no sessions, no screen. The default is one of them, or none.
+pub fn phone_targets(projects: &[GuessProject], default_project_id: Option<&str>) -> CaptureTargets {
+    CaptureTargets {
+        projects: projects
+            .iter()
+            .map(|p| CaptureProject {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                // Not in the prompt.
+                color: FolderColor::Blue,
+                server: Some(CaptureServer {
+                    name: p.machine.clone(),
+                    online: true,
+                    attachments: false,
+                }),
+            })
+            .collect(),
+        sessions: Vec::new(),
+        recents: Vec::new(),
+        default_project_id: default_project_id
+            .filter(|id| projects.iter().any(|p| p.id == *id))
+            .map(str::to_owned),
+    }
+}
+
+/// A phone's guess at which of its projects `text` goes to (27 MOB-071…
+/// MOB-073): CAP-075's question over [`phone_targets`], asked as the
+/// panel asks (CAP-069, CAP-072), 30 s at most. Each ask runs on its own,
+/// since several phones may ask one machine at once. With no answer it
+/// says why, with no project.
+pub async fn guess_for_phone(
+    env: &dyn ClaudeEnv,
+    text: &str,
+    projects: &[GuessProject],
+    default_project_id: Option<&str>,
+) -> ProjectGuess {
+    guess_for_phone_within(env, text, projects, default_project_id, TIMEOUT).await
+}
+
+/// [`guess_for_phone`], giving up after `timeout` (tests).
+pub async fn guess_for_phone_within(
+    env: &dyn ClaudeEnv,
+    text: &str,
+    projects: &[GuessProject],
+    default_project_id: Option<&str>,
+    timeout: Duration,
+) -> ProjectGuess {
+    let none = |why: &str| ProjectGuess {
+        project_id: None,
+        why: why.to_owned(),
+    };
+    if js::trim(text).is_empty() || projects.is_empty() {
+        return none(NO_GUESS);
+    }
+    let targets = phone_targets(projects, default_project_id);
+    let input = GuessInput {
+        text,
+        attachments: &[],
+        app: None,
+        targets: &targets,
+    };
+    // No sessions, so the time doesn't show.
+    match crate::bubble::quick_claude(env, guess_args(&input, 0.0), timeout, "capture").await {
+        Err(ClaudeNotFound) => none(NO_CLAUDE),
+        Ok(printed) => match printed.as_deref().and_then(|printed| read_reply(printed, &targets)) {
+            Some(guess) => ProjectGuess {
+                project_id: Some(guess.project_id),
+                why: guess.reason,
+            },
+            None => none(NO_GUESS),
+        },
+    }
 }
 
 /// Where `claude` is, the environment it runs in (domain 01's

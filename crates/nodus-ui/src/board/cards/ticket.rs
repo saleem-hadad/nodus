@@ -1,9 +1,12 @@
 //! A ticket on a rail (spec 23): its chip in the diagram, with the stub,
-//! status mark and perforated edge (RAIL-044…RAIL-046), the place a ticket
-//! that moved on leaves (RAIL-048), the chip folding to its ID pill and
-//! back (RAIL-110), and what its card says when the pointer rests on it
-//! (TICKET-020). Lengths are board units ([`fu`]) inside a rail, and screen
-//! pixels on the card, which floats over the board.
+//! status mark and perforated edge (RAIL-044…RAIL-046), a checking one's
+//! ring and checks bar (28 CHECK-108, CHECK-109), the place a ticket that
+//! moved on leaves (RAIL-048), the chip folding to its ID pill and back
+//! (RAIL-110), and what its card says when the pointer rests on it
+//! (TICKET-020, CHECK-111). Lengths are board units ([`fu`]) inside a rail,
+//! and screen pixels on the card, which floats over the board.
+
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -11,18 +14,20 @@ use gpui::{
     PathStyle, Pixels, Rgba, StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
 };
 use lyon::tessellation::StrokeOptions;
+use nodus_board::rails::checks;
 use nodus_board::rails::diagram::{CHIP_H, CHIP_W, PLACE_H, PLACE_W};
 use nodus_board::rails::order::{self, Tickets};
 use nodus_board::rails::outputs;
 use nodus_domain::{
-    BoardNode, BoardRail, BoardTicket, CreatedBy, PauseWhy, RailMode, SessionStatus, SetupState, TicketSourceKind,
-    TicketStatus, label,
+    BoardNode, BoardRail, BoardTicket, CheckState, CreatedBy, PauseWhy, RailMode, SessionStatus, SetupState,
+    TicketSourceKind, TicketStatus, label,
 };
 
 use super::status_dot::status_dot;
-use super::{Shade, Shadow, Z, anim};
+use super::{Shade, Shadow, Z, anim, fade};
 use crate::board::units::fu;
 use crate::components::icon::{Icon, icon};
+use crate::components::status_dot::breathe_at;
 use crate::theme::fonts;
 use crate::theme::tokens::Tokens;
 
@@ -296,13 +301,15 @@ pub fn url_label(ticket: &BoardTicket) -> String {
 /// TICKET-020: what a ticket is doing: `Waiting for T-40` (`… and 2
 /// more`), `Waiting for the brain`, `Waiting for nodus-host to restart`
 /// (SRV-227), `Waiting for its turn`, `Working` (`Working · second try`),
-/// `Done`, `Needs you: <reason>`, or `Paused at the usage limit`; loose and
-/// waiting, [`NOT_ON_A_RAIL`] (TICKET-031).
+/// `Checking · …` (28 CHECK-111, at `now`), `Done`, `Needs you: <reason>`,
+/// or `Paused at the usage limit`; loose and waiting, [`NOT_ON_A_RAIL`]
+/// (TICKET-031).
 pub fn state_line(
     ticket: &BoardTicket,
     rail: Option<&BoardRail>,
     tickets: &Tickets<'_>,
     brain_on_board: bool,
+    now: f64,
 ) -> (String, Tone) {
     let limited = rail
         .and_then(|r| r.paused.as_ref())
@@ -316,8 +323,11 @@ pub fn state_line(
         TicketStatus::Working if limited => ("Paused at the usage limit".to_owned(), Tone::Plain),
         TicketStatus::Working if ticket.tries >= 2 => ("Working · second try".to_owned(), Tone::Plain),
         TicketStatus::Working => ("Working".to_owned(), Tone::Plain),
-        // 28 CHECK-034: its rail's checks run; part E says which.
-        TicketStatus::Checking => ("Checking".to_owned(), Tone::Plain),
+        // 28 CHECK-111: which of its rail's checks run.
+        TicketStatus::Checking => (
+            checks::checking_line(ticket, tickets.all().iter().copied(), now),
+            Tone::Plain,
+        ),
         TicketStatus::Waiting if ticket.is_loose() => (NOT_ON_A_RAIL.to_owned(), Tone::Plain),
         // SRV-227: ready, it waits only for the server's host to restart.
         TicketStatus::Waiting if rail.is_some_and(|r| r.holds_for_host(&ticket.id)) => {
@@ -376,7 +386,8 @@ pub fn place_text(ticket: &BoardTicket, to: &str) -> String {
 }
 
 /// RAIL-045: a ticket's status mark: a 7-unit dot, breathing while it
-/// works and pulsing while it needs the user, or a 10-unit check once done.
+/// works and pulsing while it needs the user, a hollow ring while it's
+/// checked (28 CHECK-108), or a 10-unit check once done.
 pub fn status_mark(
     id: &str,
     status: TicketStatus,
@@ -394,12 +405,106 @@ pub fn status_mark(
             .rounded_full()
             .bg(t.text_tertiary)
             .into_any_element(),
-        // 28 CHECK-034: drawn as working until the board draws checks.
-        TicketStatus::Working | TicketStatus::Checking => {
-            status_dot(key, SessionStatus::Working, true, Z(z), window, cx).into_any_element()
-        }
+        TicketStatus::Working => status_dot(key, SessionStatus::Working, true, Z(z), window, cx).into_any_element(),
+        TicketStatus::Checking => checking_ring(key, t.status_working, z, window, cx).into_any_element(),
         TicketStatus::NeedsYou => status_dot(key, SessionStatus::Waiting, true, Z(z), window, cx).into_any_element(),
     }
+}
+
+/// 28 CHECK-108: a checking ticket's mark: a hollow 7-unit ring with a
+/// 1.5-unit edge, breathing as a working dot does (CARD-012): its breath a
+/// fainter ring round it. The card's row for a check that runs has it too
+/// (CHECK-110).
+pub fn checking_ring(key: ElementId, color: Rgba, z: f32, window: &mut Window, cx: &mut App) -> Div {
+    let z = Z(z);
+    let (spread, share) = breathe_at(anim::cycle(window, cx, key, Duration::from_millis(1600)), true);
+    div()
+        .flex_none()
+        .relative()
+        .size(z.px(7.))
+        .when(spread > 0.0 && share > 0.0, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left(z.px(-spread))
+                    .top(z.px(-spread))
+                    .size(z.px(7.0 + 2.0 * spread))
+                    .rounded_full()
+                    .border(z.px(spread))
+                    .border_color(fade(color, share)),
+            )
+        })
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded_full()
+                .border(z.px(1.5))
+                .border_color(color),
+        )
+}
+
+/// 28 CHECK-109: the checks bar: 2 units tall, 3 above the chip's bottom
+/// edge, 8 in from either side, a segment each 2 apart.
+const BAR_H: f32 = 2.0;
+const BAR_ABOVE: f32 = 3.0;
+const BAR_IN: f32 = 8.0;
+const BAR_GAP: f32 = 2.0;
+
+/// CHECK-109: a segment's colour: `border_strong` pending, `status_working`
+/// while running (`breath` its share), as the ring is, `status_done` passed,
+/// `status_waiting` failed, each at 45% when it couldn't run or was skipped.
+pub fn segment_color(state: CheckState, breath: f32, t: &Tokens) -> Rgba {
+    match state {
+        CheckState::Pending => t.border_strong,
+        CheckState::Running => fade(t.status_working, breath),
+        CheckState::Passed => t.status_done,
+        CheckState::Failed => t.status_waiting,
+        CheckState::CouldntRun => fade(t.status_waiting, 0.45),
+        CheckState::Skipped => fade(t.status_done, 0.45),
+    }
+}
+
+/// CHECK-109: the checks bar along a checking chip's bottom, a segment a
+/// check of its run, while it's checked and while it needs the user after
+/// a run that didn't pass.
+fn checks_bar(ticket: &BoardTicket, t: &Tokens, window: &mut Window, cx: &mut App) -> Option<Div> {
+    if !checks::shows_bar(ticket) {
+        return None;
+    }
+    let states = checks::bar_states(ticket.check_run.as_ref()?);
+    if states.is_empty() {
+        return None;
+    }
+    // Breathing as the ring does: down to 55% and back.
+    let breath = if states.contains(&CheckState::Running) {
+        let key = ElementId::Name(format!("ticket-bar-{}", ticket.id).into());
+        let at = anim::cycle(window, cx, key, Duration::from_millis(1600));
+        1.0 - 0.45 * anim::half_way(at, crate::theme::motion::ease_in_out)
+    } else {
+        1.0
+    };
+    let n = states.len() as f32;
+    let width = CHIP_W as f32 - 2.0 * BAR_IN;
+    let each = (width - BAR_GAP * (n - 1.0)) / n;
+    Some(
+        div()
+            .absolute()
+            .left(fu(BAR_IN))
+            .top(fu(CHIP_H as f32 - BAR_ABOVE - BAR_H))
+            .w(fu(width))
+            .h(fu(BAR_H))
+            .flex()
+            .gap(fu(BAR_GAP))
+            .children(states.into_iter().map(|s| {
+                div()
+                    .flex_none()
+                    .w(fu(each))
+                    .h_full()
+                    .rounded_full()
+                    .bg(segment_color(s, breath, t))
+            })),
+    )
 }
 
 /// How a chip is drawn this frame.
@@ -427,6 +532,7 @@ pub fn chip(ticket: &BoardTicket, look: ChipLook, z: f32, t: &Tokens, window: &m
     let (cw, ch) = (CHIP_W as f32, CHIP_H as f32);
     let (w, h) = (lerp(cw, PILL_W), lerp(ch, PILL_H));
     let mark = status_mark(&ticket.id, ticket.status, z, t, window, cx);
+    let bar = checks_bar(ticket, t, window, cx);
     // The stub's middle, sliding to the pill's as it folds.
     let label_cx = lerp(STUB_W / 2.0, cw / 2.0);
     let label_top = lerp(22.0, (ch - 14.0) / 2.0);
@@ -495,6 +601,7 @@ pub fn chip(ticket: &BoardTicket, look: ChipLook, z: f32, t: &Tokens, window: &m
                     .child(mark),
             )
             .children(perforation.map(|p| p.opacity(rest)))
+            .children(bar.map(|b| b.opacity(rest)))
             .child(
                 div()
                     .absolute()
@@ -993,23 +1100,29 @@ mod tests {
         };
         let all = [a.clone(), b.clone(), c.clone(), d.clone()];
         let tickets = Tickets::new(&all);
-        assert_eq!(state_line(&d, None, &tickets, false).0, "Waiting for T-40 and 2 more");
+        assert_eq!(
+            state_line(&d, None, &tickets, false, 0.0).0,
+            "Waiting for T-40 and 2 more"
+        );
         let one = BoardTicket {
             needs: vec!["a".into()],
             ..d.clone()
         };
-        assert_eq!(state_line(&one, None, &tickets, false).0, "Waiting for T-40");
-        assert_eq!(state_line(&b, None, &tickets, false).0, "Waiting for its turn");
-        assert_eq!(state_line(&a, None, &tickets, false).0, "Working");
+        assert_eq!(state_line(&one, None, &tickets, false, 0.0).0, "Waiting for T-40");
+        assert_eq!(state_line(&b, None, &tickets, false, 0.0).0, "Waiting for its turn");
+        assert_eq!(state_line(&a, None, &tickets, false, 0.0).0, "Working");
         let second = BoardTicket { tries: 2, ..a.clone() };
-        assert_eq!(state_line(&second, None, &tickets, false).0, "Working · second try");
+        assert_eq!(
+            state_line(&second, None, &tickets, false, 0.0).0,
+            "Working · second try"
+        );
         let stuck = BoardTicket {
             status: TicketStatus::NeedsYou,
             reason: Some("Checks failed: the export test".into()),
             ..b.clone()
         };
         assert_eq!(
-            state_line(&stuck, None, &tickets, false),
+            state_line(&stuck, None, &tickets, false, 0.0),
             ("Needs you: Checks failed: the export test".to_owned(), Tone::NeedsYou)
         );
     }
@@ -1028,19 +1141,67 @@ mod tests {
         let all = [a.clone(), b.clone(), c.clone()];
         let tickets = Tickets::new(&all);
         let mut rail = BoardRail::new("code", "Code", 0.0, 0.0, 1.0);
-        assert_eq!(state_line(&a, Some(&rail), &tickets, false).0, "Waiting for its turn");
+        assert_eq!(
+            state_line(&a, Some(&rail), &tickets, false, 0.0).0,
+            "Waiting for its turn"
+        );
         rail.set_waits_for_host(&["a".into()]);
         assert_eq!(
-            state_line(&a, Some(&rail), &tickets, false),
+            state_line(&a, Some(&rail), &tickets, false, 0.0),
             ("Waiting for nodus-host to restart".to_owned(), Tone::Plain)
         );
-        assert_eq!(state_line(&b, Some(&rail), &tickets, false).0, "Waiting for T-40");
-        assert_eq!(state_line(&c, Some(&rail), &tickets, false).0, "Waiting for its turn");
+        assert_eq!(state_line(&b, Some(&rail), &tickets, false, 0.0).0, "Waiting for T-40");
+        assert_eq!(
+            state_line(&c, Some(&rail), &tickets, false, 0.0).0,
+            "Waiting for its turn"
+        );
         let working = BoardTicket {
             status: TicketStatus::Working,
             ..a.clone()
         };
-        assert_eq!(state_line(&working, Some(&rail), &tickets, false).0, "Working");
+        assert_eq!(state_line(&working, Some(&rail), &tickets, false, 0.0).0, "Working");
+    }
+
+    /// 28 CHECK-111: a checking ticket's card says which of its rail's
+    /// checks runs; CHECK-109: its bar's colours.
+    #[test]
+    fn check_109_check_111_a_checking_tickets_state_and_bar() {
+        use nodus_domain::{CheckRun, CheckStep, CheckStepKind};
+        let mut test = CheckStep::pending("0000000a", CheckStepKind::Command, "cargo test", "cargo test");
+        test.state = CheckState::Running;
+        let t = BoardTicket {
+            status: TicketStatus::Checking,
+            check_run: Some(CheckRun {
+                rail: "code".into(),
+                commit: None,
+                at: 0.0,
+                before: None,
+                steps: vec![test],
+                ci: None,
+                end: None,
+                ended_at: None,
+                fixing: false,
+            }),
+            ..ticket("t", 41, "code")
+        };
+        let all = [t.clone()];
+        let tickets = Tickets::new(&all);
+        assert_eq!(
+            state_line(&t, None, &tickets, false, 0.0),
+            ("Checking · cargo test · 1 of 1".to_owned(), Tone::Plain)
+        );
+        let tk = Tokens::LIGHT;
+        assert_eq!(segment_color(CheckState::Pending, 1.0, &tk), tk.border_strong);
+        // Running is the ring's colour, not `status_done`'s blue.
+        assert_eq!(segment_color(CheckState::Running, 1.0, &tk), tk.status_working);
+        assert_ne!(segment_color(CheckState::Running, 1.0, &tk), tk.status_done);
+        assert_eq!(segment_color(CheckState::Passed, 1.0, &tk), tk.status_done);
+        assert_eq!(segment_color(CheckState::Failed, 1.0, &tk), tk.status_waiting);
+        assert_eq!(
+            segment_color(CheckState::CouldntRun, 1.0, &tk).a,
+            tk.status_waiting.a * 0.45
+        );
+        assert_eq!(segment_color(CheckState::Skipped, 1.0, &tk).a, tk.status_done.a * 0.45);
     }
 
     #[test]
@@ -1053,14 +1214,14 @@ mod tests {
         let all = [a.clone(), loose.clone()];
         let tickets = Tickets::new(&all);
         assert_eq!(
-            state_line(&loose, None, &tickets, false),
+            state_line(&loose, None, &tickets, false, 0.0),
             (NOT_ON_A_RAIL.to_owned(), Tone::Plain)
         );
         let done = BoardTicket {
             status: TicketStatus::Done,
             ..loose.clone()
         };
-        assert_eq!(state_line(&done, None, &tickets, false).0, "Done");
+        assert_eq!(state_line(&done, None, &tickets, false, 0.0).0, "Done");
         // RAIL-048: a place it left where it was done says where it went.
         let went = BoardTicket {
             passed: vec!["code".into()],

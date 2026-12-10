@@ -329,11 +329,10 @@ pub fn footer_counts(rail: &BoardRail, tickets: &Tickets<'_>) -> FooterCounts {
     }
 }
 
-/// RAIL-025: the footer's line: `1 of 5 moved on · 2 running · 2 waiting`,
-/// `… done` on a rail with no arrow to another rail, `No tickets yet` with
-/// none. The `need you` part is drawn in the waiting status colour. Until
-/// the board draws checks (28 CHECK-034), a checking ticket counts as
-/// running.
+/// RAIL-025: the footer's line: `1 of 5 moved on · 2 running · 1 checking
+/// · 2 waiting`, `… done` on a rail with no arrow to another rail, `No
+/// tickets yet` with none. The `need you` part is drawn in the waiting
+/// status colour. 28 CHECK-107: the checking tickets after the running.
 pub fn footer_text(counts: &FooterCounts, moves_on: bool) -> String {
     if counts.total == 0 {
         return "No tickets yet".to_owned();
@@ -344,9 +343,11 @@ pub fn footer_text(counts: &FooterCounts, moves_on: bool) -> String {
         counts.total,
         if moves_on { "moved on" } else { "done" }
     );
-    let running = counts.running + counts.checking;
-    if running > 0 {
-        out.push_str(&format!(" · {running} running"));
+    if counts.running > 0 {
+        out.push_str(&format!(" · {} running", counts.running));
+    }
+    if counts.checking > 0 {
+        out.push_str(&format!(" · {} checking", counts.checking));
     }
     if counts.waiting > 0 {
         out.push_str(&format!(" · {} waiting", counts.waiting));
@@ -359,9 +360,10 @@ pub fn footer_text(counts: &FooterCounts, moves_on: bool) -> String {
 
 /// RAIL-025: the footer's line in the ways it may be said, longest first,
 /// each as (the counts, the `need you` part drawn in the waiting colour):
-/// all of it; then without the waiting count; then without the running
-/// one; then `3 of 10`; then the `need you` part alone. The window draws
-/// the first that fits the lane, so `need you` is the last to go.
+/// all of it; then without the waiting count; then without the checking
+/// one (28 CHECK-107); then without the running one; then `3 of 10`; then
+/// the `need you` part alone. The window draws the first that fits the
+/// lane, so `need you` is the last to go.
 pub fn footer_lines(counts: &FooterCounts, moves_on: bool) -> Vec<(String, String)> {
     let need = if counts.need_you > 0 {
         footer_need_you(counts.need_you)
@@ -371,16 +373,24 @@ pub fn footer_lines(counts: &FooterCounts, moves_on: bool) -> Vec<(String, Strin
     if counts.total == 0 {
         return vec![("No tickets yet".to_owned(), String::new())];
     }
-    let without = |running: bool, waiting: bool| FooterCounts {
+    let without = |running: bool, checking: bool, waiting: bool| FooterCounts {
         running: if running { counts.running } else { 0 },
-        checking: if running { counts.checking } else { 0 },
+        checking: if checking { counts.checking } else { 0 },
         waiting: if waiting { counts.waiting } else { 0 },
         need_you: 0,
         ..*counts
     };
     let mut out: Vec<(String, String)> = Vec::new();
-    for (running, waiting) in [(true, true), (true, false), (false, false)] {
-        let line = (footer_text(&without(running, waiting), moves_on), need.clone());
+    for (running, checking, waiting) in [
+        (true, true, true),
+        (true, true, false),
+        (true, false, false),
+        (false, false, false),
+    ] {
+        let line = (
+            footer_text(&without(running, checking, waiting), moves_on),
+            need.clone(),
+        );
         if !out.contains(&line) {
             out.push(line);
         }
@@ -748,12 +758,18 @@ mod tests {
         let counts = footer_counts(&code, &all);
         assert_eq!(footer_text(&counts, true), "1 of 5 moved on · 2 running · 2 waiting");
         assert_eq!(counts.share(), 0.2);
-        // 28 CHECK-005, CHECK-034: a checking ticket is counted apart, and
-        // said as running until the board draws checks.
+        // 28 CHECK-005, CHECK-107: a checking ticket is counted apart, and
+        // said after the running ones.
         running2.status = TicketStatus::Checking;
         let counts = footer_counts(&code, &Tickets::new([&moved, &running, &running2, &w1, &w2]));
         assert_eq!((counts.running, counts.checking), (1, 1));
-        assert_eq!(footer_text(&counts, true), "1 of 5 moved on · 2 running · 2 waiting");
+        assert_eq!(
+            footer_text(&counts, true),
+            "1 of 5 moved on · 1 running · 1 checking · 2 waiting"
+        );
+        running.status = TicketStatus::Checking;
+        let counts = footer_counts(&code, &Tickets::new([&moved, &running, &running2, &w1, &w2]));
+        assert_eq!(footer_text(&counts, true), "1 of 5 moved on · 2 checking · 2 waiting");
         let mut stuck = ticket("s", 6, "code");
         stuck.status = TicketStatus::NeedsYou;
         let counts = footer_counts(&code, &Tickets::new([&stuck]));
@@ -793,8 +809,9 @@ mod tests {
         assert_eq!(
             joined,
             [
-                "3 of 10 moved on · 2 running · 4 waiting · 1 needs you",
-                "3 of 10 moved on · 2 running · 1 needs you",
+                "3 of 10 moved on · 1 running · 1 checking · 4 waiting · 1 needs you",
+                "3 of 10 moved on · 1 running · 1 checking · 1 needs you",
+                "3 of 10 moved on · 1 running · 1 needs you",
                 "3 of 10 moved on · 1 needs you",
                 "3 of 10 · 1 needs you",
                 "1 needs you",

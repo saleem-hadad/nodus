@@ -142,6 +142,171 @@ pub fn checks_run(board: &BoardState, ticket: &BoardTicket) -> bool {
     board.rails.get(&ticket.rail).is_some_and(|r| CheckPlan::of(r).runs())
 }
 
+/// CHECK-025, CHECK-109: whether a ticket needs the user after a run of
+/// its rail's checks that didn't pass: its run on the rail it's on ended
+/// other than `passed`, and its reason is still its checks' (`Checks
+/// failed: …`, `Checks couldn’t run: …`, or CHECK-046's after a run that
+/// took too long).
+pub fn needs_you_after_checks(ticket: &BoardTicket) -> bool {
+    let Some(run) = ticket
+        .check_run
+        .as_ref()
+        .filter(|r| r.rail == ticket.rail && r.end.is_some_and(|e| e != CheckEnd::Passed))
+    else {
+        return false;
+    };
+    let checks_reason = |r: &str| {
+        r.starts_with(CHECKS_FAILED)
+            || r.starts_with(CHECKS_COULDNT_RUN)
+            || (run.end == Some(CheckEnd::CiTooLong) && r == too_long_reason(run))
+    };
+    ticket.status == TicketStatus::NeedsYou && ticket.reason.as_deref().is_some_and(checks_reason)
+}
+
+/// CHECK-025, CHECK-112: whether `Check again` is for a ticket: it needs
+/// the user after its checks, on a rail (`rail`, its own) whose checks run.
+pub fn can_check_again(ticket: &BoardTicket, rail: Option<&BoardRail>) -> bool {
+    needs_you_after_checks(ticket) && rail.is_some_and(|r| r.id == ticket.rail && CheckPlan::of(r).runs())
+}
+
+/// CHECK-100: what the checks button counts: the lines ticked on, and CI
+/// while it's on.
+pub fn ticked_on(checks: &RailChecks) -> usize {
+    checks.list.iter().filter(|c| !c.off).count() + usize::from(checks.ci)
+}
+
+/// CHECK-103: a rail's checks with the line `id` ticked off or on.
+pub fn ticked(checks: &RailChecks, id: &str) -> RailChecks {
+    let mut out = checks.clone();
+    for line in out.list.iter_mut().filter(|l| l.id == id) {
+        line.off = !line.off;
+    }
+    out
+}
+
+/// CHECK-109: a run's checks bar, a segment each, as each stands: the
+/// commands that run here, then the agent checks (the run's steps), then
+/// CI. CI waiting on jobs that run is running; CI that took too long
+/// failed.
+pub fn bar_states(run: &CheckRun) -> Vec<CheckState> {
+    let mut out: Vec<CheckState> = run.steps.iter().map(|s| s.state).collect();
+    out.extend(run.ci.as_ref().map(ci_state));
+    out
+}
+
+/// CHECK-109, CHECK-110: how CI stands, as a step's state: running while
+/// it waits on jobs that run, failed once it took too long.
+pub fn ci_state(ci: &CiWait) -> CheckState {
+    let jobs_run = ci
+        .prs
+        .iter()
+        .flat_map(|p| &p.jobs)
+        .any(|j| j.state == CheckState::Running);
+    match ci.state {
+        CiState::Pending if jobs_run => CheckState::Running,
+        CiState::Pending => CheckState::Pending,
+        CiState::Passed => CheckState::Passed,
+        CiState::Failed | CiState::TooLong => CheckState::Failed,
+        CiState::Skipped => CheckState::Skipped,
+        CiState::CouldntRun => CheckState::CouldntRun,
+    }
+}
+
+/// CHECK-110: how CI stands on one of a ticket's pull requests while it's
+/// waited for: failed with a job that failed, running with one that runs;
+/// once CI is over, as CI is.
+pub fn pr_state(ci: &CiWait, pr: &CiPr) -> CheckState {
+    let any = |state: CheckState| pr.jobs.iter().any(|j| j.state == state);
+    match ci.state {
+        CiState::Pending if any(CheckState::Failed) => CheckState::Failed,
+        CiState::Pending if any(CheckState::Running) => CheckState::Running,
+        CiState::Pending if !pr.jobs.is_empty() && pr.jobs.iter().all(|j| j.state == CheckState::Passed) => {
+            CheckState::Passed
+        }
+        CiState::Pending => CheckState::Pending,
+        _ => ci_state(ci),
+    }
+}
+
+/// CHECK-110: a pull request's jobs in the card's order: failed, then
+/// running, pending and passed.
+pub fn jobs_in_order(pr: &CiPr) -> Vec<&nodus_domain::CiJob> {
+    let rank = |s: CheckState| match s {
+        CheckState::Failed | CheckState::CouldntRun => 0,
+        CheckState::Running => 1,
+        CheckState::Pending => 2,
+        CheckState::Passed | CheckState::Skipped => 3,
+    };
+    let mut jobs: Vec<&nodus_domain::CiJob> = pr.jobs.iter().collect();
+    jobs.sort_by_key(|j| rank(j.state));
+    jobs
+}
+
+/// CHECK-109: whether a ticket's chip shows its checks bar: while it's
+/// checking, and while it needs the user after a run that didn't pass.
+pub fn shows_bar(ticket: &BoardTicket) -> bool {
+    let run_here = ticket.check_run.as_ref().is_some_and(|r| r.rail == ticket.rail);
+    (ticket.status == TicketStatus::Checking && run_here) || needs_you_after_checks(ticket)
+}
+
+/// CHECK-110: CI's label on the card and in the state line: `CI on #93`,
+/// the first pull request whose jobs haven't all passed (else the first),
+/// or `CI` with none.
+pub fn ci_wait_label(ci: &CiWait) -> String {
+    let open = |pr: &&CiPr| pr.jobs.is_empty() || pr.jobs.iter().any(|j| j.state != CheckState::Passed);
+    ci.prs
+        .iter()
+        .find(open)
+        .or(ci.prs.first())
+        .map_or_else(|| nodus_domain::ci_label(None), CiPr::label)
+}
+
+/// CHECK-111: what a checking ticket's card says it's doing, `now` (ms),
+/// among the board's `tickets`: `Checking · fixing the setup`, `Checking ·
+/// getting ready` while the Before line runs (or before anything has),
+/// `Checking · <label> · <i> of <n>` while a command or an agent check
+/// runs (`n` those that run here), `Checking · waiting for T-40’s checks`
+/// while another ticket's Before line or commands run (CHECK-014), and
+/// `Checking · CI on #93 · 12m` while only CI is left.
+pub fn checking_line<'a>(ticket: &BoardTicket, tickets: impl IntoIterator<Item = &'a BoardTicket>, now: f64) -> String {
+    let Some(run) = ticket.check_run.as_ref().filter(|r| r.rail == ticket.rail) else {
+        return "Checking".to_owned();
+    };
+    let what = |words: &str| format!("Checking · {words}");
+    if run.fixing {
+        return what("fixing the setup");
+    }
+    if run.before.as_ref().is_some_and(|b| b.state == CheckState::Running) {
+        return what("getting ready");
+    }
+    if let Some(i) = run.steps.iter().position(|s| s.state == CheckState::Running) {
+        return what(&format!("{} · {} of {}", run.steps[i].label, i + 1, run.steps.len()));
+    }
+    let waiting = |s: &CheckStep| s.state == CheckState::Pending;
+    let commands_left = run.before.as_ref().is_some_and(waiting)
+        || run.steps.iter().any(|s| s.kind == CheckStepKind::Command && waiting(s));
+    if commands_left {
+        let commands_run = |t: &BoardTicket| {
+            t.status == TicketStatus::Checking
+                && t.check_run.as_ref().is_some_and(|r| {
+                    r.before
+                        .iter()
+                        .chain(&r.steps)
+                        .any(|s| s.kind != CheckStepKind::Agent && s.state == CheckState::Running)
+                })
+        };
+        if let Some(other) = tickets.into_iter().find(|t| t.id != ticket.id && commands_run(t)) {
+            return what(&format!("waiting for {}’s checks", other.label()));
+        }
+    }
+    match &run.ci {
+        Some(ci) if !run.steps.iter().any(waiting) && ci.state == CiState::Pending => {
+            what(&format!("{} · {}", ci_wait_label(ci), super::text::took(now - run.at)))
+        }
+        _ => what("getting ready"),
+    }
+}
+
 /// A text's first line with words, trimmed, cut to `max` units.
 fn first_line(text: &str, max: usize) -> String {
     let line = text.lines().map(trim).find(|l| !l.is_empty()).unwrap_or_default();
@@ -169,9 +334,10 @@ fn new_check_id(taken: &[String]) -> String {
 /// the same kind and text. A line keeps the id it came with when that's a
 /// check's id no earlier line has; else the id of the line it `had` with
 /// the same kind and text; else a new one. A name is a command's, `ciOnly`
-/// only a command's and `careful` only an agent check's; a `ciOnly`
-/// command makes `ci` true. None when there's nothing left: no line and no
-/// CI. More than 20 lines is an error.
+/// only a command's and `careful` only an agent check's; a command that's
+/// `ciOnly` and wasn't among those it `had` makes `ci` true, so CI ticked
+/// off (CHECK-103) stays off. None when there's nothing left: no line and
+/// no CI. More than 20 lines is an error.
 pub fn cleaned(given: &RailChecks, had: Option<&RailChecks>) -> Result<Option<RailChecks>, String> {
     let mut list: Vec<RailCheck> = Vec::new();
     for line in &given.list {
@@ -216,8 +382,13 @@ pub fn cleaned(given: &RailChecks, had: Option<&RailChecks>) -> Result<Option<Ra
         });
     }
     let line = |text: Option<&str>, max: usize| text.map(|t| first_line(t, max)).filter(|t| !t.is_empty());
+    let was_ci_only = |c: &RailCheck| {
+        had.into_iter()
+            .flat_map(|h| &h.list)
+            .any(|h| h.ci_only && h.kind == c.kind && h.text == c.text)
+    };
     let checks = RailChecks {
-        ci: given.ci || list.iter().any(|c| c.ci_only),
+        ci: given.ci || list.iter().any(|c| c.ci_only && !was_ci_only(c)),
         list,
         before: line(given.before.as_deref(), RailChecks::BEFORE_MAX),
         from: line(given.from.as_deref(), RailChecks::FROM_MAX),
@@ -874,20 +1045,8 @@ impl Board {
             let Some(ticket) = board.tickets.get(ticket_id) else {
                 return Err(BoardError::Invalid(TICKET_GONE.into()));
             };
-            let run = ticket
-                .check_run
-                .as_ref()
-                .filter(|r| r.rail == ticket.rail && r.end.is_some_and(|e| e != CheckEnd::Passed));
-            let checks_reason = |r: &str| {
-                r.starts_with(CHECKS_FAILED)
-                    || r.starts_with(CHECKS_COULDNT_RUN)
-                    || run.is_some_and(|run| run.end == Some(CheckEnd::CiTooLong) && r == too_long_reason(run))
-            };
-            let after_checks = ticket.status == TicketStatus::NeedsYou
-                && run.is_some()
-                && ticket.reason.as_deref().is_some_and(checks_reason);
-            let rail = board.rails.get(&ticket.rail).filter(|r| CheckPlan::of(r).runs());
-            let (Some(rail), true) = (rail, after_checks) else {
+            let rail = board.rails.get(&ticket.rail);
+            let Some(rail) = rail.filter(|_| can_check_again(ticket, rail)) else {
                 return Err(BoardError::Invalid(NOT_AFTER_CHECKS.into()));
             };
             let run = new_run(rail, now);
@@ -1180,7 +1339,17 @@ mod tests {
         assert_eq!((units(&long.text), long.name.as_deref().map(units)), (1000, Some(40)));
         assert!(!long.careful);
         assert!(is_check_id(&long.id) && long.id != "0000000a");
-        assert_eq!((e2e.ci_only, kept.ci), (true, true), "a ciOnly command makes ci true");
+        assert_eq!(
+            (e2e.ci_only, kept.ci),
+            (true, true),
+            "a new ciOnly command makes ci true"
+        );
+        // CHECK-103: CI ticked off stays off with the ciOnly command it had.
+        let off = RailChecks {
+            ci: false,
+            ..kept.clone()
+        };
+        assert!(!cleaned(&off, Some(&kept)).unwrap().unwrap().ci);
         // The agent's id was taken by the first line, so it gets a new one.
         assert_eq!(kept.list[3].text, "The PR shows it");
         assert!(kept.list[3].careful && !kept.list[3].ci_only && kept.list[3].name.is_none());
@@ -1483,5 +1652,193 @@ mod tests {
             "the newest lines stay"
         );
         assert_eq!(tail(""), "");
+    }
+
+    // ---- part E's words and marks ----
+
+    fn run_of(steps: Vec<CheckStep>) -> CheckRun {
+        CheckRun {
+            rail: "code".into(),
+            commit: None,
+            at: 0.0,
+            before: None,
+            steps,
+            ci: None,
+            end: None,
+            ended_at: None,
+            fixing: false,
+        }
+    }
+
+    fn checking_on(run: CheckRun, id: &str, number: u32) -> BoardTicket {
+        BoardTicket {
+            status: TicketStatus::Checking,
+            check_run: Some(run),
+            ..ticket(id, number, "code")
+        }
+    }
+
+    #[test]
+    fn check_025_check_112_check_again_is_for_a_ticket_that_needs_you_after_its_checks() {
+        let r = checked_rail(vec![command("0000000a", "cargo test")], None);
+        let mut run = run_of(vec![step_in(CheckState::Failed, "cargo test")]);
+        run.end = Some(CheckEnd::Failed);
+        let mut t = BoardTicket {
+            status: TicketStatus::NeedsYou,
+            reason: Some("Checks failed: cargo test".into()),
+            check_run: Some(run.clone()),
+            ..ticket("t", 41, "code")
+        };
+        assert!(needs_you_after_checks(&t) && can_check_again(&t, Some(&r)));
+        assert!(shows_bar(&t), "the bar stays while it needs you after them");
+        // Its own rail, whose checks run.
+        assert!(!can_check_again(&t, Some(&rail("code"))));
+        assert!(!can_check_again(&t, None));
+        // CHECK-046's words after a run that took too long.
+        run.end = Some(CheckEnd::CiTooLong);
+        run.ci = Some(CiWait::pending(0.0));
+        t.check_run = Some(run.clone());
+        t.reason = Some("CI took over 60 minutes".into());
+        assert!(can_check_again(&t, Some(&r)));
+        // Another reason, a passed run, or a run on another rail: no.
+        t.reason = Some("Not done: it isn’t".into());
+        assert!(!needs_you_after_checks(&t) && !shows_bar(&t));
+        t.reason = Some("Checks couldn’t run: cargo test".into());
+        run.end = Some(CheckEnd::Passed);
+        t.check_run = Some(run.clone());
+        assert!(!needs_you_after_checks(&t));
+        run.end = Some(CheckEnd::CouldntRun);
+        run.rail = "review".into();
+        t.check_run = Some(run);
+        assert!(!needs_you_after_checks(&t));
+    }
+
+    #[test]
+    fn check_100_check_103_counting_and_ticking_lines() {
+        let mut agent = RailCheck::new("0000000b", CheckKind::Agent, "It shows");
+        agent.off = true;
+        let mut checks = RailChecks {
+            list: vec![command("0000000a", "cargo test"), agent],
+            ci: true,
+            ..RailChecks::default()
+        };
+        assert_eq!(ticked_on(&checks), 2, "the line ticked on and CI");
+        checks = ticked(&checks, "0000000b");
+        assert_eq!(ticked_on(&checks), 3);
+        checks = ticked(&ticked(&checks, "0000000a"), "0000000b");
+        checks.ci = false;
+        assert_eq!(ticked_on(&checks), 0, "Checks off");
+        assert_eq!(ticked(&checks, "gone"), checks);
+    }
+
+    #[test]
+    fn check_109_the_bar_has_a_segment_a_check_then_ci() {
+        let mut run = run_of(vec![
+            step_in(CheckState::Passed, "cargo fmt"),
+            step_in(CheckState::Running, "cargo test"),
+            CheckStep::pending("0000000e", CheckStepKind::Agent, "It shows", "It shows"),
+        ]);
+        run.before = Some(step_in(CheckState::Passed, "Before"));
+        assert_eq!(
+            bar_states(&run),
+            [CheckState::Passed, CheckState::Running, CheckState::Pending],
+            "no segment for the Before line"
+        );
+        let mut ci = CiWait::pending(0.0);
+        ci.prs.push(CiPr {
+            url: "https://github.com/o/r/pull/93".into(),
+            number: 93,
+            commit: None,
+            jobs: Vec::new(),
+        });
+        run.ci = Some(ci.clone());
+        assert_eq!(bar_states(&run).last(), Some(&CheckState::Pending));
+        ci.prs[0].jobs.push(nodus_domain::CiJob {
+            name: "test".into(),
+            state: CheckState::Running,
+            ms: None,
+            url: None,
+            run: None,
+            job: None,
+            reran: false,
+            tail: None,
+        });
+        run.ci = Some(ci.clone());
+        assert_eq!(bar_states(&run).last(), Some(&CheckState::Running));
+        for (state, seg) in [
+            (CiState::Passed, CheckState::Passed),
+            (CiState::Failed, CheckState::Failed),
+            (CiState::TooLong, CheckState::Failed),
+            (CiState::Skipped, CheckState::Skipped),
+            (CiState::CouldntRun, CheckState::CouldntRun),
+        ] {
+            ci.state = state;
+            run.ci = Some(ci.clone());
+            assert_eq!(bar_states(&run).last(), Some(&seg), "{state:?}");
+        }
+        assert!(shows_bar(&checking_on(run.clone(), "t", 41)));
+        let working = BoardTicket {
+            status: TicketStatus::Working,
+            ..checking_on(run, "t", 41)
+        };
+        assert!(!shows_bar(&working), "it goes when the ticket works again");
+    }
+
+    #[test]
+    fn check_111_a_checking_tickets_state_line() {
+        let min = 60_000.0;
+        let pending = |label: &str| CheckStep::pending(label, CheckStepKind::Command, label, label);
+        let mut run = run_of(vec![pending("cargo fmt"), pending("cargo test")]);
+        run.before = Some(fixed_before("npm ci", ""));
+        let mine = checking_on(run.clone(), "me", 41);
+        // Nothing has started yet, and nobody else's run.
+        assert_eq!(checking_line(&mine, [&mine], 0.0), "Checking · getting ready");
+        // Another ticket's commands run: it waits its turn (CHECK-014).
+        let mut theirs_run = run_of(vec![step_in(CheckState::Running, "cargo test")]);
+        theirs_run.rail = "code".into();
+        let theirs = checking_on(theirs_run, "them", 40);
+        assert_eq!(
+            checking_line(&mine, [&mine, &theirs], 0.0),
+            "Checking · waiting for T-40’s checks"
+        );
+        // Its own Before line runs.
+        run.before.as_mut().unwrap().state = CheckState::Running;
+        let mine = checking_on(run.clone(), "me", 41);
+        assert_eq!(checking_line(&mine, [&mine, &theirs], 0.0), "Checking · getting ready");
+        // A command runs: its label, and which of those that run here.
+        run.before.as_mut().unwrap().state = CheckState::Passed;
+        run.steps[0].state = CheckState::Passed;
+        run.steps[1].state = CheckState::Running;
+        let mine = checking_on(run.clone(), "me", 41);
+        assert_eq!(checking_line(&mine, [&mine], 0.0), "Checking · cargo test · 2 of 2");
+        // Claude fixes the setup.
+        run.fixing = true;
+        let mine = checking_on(run.clone(), "me", 41);
+        assert_eq!(checking_line(&mine, [&mine], 0.0), "Checking · fixing the setup");
+        // Only CI is left: its label and the time since the run began.
+        run.fixing = false;
+        run.steps[1].state = CheckState::Passed;
+        let mut ci = CiWait::pending(0.0);
+        ci.prs.push(CiPr {
+            url: "https://github.com/o/r/pull/93".into(),
+            number: 93,
+            commit: None,
+            jobs: Vec::new(),
+        });
+        run.ci = Some(ci);
+        let mine = checking_on(run.clone(), "me", 41);
+        assert_eq!(
+            checking_line(&mine, [&mine, &theirs], 12.0 * min),
+            "Checking · CI on #93 · 12m"
+        );
+        run.ci = Some(CiWait::pending(0.0));
+        let mine = checking_on(run, "me", 41);
+        assert_eq!(checking_line(&mine, [&mine], 65_000.0), "Checking · CI · 1m 5s");
+        // With no run on its rail yet, it's checking.
+        let bare = BoardTicket {
+            status: TicketStatus::Checking,
+            ..ticket("b", 42, "code")
+        };
+        assert_eq!(checking_line(&bare, [&bare], 0.0), "Checking");
     }
 }

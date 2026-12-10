@@ -212,8 +212,19 @@ pub fn lines(bits: &[Bit], width: f64, max: usize, measure: &dyn Fn(&str) -> f64
 /// RAIL-187, RAIL-188: a rail's sentence on this board: its links' other
 /// ends are rails by name, Claude cards on the board by title (not a
 /// terminal or an archived one, RAIL-105) and free notes by their words
-/// (RAIL-106).
-pub(crate) fn rail_sentence(board: &BoardSnapshot, rail: &BoardRail) -> Vec<Bit> {
+/// (RAIL-106). 28 CHECK-134: without `checks`, a server's board says
+/// nothing of a rail's checks.
+pub(crate) fn rail_sentence(board: &BoardSnapshot, rail: &BoardRail, checks: bool) -> Vec<Bit> {
+    let unchecked;
+    let rail = if checks || rail.checks.is_none() {
+        rail
+    } else {
+        unchecked = BoardRail {
+            checks: None,
+            ..rail.clone()
+        };
+        &unchecked
+    };
     text::sentence(rail, &board.links, |id| {
         if let Some(r) = board.rails.iter().find(|r| r.id == id) {
             return Some(End::Rail(r.name.clone()));
@@ -239,6 +250,7 @@ pub fn part_name(part: &Part) -> &'static str {
         Part::Order => "order",
         Part::Rail { .. } => "rail",
         Part::Told { .. } => "told",
+        Part::Checks => "checks",
     }
 }
 
@@ -269,7 +281,7 @@ impl BoardCanvas {
     /// rail's units: who works the tickets and the pace RAIL-023's menu,
     /// the job RAIL-031's dialog, the order the brain's rows, an arrow to
     /// a rail `Moves`, `Copies` and `Remove arrow`, one to a card or a
-    /// note `Remove arrow`.
+    /// note `Remove arrow`; 28 CHECK-105: its checks the checks menu.
     pub(crate) fn open_sentence_menu(
         &mut self,
         rail_id: &str,
@@ -285,6 +297,11 @@ impl BoardCanvas {
             return;
         };
         let me = cx.entity().downgrade();
+        if *part == Part::Checks {
+            let anchor = super::rail_checks::Anchor::Part(at.0, at.1, at.3);
+            self.open_checks_menu(rail_id, anchor, cx);
+            return;
+        }
         let items = match part {
             Part::Who | Part::Pace => self.pace_items(rail_id, &me),
             Part::Does => {
@@ -295,6 +312,7 @@ impl BoardCanvas {
             Part::Order => Self::brain_items(&rail, &me),
             Part::Rail { link } => self.arrow_items(link, true, &me),
             Part::Told { link } => self.arrow_items(link, false, &me),
+            Part::Checks => Vec::new(),
         };
         let Some(node) = self.node(rail_id) else { return };
         if items.is_empty() {
@@ -400,7 +418,7 @@ impl BoardCanvas {
                 json!({
                     "rail": r.id,
                     "name": r.name,
-                    "text": text::plain(&rail_sentence(board, r)),
+                    "text": text::plain(&rail_sentence(board, r, !self.checks_off)),
                     "shows": shows,
                     "hovered": hovered,
                     "parts": parts,

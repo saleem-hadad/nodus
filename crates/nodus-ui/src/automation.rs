@@ -82,8 +82,15 @@
 //!                                                  text, shows: lane | tooltip | none, hovered,
 //!                                                  parts: [{part: who | pace | does | order |
 //!                                                  rail | told, bit, text, link, x, y, w, h}]}]
-//!                                                  (RAIL-187's, parts as drawn in the lane), job:
-//!                                                  the rail whose What it does… is up | null}
+//!                                                  (RAIL-187's, parts as drawn in the lane; checks
+//!                                                  28 CHECK-105's), job: the rail whose What it
+//!                                                  does… is up | null, checks: {buttons: [{rail,
+//!                                                  text, x, y, w, h}] (CHECK-100), work: {rail:
+//!                                                  Claude's words in its footer} (CHECK-107), menu:
+//!                                                  {rail, hot, asking: add | change | null, field:
+//!                                                  {text, focused} | null, box: {x, y, w, h}, rows:
+//!                                                  [{part: before | line:<id> | ci | add | change |
+//!                                                  none | field, x, y, w, h}]} | null (CHECK-101)}}
 //! {"cmd":"bar"}                                   the board's prompt bar as last drawn (points):
 //!                                                  {text, target, into, open, focused, sending,
 //!                                                  takes, attached: [chips, BAR-046], pill: {x, y,

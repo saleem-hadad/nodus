@@ -94,8 +94,9 @@ pub(crate) fn picks(guesses: Option<&Guesses>) -> Vec<Pick> {
 
 /// RAIL-190: where ↑ or ↓ moves the lit choice among `picks`: with none
 /// lit, ↓ lights the first and ↑ the last; it stays put at an end, as the
-/// board's other menus do (UI-342).
-pub(crate) fn step(picks: &[Pick], hot: Option<&Pick>, key: &str) -> Option<Pick> {
+/// board's other menus do (UI-342). The checks menu's rows step so too
+/// (28 CHECK-101).
+pub(crate) fn step<P: PartialEq + Clone>(picks: &[P], hot: Option<&P>, key: &str) -> Option<P> {
     let last = picks.len().checked_sub(1)?;
     let at = hot.and_then(|h| picks.iter().position(|p| p == h));
     let next = match (at, key) {

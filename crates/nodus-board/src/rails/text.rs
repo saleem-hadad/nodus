@@ -548,6 +548,9 @@ pub enum Part {
     /// A card or a note told when each is done, by the link to it:
     /// `Remove arrow`.
     Told { link: String },
+    /// 28 CHECK-105: what makes each done (its commands, its agent checks,
+    /// CI): the checks menu (CHECK-101).
+    Checks,
 }
 
 /// What a link's other end is, for a rail's sentence (RAIL-188).
@@ -706,6 +709,8 @@ pub fn sentence(rail: &BoardRail, links: &[BoardLink], end: impl Fn(&str) -> Opt
         }
     }
     out.extend([part(order, Part::Order), said(".")]);
+    // 28 CHECK-105: what makes each done, while its checks run.
+    out.extend(checks_sentence(&CheckPlan::of(rail)));
     // Where they go.
     match after.as_slice() {
         [] => out.push(said(" Then they stay here, done.")),
@@ -751,6 +756,73 @@ pub fn sentence(rail: &BoardRail, links: &[BoardLink], end: impl Fn(&str) -> Opt
 /// RAIL-187: the sentence as plain words, as the header's tooltip says it.
 pub fn plain(bits: &[Bit]) -> String {
     bits.iter().map(|b| b.text.as_str()).collect()
+}
+
+/// 28 CHECK-105: how many commands the sentence names before `and <n>
+/// more`.
+const SENTENCE_COMMANDS: usize = 4;
+
+/// CHECK-105: the commands' labels as the sentence says them, joined by
+/// `, ` and ` and `: each leaves out the words it starts with that the
+/// label before it starts with too, as long as a word is left (`cargo
+/// fmt, clippy and test`); after four, `and <n> more`.
+pub fn command_labels(labels: &[String]) -> String {
+    let words: Vec<Vec<&str>> = labels.iter().map(|l| l.split_whitespace().collect()).collect();
+    let said: Vec<String> = words
+        .iter()
+        .enumerate()
+        .map(|(i, these)| {
+            let shared = i
+                .checked_sub(1)
+                .map_or(0, |b| these.iter().zip(&words[b]).take_while(|(a, b)| a == b).count());
+            these[shared.min(these.len().saturating_sub(1))..].join(" ")
+        })
+        .collect();
+    if said.len() <= SENTENCE_COMMANDS {
+        let names: Vec<&str> = said.iter().map(String::as_str).collect();
+        return joined(&names, "and");
+    }
+    format!(
+        "{} and {} more",
+        said[..SENTENCE_COMMANDS].join(", "),
+        said.len() - SENTENCE_COMMANDS
+    )
+}
+
+/// CHECK-105: the sentence after who works the tickets, while a rail's
+/// checks run: ` It’s done once <parts>.`, its parts the commands that run
+/// here (`cargo test passes in its worktree`), the agent checks
+/// (`Claude’s check passes`) and CI (`CI is green`), each a menu. Nothing
+/// while it checks nothing.
+fn checks_sentence(plan: &CheckPlan<'_>) -> Vec<Bit> {
+    if !plan.runs() {
+        return Vec::new();
+    }
+    let mut parts: Vec<(String, &str)> = Vec::new();
+    let commands: Vec<String> = plan.commands.iter().map(|c| c.label()).collect();
+    match commands.len() {
+        0 => {}
+        1 => parts.push((command_labels(&commands), " passes in its worktree")),
+        _ => parts.push((command_labels(&commands), " pass in its worktree")),
+    }
+    match plan.agents.len() {
+        0 => {}
+        1 => parts.push(("Claude’s check".to_owned(), " passes")),
+        n => parts.push((format!("Claude’s {n} checks"), " pass")),
+    }
+    if plan.ci {
+        parts.push(("CI".to_owned(), " is green"));
+    }
+    let n = parts.len();
+    let mut out = vec![said(" It’s done once ")];
+    for (i, (words, after)) in parts.into_iter().enumerate() {
+        if i > 0 {
+            out.push(said(if i + 1 == n { " and " } else { ", " }));
+        }
+        out.extend([part(words, Part::Checks), said(after)]);
+    }
+    out.push(said("."));
+    out
 }
 
 #[cfg(test)]
@@ -1603,5 +1675,108 @@ mod tests {
         };
         let kinds: Vec<Part> = sentence(&none, &[], ends).into_iter().filter_map(|b| b.part).collect();
         assert_eq!(kinds, vec![Part::Who, Part::Order]);
+    }
+
+    // ---- the checks in the sentence (28 CHECK-105) ----
+
+    fn builds(list: Vec<RailCheck>, ci: bool) -> BoardRail {
+        BoardRail {
+            pace: 1,
+            does: Some("builds each ticket".into()),
+            checks: Some(RailChecks {
+                list,
+                ci,
+                ..RailChecks::default()
+            }),
+            ..rail("building")
+        }
+    }
+
+    fn command(id: &str, text: &str) -> RailCheck {
+        RailCheck::new(id, CheckKind::Command, text)
+    }
+
+    #[test]
+    fn check_105_the_specs_example() {
+        let rail = builds(
+            vec![
+                command("00000001", "cargo fmt --all --check"),
+                command("00000002", "cargo clippy --workspace --all-targets -- -D warnings"),
+                command("00000003", "cargo test --workspace"),
+            ],
+            true,
+        );
+        let links = [link("out", "building", "release", 1.0, None)];
+        assert_eq!(
+            said_for(&rail, &links),
+            "A fresh session builds each ticket, 1 at a time, oldest first. It’s done once cargo fmt, clippy and test pass in its worktree and CI is green. Then they move to Release."
+        );
+        // Each of the sentence's checks parts opens the checks menu.
+        let parts: Vec<(String, Part)> = sentence(&rail, &links, ends)
+            .into_iter()
+            .filter_map(|b| b.part.map(|p| (b.text, p)))
+            .filter(|(_, p)| *p == Part::Checks)
+            .collect();
+        assert_eq!(
+            parts,
+            vec![
+                ("cargo fmt, clippy and test".into(), Part::Checks),
+                ("CI".into(), Part::Checks)
+            ]
+        );
+    }
+
+    #[test]
+    fn check_105_one_of_each_and_what_doesnt_run() {
+        let mut agent = RailCheck::new("00000002", CheckKind::Agent, "The PR shows it in light and dark");
+        let mut list = vec![command("00000001", "npm test"), agent.clone()];
+        assert!(
+            said_for(&builds(list.clone(), false), &[]).contains(
+                "oldest first. It’s done once npm test passes in its worktree and Claude’s check passes. Then"
+            )
+        );
+        agent.id = "00000003".into();
+        agent.text = "The changelog says what changed".into();
+        list.push(agent);
+        assert!(
+            said_for(&builds(list.clone(), true), &[])
+                .contains("It’s done once npm test passes in its worktree, Claude’s 2 checks pass and CI is green.")
+        );
+        // Lines ticked off, and what only CI runs, aren't said.
+        list[0].off = true;
+        list[1].off = true;
+        let mut e2e = command("00000004", "npm run e2e");
+        e2e.ci_only = true;
+        list.push(e2e);
+        assert!(said_for(&builds(list.clone(), false), &[]).contains("It’s done once Claude’s check passes."));
+        // A rail that checks nothing, or has no session, says nothing of them.
+        list[2].off = true;
+        assert!(!said_for(&builds(list.clone(), false), &[]).contains("done once"));
+        let none = BoardRail {
+            processor: RailProcessor::None,
+            ..builds(vec![command("00000001", "npm test")], true)
+        };
+        assert!(!said_for(&none, &[]).contains("done once"));
+        assert!(said_for(&builds(Vec::new(), true), &[]).contains("first. It’s done once CI is green. Then"));
+    }
+
+    #[test]
+    fn check_105_labels_leave_out_what_the_one_before_starts_with() {
+        let labels = |l: &[&str]| command_labels(&l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        assert_eq!(
+            labels(&["cargo fmt", "cargo clippy", "cargo test"]),
+            "cargo fmt, clippy and test"
+        );
+        assert_eq!(labels(&["npm run lint", "npm run test"]), "npm run lint and test");
+        assert_eq!(labels(&["npm run lint", "npm test"]), "npm run lint and test");
+        // A word is always left.
+        assert_eq!(labels(&["cargo test", "cargo test"]), "cargo test and test");
+        assert_eq!(labels(&["make", "make"]), "make and make");
+        assert_eq!(labels(&["pytest"]), "pytest");
+        // After four, `and <n> more`.
+        assert_eq!(
+            labels(&["a x", "a y", "b z", "c", "d", "e"]),
+            "a x, y, b z, c and 2 more"
+        );
     }
 }

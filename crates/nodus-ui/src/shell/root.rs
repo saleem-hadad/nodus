@@ -232,6 +232,11 @@ impl Shell {
                 cx.stop_propagation();
                 return;
             }
+            // 28 CHECK-101: so does a rail's checks menu.
+            if !typing && board.update(cx, |b, cx| b.checks_key(e, window, cx)) {
+                cx.stop_propagation();
+                return;
+            }
             if board.update(cx, |b, cx| b.on_key_down(e, typing, cx)) {
                 cx.stop_propagation();
                 return;

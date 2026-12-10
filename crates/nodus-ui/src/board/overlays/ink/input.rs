@@ -116,6 +116,11 @@ impl BoardCanvas {
             self.ink_take(window, cx);
             return;
         }
+        // 28 CHECK-101: so does the checks menu.
+        if self.checks_pressed_away(e.position, window, cx) && on_board {
+            self.ink_take(window, cx);
+            return;
+        }
         if e.button != MouseButton::Left || self.space {
             return;
         }

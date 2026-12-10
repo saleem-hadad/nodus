@@ -118,7 +118,8 @@ pub fn open_count(on: &[&BoardTicket]) -> String {
         0 => {}
         n => parts.push(format!("{n} waiting")),
     }
-    // 28 CHECK-034: a checking ticket is still running, as the footer says.
+    // 28 CHECK-034: a checking ticket is still running here (the footer
+    // counts it apart, CHECK-107).
     match count(TicketStatus::Working) + count(TicketStatus::Checking) {
         0 => {}
         n => parts.push(format!("{n} running")),

@@ -62,24 +62,42 @@ struct MachineSection: View {
                 Note(problem)
             }
         } header: {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(machine.name)
-                    .font(.headline)
-                    .foregroundStyle(Theme.text)
-                Text(machine.hello?.kind == .mac ? "Mac" : "Server")
-                    .foregroundStyle(Theme.text3)
-                Spacer(minLength: 8)
-                if machine.projects != nil, let state = ConnectionWords(machine) {
-                    Text(state.text)
-                        .font(.footnote)
-                        .foregroundStyle(Theme.text3)
-                        .lineLimit(1)
-                        .accessibilityIdentifier("machine-state")
+            // Its state beside its name, or under it where that doesn't fit,
+            // as in an iPad's sidebar: when it was last seen is the point.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    title
+                    Spacer(minLength: 8)
+                    state
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    title
+                    state
                 }
             }
             .textCase(nil)
         }
         .listRowBackground(Theme.elevated.color)
+    }
+
+    private var title: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(machine.name)
+                .font(.headline)
+                .foregroundStyle(Theme.text)
+            Text(machine.kind == .mac ? "Mac" : "Server")
+                .foregroundStyle(Theme.text3)
+        }
+    }
+
+    @ViewBuilder private var state: some View {
+        if machine.projects != nil, let state = ConnectionWords(machine) {
+            Text(state.text)
+                .font(.footnote)
+                .foregroundStyle(Theme.text3)
+                .lineLimit(1)
+                .accessibilityIdentifier("machine-state")
+        }
     }
 }
 

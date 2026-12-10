@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use nodus_domain::ServerState;
-use nodus_remote::{CallError, DISCONNECTED, Remote, RemoteEvent, Status};
+use nodus_remote::{CallError, DISCONNECTED, Remote, RemoteEvent, Status, TOKEN_REFUSED};
 use serde_json::{Map, Value};
 use tokio::task::AbortHandle;
 
@@ -62,6 +62,9 @@ pub struct MachineStatus {
     pub hello: Option<String>,
     /// Why it's offline, when it is.
     pub error: Option<String>,
+    /// It's offline because it turned the token down: the phone was removed
+    /// there, so it isn't asleep, and needs pairing again.
+    pub token_refused: bool,
 }
 
 impl From<Status> for MachineStatus {
@@ -74,6 +77,7 @@ impl From<Status> for MachineStatus {
                 ServerState::ProtocolMismatch => ConnectionState::ProtocolMismatch,
             },
             hello: status.hello.as_ref().map(json),
+            token_refused: status.error.as_deref() == Some(TOKEN_REFUSED),
             error: status.error,
         }
     }

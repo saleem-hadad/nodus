@@ -13,23 +13,41 @@
 //! answers null, and a call with no answer fails in the fake machine's words.
 //! Every call is appended to the record file, when there is one, as a JSON
 //! line `{ "call", "args" }`.
+//!
+//! It pairs phones as a Mac or a server does (MOB-011…MOB-022), and has a few
+//! routes of its own for tests, outside the wire:
+//!
+//! ```text
+//! GET  /fake/pair-link[?as=mac|server]  a pairing link with a fresh code, as text: nodus://pair#…
+//! POST /api/pair/redeem                 { code, deviceName, platform } → { token }, a token it takes from then on
+//! POST /fake/spare                      → { url }: another fake machine on a free port, with tokens of its own
+//! POST /fake/stop                       stops this one, as a machine that went to sleep
+//! ```
+//!
+//! The link names it as the Mac when its hello says `mac`, else as a server.
+//! Each code works once, for 10 minutes. A redeem is recorded as the call
+//! `pair:redeem`, with the phone's name and platform but not the code.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use nodus_domain::Event;
 use nodus_transcripts::chat::{CHAT_CHUNK_BYTES, read_chunk};
 use nodus_wire::{
-    Answer, CallError, CallFrame, Frame, HELLO_PATH, Hello, MAX_FRAME, PROVE_PATH, Proof, SOCKET_PATH, hint, proof,
+    Answer, CallError, CallFrame, Frame, HELLO_PATH, Hello, HttpError, MAX_FRAME, MachineKind, PAIR_LINK_VERSION,
+    PAIR_REDEEM_PATH, PROVE_PATH, PairLink, PairMachine, PairRedeem, PairRedeemed, Proof, SOCKET_PATH, hint, proof,
     secret_hash,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio::task::{AbortHandle, JoinSet};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
@@ -39,8 +57,21 @@ use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 /// The token a fake machine takes unless it's told another.
 pub const TOKEN: &str = "dev";
 
-/// The longest request head it reads.
+/// The longest request head it reads, and the longest body.
 const MAX_HEAD: usize = 16 * 1024;
+const MAX_BODY: usize = 64 * 1024;
+
+/// How long a pairing code lives (MOB-012).
+const CODE_LIVES: Duration = Duration::from_secs(10 * 60);
+
+/// What a code that's unknown, used or expired gets, in a server's words
+/// (MOB-022).
+const CODE_GONE: &str = "That code has expired or was used. Show a new one on your Mac.";
+
+/// The fake machine's routes for tests.
+const PAIR_LINK_PATH: &str = "/fake/pair-link";
+const SPARE_PATH: &str = "/fake/spare";
+const STOP_PATH: &str = "/fake/stop";
 
 /// What a fake machine answers from, and with which token.
 pub struct Fixtures {
@@ -49,6 +80,7 @@ pub struct Fixtures {
     hello: Hello,
     events: Vec<Event>,
     record: Option<Mutex<File>>,
+    record_path: Option<PathBuf>,
 }
 
 impl Fixtures {
@@ -63,7 +95,7 @@ impl Fixtures {
         } else {
             Vec::new()
         };
-        let record = match record {
+        let file = match record {
             Some(path) => Some(Mutex::new(OpenOptions::new().create(true).append(true).open(path)?)),
             None => None,
         };
@@ -72,8 +104,15 @@ impl Fixtures {
             token: token.to_owned(),
             hello,
             events,
-            record,
+            record: file,
+            record_path: record.map(Path::to_owned),
         })
+    }
+
+    /// The same fixtures again, for a spare machine, with the same record
+    /// file.
+    fn again(&self) -> io::Result<Self> {
+        Self::load(&self.dir, &self.token, self.record_path.as_deref())
     }
 
     /// The answer to one call.
@@ -108,9 +147,9 @@ impl Fixtures {
         serde_json::to_value(chunk).unwrap_or(Value::Null)
     }
 
-    fn record(&self, call: &CallFrame) {
+    fn record(&self, call: &str, args: &Value) {
         if let Some(file) = &self.record {
-            let line = json!({ "call": call.call, "args": call.args });
+            let line = json!({ "call": call, "args": args });
             let mut file = file.lock().unwrap_or_else(PoisonError::into_inner);
             let _ = writeln!(file, "{line}");
         }
@@ -120,6 +159,99 @@ impl Fixtures {
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
     let text = fs::read_to_string(path)?;
     nodus_domain::json::from_str(&text).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+}
+
+/// One running fake machine: its fixtures, the tokens it takes (its own,
+/// and each one a phone redeemed), the codes it made, and its spares.
+struct State {
+    fixtures: Fixtures,
+    url: String,
+    tokens: Mutex<Vec<String>>,
+    codes: Mutex<Vec<(String, Instant)>>,
+    minted: AtomicU64,
+    spares: Mutex<Vec<FakeMachine>>,
+    stopping: Notify,
+}
+
+impl State {
+    /// The token whose hash's hint this is (SRV-030).
+    fn token_hinted(&self, given: &str) -> Option<String> {
+        let tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+        tokens.iter().find(|token| hint(&secret_hash(token)) == given).cloned()
+    }
+
+    fn takes(&self, token: &str) -> bool {
+        let tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+        tokens.iter().any(|kept| kept == token)
+    }
+
+    /// Something no other code or token is: not secret, as nothing a fake
+    /// machine keeps is.
+    fn mint(&self, kind: &str) -> String {
+        let n = self.minted.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        format!("fake-{kind}-{n}-{nanos:x}")
+    }
+
+    /// A pairing link with a fresh code (MOB-011), naming this machine as
+    /// the Mac or as a server.
+    fn pair_link(&self, query: &str) -> String {
+        let code = self.mint("code");
+        self.codes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((code.clone(), Instant::now()));
+        let me = PairMachine {
+            url: self.url.clone(),
+            name: self.fixtures.hello.name.clone(),
+            code,
+        };
+        let as_mac = match query_value(query, "as") {
+            "mac" => true,
+            "server" => false,
+            _ => self.fixtures.hello.kind == MachineKind::Mac,
+        };
+        let link = if as_mac {
+            PairLink {
+                v: PAIR_LINK_VERSION,
+                mac: Some(me),
+                servers: Vec::new(),
+            }
+        } else {
+            PairLink {
+                v: PAIR_LINK_VERSION,
+                mac: None,
+                servers: vec![me],
+            }
+        };
+        link.to_link()
+    }
+
+    /// `POST /api/pair/redeem` (MOB-022): a live code, used up, for a new
+    /// token this machine takes from now on.
+    fn redeem(&self, body: &[u8]) -> Result<PairRedeemed, (&'static str, String)> {
+        let redeem: PairRedeem = serde_json::from_slice(body).map_err(|err| ("400 Bad Request", err.to_string()))?;
+        self.fixtures.record(
+            "pair:redeem",
+            &json!({ "deviceName": redeem.device_name, "platform": redeem.platform }),
+        );
+        let mut codes = self.codes.lock().unwrap_or_else(PoisonError::into_inner);
+        codes.retain(|(_, made)| made.elapsed() < CODE_LIVES);
+        let at = codes
+            .iter()
+            .position(|(code, _)| *code == redeem.code)
+            .ok_or(("401 Unauthorized", CODE_GONE.to_owned()))?;
+        codes.remove(at);
+        let token = self.mint("token");
+        self.tokens
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(token.clone());
+        Ok(PairRedeemed { token })
+    }
 }
 
 /// A fake machine, listening until it's stopped or dropped.
@@ -132,16 +264,37 @@ impl FakeMachine {
     /// Listens on `bind` (`127.0.0.1:7420`; port 0 picks one) and answers
     /// from `fixtures`.
     pub async fn start(bind: &str, fixtures: Fixtures) -> io::Result<Self> {
-        let listener = TcpListener::bind(bind).await?;
+        Self::listen(TcpListener::bind(bind).await?, fixtures)
+    }
+
+    /// Answers on `listener`. Not async, so a fake machine's own route can
+    /// start a spare.
+    fn listen(listener: TcpListener, fixtures: Fixtures) -> io::Result<Self> {
         let address = listener.local_addr()?;
-        let fixtures = Arc::new(fixtures);
+        let state = Arc::new(State {
+            tokens: Mutex::new(vec![fixtures.token.clone()]),
+            fixtures,
+            url: format!("http://{address}"),
+            codes: Mutex::new(Vec::new()),
+            minted: AtomicU64::new(0),
+            spares: Mutex::new(Vec::new()),
+            stopping: Notify::new(),
+        });
         let serving = tokio::spawn(async move {
             // Dropped with the task, which ends every connection with it.
             let mut connections = JoinSet::new();
-            while let Ok((stream, _)) = listener.accept().await {
-                connections.spawn(serve(stream, Arc::clone(&fixtures)));
-                while connections.try_join_next().is_some() {}
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let Ok((stream, _)) = accepted else { break };
+                        connections.spawn(serve(stream, Arc::clone(&state)));
+                        while connections.try_join_next().is_some() {}
+                    }
+                    () = state.stopping.notified() => break,
+                }
             }
+            // A stopped machine's spares go with it.
+            state.spares.lock().unwrap_or_else(PoisonError::into_inner).clear();
         })
         .abort_handle();
         Ok(Self { address, serving })
@@ -166,62 +319,110 @@ impl Drop for FakeMachine {
 
 /// One connection: its proof, then its socket, as the wire's client opens
 /// them on one connection (SRV-030). The socket opens only after a proof.
-async fn serve(mut stream: TcpStream, fixtures: Arc<Fixtures>) {
-    let hash = secret_hash(&fixtures.token);
-    let mut proved = false;
+/// The other routes answer once and close, as the client expects.
+async fn serve(mut stream: TcpStream, state: Arc<State>) {
+    let mut proved = None;
     while let Some(head) = read_head(&mut stream).await {
+        let method = head.split(' ').next().unwrap_or_default();
         let target = head.split(' ').nth(1).unwrap_or_default();
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
-        if path == HELLO_PATH {
-            let body = nodus_domain::json::to_string(&fixtures.hello).unwrap_or_default();
-            let _ = respond(&mut stream, "200 OK", &body).await;
-            return;
-        }
-        if path == PROVE_PATH {
-            let given = |key: &str| {
-                query
-                    .split('&')
-                    .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))
-                    .unwrap_or_default()
-                    .to_owned()
-            };
-            if given("hint") != hint(&hash) {
-                // As a server does for a token it doesn't keep.
+        match (method, path) {
+            (_, HELLO_PATH) => {
+                let body = nodus_domain::json::to_string(&state.fixtures.hello).unwrap_or_default();
+                let _ = respond(&mut stream, "200 OK", &body).await;
+                return;
+            }
+            (_, PROVE_PATH) => {
+                let Some(token) = state.token_hinted(query_value(query, "hint")) else {
+                    // As a server does for a token it doesn't keep.
+                    let _ = respond(&mut stream, "404 Not Found", "").await;
+                    return;
+                };
+                let body = json!(Proof {
+                    proof: proof(&secret_hash(&token), query_value(query, "nonce"))
+                });
+                if respond(&mut stream, "200 OK", &body.to_string()).await.is_err() {
+                    return;
+                }
+                proved = Some(token);
+            }
+            (_, SOCKET_PATH) => {
+                let authorized = header(&head, "authorization")
+                    .and_then(|value| {
+                        value
+                            .get(..7)
+                            .filter(|b| b.eq_ignore_ascii_case("bearer "))
+                            .map(|_| &value[7..])
+                    })
+                    .is_some_and(|token| proved.as_deref() == Some(token) && state.takes(token));
+                let Some(key) = header(&head, "sec-websocket-key").filter(|_| authorized) else {
+                    let _ = respond(&mut stream, "401 Unauthorized", "").await;
+                    return;
+                };
+                let accept = derive_accept_key(key.as_bytes());
+                let upgrade = format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                );
+                if stream.write_all(upgrade.as_bytes()).await.is_err() {
+                    return;
+                }
+                let config = WebSocketConfig::default()
+                    .max_message_size(Some(MAX_FRAME))
+                    .max_frame_size(Some(MAX_FRAME));
+                let socket = WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await;
+                talk(socket, &state.fixtures).await;
+                return;
+            }
+            ("POST", PAIR_REDEEM_PATH) => {
+                let Some(body) = read_body(&mut stream, &head).await else {
+                    return;
+                };
+                let _ = match state.redeem(&body) {
+                    Ok(redeemed) => respond(&mut stream, "200 OK", &json!(redeemed).to_string()).await,
+                    Err((status, message)) => {
+                        respond(&mut stream, status, &json!(HttpError { message }).to_string()).await
+                    }
+                };
+                return;
+            }
+            ("GET", PAIR_LINK_PATH) => {
+                let link = state.pair_link(query);
+                let _ = respond_as(&mut stream, "200 OK", "text/plain; charset=utf-8", &link).await;
+                return;
+            }
+            ("POST", SPARE_PATH) => {
+                let spare = match (state.fixtures.again(), TcpListener::bind("127.0.0.1:0").await) {
+                    (Ok(fixtures), Ok(listener)) => FakeMachine::listen(listener, fixtures),
+                    (Err(err), _) | (_, Err(err)) => Err(err),
+                };
+                let _ = match spare {
+                    Ok(spare) => {
+                        let body = json!({ "url": spare.url() }).to_string();
+                        state.spares.lock().unwrap_or_else(PoisonError::into_inner).push(spare);
+                        respond(&mut stream, "200 OK", &body).await
+                    }
+                    Err(err) => {
+                        respond(
+                            &mut stream,
+                            "500 Internal Server Error",
+                            &json!({ "message": err.to_string() }).to_string(),
+                        )
+                        .await
+                    }
+                };
+                return;
+            }
+            ("POST", STOP_PATH) => {
+                let _ = respond(&mut stream, "200 OK", "{}").await;
+                let _ = stream.shutdown().await;
+                state.stopping.notify_one();
+                return;
+            }
+            _ => {
                 let _ = respond(&mut stream, "404 Not Found", "").await;
                 return;
             }
-            let body = json!(Proof {
-                proof: proof(&hash, &given("nonce"))
-            });
-            if respond(&mut stream, "200 OK", &body.to_string()).await.is_err() {
-                return;
-            }
-            proved = true;
-            continue;
         }
-        if path == SOCKET_PATH {
-            let bearer = format!("bearer {}", fixtures.token);
-            let authorized = header(&head, "authorization").is_some_and(|value| value.eq_ignore_ascii_case(&bearer));
-            let Some(key) = header(&head, "sec-websocket-key").filter(|_| proved && authorized) else {
-                let _ = respond(&mut stream, "401 Unauthorized", "").await;
-                return;
-            };
-            let accept = derive_accept_key(key.as_bytes());
-            let upgrade = format!(
-                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
-            );
-            if stream.write_all(upgrade.as_bytes()).await.is_err() {
-                return;
-            }
-            let config = WebSocketConfig::default()
-                .max_message_size(Some(MAX_FRAME))
-                .max_frame_size(Some(MAX_FRAME));
-            let socket = WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await;
-            talk(socket, &fixtures).await;
-            return;
-        }
-        let _ = respond(&mut stream, "404 Not Found", "").await;
-        return;
     }
 }
 
@@ -238,7 +439,7 @@ async fn talk(socket: WebSocketStream<TcpStream>, fixtures: &Fixtures) {
             continue;
         };
         if let Ok(Frame::Call(call)) = Frame::parse(frame.as_str()) {
-            fixtures.record(&call);
+            fixtures.record(&call.call, &call.args);
             let answer = Frame::Answer(Answer {
                 id: call.id,
                 result: fixtures.answer(&call),
@@ -252,6 +453,14 @@ async fn talk(socket: WebSocketStream<TcpStream>, fixtures: &Fixtures) {
 
 fn text(frame: &Frame) -> Message {
     Message::Text(Utf8Bytes::from(frame.to_text()))
+}
+
+/// A query's value by its key, or empty.
+fn query_value<'a>(query: &'a str, key: &str) -> &'a str {
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))
+        .unwrap_or_default()
 }
 
 /// A request's head, read byte by byte so nothing after it is taken. None
@@ -268,6 +477,18 @@ async fn read_head(stream: &mut TcpStream) -> Option<String> {
     String::from_utf8(head).ok()
 }
 
+/// The body after `head`, as long as its `Content-Length` says, up to
+/// [`MAX_BODY`].
+async fn read_body(stream: &mut TcpStream, head: &str) -> Option<Vec<u8>> {
+    let length = header(head, "content-length")?
+        .parse::<usize>()
+        .ok()
+        .filter(|&len| len <= MAX_BODY)?;
+    let mut body = vec![0u8; length];
+    stream.read_exact(&mut body).await.ok()?;
+    Some(body)
+}
+
 /// A header's value, by its lowercase name.
 fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     head.split("\r\n").skip(1).find_map(|line| {
@@ -278,8 +499,12 @@ fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 
 /// An answer that leaves the connection open for the next request.
 async fn respond(stream: &mut TcpStream, status: &str, body: &str) -> io::Result<()> {
+    respond_as(stream, status, "application/json", body).await
+}
+
+async fn respond_as(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) -> io::Result<()> {
     let answer = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(answer.as_bytes()).await

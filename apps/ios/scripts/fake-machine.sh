@@ -6,7 +6,12 @@
 # target/nodus-mobile/fake-machine/url, where the tests read it. The calls
 # it gets go to calls.jsonl beside it.
 #
-#   apps/ios/scripts/fake-machine.sh start|stop
+#   apps/ios/scripts/fake-machine.sh start|stop|link
+#
+# `link` prints a pairing link with a fresh code (MOB-011), naming the fake
+# machine as the Mac its hello says it is:
+#
+#   xcrun simctl openurl booted "$(apps/ios/scripts/fake-machine.sh link)"
 #
 # A test run on several simulators starts and stops it once for each, at
 # their own times, so they share one: `start` counts a user in, `stop`
@@ -94,8 +99,16 @@ case "${1:-}" in
       kill_it
     fi
     ;;
+  link)
+    if ! running; then
+      echo "No fake machine running: $0 start" >&2
+      exit 1
+    fi
+    curl -fsS "$(cat "$dir/url")/fake/pair-link"
+    echo
+    ;;
   *)
-    echo "usage: $0 start|stop" >&2
+    echo "usage: $0 start|stop|link" >&2
     exit 2
     ;;
 esac

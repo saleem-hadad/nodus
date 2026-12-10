@@ -18,6 +18,12 @@ struct ProjectsList: View {
             ForEach(machines.all) { machine in
                 MachineSection(machine: machine)
             }
+            if machines.allAway {
+                Section {
+                    TurnOnTailscale()
+                }
+                .listRowBackground(Theme.elevated.color)
+            }
         }
         // The same cards on an iPad's sidebar as on an iPhone.
         .listStyle(.insetGrouped)
@@ -42,6 +48,8 @@ struct MachineSection: View {
             if let projects = machine.projects {
                 ForEach(machine.listed) { project in
                     ProjectRow(project: project, stats: machine.stats[project.id])
+                        // As they last were, dimmed, while it's away (MOB-111).
+                        .opacity(machine.away ? 0.5 : 1)
                         .tag(ProjectRef(machine: machine.id, project: project.id))
                 }
                 if projects.isEmpty {
@@ -66,6 +74,7 @@ struct MachineSection: View {
                         .font(.footnote)
                         .foregroundStyle(Theme.text3)
                         .lineLimit(1)
+                        .accessibilityIdentifier("machine-state")
                 }
             }
             .textCase(nil)
@@ -74,8 +83,9 @@ struct MachineSection: View {
     }
 }
 
-/// How a machine that isn't connected reads, as the Mac's Settings words it
-/// (`status_text`), or nil when it's connected.
+/// How a machine that isn't connected reads, or nil when it's connected:
+/// away, as MOB-111 words it, or as the Mac's Settings words the rest
+/// (`status_text`).
 struct ConnectionWords {
     var text: String
     var busy = false
@@ -90,8 +100,10 @@ struct ConnectionWords {
             }
         case .connecting:
             self.init(text: "Connecting…", busy: true)
+        case .offline where machine.status.tokenRefused:
+            self.init(text: Away.removed)
         case .offline:
-            self.init(text: machine.status.error.map { "Offline: \($0)" } ?? "Offline")
+            self.init(text: Away.header(kind: machine.kind, lastSeen: machine.lastSeen))
         case .protocolMismatch:
             self.init(text: "It runs another version of Nodus")
         }
@@ -150,18 +162,31 @@ private struct Note: View {
     }
 }
 
-/// No machine yet: the app's mark, and where pairing starts.
+/// No machine yet (MOB-010): the app's mark, where pairing starts, and the
+/// ways in: the app's Scan on a phone with a camera, and `Paste Link`.
 struct NoMachines: View {
+    @Environment(Pairing.self) private var pairing
+
     var body: some View {
         VStack(spacing: 12) {
             Sparkle(size: 28)
             Text("No machines yet")
                 .font(.headline)
                 .foregroundStyle(Theme.text)
-            Text("Pair this phone in Nodus on your Mac: Settings → Phones.")
+            Text("Scan the code in Nodus on your Mac: Settings → Phones.")
                 .font(.subheadline)
                 .foregroundStyle(Theme.text2)
                 .multilineTextAlignment(.center)
+            VStack(spacing: 8) {
+                if Pairing.canScan {
+                    Button("Scan Code") { pairing.sheet = .scan }
+                        .buttonStyle(.borderedProminent)
+                }
+                Button("Paste Link") { pairing.sheet = .paste }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("paste-link")
+            }
+            .padding(.top, 8)
         }
         .padding(32)
     }

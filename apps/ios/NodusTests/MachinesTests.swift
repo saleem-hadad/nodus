@@ -30,7 +30,17 @@ struct MachinesTests {
 
     @MainActor
     @Test func noArgumentsNoMachines() {
-        #expect(Machines(dev: nil).all.isEmpty)
+        let store = MachineStore(
+            folder: FileManager.default.temporaryDirectory.appending(path: "nodus-tests-\(UUID().uuidString)"),
+            service: "dev.saleem.nodus.ios.tests.\(UUID().uuidString)")
+        #expect(Machines(store: store, dev: nil).all.isEmpty)
+    }
+
+    /// `-NodusForgetMachines` starts a debug build from nothing, for the UI
+    /// tests.
+    @Test func theLaunchArgumentsCanForgetTheMachines() {
+        #expect(DevFlags.forgetMachines(arguments: ["Nodus", "-NodusForgetMachines"]))
+        #expect(!DevFlags.forgetMachines(arguments: ["Nodus"]))
     }
 
     /// MOB-110: the Mac grid's order, the most recently opened first and

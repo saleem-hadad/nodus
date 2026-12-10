@@ -33,7 +33,7 @@ struct MachinesTests {
         let store = MachineStore(
             folder: FileManager.default.temporaryDirectory.appending(path: "nodus-tests-\(UUID().uuidString)"),
             service: "dev.saleem.nodus.ios.tests.\(UUID().uuidString)")
-        #expect(Machines(store: store, dev: nil).all.isEmpty)
+        #expect(Machines(store: store, dev: []).all.isEmpty)
     }
 
     /// `-NodusForgetMachines` starts a debug build from nothing, for the UI

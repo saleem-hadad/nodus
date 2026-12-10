@@ -44,9 +44,11 @@ enum FakeMachine {
     }
 
     /// Another fake machine on a free port, with tokens of its own, which a
-    /// test can stop without stopping the one other simulators share.
-    static func spare() throws -> String {
-        let answer = try request("POST", "\(try url())/fake/spare")
+    /// test can stop without stopping the one other simulators share. With
+    /// a `state`, it answers from that state of the fixtures (`none`,
+    /// `many`, `box`).
+    static func spare(state: String? = nil) throws -> String {
+        let answer = try request("POST", "\(try url())/fake/spare" + (state.map { "?state=\($0)" } ?? ""))
         guard let fields = try JSONSerialization.jsonObject(with: Data(answer.utf8)) as? [String: Any],
             let url = fields["url"] as? String
         else { throw Failed(what: "spare", answer: answer) }
@@ -56,6 +58,12 @@ enum FakeMachine {
     /// Stops a spare, as a Mac stops answering when it goes to sleep.
     static func stop(_ machine: String) throws {
         _ = try request("POST", "\(machine)/fake/stop")
+    }
+
+    /// Has a spare answer from another state from now on, or from the
+    /// fixtures as they are, and tell the app with the state's events.
+    static func state(_ machine: String, _ name: String?) throws {
+        _ = try request("POST", "\(machine)/fake/state" + (name.map { "?name=\($0)" } ?? ""))
     }
 
     /// One request, waited for: its body.
@@ -128,14 +136,14 @@ enum Look: String {
         XCTFail("The window never turned \(rawValue): its background is \(seen), not \(window)")
     }
 
-    /// The screen's colour low in its middle, below the list on an iPhone
-    /// and in the empty detail on an iPad; or 24 points above the bottom of
-    /// `element`, in its middle.
+    /// The screen's colour low down, 6 points in from its left edge: the
+    /// margin beside a list's cards, however full the list is; or 24 points
+    /// above the bottom of `element`, in its middle.
     @MainActor
     static func background(in element: XCUIElement? = nil) -> (UInt8, UInt8, UInt8) {
         let image = XCUIScreen.main.screenshot().image
         guard let picture = image.cgImage else { return (0, 0, 0) }
-        var x = picture.width / 2
+        var x = Int(6 * image.scale)
         var y = picture.height * 85 / 100
         if let frame = element?.frame, !frame.isEmpty {
             x = Int(frame.midX * image.scale)
@@ -157,10 +165,73 @@ enum Look: String {
     }
 }
 
+/// Scrolls the screen's list on until `element` is on it, as a person
+/// would, a few swipes at most.
+@MainActor
+func reveal(_ element: XCUIElement, in app: XCUIApplication, swipes: Int = 6) {
+    for _ in 0..<swipes {
+        if element.exists, element.isHittable {
+            return
+        }
+        app.swipeUp()
+    }
+}
+
+/// The iPad's columns (27 MOB-210): the sidebar, the list, the detail. In
+/// portrait an iPad tucks the sidebar away behind its button, as Mail does.
+enum Columns {
+    static var iPad: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad
+    }
+
+    /// Shows the sidebar where it's tucked away. Nothing on an iPhone,
+    /// where the home is the first column.
+    @MainActor
+    static func showSidebar(_ app: XCUIApplication) {
+        guard iPad else { return }
+        let needs = app.descendants(matching: .any).matching(identifier: "sidebar-needs").firstMatch
+        if needs.exists, needs.isHittable {
+            return
+        }
+        let toggle = app.buttons
+            .matching(NSPredicate(format: "label == 'Show Sidebar' OR identifier == 'ToggleSidebar'"))
+            .firstMatch
+        if toggle.waitForExistence(timeout: 5) {
+            toggle.tap()
+        }
+        XCTAssertTrue(needs.waitForExistence(timeout: 5), "no sidebar: \(app.buttons.debugDescription)")
+    }
+}
+
 /// Screenshots of what a test sees: kept with the test's results, and
 /// written to target/nodus-mobile/screenshots as
 /// `<name>-<device>-<iOS version>-<appearance>.png`.
 enum Screenshots {
+    /// On an iPhone, one screenshot; on an iPad, one in portrait and one in
+    /// landscape (`<name>-portrait`, `<name>-landscape`), each once `ready`
+    /// has done what that orientation needs. It ends in portrait.
+    @MainActor
+    static func turning(
+        _ name: String, look: Look, in test: XCTestCase, ready: (UIDeviceOrientation) -> Void = { _ in }
+    ) {
+        guard Columns.iPad else {
+            ready(.portrait)
+            look.waitForIt()
+            take(name, look: look, in: test)
+            return
+        }
+        for (orientation, word) in [(UIDeviceOrientation.portrait, "portrait"), (.landscapeLeft, "landscape")] {
+            XCUIDevice.shared.orientation = orientation
+            // The columns move as it turns.
+            Thread.sleep(forTimeInterval: 1.5)
+            ready(orientation)
+            look.waitForIt()
+            take("\(name)-\(word)", look: look, in: test)
+        }
+        XCUIDevice.shared.orientation = .portrait
+        Thread.sleep(forTimeInterval: 1)
+    }
+
     static let folder = repository.appending(path: "target/nodus-mobile/screenshots")
 
     @MainActor

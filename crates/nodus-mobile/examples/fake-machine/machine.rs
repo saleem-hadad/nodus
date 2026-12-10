@@ -142,11 +142,15 @@ impl Fixtures {
     }
 
     /// The same fixtures again, for a spare machine, with the same record
-    /// file and live times, in `state`.
+    /// file, in `state`. With live times, its times are now as it starts, so
+    /// a test that starts one sees the fixtures' waits as they are.
     fn again(&self, state: Option<&str>) -> io::Result<Self> {
-        let mut again = Self::load(&self.dir, &self.token, self.record_path.as_deref())?.in_state(state)?;
-        again.shift = self.shift;
-        Ok(again)
+        let again = Self::load(&self.dir, &self.token, self.record_path.as_deref())?.in_state(state)?;
+        Ok(if self.shift.is_some() {
+            again.live_times()
+        } else {
+            again
+        })
     }
 
     /// Answers from `state` from now on: one of `states/`, or with none,

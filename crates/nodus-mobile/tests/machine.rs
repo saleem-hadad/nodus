@@ -290,16 +290,20 @@ async fn answers_from_a_state_and_tells_open_sockets_of_the_next() {
     // Nothing needs you now: the open socket hears it.
     let (line, _) = request(&fake.url(), "POST", "/fake/state?name=none").await;
     assert_eq!(line, "HTTP/1.1 200 OK");
-    let event = next_event(&mut hearing).await;
-    assert_eq!(event, fixture("states/none/events.json")[0]);
-    assert_eq!(event["p"]["needs"], json!([]));
+    let events = fixture("states/none/events.json");
+    for event in events.as_array().unwrap() {
+        assert_eq!(&next_event(&mut hearing).await, event);
+    }
+    assert_eq!(events[0]["p"]["needs"], json!([]));
     let needs = call(&machine, "needs:list", Value::Null).await.unwrap();
     assert_eq!(needs, json!([]));
 
     // Back to the fixtures as they are, with their events.
     let (line, _) = request(&fake.url(), "POST", "/fake/state").await;
     assert_eq!(line, "HTTP/1.1 200 OK");
-    assert_eq!(next_event(&mut hearing).await, fixture("events.json")[0]);
+    for event in fixture("events.json").as_array().unwrap() {
+        assert_eq!(&next_event(&mut hearing).await, event);
+    }
     let shop = call(&machine, "board:load", json!({ "projectId": "p-shop" }))
         .await
         .unwrap();

@@ -1,0 +1,228 @@
+import NodusKit
+import SwiftUI
+
+/// A project's tabs (27 MOB-115).
+enum ProjectTab: String, CaseIterable, Identifiable {
+    case sessions = "Sessions"
+    case rails = "Rails"
+    case board = "Board"
+
+    var id: Self { self }
+}
+
+/// A project (MOB-115): its name, with its machine under it, and its tabs.
+/// Sessions lists its Claude cards (MOB-116); its rails come in S16 and its
+/// board in S17. An away machine's opens from its snapshot, read-only
+/// (MOB-112).
+struct ProjectView: View {
+    let project: Project
+    let machine: MachineModel
+    @State private var tab = ProjectTab.sessions
+
+    var body: some View {
+        Group {
+            switch tab {
+            case .sessions:
+                SessionsList(project: project, machine: machine)
+            case .rails:
+                NotYet(
+                    systemImage: "list.bullet.rectangle", title: "Rails",
+                    text: "This project’s rails show here in a later version.", id: "rails-not-yet")
+            case .board:
+                NotYet(
+                    systemImage: "square.on.square", title: "Board",
+                    text: "This project’s board shows here in a later version.", id: "board-not-yet")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.window)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                if machine.readOnly {
+                    ReadOnlyBar(lastSeen: machine.lastSeen)
+                }
+                Picker("Show", selection: $tab) {
+                    ForEach(ProjectTab.allCases) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .accessibilityIdentifier("project-tabs")
+            }
+            .background(Theme.window)
+        }
+        .navigationTitle(project.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text(project.name)
+                        .font(.headline)
+                        .foregroundStyle(Theme.text)
+                    Text(machine.name)
+                        .font(.caption)
+                        .foregroundStyle(Theme.text2)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("project-title")
+            }
+        }
+    }
+}
+
+/// The Sessions tab (MOB-116): the project's Claude cards, the most
+/// recently active first, each with its status dot, its title and its last
+/// line, kept up by the machine's events (MOB-208). Pulling down asks again
+/// (MOB-117).
+struct SessionsList: View {
+    let project: Project
+    let machine: MachineModel
+
+    var body: some View {
+        List {
+            Section {
+                if let sessions = machine.sessions(of: project.id) {
+                    if sessions.isEmpty {
+                        Text("No sessions yet")
+                            .foregroundStyle(Theme.text2)
+                    }
+                    ForEach(sessions) { card in
+                        SessionRow(card: card)
+                    }
+                } else if machine.readOnly {
+                    Text("Its sessions weren’t read before \(machine.name) went away.")
+                        .foregroundStyle(Theme.text2)
+                } else {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Loading…").foregroundStyle(Theme.text2)
+                    }
+                }
+            }
+            .listRowBackground(Theme.elevated.color)
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .task(id: "\(project.id) \(machine.readOnly)") {
+            if !machine.readOnly {
+                await machine.readBoard(project.id)
+            }
+        }
+        .refreshable {
+            await machine.refresh()
+            await machine.readBoard(project.id)
+        }
+    }
+}
+
+/// A session: its status dot, as the board's (CARD-011), its title and its
+/// last line.
+struct SessionRow: View {
+    let card: SessionCard
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            StatusDot(status: card.status)
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(card.cardTitle)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                if let line = card.lastLine {
+                    Text(line)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.text2)
+                        .lineLimit(2)
+                }
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("session-\(card.sessionId)")
+    }
+}
+
+/// A session's status as the board colours it: working, waiting on you, or
+/// done.
+struct StatusDot: View {
+    let status: SessionStatus
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: 10, height: 10)
+            .accessibilityLabel(label)
+    }
+
+    private var color: ThemeColor {
+        switch status {
+        case .working: Theme.working
+        case .waiting: Theme.waiting
+        default: Theme.done
+        }
+    }
+
+    private var label: String {
+        switch status {
+        case .working: "Working"
+        case .waiting: "Waiting on you"
+        default: "Done"
+        }
+    }
+}
+
+/// A tab that comes in a later slice: what it is, quietly.
+struct NotYet: View {
+    let systemImage: String
+    let title: String
+    let text: String
+    let id: String
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: systemImage)
+                .font(.system(size: 28, weight: .regular))
+                .foregroundStyle(Theme.text3)
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(Theme.text)
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(Theme.text2)
+                .multilineTextAlignment(.center)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(id)
+    }
+}
+
+/// A project in the iPad's detail, while its sessions' chats are still to
+/// come (S11): its colour, name, machine and counts.
+struct ProjectSummary: View {
+    let project: Project
+    let machine: MachineModel
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Circle()
+                .fill(Theme.folder(project.color))
+                .frame(width: 14, height: 14)
+            Text(project.name)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(Theme.text)
+            Text(machine.name)
+                .foregroundStyle(Theme.text2)
+            if let stats = machine.stats[project.id] {
+                Text(ProjectOrder.counts(stats))
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.text3)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.window)
+    }
+}

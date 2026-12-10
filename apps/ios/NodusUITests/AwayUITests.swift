@@ -28,6 +28,7 @@ final class AwayUITests: XCTestCase {
         let studio = app.descendants(matching: .any).matching(identifier: "pair-Studio").firstMatch
         XCTAssertTrue(waitFor(studio, label: "Studio, Mac, Paired"), "never paired: \(studio.label)")
         app.buttons["Done"].tap()
+        Columns.showSidebar(app)
         let shop = project("p-shop", in: app)
         XCTAssertTrue(shop.waitForExistence(timeout: 30))
         XCTAssertFalse(app.staticTexts["machine-state"].exists, "a connected machine has a state: \(state(app))")
@@ -36,11 +37,15 @@ final class AwayUITests: XCTestCase {
         let asleep = app.staticTexts["machine-state"]
         XCTAssertTrue(asleep.waitForExistence(timeout: 30), "it never went away")
         XCTAssertTrue(waitFor(asleep, labelStartingWith: "Asleep · last seen "), "not asleep: \(asleep.label)")
-        // As they last were (MOB-111), and nothing reachable: Tailscale.
+        // As they last were (MOB-111), and nothing reachable: Tailscale, at
+        // the end of the list, on an iPhone under what needs you.
         XCTAssertEqual(shop.label, "Shop, 1 working · 2 waiting")
-        XCTAssertTrue(app.staticTexts["Turn on Tailscale on this phone"].waitForExistence(timeout: 10))
+        let tailscale = app.staticTexts["Turn on Tailscale on this phone"]
+        reveal(tailscale, in: app)
+        XCTAssertTrue(tailscale.waitForExistence(timeout: 10))
         look.waitForIt()
         Screenshots.take("away", look: look, in: self)
+        reveal(shop, in: app)
 
         shop.tap()
         let bar = app.staticTexts["read-only"]
@@ -54,6 +59,7 @@ final class AwayUITests: XCTestCase {
         app.terminate()
         app.launchArguments = ["-NodusAppearance", look.rawValue]
         app.launch()
+        Columns.showSidebar(app)
         XCTAssertTrue(project("p-shop", in: app).waitForExistence(timeout: 10), "no snapshot after a relaunch")
         let again = app.staticTexts["machine-state"]
         XCTAssertTrue(again.waitForExistence(timeout: 30))

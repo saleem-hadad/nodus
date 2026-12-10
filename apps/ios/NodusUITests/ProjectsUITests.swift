@@ -57,6 +57,7 @@ final class ProjectsUITests: XCTestCase {
             app.launchArguments += ["-NodusAppearance", look.rawValue]
         }
         app.launch()
+        Columns.showSidebar(app)
         return app
     }
 

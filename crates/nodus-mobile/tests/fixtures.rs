@@ -507,13 +507,32 @@ fn none() -> Machine {
             "The pricing page is up at /pricing.",
         )],
     );
+    // As a machine says it when the fixtures' Studio comes to this: nothing
+    // needs you, the waiting and working sessions are done, and Shop's
+    // board changed.
+    let events = vec![
+        Event::Needs { needs: Vec::new() },
+        Event::Status {
+            session_id: "s-1".into(),
+            status: SessionStatus::Done,
+            live: true,
+        },
+        Event::Status {
+            session_id: "s-3".into(),
+            status: SessionStatus::Done,
+            live: false,
+        },
+        Event::BoardChanged {
+            project_id: shop.id.clone(),
+        },
+    ];
     Machine {
         hello: None,
         projects: vec![shop, site, prototype()],
         write_projects: false,
         boards: vec![shop_board, site_board],
         needs: Vec::new(),
-        events: None,
+        events: Some(events),
     }
 }
 

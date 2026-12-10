@@ -3,16 +3,16 @@ import NodusKit
 import Observation
 
 /// The board machines the app talks to (27 MOB-101): each one the phone
-/// paired with (MOB-010…), kept between launches, and the one a debug build
+/// paired with (MOB-010…), kept between launches, and the ones a debug build
 /// is given at launch (MOB-196).
 @MainActor @Observable
 final class Machines {
     private(set) var all: [MachineModel] = []
     private let store: MachineStore
 
-    init(store: MachineStore = .app, dev: DevMachine?) {
+    init(store: MachineStore = .app, dev: [DevMachine] = []) {
         self.store = store
-        if let dev {
+        for dev in dev where !all.contains(where: { $0.id == dev.url }) {
             let saved = SavedMachine(
                 url: dev.url, name: URL(string: dev.url)?.host(percentEncoded: false) ?? dev.url, kind: .server,
                 pairedAt: .now)
@@ -36,6 +36,17 @@ final class Machines {
     /// this phone.
     var allAway: Bool {
         !all.isEmpty && all.allSatisfy(\.away)
+    }
+
+    /// What needs you on every machine, longest waiting first (MOB-103). An
+    /// away machine's stay as they last were (MOB-111).
+    var needs: [NeedRow] {
+        NeedRow.all(all.map { ($0, $0.needs ?? []) })
+    }
+
+    /// Every Claude session working now, on any machine (MOB-109).
+    var working: [WorkingRow] {
+        all.flatMap(\.working)
     }
 
     /// Asks every machine again at once (MOB-117).
@@ -97,8 +108,9 @@ final class Machines {
 }
 
 /// One board machine, a Mac or a server, kept connected, with what it last
-/// said: its hello, its projects and their counts. A machine it can't reach
-/// shows what it said last, from its snapshot (MOB-102, MOB-111).
+/// said: its hello, its projects and their counts, what needs you there,
+/// and the boards the phone read. A machine it can't reach shows what it
+/// said last, from its snapshot (MOB-102, MOB-111).
 @MainActor @Observable
 final class MachineModel: Identifiable {
     nonisolated let id: String
@@ -112,6 +124,17 @@ final class MachineModel: Identifiable {
     /// answered, or a snapshot has.
     private(set) var projects: [Project]?
     private(set) var stats: [String: ProjectStats] = [:]
+    /// What needs you here (MOB-060), oldest first; nil until it has
+    /// answered, or a snapshot has.
+    private(set) var needs: [Need]?
+    /// It doesn't know `needs:list`: a server from before (MOB-070).
+    private(set) var needsUnknown = false
+    /// The boards read so far, by project: of the projects where something
+    /// works (MOB-109), and of the ones opened (MOB-116).
+    private(set) var boards: [String: BoardSnapshot] = [:]
+    /// When each session's turn began, as the phone saw it start: the
+    /// machine doesn't say (MOB-109).
+    private(set) var turnStarted: [String: Date] = [:]
     /// Why the last ask failed, until one works.
     private(set) var problem: String?
     /// What it shows came from its last snapshot, not from it.
@@ -119,6 +142,9 @@ final class MachineModel: Identifiable {
     /// Its name, kind or last seen changed, so the list is saved again.
     @ObservationIgnored var changed: (() -> Void)?
 
+    /// The boards being read, each with whether it was asked for again
+    /// meanwhile.
+    @ObservationIgnored private var reading: [String: Bool] = [:]
     nonisolated private let connection: MachineConnection
     private let store: MachineStore
 
@@ -133,6 +159,8 @@ final class MachineModel: Identifiable {
         if let snapshot = store.snapshot(for: saved.url) {
             projects = snapshot.projects
             stats = snapshot.stats
+            needs = snapshot.needs
+            boards = snapshot.boards ?? [:]
             hello = hello ?? snapshot.hello
             fromSnapshot = true
         }
@@ -181,8 +209,29 @@ final class MachineModel: Identifiable {
         ProjectOrder.listed(projects ?? [])
     }
 
-    /// Asks for the projects and their counts again, and watches them all
-    /// (MOB-101), so their sessions' status comes as it changes. What it
+    func project(_ id: Project.ID) -> Project? {
+        projects?.first { $0.id == id }
+    }
+
+    /// A project's sessions as the Sessions tab lists them (MOB-116), or nil
+    /// until its board has been read.
+    func sessions(of project: Project.ID) -> [SessionCard]? {
+        boards[project].map { SessionOrder.listed($0.cards) }
+    }
+
+    /// Its Claude sessions working now (MOB-109), project by project in the
+    /// order they're listed, from the boards it has read.
+    var working: [WorkingRow] {
+        listed.flatMap { project in
+            (boards[project.id]?.cards ?? [])
+                .filter(\.workingNow)
+                .map { WorkingRow(machine: self, project: project, card: $0, since: turnStarted[$0.sessionId]) }
+        }
+    }
+
+    /// Asks for the projects, their counts and what needs you again, and
+    /// watches them all (MOB-101), so their sessions' status comes as it
+    /// changes; then reads the boards where something works. What it
     /// answers is the machine's snapshot from now on.
     func refresh() async {
         do {
@@ -194,14 +243,39 @@ final class MachineModel: Identifiable {
             problem = nil
             fromSnapshot = false
             connection.watch(listed.map(\.id))
-            store.keep(Snapshot(hello: hello, projects: listed, stats: counted, savedAt: .now), for: id)
             seen()
         } catch {
             // A snapshot stands in for a machine that can't answer.
             if !fromSnapshot {
                 problem = Self.why(error)
             }
+            return
         }
+        await refreshNeeds()
+        await readWorkingBoards()
+        keepSnapshot()
+    }
+
+    /// Reads a project's board, for its sessions (MOB-116), and keeps it up
+    /// from then on (MOB-208).
+    func readBoard(_ project: Project.ID) async {
+        if reading[project] != nil {
+            reading[project] = true
+            return
+        }
+        repeat {
+            reading[project] = false
+            if let board = try? await connection.call(
+                "board:load", ["projectId": project], as: BoardSnapshot.self)
+            {
+                boards[project] = board
+                for card in board.cards where card.status != .working {
+                    turnStarted[card.sessionId] = nil
+                }
+            }
+        } while reading[project] == true
+        reading[project] = nil
+        keepSnapshot()
     }
 
     /// Revokes this phone's device on a server it can reach (MOB-019,
@@ -218,6 +292,31 @@ final class MachineModel: Identifiable {
     /// Stops talking to it, at once.
     func close() {
         connection.close()
+    }
+
+    /// `needs:list` (MOB-060). A machine that doesn't know it is a server
+    /// from before, which shows nothing there and says so (MOB-070).
+    private func refreshNeeds() async {
+        do {
+            needs = try await connection.call("needs:list", as: [Need].self)
+            needsUnknown = false
+        } catch MachineError.Call(_, let message) where NeedsCall.unknown(message) {
+            needs = []
+            needsUnknown = true
+        } catch {
+            // It went: what it said last stays (MOB-111).
+        }
+    }
+
+    /// Reads the board of each listed project whose counts say something
+    /// works there, and that it hasn't read (MOB-109).
+    private func readWorkingBoards() async {
+        let unread = listed.filter { (stats[$0.id]?.working ?? 0) > 0 && boards[$0.id] == nil }
+        await withTaskGroup(of: Void.self) { group in
+            for project in unread {
+                group.addTask { await self.readBoard(project.id) }
+            }
+        }
     }
 
     private func refreshStats() async {
@@ -246,11 +345,55 @@ final class MachineModel: Identifiable {
             }
         case .event(.projectsChanged):
             Task { await refresh() }
-        case .event(.status):
-            Task { await refreshStats() }
+        case .event(.status(let session, let status, let live)):
+            heard(session, status, live: live)
+        case .event(.needs(let needs)):
+            self.needs = needs
+            needsUnknown = false
+            keepSnapshot()
+        case .event(.boardChanged(let project)):
+            if boards[project] != nil {
+                Task { await readBoard(project) }
+            }
         case .event, .notice:
             break
         }
+    }
+
+    /// A session's status changed (MOB-208): its card's dot follows, and a
+    /// turn starts or ends. One on a board it hasn't read may be where
+    /// something now works, so the counts say whether to read it.
+    private func heard(_ session: String, _ status: SessionStatus, live: Bool) {
+        var known = false
+        for (project, board) in boards {
+            guard let at = board.cards.firstIndex(where: { $0.sessionId == session }) else { continue }
+            known = true
+            // A status event comes only when the status changes.
+            if status == .working, board.cards[at].status != .working {
+                turnStarted[session] = .now
+            }
+            boards[project]?.cards[at].status = status
+            boards[project]?.cards[at].live = live
+        }
+        if status != .working {
+            turnStarted[session] = nil
+        } else if !known {
+            turnStarted[session] = .now
+        }
+        Task {
+            await refreshStats()
+            if !known {
+                await readWorkingBoards()
+            }
+        }
+    }
+
+    /// Keeps what it said last on disk, while it's the machine's own.
+    private func keepSnapshot() {
+        guard !fromSnapshot, let projects else { return }
+        store.keep(
+            Snapshot(hello: hello, projects: projects, stats: stats, needs: needs, boards: boards, savedAt: .now),
+            for: id)
     }
 
     private func seen() {
@@ -266,6 +409,16 @@ final class MachineModel: Identifiable {
         default:
             error.localizedDescription
         }
+    }
+}
+
+/// `needs:list` on a machine from before it (MOB-070).
+enum NeedsCall {
+    /// Whether a failed `needs:list` says the machine doesn't know it: a
+    /// server turns down a call it doesn't know as one the app keeps to
+    /// itself (SRV-025), and one that reads it says it can't.
+    static func unknown(_ message: String) -> Bool {
+        message == "Not available on a server" || message.contains("needs:list")
     }
 }
 

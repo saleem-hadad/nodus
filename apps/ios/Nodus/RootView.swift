@@ -1,36 +1,60 @@
 import NodusKit
 import SwiftUI
 
-/// The app's one window: the projects by machine, then the project picked.
-/// On iPhone the two stack; on iPad they sit side by side.
+/// The app's one window (27 MOB-103, MOB-210): the home or the sidebar,
+/// then What needs you or a project's tabs, then the detail. On an iPhone,
+/// or an iPad too narrow for columns (MOB-211), they stack: the home is
+/// What needs you, Working now and the projects by machine, and a project
+/// opens over it. On an iPad they sit side by side, with What needs you
+/// picked at first.
 struct RootView: View {
     @Environment(Machines.self) private var machines
     @Environment(Pairing.self) private var pairing
-    @State private var selection: ProjectRef?
+    @Environment(\.horizontalSizeClass) private var width
+    @State private var route: Route?
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var settings = false
 
     var body: some View {
         @Bindable var pairing = pairing
         NavigationSplitView(columnVisibility: $columns) {
-            ProjectsList(selection: $selection)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Settings", systemImage: "gearshape") { settings = true }
-                            .accessibilityIdentifier("settings")
-                    }
+            Sidebar(stacked: width != .regular, route: $route, settings: $settings)
+        } content: {
+            switch route {
+            case .project(let ref):
+                if let machine = machines.machine(ref.machine), let project = machine.project(ref.project) {
+                    ProjectView(project: project, machine: machine)
+                        .id(ref)
+                } else {
+                    NothingPicked()
                 }
+            case .needs, nil:
+                if width == .regular {
+                    NeedsList(route: $route)
+                } else {
+                    NothingPicked()
+                }
+            }
         } detail: {
-            if let selection, let machine = machines.machine(selection.machine),
-                let project = machine.projects?.first(where: { $0.id == selection.project })
-            {
-                ProjectView(project: project, machine: machine)
-            } else {
-                NothingPicked()
+            Group {
+                if case .project(let ref) = route, let machine = machines.machine(ref.machine),
+                    let project = machine.project(ref.project)
+                {
+                    ProjectSummary(project: project, machine: machine)
+                } else {
+                    NothingPicked()
+                }
+            }
+            .toolbar {
+                if width == .regular {
+                    HomeButtons(settings: $settings)
+                }
             }
         }
         .navigationSplitViewStyle(.balanced)
         .tint(Theme.accent.color)
+        .onAppear { fit(width) }
+        .onChange(of: width) { fit(width) }
         .sheet(isPresented: $settings) {
             SettingsView()
         }
@@ -41,40 +65,15 @@ struct RootView: View {
             }
         }
     }
-}
 
-/// A project (27 MOB-115): its name, with its machine under it. Its
-/// sessions, rails and board come in later slices. An away machine's opens
-/// from its snapshot, read-only (MOB-112).
-struct ProjectView: View {
-    let project: Project
-    let machine: MachineModel
-
-    var body: some View {
-        VStack(spacing: 8) {
-            Circle()
-                .fill(Theme.folder(project.color))
-                .frame(width: 14, height: 14)
-            Text(project.name)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(Theme.text)
-            Text(machine.name)
-                .foregroundStyle(Theme.text2)
-            if let stats = machine.stats[project.id] {
-                Text(ProjectOrder.counts(stats))
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.text3)
-            }
+    /// Side by side, What needs you is picked when nothing else is; stacked,
+    /// the home holds it, so nothing is.
+    private func fit(_ width: UserInterfaceSizeClass?) {
+        if width == .regular, route == nil {
+            route = .needs
+        } else if width == .compact, route == .needs {
+            route = nil
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.window)
-        .safeAreaInset(edge: .top) {
-            if machine.readOnly {
-                ReadOnlyBar(lastSeen: machine.lastSeen)
-            }
-        }
-        .navigationTitle(project.name)
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

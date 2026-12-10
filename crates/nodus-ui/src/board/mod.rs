@@ -41,6 +41,7 @@ pub mod nodes;
 pub mod overlays;
 mod pen;
 pub mod presence;
+mod rail_checks;
 pub(crate) mod rail_dialogs;
 mod rail_grow;
 mod rail_lane;

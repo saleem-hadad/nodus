@@ -90,6 +90,10 @@ pub enum StateEvent {
     /// A session's turn ended (`ev:status` done): its board tools' next
     /// change is a new ⌘Z step (BOARD-197).
     TurnEnded(String),
+    /// Claude fixed a rail's Before line on the board on show
+    /// (`ev:rail-setup-fixed`, 28 CHECK-088): the rail before and after, as
+    /// JSON, to glow and, on a board of its own, put in ⌘Z's history.
+    RailSetupFixed(serde_json::Value),
 }
 
 /// `useApp` and `useProjectsUi`.
@@ -283,6 +287,12 @@ impl AppState {
             } => {
                 if self.route.project_id() == Some(project_id.as_str()) {
                     cx.emit(StateEvent::ToolChange { session_id, change });
+                }
+            }
+            // 28 CHECK-107: only the board on show's.
+            Event::RailSetupFixed { project_id, change, .. } => {
+                if self.route.project_id() == Some(project_id.as_str()) {
+                    cx.emit(StateEvent::RailSetupFixed(change));
                 }
             }
             Event::ProjectsChanged => self.refresh_projects(cx).detach(),

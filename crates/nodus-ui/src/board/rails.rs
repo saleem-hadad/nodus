@@ -21,7 +21,7 @@ use gpui::{
 };
 use nodus_board::geometry::{Point, Size};
 use nodus_board::rails::order::Tickets;
-use nodus_board::rails::{NewTicket, RailPatch, TicketPatch, diagram, outputs};
+use nodus_board::rails::{NewTicket, RailPatch, TicketPatch, checks, diagram, outputs};
 use nodus_core::{CommandResult, Nodus, TicketDraft};
 use nodus_domain::{
     BoardRail, BoardSnapshot, BoardTicket, PauseWhy, RailMode, RailProcessor, Rect, TicketStatus, Transfer, js,
@@ -400,6 +400,9 @@ pub(crate) struct RailsUi {
     pub grow: super::rail_grow::Growing,
     /// RAIL-187…RAIL-189: the sentences set-up rails explain themselves in.
     pub sentence: super::rail_sentence::Sentences,
+    /// 28 CHECK-100…CHECK-107: the checks buttons, the checks menu and
+    /// Claude's work on rails' checks.
+    pub checks: super::rail_checks::ChecksUi,
 }
 
 impl RailsUi {
@@ -809,6 +812,10 @@ impl BoardCanvas {
                     }
                     _ => {}
                 }
+                // 28 CHECK-103: its checks as they're sent, kept by `rails:change`.
+                if let Some(checks) = &here.checks {
+                    r.checks.clone_from(checks);
+                }
                 // RAIL-093, RAIL-094: `Go on` lifts any pause; `Pause` is the user's.
                 match here.paused {
                     Some(true) if r.paused.is_none() => {
@@ -1032,6 +1039,18 @@ impl BoardCanvas {
                 c.rails.job = Some(id.clone());
                 cx.notify();
             }));
+        }
+        // 28 CHECK-106: `Add checks`, while it has none and a session works
+        // its tickets; off while Claude works on them.
+        if !self.checks_off && rail.processor != RailProcessor::None && !super::rail_checks::shows_checks(rail) {
+            let id = id.clone();
+            let busy = self.rails.checks.work.contains_key(&rail.id);
+            items.push(disabled(
+                item(me, super::rail_checks::ADD_CHECKS, Icon::ListChecks, move |c, cx| {
+                    c.add_checks(&id, cx);
+                }),
+                busy,
+            ));
         }
         items.push(MenuItem::Separator);
         items.extend(Self::brain_items(rail, me));
@@ -1586,7 +1605,8 @@ impl BoardCanvas {
         let lanes = self.lanes_report(window, cx);
         let grow = self.grow_report(window, cx);
         let sentences = self.sentences_report();
-        json!({ "pills": pills, "bar": bar, "chips": chips, "card": card, "kept": self.rails.kept, "lanes": lanes, "grow": grow, "sentences": sentences, "job": self.rails.job })
+        let checks = self.checks_report(window, cx);
+        json!({ "pills": pills, "bar": bar, "chips": chips, "card": card, "kept": self.rails.kept, "lanes": lanes, "grow": grow, "sentences": sentences, "job": self.rails.job, "checks": checks })
     }
 
     /// TICKET-010: the pointer moved: the rail it's over, or the pill it's
@@ -1854,6 +1874,13 @@ impl BoardCanvas {
                 cx.notify();
             }));
         }
+        // 28 CHECK-112: `Check again`, while CHECK-025 allows it.
+        if runs && !self.checks_off && checks::can_check_again(ticket, self.rail(&ticket.rail)) {
+            let id = id.to_owned();
+            items.push(item(me, "Check again", Icon::RotateCw, move |c, cx| {
+                c.check_again(&id, cx);
+            }));
+        }
         if runs && ticket.status != TicketStatus::Done {
             let id = id.to_owned();
             items.push(item(me, "Mark done", Icon::Check, move |c, cx| {
@@ -1891,6 +1918,16 @@ impl BoardCanvas {
         self.rails_do(
             cx,
             move |n, p| async move { n.rails().retry(&p, &id, note.as_deref()).await },
+            |_, _, _| {},
+        );
+    }
+
+    /// 28 CHECK-025, CHECK-112: `Check again` (`rails:check-again`).
+    fn check_again(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        let id = id.to_owned();
+        self.rails_do(
+            cx,
+            move |n, p| async move { n.rails().check_again(&p, &id).await },
             |_, _, _| {},
         );
     }

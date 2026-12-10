@@ -143,17 +143,23 @@ enum Look: String {
 
     /// The screen's colour low down, 6 points in from its left edge: the
     /// margin beside a list's cards, however full the list is; or 24 points
-    /// above the bottom of `element`, in its middle.
+    /// above the bottom of `element`, in its middle. In points of the screen
+    /// as it's turned: a landscape screenshot's pixels are kept the portrait
+    /// way round, with the turn beside them.
     @MainActor
     static func background(in element: XCUIElement? = nil) -> (UInt8, UInt8, UInt8) {
         let image = XCUIScreen.main.screenshot().image
-        guard let picture = image.cgImage else { return (0, 0, 0) }
-        var x = Int(6 * image.scale)
-        var y = picture.height * 85 / 100
+        var at = CGPoint(x: 6, y: image.size.height * 0.85)
         if let frame = element?.frame, !frame.isEmpty {
-            x = Int(frame.midX * image.scale)
-            y = Int((frame.maxY - 24) * image.scale)
+            at = CGPoint(x: frame.midX, y: frame.maxY - 24)
         }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.preferredRange = .standard
+        let dot = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1), format: format).image { _ in
+            image.draw(at: CGPoint(x: -at.x, y: -at.y))
+        }
+        guard let picture = dot.cgImage else { return (0, 0, 0) }
         var rgba = [UInt8](repeating: 0, count: 4)
         rgba.withUnsafeMutableBytes { bytes in
             guard
@@ -162,9 +168,7 @@ enum Look: String {
                     space: CGColorSpace(name: CGColorSpace.sRGB)!,
                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
             else { return }
-            // Quartz counts up from the bottom.
-            context.draw(
-                picture, in: CGRect(x: -x, y: y - picture.height + 1, width: picture.width, height: picture.height))
+            context.draw(picture, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         }
         return (rgba[0], rgba[1], rgba[2])
     }

@@ -135,6 +135,8 @@ final class MachineModel: Identifiable {
     /// When each session's turn began, as the phone saw it start: the
     /// machine doesn't say (MOB-109).
     private(set) var turnStarted: [String: Date] = [:]
+    /// The chats opened, as they last showed, by session (MOB-132).
+    private(set) var chats: [String: SavedChat] = [:]
     /// Why the last ask failed, until one works.
     private(set) var problem: String?
     /// What it shows came from its last snapshot, not from it.
@@ -161,6 +163,7 @@ final class MachineModel: Identifiable {
             stats = snapshot.stats
             needs = snapshot.needs
             boards = snapshot.boards ?? [:]
+            chats = snapshot.chats ?? [:]
             hello = hello ?? snapshot.hello
             fromSnapshot = true
         }
@@ -217,6 +220,32 @@ final class MachineModel: Identifiable {
     /// until its board has been read.
     func sessions(of project: Project.ID) -> [SessionCard]? {
         boards[project].map { SessionOrder.listed($0.cards) }
+    }
+
+    /// A session's card, from its project's board once that's been read.
+    func card(_ session: String, in project: Project.ID) -> SessionCard? {
+        boards[project]?.cards.first { $0.sessionId == session }
+    }
+
+    /// A session's chat, read from this machine (MOB-120).
+    func chat(_ project: Project.ID, _ session: String) -> SessionChat {
+        SessionChat(connection, projectId: project, sessionId: session)
+    }
+
+    /// A chat as it last showed, while its machine is away (MOB-132).
+    func savedChat(_ session: String) -> ChatPage? {
+        chats[session]?.page
+    }
+
+    /// Keeps a chat's newest rows in the snapshot, for when the machine is
+    /// away (MOB-132): the 20 opened most recently.
+    func keepChat(_ page: ChatPage, for session: String) {
+        chats[session] = SavedChat(page: page, savedAt: .now)
+        let oldest = chats.sorted { $0.value.savedAt < $1.value.savedAt }.prefix(max(0, chats.count - 20))
+        for (old, _) in oldest {
+            chats[old] = nil
+        }
+        keepSnapshot()
     }
 
     /// Its Claude sessions working now (MOB-109), project by project in the
@@ -392,7 +421,9 @@ final class MachineModel: Identifiable {
     private func keepSnapshot() {
         guard !fromSnapshot, let projects else { return }
         store.keep(
-            Snapshot(hello: hello, projects: projects, stats: stats, needs: needs, boards: boards, savedAt: .now),
+            Snapshot(
+                hello: hello, projects: projects, stats: stats, needs: needs, boards: boards, chats: chats,
+                savedAt: .now),
             for: id)
     }
 

@@ -33,6 +33,7 @@ let decoders: [String: @Sendable (String) throws -> Void] = [
     "answers/board/load/<projectId>.json": { _ = try fixture($0, as: BoardSnapshot.self) },
     "answers/session/queue.json": { _ = try fixture($0, as: [QueuedPrompt].self) },
     "answers/voice/transcribe.json": { _ = try fixture($0, as: TranscribeResult.self) },
+    "chat-entries.json": { _ = try fixture($0, as: [ChatEntry].self) },
 ]
 
 /// The kind of fixture at `path`, as `decoders` names it.
@@ -155,6 +156,62 @@ struct FixtureTests {
             ])
         let other = #"{"ev":"pty-data","p":{"sessionId":"s-1","data":"x"}}"#
         #expect(try JSONDecoder().decode(MachineEvent.self, from: Data(other.utf8)) == .other("pty-data"))
+    }
+
+    /// MOB-120: one chat entry of each kind, as the domain writes them.
+    @Test func chatEntries() throws {
+        let entries = try fixture("chat-entries.json", as: [ChatEntry].self)
+        #expect(entries.count == 15)
+        guard case .user(let typed) = entries[0], case .user(let queued) = entries[1],
+            case .user(let sent) = entries[2], case .user(let answered) = entries[3]
+        else {
+            Issue.record("the user's four messages: \(entries[0...3])")
+            return
+        }
+        #expect(typed.text == "Move the rounding into one place" && !typed.queued && !typed.midTurn)
+        #expect(queued.queued && sent.midTurn)
+        #expect(answered.answers?.to == "toolu_ask")
+        #expect(answered.answers?.answers["Round where?"]?.string == "Once, on the order total")
+        guard case .words(let words) = entries[4], case .tool(let edit) = entries[5],
+            case .tool(let test) = entries[6], case .tool(let lint) = entries[7]
+        else {
+            Issue.record("Claude's words and three tools: \(entries[4...7])")
+            return
+        }
+        #expect(words.markdown.contains("**rounded before**"))
+        #expect(edit.name == "Edit" && edit.detail == "total.ts" && edit.done && !edit.failed)
+        #expect(edit.changes == LineChanges(added: 5, removed: 2))
+        #expect(test.failed && test.done)
+        #expect(!lint.done && lint.changes == nil)
+        guard case .visual(let visual) = entries[8], case .questions(let form) = entries[9],
+            case .page(let page) = entries[10], case .consult(let consult) = entries[11],
+            case .notice(let notice) = entries[12], case .apiError(let passing) = entries[13],
+            case .apiError(let limit) = entries[14]
+        else {
+            Issue.record("the rest: \(entries[8...])")
+            return
+        }
+        #expect(visual.spec["title"]?.string == "Orders a day")
+        #expect(form.spec["title"]?.string == "Where the rounding goes")
+        #expect(form.answered?["Round where?"]?.text == "Once, on the order total")
+        #expect(page.title == "Three checkouts" && page.viewId == "v-1" && page.answered == nil)
+        #expect(consult.consult.consultant == "ux")
+        #expect(consult.consult.rounds.first?.answer == "Keep the total on one line.")
+        #expect(notice.text == "Interrupted")
+        #expect(passing.passing && !limit.passing)
+        #expect(entries.map(\.id).count == Set(entries.map(\.id)).count)
+    }
+
+    /// An entry from a newer machine is kept by its kind, and every entry
+    /// goes back out as it came in, for a chat's snapshot (MOB-102).
+    @Test func chatEntriesRoundTrip() throws {
+        let entries = try fixture("chat-entries.json", as: [ChatEntry].self)
+        let again = try JSONDecoder().decode([ChatEntry].self, from: JSONEncoder().encode(entries))
+        #expect(again == entries)
+        let json = #"{"kind":"drawing","id":"d-1","at":5,"strokes":[]}"#
+        let newer = try JSONDecoder().decode(ChatEntry.self, from: Data(json.utf8))
+        #expect(newer == .other(.init(id: "d-1", at: 5, kind: "drawing")))
+        #expect(try JSONDecoder().decode(ChatEntry.self, from: JSONEncoder().encode(newer)) == newer)
     }
 
     @Test func aTranscription() throws {

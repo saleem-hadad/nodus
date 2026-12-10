@@ -15,11 +15,10 @@ final class ProjectTabsUITests: XCTestCase {
         app.launchArguments = ["-NodusForgetMachines", "-NodusDevMachine", spare, "-NodusAppearance", look.rawValue]
         app.launch()
 
-        // Until its chat comes (S11), a row of What needs you opens its
-        // project.
-        let waiting = element("need-p-shop-s-1", in: app)
-        XCTAssertTrue(waiting.waitForExistence(timeout: 30))
-        waiting.tap()
+        Columns.showSidebar(app)
+        let shop = element("project-p-shop", in: app)
+        XCTAssertTrue(shop.waitForExistence(timeout: 30))
+        shop.tap()
         XCTAssertTrue(app.navigationBars["Shop"].waitForExistence(timeout: 10), "Shop didn't open")
         XCTAssertTrue(element("project-title", in: app).label.contains("Studio"), "no machine under its name")
 

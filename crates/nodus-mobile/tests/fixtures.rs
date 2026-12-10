@@ -10,6 +10,10 @@
 //! cards make its project's counts and its waiting rows, so what the phone
 //! shows agrees with itself.
 //!
+//! Two sessions have transcripts, which `session:chat` reads: s-1, short,
+//! and s-3, long, with a row of each kind the chat draws (S11).
+//! `chat-entries.json` has one chat entry of each kind.
+//!
 //! When they're out of date, this test writes them again and fails: commit
 //! what it wrote.
 
@@ -18,8 +22,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use nodus_domain::{
-    BoardNode, BoardSnapshot, Event, FolderColor, Need, NeedKind, Project, ProjectStats, QueuedPrompt, Rect,
-    SessionCard, SessionKind, SessionMeta, SessionStatus, TranscribeResult,
+    Answers, BoardNode, BoardSnapshot, ChatEntry, Consult, ConsultRound, Event, FolderColor, LineChanges, Need,
+    NeedKind, Project, ProjectStats, QueuedPrompt, Rect, SessionCard, SessionKind, SessionMeta, SessionStatus,
+    TranscribeResult,
 };
 use nodus_wire::{FEATURES, Hello, MachineKind, PROTOCOL};
 use serde_json::{Map, Value, json};
@@ -29,6 +34,9 @@ use serde_json::{Map, Value, json};
 const DAY: f64 = 1_765_270_800_000.0;
 const MINUTE: f64 = 60_000.0;
 const HOUR: f64 = 60.0;
+
+/// Claude's last words in s-3's transcript, which its card shows.
+const S3_LAST: &str = "Picking up where I left off: running the tests again.";
 
 fn hello(name: &str, kind: MachineKind) -> Hello {
     Hello {
@@ -390,7 +398,7 @@ fn studio() -> Machine {
                 "Move the totals into one place",
                 SessionStatus::Working,
                 2.0,
-                "Moving the rounding into total.ts, then its callers.",
+                S3_LAST,
             ),
             on_rail(
                 card("s-4", "T-4 Add the CSV export", SessionStatus::Waiting, 42.0, ""),
@@ -571,7 +579,7 @@ fn many() -> Machine {
                     "Move the totals into one place",
                     SessionStatus::Working,
                     2.0,
-                    "Moving the rounding into total.ts, then its callers.",
+                    S3_LAST,
                 ),
                 live(card(
                     "s-5",
@@ -795,6 +803,459 @@ fn transcript() -> Vec<Value> {
     ]
 }
 
+/// A transcript as Claude Code writes it, a line at a time, each line a few
+/// seconds after the one before.
+struct Lines {
+    lines: Vec<Value>,
+    /// Seconds since 09:00 on the transcripts' day.
+    second: u32,
+    count: u32,
+}
+
+#[allow(clippy::needless_pass_by_value)] // Helpers that build JSON lines read clearer taking values.
+impl Lines {
+    fn starting(minute: u32) -> Self {
+        Self {
+            lines: Vec::new(),
+            second: minute * 60,
+            count: 0,
+        }
+    }
+
+    /// Adds a line `gap` seconds after the last, with its uuid and time.
+    fn add(&mut self, gap: u32, mut line: Value) -> String {
+        self.second += gap;
+        self.count += 1;
+        let uuid = format!("l-{}", self.count);
+        let (hour, minute, second) = (9 + self.second / 3600, self.second / 60 % 60, self.second % 60);
+        line["uuid"] = json!(uuid);
+        line["timestamp"] = json!(format!("2026-12-09T{hour:02}:{minute:02}:{second:02}Z"));
+        self.lines.push(line);
+        uuid
+    }
+
+    /// The user comes back after a while.
+    fn pause(&mut self, minutes: u32) {
+        self.second += minutes * 60;
+    }
+
+    fn user(&mut self, text: &str) {
+        self.add(
+            20,
+            json!({ "type": "user", "message": { "role": "user", "content": text } }),
+        );
+    }
+
+    fn say(&mut self, text: &str) {
+        self.add(
+            4,
+            json!({ "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "text", "text": text }] } }),
+        );
+    }
+
+    /// A tool call, with no result yet: still running.
+    fn call(&mut self, name: &str, input: Value) -> String {
+        let id = format!("toolu_{:02}", self.count + 1);
+        self.add(
+            2,
+            json!({ "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "tool_use", "id": id, "name": name, "input": input }] } }),
+        );
+        id
+    }
+
+    fn result(&mut self, id: &str, failed: bool, text: &str) {
+        self.add(
+            1,
+            json!({ "type": "user", "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": id, "is_error": failed, "content": [{ "type": "text", "text": text }] }] } }),
+        );
+    }
+
+    /// A tool call and its result.
+    fn ran(&mut self, name: &str, input: Value, failed: bool, text: &str) -> String {
+        let id = self.call(name, input);
+        self.result(&id, failed, text);
+        id
+    }
+
+    fn read(&mut self, path: &str) {
+        let file = format!("/Users/example/Code/shop/{path}");
+        self.ran("Read", json!({ "file_path": file }), false, "(the file)");
+    }
+
+    fn edit(&mut self, path: &str, old: &str, new: &str) {
+        let file = format!("/Users/example/Code/shop/{path}");
+        self.ran(
+            "Edit",
+            json!({ "file_path": file, "old_string": old, "new_string": new }),
+            false,
+            "The file was updated.",
+        );
+    }
+
+    /// CHAT-017: Claude Code summed the conversation up.
+    fn compacted(&mut self) {
+        self.add(
+            30,
+            json!({ "type": "system", "subtype": "compact_boundary", "content": "Conversation compacted" }),
+        );
+        self.add(
+            1,
+            json!({ "type": "user", "isCompactSummary": true, "message": { "role": "user", "content": "This session is being continued from a previous conversation…" } }),
+        );
+    }
+
+    /// CHAT-012
+    fn interrupted(&mut self) {
+        self.add(
+            3,
+            json!({ "type": "user", "message": { "role": "user", "content": [{ "type": "text", "text": "[Request interrupted by user]" }] } }),
+        );
+    }
+
+    /// CHAT-016: the API error Claude's turn ended on.
+    fn api_error(&mut self, error: &str, text: &str) {
+        self.add(
+            40,
+            json!({ "type": "assistant", "isApiErrorMessage": true, "error": error, "message": { "role": "assistant", "content": [{ "type": "text", "text": text }] } }),
+        );
+    }
+
+    fn text(&self) -> String {
+        self.lines.iter().map(|line| format!("{line}\n")).collect()
+    }
+}
+
+/// s-3, a long session: six turns, one reading the whole checkout,
+/// a summary of the conversation, an interrupted turn, a form and its
+/// answers, a failed test, an API error and Continue, and a call still
+/// running. More rows than the phone shows at first (MOB-122).
+fn long_transcript() -> Lines {
+    let mut t = Lines::starting(2);
+    t.user("Get the shop running on my Mac first, and check its tests pass.");
+    t.say("I'll see what it needs to build.");
+    for path in ["package.json", "README.md", "tsconfig.json", ".nvmrc"] {
+        t.read(path);
+    }
+    t.ran("Bash", json!({ "command": "node --version" }), false, "v22.11.0");
+    t.ran(
+        "Bash",
+        json!({ "command": "npm install" }),
+        false,
+        "added 412 packages in 9s",
+    );
+    t.ran(
+        "Bash",
+        json!({ "command": "npm run build" }),
+        true,
+        "error TS5103: Invalid value for '--ignoreDeprecations'.",
+    );
+    t.edit("tsconfig.json", "\"ignoreDeprecations\": \"5.0\",\n", "");
+    t.ran("Bash", json!({ "command": "npm run build" }), false, "Built in 2.1s");
+    t.ran("Bash", json!({ "command": "npm test" }), false, "40 passing");
+    for path in [
+        "test/cart.test.ts",
+        "test/total.test.ts",
+        "test/tax.test.ts",
+        "test/discounts.test.ts",
+        "test/shipping.test.ts",
+        "test/receipt.test.ts",
+        "test/pdf.test.ts",
+    ] {
+        t.read(path);
+    }
+    t.say(
+        "It builds and runs now. One line of `tsconfig.json` asked for an option the installed TypeScript no longer \
+         takes, so I took it out.\n\n\
+         - `npm run dev` serves the shop on port 3000\n\
+         - `npm test` runs all 40 tests, which pass\n\n\
+         No test covers a basket whose lines round differently from its total.",
+    );
+
+    t.pause(8);
+    t.user("Read through the checkout and tell me how a total is worked out, start to finish.");
+    t.say("I'll start from the cart and follow a total through to the receipt.");
+    t.ran("Glob", json!({ "pattern": "src/**/*.ts" }), false, "(24 files)");
+    for path in [
+        "src/cart/cart.ts",
+        "src/cart/line.ts",
+        "src/cart/summary.ts",
+        "src/cart/storage.ts",
+        "src/checkout/total.ts",
+        "src/checkout/tax.ts",
+        "src/checkout/discounts.ts",
+        "src/checkout/shipping.ts",
+        "src/checkout/currency.ts",
+        "src/money/round.ts",
+        "src/money/format.ts",
+        "src/invoices/pdf.ts",
+        "src/invoices/lines.ts",
+        "src/emails/receipt.ts",
+        "src/emails/layout.ts",
+    ] {
+        t.read(path);
+    }
+    t.ran(
+        "Grep",
+        json!({ "pattern": "round\\(", "path": "src" }),
+        false,
+        "(7 matches)",
+    );
+    t.say(
+        "## How a total is worked out\n\n\
+         1. **The cart** keeps each line's `price` and `qty` (`src/cart/line.ts`).\n\
+         2. **Discounts** come off each line before tax (`discounts.ts`).\n\
+         3. **Tax** is added per line, at the line's own rate (`tax.ts`).\n\
+         4. **The total** adds the lines up, then shipping (`total.ts`).\n\n\
+         The receipt and the invoice PDF don't reuse that total. Each works it out again:\n\n\
+         ```ts\nconst total = lines.reduce((sum, l) => sum + round(l.price * l.qty), 0);\n```\n\n\
+         So there are three places that round on their own.",
+    );
+
+    t.pause(5);
+    t.user("Which of those round, and when?");
+    t.ran(
+        "Grep",
+        json!({ "pattern": "round\\(|toFixed", "path": "src" }),
+        false,
+        "(9 matches)",
+    );
+    for path in ["src/money/round.ts", "src/invoices/pdf.ts", "src/emails/receipt.ts"] {
+        t.read(path);
+    }
+    t.say(
+        "Four places round a price:\n\n\
+         | Where | When |\n|---|---|\n\
+         | `total.ts` | each line, before adding |\n\
+         | `summary.ts` | each line, for display |\n\
+         | `pdf.ts` | the total, after tax |\n\
+         | `receipt.ts` | each line, after tax |\n\n\
+         A cent goes missing when lines rounded one at a time add up to something other than the total rounded once.",
+    );
+    t.pause(4);
+    t.compacted();
+
+    t.pause(1);
+    t.user("Write that down in NOTES.md so we don't lose it.");
+    t.ran(
+        "Write",
+        json!({ "file_path": "/Users/example/Code/shop/NOTES.md", "content": "# Rounding\n\nFour places round a price:\n\n- total.ts: each line, before adding\n- summary.ts: each line, for display\n- pdf.ts: the total, after tax\n- receipt.ts: each line, after tax\n" }),
+        false,
+        "File created.",
+    );
+    t.say("Done: *NOTES.md* lists the four places and when each one rounds.");
+
+    t.pause(3);
+    t.user("Also check the refunds code");
+    t.ran(
+        "Grep",
+        json!({ "pattern": "refund", "path": "src" }),
+        false,
+        "(3 matches)",
+    );
+    t.read("src/refunds/refund.ts");
+    t.interrupted();
+
+    t.pause(2);
+    t.user("Move the rounding into one place, so every total goes through total.ts.");
+    t.say("I'll find every caller first.");
+    t.ran(
+        "Grep",
+        json!({ "pattern": "round\\(", "path": "src" }),
+        false,
+        "(7 matches)",
+    );
+    for path in [
+        "src/checkout/total.ts",
+        "src/cart/summary.ts",
+        "src/invoices/pdf.ts",
+        "src/emails/receipt.ts",
+    ] {
+        t.read(path);
+    }
+    t.say("Four places round a price on their own. One choice before I move them:");
+    let form = t.ran(
+        "mcp__nodus__ask",
+        json!({ "title": "Where the rounding goes", "questions": [
+            { "id": "where", "question": "Round where?", "options": ["Once, on the order total", "On each line, as now"] },
+            { "id": "helper", "question": "Keep the old round() helper?", "options": ["No, remove it", "Yes, for now"] },
+        ] }),
+        false,
+        "The form is in the chat.",
+    );
+    let answers = Answers {
+        to: form,
+        title: "Where the rounding goes".into(),
+        answers: json!({ "Round where?": "Once, on the order total", "Keep the old round() helper?": "No, remove it" }),
+    };
+    t.user(&answers.to_message());
+    t.edit(
+        "src/checkout/total.ts",
+        "export const total = (lines: Line[]) =>\n  lines.reduce((sum, line) => sum + round(line.price * line.qty), 0);",
+        "export const subtotal = (lines: Line[]) =>\n  lines.reduce((sum, line) => sum + line.price * line.qty, 0);\n\nexport const total = (lines: Line[], shipping = 0) =>\n  roundCents(subtotal(lines) + shipping);",
+    );
+    t.edit(
+        "src/cart/summary.ts",
+        "const shown = lines.map((l) => round(l.price * l.qty));\nconst sum = shown.reduce(add, 0);",
+        "const sum = total(lines);",
+    );
+    t.edit(
+        "src/invoices/pdf.ts",
+        "const due = round(sumLines(lines) * (1 + rate));",
+        "const due = total(lines);",
+    );
+    t.edit(
+        "src/emails/receipt.ts",
+        "row.amount = round(row.price * row.qty * (1 + row.rate));",
+        "row.amount = row.price * row.qty * (1 + row.rate);",
+    );
+    t.ran(
+        "Bash",
+        json!({ "command": "npm test", "description": "Run the tests" }),
+        true,
+        "1 failing\n\n  total\n    ✗ rounds each line",
+    );
+    t.say("One test still expects each line to be rounded. It should round once now, so I'll change it.");
+    t.edit(
+        "test/total.test.ts",
+        "it('rounds each line', () => {\n  expect(total(lines)).toBe(10.02);\n});",
+        "it('rounds once, at the end', () => {\n  expect(total(lines)).toBe(10.01);\n});",
+    );
+    t.api_error(
+        "overloaded",
+        "API Error: 529 Overloaded. This is a server-side issue, usually temporary. Try again in a moment.",
+    );
+
+    t.pause(3);
+    t.user("Continue.");
+    t.say(S3_LAST);
+    t.ran("Bash", json!({ "command": "npm test" }), false, "42 passing");
+    t.call("Bash", json!({ "command": "npm run lint" }));
+    t
+}
+
+/// One of each kind of chat entry (`nodus_domain::ChatEntry`), as the domain
+/// writes them, for NodusKit's models to read (MOB-120).
+fn every_entry() -> Vec<ChatEntry> {
+    let at = DAY;
+    let answers = Answers {
+        to: "toolu_ask".into(),
+        title: "Where the rounding goes".into(),
+        answers: json!({ "Round where?": "Once, on the order total" }),
+    };
+    vec![
+        ChatEntry::User {
+            id: "u-1".into(),
+            at,
+            text: "Move the rounding into one place".into(),
+            queued: false,
+            mid_turn: false,
+            answers: None,
+        },
+        ChatEntry::User {
+            id: "u-2".into(),
+            at,
+            text: "Then add a test for it".into(),
+            queued: true,
+            mid_turn: false,
+            answers: None,
+        },
+        ChatEntry::User {
+            id: "u-3".into(),
+            at,
+            text: "Use cents everywhere".into(),
+            queued: false,
+            mid_turn: true,
+            answers: None,
+        },
+        ChatEntry::User {
+            id: "u-4".into(),
+            at,
+            text: answers.to_message(),
+            queued: false,
+            mid_turn: false,
+            answers: Some(answers),
+        },
+        ChatEntry::Text {
+            id: "a-1:0:0".into(),
+            at,
+            markdown: "Each line is **rounded before** the lines are added up.".into(),
+        },
+        ChatEntry::Tool {
+            id: "toolu_1".into(),
+            at,
+            name: "Edit".into(),
+            detail: "total.ts".into(),
+            failed: false,
+            done: true,
+            changes: Some(LineChanges { added: 5, removed: 2 }),
+        },
+        ChatEntry::Tool {
+            id: "toolu_2".into(),
+            at,
+            name: "Bash".into(),
+            detail: "npm test".into(),
+            failed: true,
+            done: true,
+            changes: None,
+        },
+        ChatEntry::Tool {
+            id: "toolu_3".into(),
+            at,
+            name: "Bash".into(),
+            detail: "npm run lint".into(),
+            failed: false,
+            done: false,
+            changes: None,
+        },
+        ChatEntry::Visual {
+            id: "toolu_4".into(),
+            at,
+            spec: json!({ "title": "Orders a day", "mark": "bar" }),
+        },
+        ChatEntry::Questions {
+            id: "toolu_ask".into(),
+            at,
+            spec: json!({ "title": "Where the rounding goes", "questions": [{ "id": "where", "question": "Round where?" }] }),
+            answered: Some(json!({ "Round where?": "Once, on the order total" })),
+        },
+        ChatEntry::Page {
+            id: "toolu_5".into(),
+            at,
+            title: "Three checkouts".into(),
+            view_id: Some("v-1".into()),
+            answered: None,
+        },
+        ChatEntry::Consult {
+            id: "toolu_6".into(),
+            at,
+            consult: Consult {
+                consultant: "ux".into(),
+                rounds: vec![ConsultRound {
+                    answer: Some("Keep the total on one line.".into()),
+                    ..ConsultRound::asked("How should the total read?")
+                }],
+            },
+        },
+        ChatEntry::Notice {
+            id: "n-1".into(),
+            at,
+            text: "Interrupted".into(),
+        },
+        ChatEntry::Error {
+            id: "e-1".into(),
+            at,
+            text: "API Error: 529 Overloaded".into(),
+            passing: true,
+        },
+        ChatEntry::Error {
+            id: "e-2".into(),
+            at,
+            text: "API Error: Your usage limit was reached".into(),
+            passing: false,
+        },
+    ]
+}
+
 /// Writes the fixtures that differ from what's there, removes the ones it
 /// no longer writes, and says which.
 struct Writer {
@@ -867,6 +1328,8 @@ fn the_ios_fixtures_are_the_domains_own_values() {
     );
     let lines: String = transcript().iter().map(|line| format!("{line}\n")).collect();
     writer.file("chats/s-1.jsonl", &lines);
+    writer.file("chats/s-3.jsonl", &long_transcript().text());
+    writer.json("chat-entries.json", &every_entry());
     writer.remove_the_rest();
     assert!(
         writer.changed.is_empty(),

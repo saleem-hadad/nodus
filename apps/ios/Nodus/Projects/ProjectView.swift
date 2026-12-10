@@ -17,13 +17,15 @@ enum ProjectTab: String, CaseIterable, Identifiable {
 struct ProjectView: View {
     let project: Project
     let machine: MachineModel
+    /// The session whose chat is open beside, or over, the project.
+    @Binding var chat: ChatRef?
     @State private var tab = ProjectTab.sessions
 
     var body: some View {
         Group {
             switch tab {
             case .sessions:
-                SessionsList(project: project, machine: machine)
+                SessionsList(project: project, machine: machine, chat: $chat)
             case .rails:
                 NotYet(
                     systemImage: "list.bullet.rectangle", title: "Rails",
@@ -74,14 +76,15 @@ struct ProjectView: View {
 
 /// The Sessions tab (MOB-116): the project's Claude cards, the most
 /// recently active first, each with its status dot, its title and its last
-/// line, kept up by the machine's events (MOB-208). Pulling down asks again
-/// (MOB-117).
+/// line, kept up by the machine's events (MOB-208). Tapping one opens its
+/// chat (MOB-120). Pulling down asks again (MOB-117).
 struct SessionsList: View {
     let project: Project
     let machine: MachineModel
+    @Binding var chat: ChatRef?
 
     var body: some View {
-        List {
+        List(selection: $chat) {
             Section {
                 if let sessions = machine.sessions(of: project.id) {
                     if sessions.isEmpty {
@@ -90,6 +93,7 @@ struct SessionsList: View {
                     }
                     ForEach(sessions) { card in
                         SessionRow(card: card)
+                            .tag(ChatRef(machine: machine.id, project: project.id, session: card.sessionId))
                     }
                 } else if machine.readOnly {
                     Text("Its sessions weren’t read before \(machine.name) went away.")
@@ -200,8 +204,8 @@ struct NotYet: View {
     }
 }
 
-/// A project in the iPad's detail, while its sessions' chats are still to
-/// come (S11): its colour, name, machine and counts.
+/// A project in the iPad's detail, before one of its sessions is picked:
+/// its colour, name, machine and counts.
 struct ProjectSummary: View {
     let project: Project
     let machine: MachineModel

@@ -16,7 +16,12 @@ let package = Package(
         // simulator and the Mac that runs `swift test`. Git-ignored, as are
         // its bindings in Sources/NodusKit/Generated.
         .binaryTarget(name: "NodusCore", path: "NodusCore.xcframework"),
-        .target(name: "NodusKit", dependencies: ["NodusCore"]),
+        .target(
+            name: "NodusKit", dependencies: ["NodusCore"],
+            // On the Mac, the chat's nodus-transcripts brings nodus-platform's
+            // Mac code into the macOS slice, which needs its frameworks.
+            linkerSettings: ["AppKit", "ApplicationServices", "AVFoundation", "CoreGraphics", "UserNotifications"]
+                .map { .linkedFramework($0, .when(platforms: [.macOS])) }),
         // Decodes apps/ios/Fixtures, and talks to the fake machine on the Mac.
         .testTarget(name: "NodusKitTests", dependencies: ["NodusKit"]),
     ]

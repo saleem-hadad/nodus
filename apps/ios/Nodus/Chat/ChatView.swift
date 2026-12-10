@@ -1,0 +1,238 @@
+import NodusKit
+import SwiftUI
+
+/// A session's chat (27 MOB-120…MOB-124, MOB-132): its rows as the Mac
+/// draws them, following the newest while it's at the bottom, with `Load
+/// earlier` at the top and a round button back to the newest when you've
+/// scrolled up. Under the last row, what Claude is doing while it works.
+/// Reading only: replying comes with S12. On a machine that's away, it's
+/// the chat as it was last read, under the read-only bar.
+struct ChatView: View {
+    let machine: MachineModel
+    @State private var model: ChatModel
+    @State private var position = ScrollPosition(edge: .bottom)
+    /// The list is at its foot, so it follows the newest row.
+    @State private var following = true
+
+    init(ref: ChatRef, machine: MachineModel) {
+        self.machine = machine
+        _model = State(initialValue: ChatModel(ref: ref, machine: machine))
+    }
+
+    private var ref: ChatRef { model.ref }
+
+    private var card: SessionCard? {
+        machine.card(ref.session, in: ref.project)
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                top
+                ForEach(Array(model.rows.enumerated()), id: \.element.id) { n, row in
+                    ChatRowView(row: row)
+                        .modifier(Arrival(fresh: model.fresh.contains(row.id)) { model.arrived(row.id) })
+                        .padding(.top, n == 0 ? 0 : row.isUser || row.header ? 20 : 10)
+                }
+                if let working {
+                    working
+                        .padding(.top, 12)
+                        .transition(.opacity)
+                }
+            }
+            .scrollTargetLayout()
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 20)
+            // A column on an iPad's wide detail, as on the Mac.
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
+        }
+        .accessibilityIdentifier("chat")
+        .scrollPosition($position)
+        .defaultScrollAnchor(.bottom)
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.visibleRect.maxY >= geometry.contentSize.height - 40
+        } action: { _, atFoot in
+            following = atFoot
+        }
+        .onChange(of: model.version) {
+            if following {
+                position.scrollTo(edge: .bottom)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if !following, !model.rows.isEmpty {
+                ToNewest {
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        position.scrollTo(edge: .bottom)
+                    }
+                    following = true
+                }
+                .padding(.bottom, 16)
+                .transition(.opacity.combined(with: .offset(y: 8)))
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: following)
+        .background(Theme.window)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if machine.readOnly {
+                ReadOnlyBar(lastSeen: machine.lastSeen)
+            }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text(title)
+                        .font(.headline)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    Text(machine.project(ref.project)?.name ?? machine.name)
+                        .font(.caption)
+                        .foregroundStyle(Theme.text2)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("chat-title")
+            }
+        }
+        .task(id: machine.readOnly) {
+            if !machine.readOnly, machine.boards[ref.project] == nil {
+                await machine.readBoard(ref.project)
+            }
+        }
+        .task { await model.follow() }
+        .onDisappear { model.keep() }
+    }
+
+    private var title: String {
+        card?.cardTitle ?? "Session"
+    }
+
+    /// Above the rows: `Load earlier`, or why there are none yet.
+    @ViewBuilder private var top: some View {
+        if model.hasEarlier {
+            Button("Load earlier") {
+                let first = model.rows.first?.id
+                model.loadEarlier()
+                if let first {
+                    position.scrollTo(id: first, anchor: .top)
+                }
+            }
+            .font(.footnote.weight(.medium))
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .tint(Theme.text2.color)
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, 16)
+            .accessibilityIdentifier("chat-load-earlier")
+        }
+        if model.unsupported {
+            Quiet("\(machine.name) needs an update to show this chat.")
+        } else if !model.loaded {
+            if machine.readOnly {
+                Quiet("This chat wasn’t read before \(machine.name) went away.")
+            } else if let problem = model.problem {
+                Quiet(problem)
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Loading…").foregroundStyle(Theme.text2)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 40)
+            }
+        } else if model.rows.isEmpty {
+            VStack(spacing: 12) {
+                ClaudeAvatar(size: 40)
+                Text("Nothing here yet")
+                    .foregroundStyle(Theme.text2)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 60)
+        }
+    }
+
+    /// What Claude is doing, while it works or waits on the user (MOB-124),
+    /// and only while the phone can see it.
+    private var working: WorkingLine? {
+        guard !machine.readOnly, model.loaded, let card, card.live else { return nil }
+        switch card.status {
+        case .working:
+            return WorkingLine(
+                waiting: false, doing: ChatWords.doing(model.rows), since: machine.turnStarted[ref.session])
+        case .waiting:
+            return WorkingLine(waiting: true, doing: "", since: nil)
+        default:
+            return nil
+        }
+    }
+}
+
+/// The round button back to the newest row (MOB-122, CHAT-036).
+private struct ToNewest: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.text)
+                .frame(width: 38, height: 38)
+                .background(Theme.elevated, in: Circle())
+                .overlay(Circle().strokeBorder(Theme.border, lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Newest")
+        .accessibilityIdentifier("chat-to-newest")
+    }
+}
+
+/// A line of quiet words in the chat's place.
+private struct Quiet: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(text)
+            .foregroundStyle(Theme.text2)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 40)
+            .padding(.horizontal, 24)
+    }
+}
+
+/// How a row comes in (MOB-123): one that came while the chat was up fades
+/// and rises 6 points into place over 200 ms; nothing springs. The rows the
+/// chat opened with, and every row with Reduce Motion, are already there.
+private struct Arrival: ViewModifier {
+    let fresh: Bool
+    let arrived: () -> Void
+    @State private var shown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let still = !fresh || reduceMotion || shown
+        content
+            .opacity(still ? 1 : 0)
+            .offset(y: still ? 0 : 6)
+            .onAppear {
+                guard fresh else { return }
+                if reduceMotion {
+                    arrived()
+                    return
+                }
+                withAnimation(.easeOut(duration: 0.2)) {
+                    shown = true
+                } completion: {
+                    arrived()
+                }
+            }
+    }
+}

@@ -91,12 +91,14 @@ struct HomeButtons: ToolbarContent {
 }
 
 /// What needs you, then what's working now (MOB-103, MOB-109): the
-/// iPhone's home, and the iPad's list beside its sidebar. Until a session's
-/// chat comes (S11), a row opens its project.
+/// iPhone's home, and the iPad's list beside its sidebar. A row about a
+/// session opens its chat (MOB-120); one about a ticket or a view with no
+/// session yet opens its project.
 struct NeedsSections: View {
     let needs: [NeedRow]
     let working: [WorkingRow]
     let opening: Opening
+    @Environment(\.openChat) private var openChat
 
     /// How a row opens its project: as a link, in the home's own column,
     /// or by picking it in the sidebar beside.
@@ -111,14 +113,14 @@ struct NeedsSections: View {
                 NothingNeedsYou()
             }
             ForEach(needs) { row in
-                open(row.ref) { NeedRowView(row: row) }
+                open(row.ref, chat: row.chat) { NeedRowView(row: row) }
             }
         }
         .listRowBackground(Theme.elevated.color)
         if !working.isEmpty {
             Section {
                 ForEach(working) { row in
-                    open(row.ref) { WorkingRowView(row: row) }
+                    open(row.ref, chat: row.chat) { WorkingRowView(row: row) }
                 }
             } header: {
                 Text("Working now")
@@ -131,11 +133,14 @@ struct NeedsSections: View {
     }
 
     @ViewBuilder
-    private func open(_ project: ProjectRef, @ViewBuilder label: () -> some View) -> some View {
-        switch opening {
-        case .link:
+    private func open(_ project: ProjectRef, chat: ChatRef?, @ViewBuilder label: () -> some View) -> some View {
+        switch (opening, chat) {
+        case (_, let chat?):
+            Button { openChat(chat) } label: { label() }
+                .foregroundStyle(Theme.text)
+        case (.link, nil):
             NavigationLink(value: Route.project(project), label: label)
-        case .pick(let route):
+        case (.pick(let route), nil):
             Button { route.wrappedValue = .project(project) } label: { label() }
         }
     }

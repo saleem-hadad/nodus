@@ -14,7 +14,8 @@
 //! listener is called from the runtime's threads.
 //!
 //! Pairing (MOB-010…) reads the Mac's link and redeems its codes:
-//! [`read_pair_link`] and [`redeem`].
+//! [`read_pair_link`] and [`redeem`]. A session's chat (MOB-120) is read
+//! from its machine by a [`ChatReader`].
 //!
 //! `examples/fake-machine` is a stand-in machine for the app's tests (MOB-197).
 
@@ -22,9 +23,11 @@ use std::sync::OnceLock;
 
 use tokio::runtime::Runtime;
 
+mod chat;
 mod machine;
 mod pairing;
 
+pub use chat::ChatReader;
 pub use machine::{ConnectionState, Machine, MachineError, MachineListener, MachineStatus};
 pub use pairing::{ANOTHER_VERSION, DevicePlatform, PairError, PairTarget, Redeemed, read_pair_link, redeem};
 

@@ -152,6 +152,41 @@ struct FakeMachineTests {
         }
     }
 
+    /// MOB-120, MOB-122: a long chat through the Rust `ChatReader`, decoded
+    /// as it crosses: the newest entries, then more of them, with what the
+    /// user's messages show.
+    @Test func aLongChat() async throws {
+        let fake = try await FakeMachine()
+        defer { fake.stop() }
+        let connection = MachineConnection(url: fake.url, token: "dev")
+        defer { connection.close() }
+        #expect(try await eventually { connection.status.state == .connected })
+
+        let chat = SessionChat(connection, projectId: "p-shop", sessionId: "s-3")
+        #expect(try chat.newest(60) == ChatPage(total: 0, entries: []))
+        #expect(try await chat.read())
+        let first = try chat.newest(60)
+        #expect(first.total > 60)
+        #expect(first.entries.count == 60)
+        let more = try chat.newest(120)
+        #expect(Array(more.entries.suffix(60)) == first.entries)
+        #expect(more.entries.count == min(120, first.total))
+
+        let all = try chat.newest(first.total).entries
+        #expect(all.contains { if case .apiError(let error) = $0 { error.passing } else { false } })
+        #expect(all.contains { if case .user(let user) = $0 { user.answers != nil } else { false } })
+        #expect(all.contains { if case .tool(let tool) = $0 { tool.failed } else { false } })
+        guard case .tool(let last) = all.last else {
+            Issue.record("the last entry is \(String(describing: all.last))")
+            return
+        }
+        #expect(last.detail == "npm run lint" && !last.done)
+        #expect(
+            try chat.newest(first.total).shown["l-1"]
+                == Shown(words: "Get the shop running on my Mac first, and check its tests pass."))
+        #expect(try await !chat.read(), "nothing new")
+    }
+
     /// SRV-030: a token the machine doesn't keep never reaches it, and the
     /// status says why; calls fail at once.
     @Test func aTokenTheMachineDoesntKeep() async throws {

@@ -1,0 +1,90 @@
+{
+  "p-shop": {
+    "total": 4,
+    "active": 4,
+    "working": 1,
+    "waiting": 1,
+    "running": {
+      "sessions": 3,
+      "background": 0,
+      "terminals": 0
+    }
+  },
+  "p-site": {
+    "total": 3,
+    "active": 3,
+    "working": 1,
+    "waiting": 1,
+    "running": {
+      "sessions": 3,
+      "background": 0,
+      "terminals": 0
+    }
+  },
+  "p-billing": {
+    "total": 1,
+    "active": 1,
+    "working": 1,
+    "waiting": 0,
+    "running": {
+      "sessions": 1,
+      "background": 1,
+      "terminals": 0
+    }
+  },
+  "p-design": {
+    "total": 1,
+    "active": 1,
+    "working": 0,
+    "waiting": 0,
+    "running": {
+      "sessions": 1,
+      "background": 0,
+      "terminals": 0
+    }
+  },
+  "p-data": {
+    "total": 2,
+    "active": 2,
+    "working": 1,
+    "waiting": 0,
+    "running": {
+      "sessions": 1,
+      "background": 1,
+      "terminals": 0
+    }
+  },
+  "p-infra": {
+    "total": 1,
+    "active": 1,
+    "working": 0,
+    "waiting": 1,
+    "running": {
+      "sessions": 1,
+      "background": 0,
+      "terminals": 0
+    }
+  },
+  "p-mobile": {
+    "total": 2,
+    "active": 2,
+    "working": 1,
+    "waiting": 1,
+    "running": {
+      "sessions": 2,
+      "background": 0,
+      "terminals": 0
+    }
+  },
+  "p-old": {
+    "total": 0,
+    "active": 0,
+    "working": 0,
+    "waiting": 0,
+    "running": {
+      "sessions": 0,
+      "background": 0,
+      "terminals": 0
+    }
+  }
+}

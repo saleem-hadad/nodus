@@ -143,6 +143,60 @@ public struct SessionStatus: OpenString {
     public static let done: Self = "done"
 }
 
+/// What a card runs.
+public struct SessionKind: OpenString {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let claude: Self = "claude"
+    public static let terminal: Self = "terminal"
+}
+
+/// What `board:load` answers (`nodus_domain::BoardSnapshot`): for now, the
+/// project and its cards. Later slices read the rest of the board.
+public struct BoardSnapshot: Codable, Hashable, Sendable {
+    public var project: Project
+    public var cards: [SessionCard]
+}
+
+/// A card on the board (`nodus_domain::SessionCard`, its node's fields
+/// flattened in): what the phone lists of a session.
+public struct SessionCard: Codable, Hashable, Sendable, Identifiable {
+    public var id: String { sessionId }
+
+    public var sessionId: String
+    /// None on cards from before terminals, which are Claude's.
+    public var kind: SessionKind?
+    public var archived: Bool
+    /// The user's title, over the transcript's.
+    public var title: String?
+    /// The action it's a run of: runs aren't drawn.
+    public var runOf: String?
+    /// The view it's the brain of: brains aren't drawn, their views are.
+    public var viewOf: String?
+    public var createdAt: Double
+    /// The rail it works for (RAIL-003), kept off the board.
+    public var rail: String?
+    /// Inside the board's coordinator (COORD-004), kept off the board.
+    public var inside: Bool?
+    /// A doc's Claude (DOC-083), kept off the board.
+    public var docOf: String?
+    /// Behind an answer bubble (ASK-050), kept off the board.
+    public var answerBubble: Bool?
+    public var meta: SessionMeta?
+    public var status: SessionStatus
+    /// A claude process runs for it.
+    public var live: Bool
+}
+
+/// What's read from a session's transcript (`nodus_domain::SessionMeta`).
+public struct SessionMeta: Codable, Hashable, Sendable {
+    public var title: String
+    /// Claude's last words, cut short: the card's last line.
+    public var lastAssistantText: String?
+    public var updatedAt: Double
+}
+
 /// A prompt waiting for a session's turn to end (QUEUE-013).
 public struct QueuedPrompt: Codable, Hashable, Sendable, Identifiable {
     public var id: String

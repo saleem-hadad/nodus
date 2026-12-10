@@ -16,6 +16,7 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
 #[path = "../examples/fake-machine/machine.rs"]
+#[allow(dead_code, reason = "pairing needs no states or live times")]
 mod fake;
 
 use fake::{FakeMachine, Fixtures, TOKEN};

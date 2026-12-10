@@ -40,6 +40,7 @@ final class PairingUITests: XCTestCase {
         Screenshots.take("pair-paired", look: look, in: self)
 
         app.buttons["Done"].tap()
+        Columns.showSidebar(app)
         let shop = project("p-shop", in: app)
         XCTAssertTrue(shop.waitForExistence(timeout: 30), "the paired machine's projects never showed")
         XCTAssertTrue(app.staticTexts["Studio"].exists)
@@ -57,12 +58,14 @@ final class PairingUITests: XCTestCase {
         try open(try FakeMachine.pairLink(try FakeMachine.url()), in: app)
         XCTAssertTrue(waitFor(target("Studio", in: app), label: "Studio, Mac, Paired"))
         app.buttons["Done"].tap()
+        Columns.showSidebar(app)
         XCTAssertTrue(project("p-shop", in: app).waitForExistence(timeout: 30))
 
         // Kept between launches, with its token in the Keychain (MOB-018).
         app.terminate()
         app.launchArguments.removeAll { $0 == "-NodusForgetMachines" }
         app.launch()
+        Columns.showSidebar(app)
         XCTAssertTrue(project("p-shop", in: app).waitForExistence(timeout: 30), "the machine wasn't kept")
     }
 
@@ -75,9 +78,16 @@ final class PairingUITests: XCTestCase {
         try open(try FakeMachine.pairLink(machine), in: app)
         XCTAssertTrue(waitFor(target("Studio", in: app), label: "Studio, Mac, Paired"))
         app.buttons["Done"].tap()
+        Columns.showSidebar(app)
         XCTAssertTrue(project("p-shop", in: app).waitForExistence(timeout: 30))
-
-        app.buttons["settings"].tap()
+        // A tap that lands as an iPad's form sheet closes, or on its
+        // overlaid sidebar, only closes it; a person taps again. (Were the
+        // app to drop Settings once asked for, another tap wouldn't help.)
+        let settings = app.collectionViews["settings-list"]
+        for _ in 0..<3 where !settings.exists {
+            app.buttons["settings"].tap()
+            _ = settings.waitForExistence(timeout: 3)
+        }
         let remove = app.buttons["remove-Studio"]
         XCTAssertTrue(remove.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts[machine].exists, "no address")

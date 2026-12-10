@@ -1,0 +1,42 @@
+{
+  "project": {
+    "id": "p-design",
+    "name": "Design system",
+    "repoPath": "/Users/example/Code/design-system",
+    "color": "purple",
+    "createdAt": 1762678800000,
+    "openedAt": 1765260000000
+  },
+  "cards": [
+    {
+      "sessionId": "s-g1",
+      "x": 0,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765267140000,
+      "meta": {
+        "sessionId": "s-g1",
+        "title": "New colour tokens",
+        "lastAssistantText": "The tokens are up for you to name.",
+        "messageCount": 8,
+        "createdAt": 1765267140000,
+        "updatedAt": 1765268340000,
+        "transcriptPath": "/Users/example/.claude/projects/s-g1.jsonl"
+      },
+      "status": "done",
+      "live": true
+    }
+  ],
+  "archive": {
+    "x": -320,
+    "y": 0,
+    "w": 240,
+    "h": 160
+  },
+  "sections": [],
+  "notes": [],
+  "views": [],
+  "ink": []
+}

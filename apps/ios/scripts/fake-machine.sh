@@ -4,7 +4,9 @@
 # after. It listens on a free port of 127.0.0.1, which the simulator shares,
 # answers from apps/ios/Fixtures with token `dev`, and writes its address to
 # target/nodus-mobile/fake-machine/url, where the tests read it. The calls
-# it gets go to calls.jsonl beside it.
+# it gets go to calls.jsonl beside it. Its times are live: a need from 12
+# minutes before the fixtures' now has waited 12 minutes, as the screenshots
+# should read. Its spares, in a state of their own, are the same.
 #
 #   apps/ios/scripts/fake-machine.sh start|stop|link
 #
@@ -71,7 +73,7 @@ case "${1:-}" in
     rm -f "$dir/calls.jsonl"
     # In a session of its own, so it outlives the shell that starts it.
     /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die "$!"' -- \
-      "$binary" --fixtures "$repo/apps/ios/Fixtures" --bind 127.0.0.1:0 --record "$dir/calls.jsonl" \
+      "$binary" --fixtures "$repo/apps/ios/Fixtures" --bind 127.0.0.1:0 --record "$dir/calls.jsonl" --live-times \
       </dev/null >"$dir/out" 2>&1 &
     echo $! >"$dir/pid"
     # "Fake machine listening on http://127.0.0.1:<port> with token dev, …"

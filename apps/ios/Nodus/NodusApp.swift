@@ -13,7 +13,7 @@ struct NodusApp: App {
         if DevFlags.forgetMachines(arguments: arguments) {
             MachineStore.app.forgetEverything()
         }
-        _machines = State(initialValue: Machines(dev: DevMachine(arguments: arguments)))
+        _machines = State(initialValue: Machines(dev: DevMachine.all(arguments: arguments)))
         appearance = DevAppearance.from(arguments: arguments)
     }
 

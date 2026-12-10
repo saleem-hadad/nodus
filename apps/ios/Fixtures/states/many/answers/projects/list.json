@@ -1,0 +1,69 @@
+[
+  {
+    "id": "p-shop",
+    "name": "Shop",
+    "repoPath": "/Users/example/Code/shop",
+    "color": "orange",
+    "createdAt": 1762678800000,
+    "openedAt": 1765270500000,
+    "worktrees": true
+  },
+  {
+    "id": "p-site",
+    "name": "Website",
+    "repoPath": "/Users/example/Code/website",
+    "color": "blue",
+    "createdAt": 1762678800000,
+    "openedAt": 1765269600000,
+    "groupId": "g-web",
+    "focused": true
+  },
+  {
+    "id": "p-billing",
+    "name": "Billing",
+    "repoPath": "/Users/example/Code/billing",
+    "color": "red",
+    "createdAt": 1762678800000,
+    "openedAt": 1765268100000
+  },
+  {
+    "id": "p-design",
+    "name": "Design system",
+    "repoPath": "/Users/example/Code/design-system",
+    "color": "purple",
+    "createdAt": 1762678800000,
+    "openedAt": 1765260000000
+  },
+  {
+    "id": "p-data",
+    "name": "Data pipeline",
+    "repoPath": "/Users/example/Code/data-pipeline",
+    "color": "yellow",
+    "createdAt": 1762678800000,
+    "openedAt": 1765252800000
+  },
+  {
+    "id": "p-infra",
+    "name": "Infra",
+    "repoPath": "/Users/example/Code/infra",
+    "color": "graphite",
+    "createdAt": 1762678800000,
+    "openedAt": 1765177200000
+  },
+  {
+    "id": "p-mobile",
+    "name": "Mobile app",
+    "repoPath": "/Users/example/Code/mobile-app",
+    "color": "pink",
+    "createdAt": 1762678800000,
+    "openedAt": 1765098000000
+  },
+  {
+    "id": "p-old",
+    "name": "Prototype",
+    "repoPath": "/Users/example/Code/prototype",
+    "color": "graphite",
+    "createdAt": 1762678800000,
+    "archived": true
+  }
+]

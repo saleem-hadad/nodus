@@ -1,0 +1,109 @@
+[
+  {
+    "ev": "needs",
+    "p": {
+      "needs": [
+        {
+          "kind": "ticket",
+          "projectId": "p-billing",
+          "projectName": "Billing",
+          "ticketId": "t-12",
+          "title": "T-12 Retry failed payments",
+          "since": 1765011600000
+        },
+        {
+          "kind": "view",
+          "projectId": "p-data",
+          "projectName": "Data pipeline",
+          "sessionId": "s-d9",
+          "viewId": "v-signups",
+          "title": "Daily signups",
+          "since": 1765177200000
+        },
+        {
+          "kind": "waiting",
+          "projectId": "p-infra",
+          "projectName": "Infra",
+          "sessionId": "s-i1",
+          "title": "Upgrade the Postgres cluster",
+          "since": 1765252800000
+        },
+        {
+          "kind": "form",
+          "projectId": "p-shop",
+          "projectName": "Shop",
+          "sessionId": "s-5",
+          "title": "Pick the shipping options",
+          "since": 1765260000000
+        },
+        {
+          "kind": "ticket",
+          "projectId": "p-shop",
+          "projectName": "Shop",
+          "sessionId": "s-s9",
+          "ticketId": "t-9",
+          "title": "T-9 Gift cards",
+          "since": 1765263300000
+        },
+        {
+          "kind": "waiting",
+          "projectId": "p-mobile",
+          "projectName": "Mobile app",
+          "sessionId": "s-m1",
+          "title": "Fix the login screen on small phones",
+          "since": 1765266900000
+        },
+        {
+          "kind": "form",
+          "projectId": "p-design",
+          "projectName": "Design system",
+          "sessionId": "s-g1",
+          "title": "Name the new colour tokens",
+          "since": 1765268340000
+        },
+        {
+          "kind": "waiting",
+          "projectId": "p-site",
+          "projectName": "Website",
+          "sessionId": "s-12",
+          "title": "Rewrite the pricing FAQ",
+          "since": 1765269180000
+        },
+        {
+          "kind": "ticket",
+          "projectId": "p-data",
+          "projectName": "Data pipeline",
+          "sessionId": "s-d4",
+          "ticketId": "t-31",
+          "title": "T-31 Backfill March",
+          "since": 1765269900000
+        },
+        {
+          "kind": "view",
+          "projectId": "p-billing",
+          "projectName": "Billing",
+          "sessionId": "s-b9",
+          "viewId": "v-refunds",
+          "title": "Refunds this month",
+          "since": 1765270320000
+        },
+        {
+          "kind": "waiting",
+          "projectId": "p-shop",
+          "projectName": "Shop",
+          "sessionId": "s-1",
+          "title": "Fix the checkout total",
+          "since": 1765270620000
+        },
+        {
+          "kind": "form",
+          "projectId": "p-site",
+          "projectName": "Website",
+          "sessionId": "s-2",
+          "title": "Pick the hero image",
+          "since": 1765270740000
+        }
+      ]
+    }
+  }
+]

@@ -1,0 +1,115 @@
+{
+  "project": {
+    "id": "p-site",
+    "name": "Website",
+    "repoPath": "/Users/example/Code/website",
+    "color": "blue",
+    "createdAt": 1762678800000,
+    "groupId": "g-web",
+    "focused": true
+  },
+  "cards": [
+    {
+      "sessionId": "s-2",
+      "x": 0,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765269240000,
+      "meta": {
+        "sessionId": "s-2",
+        "title": "Refresh the landing page",
+        "lastAssistantText": "I've put three hero images up for you to pick from.",
+        "messageCount": 8,
+        "createdAt": 1765269240000,
+        "updatedAt": 1765270440000,
+        "transcriptPath": "/Users/example/.claude/projects/s-2.jsonl"
+      },
+      "status": "done",
+      "live": true
+    },
+    {
+      "sessionId": "s-9",
+      "x": 320,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765269360000,
+      "meta": {
+        "sessionId": "s-9",
+        "title": "Write the pricing page",
+        "lastAssistantText": "Drafting the copy for the three plans.",
+        "messageCount": 8,
+        "createdAt": 1765269360000,
+        "updatedAt": 1765270560000,
+        "transcriptPath": "/Users/example/.claude/projects/s-9.jsonl"
+      },
+      "status": "working",
+      "live": true
+    },
+    {
+      "sessionId": "s-6",
+      "x": 640,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "viewOf": "v-sales",
+      "autoMode": true,
+      "createdAt": 1765269540000,
+      "meta": {
+        "sessionId": "s-6",
+        "title": "",
+        "messageCount": 8,
+        "createdAt": 1765269540000,
+        "updatedAt": 1765270740000,
+        "transcriptPath": "/Users/example/.claude/projects/s-6.jsonl"
+      },
+      "status": "waiting",
+      "live": true
+    },
+    {
+      "sessionId": "s-10",
+      "x": 0,
+      "y": 220,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765176000000,
+      "meta": {
+        "sessionId": "s-10",
+        "title": "Fix the footer links",
+        "lastAssistantText": "All 14 footer links point at live pages now.",
+        "messageCount": 8,
+        "createdAt": 1765176000000,
+        "updatedAt": 1765177200000,
+        "transcriptPath": "/Users/example/.claude/projects/s-10.jsonl"
+      },
+      "status": "done",
+      "live": false
+    },
+    {
+      "sessionId": "s-11",
+      "kind": "terminal",
+      "x": 320,
+      "y": 220,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765264200000,
+      "status": "done",
+      "live": true
+    }
+  ],
+  "archive": {
+    "x": -320,
+    "y": 0,
+    "w": 240,
+    "h": 160
+  },
+  "sections": [],
+  "notes": [],
+  "views": [],
+  "ink": []
+}

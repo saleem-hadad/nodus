@@ -1,45 +1,14 @@
 import NodusKit
 import SwiftUI
 
-/// A project on one of the machines: what the list selects.
+/// A project on one of the machines.
 struct ProjectRef: Hashable {
     var machine: MachineModel.ID
     var project: Project.ID
 }
 
-/// The projects, a group per machine (27 MOB-110): each machine named, with
+/// One machine's group of projects (27 MOB-110): the machine named, with
 /// `Mac` or `Server`, then each project's colour, name and counts.
-struct ProjectsList: View {
-    @Environment(Machines.self) private var machines
-    @Binding var selection: ProjectRef?
-
-    var body: some View {
-        List(selection: $selection) {
-            ForEach(machines.all) { machine in
-                MachineSection(machine: machine)
-            }
-            if machines.allAway {
-                Section {
-                    TurnOnTailscale()
-                }
-                .listRowBackground(Theme.elevated.color)
-            }
-        }
-        // The same cards on an iPad's sidebar as on an iPhone.
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Theme.window)
-        .overlay {
-            if machines.all.isEmpty {
-                NoMachines()
-            }
-        }
-        .refreshable { await machines.refresh() }
-        .navigationTitle("Projects")
-    }
-}
-
-/// One machine's group.
 struct MachineSection: View {
     let machine: MachineModel
 
@@ -50,7 +19,7 @@ struct MachineSection: View {
                     ProjectRow(project: project, stats: machine.stats[project.id])
                         // As they last were, dimmed, while it's away (MOB-111).
                         .opacity(machine.away ? 0.5 : 1)
-                        .tag(ProjectRef(machine: machine.id, project: project.id))
+                        .tag(Route.project(ProjectRef(machine: machine.id, project: project.id)))
                 }
                 if projects.isEmpty {
                     Note("No projects yet")
@@ -60,6 +29,9 @@ struct MachineSection: View {
             }
             if machine.projects != nil, let problem = machine.problem {
                 Note(problem)
+            }
+            if machine.needsUnknown {
+                Note("\(machine.name) needs an update to show what needs you.")
             }
         } header: {
             // Its state beside its name, or under it where that doesn't fit,

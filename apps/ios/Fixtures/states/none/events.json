@@ -1,0 +1,30 @@
+[
+  {
+    "ev": "needs",
+    "p": {
+      "needs": []
+    }
+  },
+  {
+    "ev": "status",
+    "p": {
+      "sessionId": "s-1",
+      "status": "done",
+      "live": true
+    }
+  },
+  {
+    "ev": "status",
+    "p": {
+      "sessionId": "s-3",
+      "status": "done",
+      "live": false
+    }
+  },
+  {
+    "ev": "board-changed",
+    "p": {
+      "projectId": "p-shop"
+    }
+  }
+]

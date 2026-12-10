@@ -1,0 +1,35 @@
+{
+  "p-shop": {
+    "total": 3,
+    "active": 3,
+    "working": 0,
+    "waiting": 0,
+    "running": {
+      "sessions": 1,
+      "background": 0,
+      "terminals": 0
+    }
+  },
+  "p-site": {
+    "total": 1,
+    "active": 1,
+    "working": 0,
+    "waiting": 0,
+    "running": {
+      "sessions": 0,
+      "background": 0,
+      "terminals": 0
+    }
+  },
+  "p-old": {
+    "total": 0,
+    "active": 0,
+    "working": 0,
+    "waiting": 0,
+    "running": {
+      "sessions": 0,
+      "background": 0,
+      "terminals": 0
+    }
+  }
+}

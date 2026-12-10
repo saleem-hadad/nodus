@@ -1,0 +1,14 @@
+{
+  "name": "Box",
+  "version": "1.0.0",
+  "protocol": 2,
+  "needsSetup": false,
+  "features": [
+    "rails",
+    "coordinators",
+    "rail-setup",
+    "attachments",
+    "pairing"
+  ],
+  "calls": true
+}

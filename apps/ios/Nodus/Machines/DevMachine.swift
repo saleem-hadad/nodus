@@ -3,24 +3,33 @@ import SwiftUI
 /// A machine a debug build connects to with no pairing (27 MOB-196), given
 /// at launch: `-NodusDevMachine <url> -NodusDevToken <token>`. The token is
 /// `dev` when it's left out, the fake machine's (MOB-197) and a server's
-/// `--dev-token` default.
+/// `--dev-token` default. `-NodusDevMachine` can come more than once, for a
+/// Mac and a server at once, each with the one token.
 struct DevMachine: Equatable, Sendable {
     var url: String
     var token: String
 
-    /// The one these launch arguments name, if they name one. A release
-    /// build takes none.
+    /// The first one these launch arguments name, if they name one.
     init?(arguments: [String]) {
+        guard let first = Self.all(arguments: arguments).first else { return nil }
+        self = first
+    }
+
+    /// Every one these launch arguments name, in their order. A release
+    /// build takes none.
+    static func all(arguments: [String]) -> [DevMachine] {
         #if DEBUG
-            func value(_ flag: String) -> String? {
-                guard let at = arguments.firstIndex(of: flag), at + 1 < arguments.count else { return nil }
-                let value = arguments[at + 1].trimmingCharacters(in: .whitespaces)
-                return value.isEmpty ? nil : value
+            func values(_ flag: String) -> [String] {
+                arguments.indices.compactMap { at in
+                    guard arguments[at] == flag, at + 1 < arguments.count else { return nil }
+                    let value = arguments[at + 1].trimmingCharacters(in: .whitespaces)
+                    return value.isEmpty ? nil : value
+                }
             }
-            guard let url = value("-NodusDevMachine") else { return nil }
-            self.init(url: url, token: value("-NodusDevToken") ?? "dev")
+            let token = values("-NodusDevToken").first ?? "dev"
+            return values("-NodusDevMachine").map { DevMachine(url: $0, token: token) }
         #else
-            return nil
+            return []
         #endif
     }
 

@@ -1,0 +1,42 @@
+{
+  "project": {
+    "id": "p-infra",
+    "name": "Infra",
+    "repoPath": "/Users/example/Code/infra",
+    "color": "graphite",
+    "createdAt": 1762678800000,
+    "openedAt": 1765177200000
+  },
+  "cards": [
+    {
+      "sessionId": "s-i1",
+      "x": 0,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765251600000,
+      "meta": {
+        "sessionId": "s-i1",
+        "title": "Upgrade the Postgres cluster",
+        "lastAssistantText": "May I restart the replica now?",
+        "messageCount": 8,
+        "createdAt": 1765251600000,
+        "updatedAt": 1765252800000,
+        "transcriptPath": "/Users/example/.claude/projects/s-i1.jsonl"
+      },
+      "status": "waiting",
+      "live": true
+    }
+  ],
+  "archive": {
+    "x": -320,
+    "y": 0,
+    "w": 240,
+    "h": 160
+  },
+  "sections": [],
+  "notes": [],
+  "views": [],
+  "ink": []
+}

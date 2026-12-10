@@ -29,7 +29,9 @@ cargo run -p nodus-mobile --example fake-machine -- --fixtures apps/ios/Fixtures
 xcrun simctl launch booted dev.saleem.nodus.ios -NodusDevMachine http://127.0.0.1:7420 -NodusDevToken dev
 ```
 
-`-NodusAppearance light|dark` sets its look over the system's, and `-NodusForgetMachines` forgets every paired machine, token and snapshot first.
+`-NodusAppearance light|dark` sets its look over the system's, and `-NodusForgetMachines` forgets every paired machine, token and snapshot first. `-NodusDevMachine` can come more than once, for a Mac and a server at once.
+
+The fake machine's fixtures have states in `Fixtures/states/`: `none` (nothing needs you), `many` (more than a screen holds) and `box` (a server of its own). `--state many` answers from one, `--live-times` moves the fixtures' times to now, and `curl -X POST <url>/fake/state?name=none` changes the state while the app watches.
 
 To pair with the fake machine as a phone pairs with a Mac (MOB-010…), give the app a link with a fresh code:
 

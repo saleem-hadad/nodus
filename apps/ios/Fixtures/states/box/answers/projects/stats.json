@@ -1,0 +1,35 @@
+{
+  "p-api": {
+    "total": 2,
+    "active": 2,
+    "working": 1,
+    "waiting": 1,
+    "running": {
+      "sessions": 2,
+      "background": 0,
+      "terminals": 0
+    }
+  },
+  "p-docs": {
+    "total": 1,
+    "active": 1,
+    "working": 0,
+    "waiting": 0,
+    "running": {
+      "sessions": 0,
+      "background": 0,
+      "terminals": 0
+    }
+  },
+  "p-support": {
+    "total": 1,
+    "active": 1,
+    "working": 0,
+    "waiting": 0,
+    "running": {
+      "sessions": 1,
+      "background": 0,
+      "terminals": 0
+    }
+  }
+}

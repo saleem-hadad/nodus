@@ -127,7 +127,7 @@ struct PairingTests {
             deviceName: "iPhone", platform: .iphone)
         let store = store()
         defer { store.forgetEverything() }
-        await run.run(into: Machines(store: store, dev: nil))
+        await run.run(into: Machines(store: store))
         #expect(run.targets.map(\.words) == ["Can’t reach Studio"])
         #expect(run.nothingReachable)
     }

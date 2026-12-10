@@ -10,7 +10,25 @@
 # Release by default; --debug builds faster and links bigger. A second run
 # with nothing changed is near instant: cargo builds nothing, and the
 # bindings and the framework are made again only when the library changed.
+# The app's first build phase runs it, with --debug for a Debug build.
 set -euo pipefail
+
+# Xcode's build phases export the app's SDKROOT, deployment target and
+# compilers, which would build the Mac slice and the build scripts against
+# the phone's SDK, and change what cargo fingerprints, so every switch
+# between Xcode and a terminal would build everything again. Start over
+# with a terminal's environment.
+if [ -n "${XCODE_VERSION_ACTUAL:-}" ]; then
+  # Keeping cargo where the PATH found it: rustup's own ~/.cargo/bin, or
+  # Homebrew's rustup, as on GitHub's runners. Xcode's app gets launchd's
+  # bare PATH, which finds neither.
+  tools=$(dirname "$(command -v cargo || echo "$HOME/.cargo/bin/cargo")")
+  clean=(HOME="$HOME" PATH="$tools:$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+  for name in TMPDIR USER LANG DEVELOPER_DIR CARGO_HOME RUSTUP_HOME RUSTUP_TOOLCHAIN; do
+    [ -z "${!name:-}" ] || clean+=("$name=${!name}")
+  done
+  exec env -i "${clean[@]}" "$0" "$@"
+fi
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
@@ -44,6 +62,12 @@ done
 put() {
   cmp -s "$1" "$2" || { mkdir -p "$(dirname "$2")"; cp "$1" "$2"; }
 }
+
+# What was made from the other profile's libraries is stale, even when
+# they're older than it.
+if [ "$(cat "$work/profile" 2>/dev/null)" != "$profile" ]; then
+  rm -f "$work/bindings.stamp" "$kit/NodusCore.xcframework/Info.plist"
+fi
 
 # The bindings, from the library's own metadata, at the library's UniFFI.
 swift="$kit/Sources/NodusKit/Generated/nodus_mobile.swift"
@@ -80,5 +104,7 @@ if [ "$stale" = 1 ]; then
   rm -rf "$framework"
   mv "$work/NodusCore.xcframework" "$framework"
 fi
+
+echo "$profile" >"$work/profile"
 
 "$cargo" build --quiet -p nodus-mobile --example fake-machine

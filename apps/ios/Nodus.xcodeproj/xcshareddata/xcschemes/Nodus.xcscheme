@@ -1,0 +1,155 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme
+   LastUpgradeVersion = "2720"
+   version = "1.7">
+   <BuildAction
+      parallelizeBuildables = "YES"
+      buildImplicitDependencies = "YES">
+      <PreActions>
+         <ExecutionAction
+            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Build the Rust core"
+               scriptText = "# The Rust core and its bindings (27 MOB-191), made before anything&#10;# compiles: NodusKit, a package, compiles before the app&apos;s own phases.&#10;# When it fails, so does the build, with cargo&apos;s words printed here.&#10;log=&quot;$SRCROOT/../../target/nodus-mobile/pre-build.log&quot;&#10;mkdir -p &quot;$(dirname &quot;$log&quot;)&quot;&#10;debug=&#10;[ &quot;$CONFIGURATION&quot; = Debug ] &amp;&amp; debug=--debug&#10;if ! &quot;$SRCROOT/scripts/build-rust.sh&quot; $debug &gt;&quot;$log&quot; 2&gt;&amp;1; then&#10;  cat &quot;$log&quot; &gt;&amp;2&#10;  exit 1&#10;fi&#10;"
+               shellToInvoke = "/bin/sh">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "4E0D05000000000000000030"
+                     BuildableName = "Nodus.app"
+                     BlueprintName = "Nodus"
+                     ReferencedContainer = "container:Nodus.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PreActions>
+      <BuildActionEntries>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "4E0D05000000000000000030"
+               BuildableName = "Nodus.app"
+               BlueprintName = "Nodus"
+               ReferencedContainer = "container:Nodus.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+      </BuildActionEntries>
+   </BuildAction>
+   <TestAction
+      buildConfiguration = "Debug"
+      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
+      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
+      shouldUseLaunchSchemeArgsEnv = "YES">
+      <PreActions>
+         <ExecutionAction
+            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Start the fake machine"
+               scriptText = "# The UI tests&apos; machine (27 MOB-197). They read its address from&#10;# target/nodus-mobile/fake-machine/url, and fail saying so without it.&#10;&quot;$SRCROOT/scripts/fake-machine.sh&quot; start &gt;&quot;$SRCROOT/../../target/nodus-mobile/fake-machine.log&quot; 2&gt;&amp;1&#10;"
+               shellToInvoke = "/bin/sh">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "4E0D05000000000000000030"
+                     BuildableName = "Nodus.app"
+                     BlueprintName = "Nodus"
+                     ReferencedContainer = "container:Nodus.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PreActions>
+      <PostActions>
+         <ExecutionAction
+            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Stop the fake machine"
+               scriptText = "&quot;$SRCROOT/scripts/fake-machine.sh&quot; stop&#10;"
+               shellToInvoke = "/bin/sh">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "4E0D05000000000000000030"
+                     BuildableName = "Nodus.app"
+                     BlueprintName = "Nodus"
+                     ReferencedContainer = "container:Nodus.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PostActions>
+      <Testables>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "4E0D05000000000000000031"
+               BuildableName = "NodusTests.xctest"
+               BlueprintName = "NodusTests"
+               ReferencedContainer = "container:Nodus.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "4E0D05000000000000000032"
+               BuildableName = "NodusUITests.xctest"
+               BlueprintName = "NodusUITests"
+               ReferencedContainer = "container:Nodus.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+      </Testables>
+   </TestAction>
+   <LaunchAction
+      buildConfiguration = "Debug"
+      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
+      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
+      launchStyle = "0"
+      useCustomWorkingDirectory = "NO"
+      ignoresPersistentStateOnLaunch = "NO"
+      debugDocumentVersioning = "YES"
+      debugServiceExtension = "internal"
+      allowLocationSimulation = "YES">
+      <BuildableProductRunnable
+         runnableDebuggingMode = "0">
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "4E0D05000000000000000030"
+            BuildableName = "Nodus.app"
+            BlueprintName = "Nodus"
+            ReferencedContainer = "container:Nodus.xcodeproj">
+         </BuildableReference>
+      </BuildableProductRunnable>
+   </LaunchAction>
+   <ProfileAction
+      buildConfiguration = "Release"
+      shouldUseLaunchSchemeArgsEnv = "YES"
+      savedToolIdentifier = ""
+      useCustomWorkingDirectory = "NO"
+      debugDocumentVersioning = "YES">
+      <BuildableProductRunnable
+         runnableDebuggingMode = "0">
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "4E0D05000000000000000030"
+            BuildableName = "Nodus.app"
+            BlueprintName = "Nodus"
+            ReferencedContainer = "container:Nodus.xcodeproj">
+         </BuildableReference>
+      </BuildableProductRunnable>
+   </ProfileAction>
+   <AnalyzeAction
+      buildConfiguration = "Debug">
+   </AnalyzeAction>
+   <ArchiveAction
+      buildConfiguration = "Release"
+      revealArchiveInOrganizer = "YES">
+   </ArchiveAction>
+</Scheme>

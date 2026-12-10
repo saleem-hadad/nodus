@@ -1,0 +1,101 @@
+# The iPhone and iPad app (spec 27, MOB-198): its Rust core for iOS,
+# NodusKit's Swift tests, then the app built and tested on a simulator, its
+# UI tests against the fake machine. macOS runners are scarce, so it runs
+# only when the app or its Rust core changes, or the Mac's theme files the
+# app's colours are checked against (MOB-195).
+name: iOS
+
+on:
+  pull_request:
+    paths:
+      - apps/ios/**
+      - crates/nodus-mobile/**
+      - crates/nodus-ui/src/theme/tokens.rs
+      - crates/nodus-ui/src/components/folder_icon.rs
+      - crates/nodus-views/src/page/theme.css
+      - .github/workflows/ios.yml
+  push:
+    branches: [main]
+    paths:
+      - apps/ios/**
+      - crates/nodus-mobile/**
+      - crates/nodus-ui/src/theme/tokens.rs
+      - crates/nodus-ui/src/components/folder_icon.rs
+      - crates/nodus-views/src/page/theme.css
+      - .github/workflows/ios.yml
+
+permissions:
+  contents: read
+
+# A newer push to the same branch makes an older run moot.
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # The toolchain rust-toolchain.toml pins, with the phone's and the
+      # simulator's standard libraries.
+      - run: rustup toolchain install
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - run: xcodebuild -version
+
+      # NodusCore.xcframework, the bindings and the fake machine, which
+      # Xcode needs before it can resolve NodusKit. The scheme makes them
+      # again before every build, near instant now.
+      - name: The Rust core
+        run: apps/ios/scripts/build-rust.sh --debug
+
+      - name: NodusKit's tests
+        run: swift test --package-path apps/ios/NodusKit
+
+      # The newest iOS the runner has, on an iPhone.
+      - name: A simulator
+        id: simulator
+        run: |
+          xcrun simctl list devices available --json | python3 -c '
+          import json, os, sys
+          best = None
+          for runtime, devices in json.load(sys.stdin)["devices"].items():
+              if ".iOS-" not in runtime:
+                  continue
+              version = tuple(int(part) for part in runtime.split(".iOS-")[1].split("-"))
+              for device in devices:
+                  if device["name"].startswith("iPhone") and (best is None or version > best[0]):
+                      best = (version, device["udid"], device["name"])
+          if best is None:
+              sys.exit("No iPhone simulator on this runner")
+          print("%s on iOS %s" % (best[2], ".".join(map(str, best[0]))))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"udid={best[1]}\n")
+          '
+
+      - name: Build and test the app
+        run: >-
+          xcodebuild test
+          -project apps/ios/Nodus.xcodeproj
+          -scheme Nodus
+          -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}"
+          -resultBundlePath target/nodus-mobile/Nodus.xcresult
+
+      - name: Screenshots and results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ios-tests
+          path: |
+            target/nodus-mobile/screenshots
+            target/nodus-mobile/pre-build.log
+            target/nodus-mobile/fake-machine.log
+            target/nodus-mobile/Nodus.xcresult
+          if-no-files-found: ignore

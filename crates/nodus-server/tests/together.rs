@@ -332,12 +332,25 @@ async fn open(client: &Client, project: &Project, session_id: &str, (cols, rows)
         .call_as(&Request::SessionOpen {
             project_id: project.id.clone(),
             session_id: session_id.into(),
-            cols,
-            rows,
+            cols: Some(cols),
+            rows: Some(rows),
         })
         .await
         .unwrap();
     opened.replay
+}
+
+/// Opens it at the size it has, as a phone does (27 MOB-075).
+async fn open_as_it_is(client: &Client, project: &Project, session_id: &str) -> OpenSessionResult {
+    client
+        .call_as(&Request::SessionOpen {
+            project_id: project.id.clone(),
+            session_id: session_id.into(),
+            cols: None,
+            rows: None,
+        })
+        .await
+        .unwrap()
 }
 
 async fn write(client: &Client, session_id: &str, data: &str) {
@@ -604,6 +617,54 @@ async fn the_terminal_follows_whoever_typed_last() {
     write(&octo, &id, "four\r").await;
     assert_eq!(sized(&mut alice_hears, &id).await, (120.0, 40.0));
     printed(&mut alice_hears, &id, "got: four size: 40 120").await;
+}
+
+/// 27 MOB-075: a phone opens a session at the size it has, and its typing
+/// never resizes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_opens_at_the_size_it_has_and_never_resizes_it() {
+    let world = World::new();
+    let server = world.serve();
+    let project = world.shop(&server).await;
+    let (octo, mut octo_hears) = server.connect(OCTO_TOKEN).await;
+    let (phone, mut phone_hears) = server.connect(ALICE_TOKEN).await;
+    let id = new_card(&octo, &project).await;
+    let replay = open(&octo, &project, &id, (100.0, 30.0)).await;
+    if !replay.contains("stand-in ready") {
+        printed(&mut octo_hears, &id, "stand-in ready").await;
+    }
+
+    // The phone is told the size it has, and its replay.
+    let opened = open_as_it_is(&phone, &project, &id).await;
+    assert!(opened.live);
+    assert!(opened.replay.contains("stand-in ready"));
+    assert_eq!(sized(&mut phone_hears, &id).await, (100.0, 30.0));
+    // It types: the size stays, and the terminal still follows Octo.
+    write(&phone, &id, "1").await;
+    write(&phone, &id, "\r").await;
+    printed(&mut phone_hears, &id, "got: 1 size: 30 100").await;
+    octo.call(&Request::SessionResize {
+        session_id: id.clone(),
+        cols: 120.0,
+        rows: 40.0,
+    })
+    .await
+    .unwrap();
+    assert_eq!(sized(&mut phone_hears, &id).await, (120.0, 40.0));
+    write(&phone, &id, "2\r").await;
+    printed(&mut phone_hears, &id, "got: 2 size: 40 120").await;
+
+    // One that isn't running isn't started by it; its output comes once
+    // someone starts it.
+    octo.call(&Request::SessionKill { session_id: id.clone() })
+        .await
+        .unwrap();
+    let stopped = open_as_it_is(&phone, &project, &id).await;
+    assert!(!stopped.live);
+    assert_eq!(stopped.replay, "");
+    open(&octo, &project, &id, (90.0, 28.0)).await;
+    assert_eq!(sized(&mut phone_hears, &id).await, (90.0, 28.0));
+    printed(&mut phone_hears, &id, "stand-in ready").await;
 }
 
 /// SRV-142

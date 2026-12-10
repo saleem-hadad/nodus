@@ -311,7 +311,7 @@ Sessions on a server run on Claude accounts its members add, from `claude setup-
   - It covers everything a session sends back to Nodus: hooks (`StopFailure` among them), the status line, the board tools' MCP calls and the credential helper.
   - A request is taken only for the session its token belongs to, by the host and again by `serve`. There's no shared-token fallback. Otherwise one session could fake another's usage or failures, and mark other members' Claude accounts limited or failed.
   - Local Nodus keeps its one shared token.
-- **SRV-144** **Terminal size** follows whoever typed last (TERM-114, XCARD-033).
+- **SRV-144** **Terminal size** follows whoever typed last (TERM-114, XCARD-033). A connection that opens a session without a size, as a phone does, has none of its own, so its typing leaves the size as it is (27 MOB-075).
   - Each app says its terminal's size when it opens a session and when it resizes. The session's terminal takes the size of the app it follows: whoever typed into it last, else the first to open it. Typing from an app whose size differs resizes the terminal to that size first.
   - Every app with the session open gets `ev:pty-size { sessionId, cols, rows }`, first when it opens, before the replay, and its terminal takes that size rather than its container's. Other viewers' terminals reflow.
   - The wire's `PROTOCOL` went from 1 to 2 with this, so servers and apps update together (SRV-027).

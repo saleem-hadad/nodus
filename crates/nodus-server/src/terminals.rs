@@ -67,6 +67,13 @@ impl Terminals {
         }
     }
 
+    /// `session:open` from `connection` with no size (27 MOB-075): it has
+    /// none of its own, so its typing leaves the terminal as it is, as
+    /// typing from a connection without the session open does.
+    pub(crate) fn opened_as_it_is(&self, connection: u64, session_id: &str) {
+        self.lock().wanted.remove(&(connection, session_id.to_owned()));
+    }
+
     /// `session:resize` from `connection`: the size to give the terminal,
     /// when it follows that connection and the size is new.
     pub(crate) fn resized(&self, connection: u64, session_id: &str, size: Size) -> Option<Size> {
@@ -176,6 +183,25 @@ mod tests {
         terminals.disconnected(1);
         assert_eq!(terminals.typed(1, "s1"), None);
         terminals.closed(2, "s1");
+        assert_eq!(terminals.typed(2, "s1"), None);
+    }
+
+    #[test]
+    fn mob_075_one_that_opens_at_the_size_it_has_never_resizes_it() {
+        let terminals = Terminals::default();
+        terminals.opened(1, "s1", WIDE);
+        // A phone opens it as it is, and types: the terminal stays as it is,
+        // and still follows the Mac.
+        terminals.opened_as_it_is(2, "s1");
+        assert_eq!(terminals.typed(2, "s1"), None);
+        assert_eq!(terminals.resized(1, "s1", NARROW), Some(NARROW));
+        assert_eq!(terminals.typed(2, "s1"), None);
+        // Opened again with a size, it has one.
+        terminals.opened(2, "s1", WIDE);
+        assert_eq!(terminals.typed(2, "s1"), Some(WIDE));
+        // And as it is again, none.
+        terminals.opened_as_it_is(2, "s1");
+        assert_eq!(terminals.typed(1, "s1"), Some(NARROW));
         assert_eq!(terminals.typed(2, "s1"), None);
     }
 }

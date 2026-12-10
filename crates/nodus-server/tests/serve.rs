@@ -438,8 +438,8 @@ async fn with_a_host_of_its_own_the_server_runs_everything_there() {
         .call_as(&Request::SessionOpen {
             project_id: project.id.clone(),
             session_id: id.clone(),
-            cols: 100.0,
-            rows: 30.0,
+            cols: Some(100.0),
+            rows: Some(30.0),
         })
         .await
         .unwrap();
@@ -565,8 +565,8 @@ async fn a_session_runs_on_the_server_and_streams_to_the_app() {
         .call_as(&Request::SessionOpen {
             project_id: project.id.clone(),
             session_id: id.clone(),
-            cols: 100.0,
-            rows: 30.0,
+            cols: Some(100.0),
+            rows: Some(30.0),
         })
         .await
         .unwrap();
@@ -612,8 +612,8 @@ async fn a_session_runs_on_the_server_and_streams_to_the_app() {
         .call_as(&Request::SessionOpen {
             project_id: project.id.clone(),
             session_id: id.clone(),
-            cols: 100.0,
-            rows: 30.0,
+            cols: Some(100.0),
+            rows: Some(30.0),
         })
         .await
         .unwrap();
@@ -725,8 +725,8 @@ async fn a_waiting_session_needs_you_until_it_carries_on() {
         .call_as(&Request::SessionOpen {
             project_id: project.id.clone(),
             session_id: id.clone(),
-            cols: 100.0,
-            rows: 30.0,
+            cols: Some(100.0),
+            rows: Some(30.0),
         })
         .await
         .unwrap();

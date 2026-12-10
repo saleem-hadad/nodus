@@ -173,8 +173,8 @@ impl SessionsApi<'_> {
                 .call(Request::SessionOpen {
                     project_id,
                     session_id,
-                    cols,
-                    rows,
+                    cols: Some(cols),
+                    rows: Some(rows),
                 })
                 .await;
         }
@@ -215,6 +215,40 @@ impl SessionsApi<'_> {
                 })
             })
             .await
+    }
+
+    /// `session:open` with no size (27 MOB-075), for a phone: a live
+    /// session keeps its terminal's size and gives its buffered output to
+    /// replay, at once; one that isn't running isn't started, and gives
+    /// nothing (`live` false).
+    pub async fn open_as_it_is(&self, project_id: &str, session_id: &str) -> CommandResult<OpenSessionResult> {
+        if let Some(route) = self.nodus.route_project(project_id) {
+            let (project_id, session_id) = (project_id.to_owned(), session_id.to_owned());
+            return route
+                .call(Request::SessionOpen {
+                    project_id,
+                    session_id,
+                    cols: None,
+                    rows: None,
+                })
+                .await;
+        }
+        let host = &self.nodus.inner.host;
+        let live = host.is_live(session_id);
+        Ok(OpenSessionResult {
+            replay: if live { host.snapshot(session_id) } else { String::new() },
+            live,
+        })
+    }
+
+    /// The size a running session's terminal has here, as it was last
+    /// started or resized (27 MOB-075); none for one that isn't running.
+    pub fn size(&self, session_id: &str) -> Option<(f64, f64)> {
+        let host = &self.nodus.inner.host;
+        if !host.is_live(session_id) {
+            return None;
+        }
+        host.size(session_id)
     }
 
     /// `session:write` (HOST-223, SESS-138), fire and forget: an action run

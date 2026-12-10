@@ -60,8 +60,8 @@ enum Control {
         id: u64,
         project_id: String,
         session_id: String,
-        cols: f64,
-        rows: f64,
+        /// None: at the size it has (27 MOB-075).
+        size: Option<Size>,
     },
     Close {
         id: u64,
@@ -228,8 +228,7 @@ async fn receive<G: Gate>(
             id,
             project_id,
             session_id,
-            cols,
-            rows,
+            size: cols.zip(rows),
         }),
         Request::SessionClose { session_id } => {
             machine.terminals.closed(me.connection, &session_id);
@@ -442,9 +441,8 @@ impl<G: Gate> Forwarder<G> {
                 id,
                 project_id,
                 session_id,
-                cols,
-                rows,
-            } => self.open(id, project_id, session_id, (cols, rows), events).await,
+                size,
+            } => self.open(id, project_id, session_id, size, events).await,
             Control::Close { id, session_id } => {
                 self.open.remove(&session_id);
                 self.answer(id, Ok(Value::Null)).await
@@ -458,38 +456,52 @@ impl<G: Gate> Forwarder<G> {
 
     /// `session:open`, with its output from exactly after what it replays,
     /// at the size the session's terminal follows (SRV-144), which this
-    /// connection is told first.
+    /// connection is told first. Opened with no size, the terminal keeps
+    /// the size it has and this connection has none of its own, so its
+    /// typing never resizes it (27 MOB-075).
     async fn open(
         &mut self,
         id: u64,
         project_id: String,
         session_id: String,
-        size: (f64, f64),
+        size: Option<Size>,
         events: &mut broadcast::Receiver<Event>,
     ) -> bool {
-        let opened = self.machine.terminals.opened(self.connection, &session_id, size);
-        let (cols, rows) = opened.size;
-        if opened.resized {
-            self.machine.core.emit(Event::PtySize {
+        let size = match size {
+            Some(size) => {
+                let opened = self.machine.terminals.opened(self.connection, &session_id, size);
+                if opened.resized {
+                    let (cols, rows) = opened.size;
+                    self.machine.core.emit(Event::PtySize {
+                        session_id: session_id.clone(),
+                        cols,
+                        rows,
+                    });
+                }
+                Some(opened.size)
+            }
+            None => {
+                self.machine.terminals.opened_as_it_is(self.connection, &session_id);
+                None
+            }
+        };
+        // One that isn't running has no size to tell until it starts.
+        if let Some((cols, rows)) = size.or_else(|| self.machine.core.sessions().size(&session_id)) {
+            let sized = Frame::Event(Event::PtySize {
                 session_id: session_id.clone(),
                 cols,
                 rows,
-            });
-        }
-        let sized = Frame::Event(Event::PtySize {
-            session_id: session_id.clone(),
-            cols,
-            rows,
-        })
-        .to_text();
-        if self.outbox.send(Outgoing::Text(sized)).await.is_err() {
-            return false;
+            })
+            .to_text();
+            if self.outbox.send(Outgoing::Text(sized)).await.is_err() {
+                return false;
+            }
         }
         let request = Request::SessionOpen {
             project_id,
             session_id: session_id.clone(),
-            cols,
-            rows,
+            cols: size.map(|(cols, _)| cols),
+            rows: size.map(|(_, rows)| rows),
         };
         let mut opening: Answering = Box::pin(dispatch::answer(self.machine.core.clone(), None, request));
         match poll_once(&mut opening) {

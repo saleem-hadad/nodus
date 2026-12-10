@@ -22,6 +22,12 @@ final class ReplyModel {
     /// The error row `Continue` was pressed on: a row offers it once
     /// (CHAT-053).
     private(set) var continued: String?
+    /// Each form's answers so far, by its id, kept while its row scrolls
+    /// away (MOB-140).
+    var drafts: [String: FormState] = [:]
+    /// The forms answered from here, with what they sent, which show as
+    /// answered until the chat has the answers (CHAT-007).
+    private(set) var answered: [String: FormState] = [:]
 
     @ObservationIgnored private let machine: MachineModel
     /// How many sends are on their way.
@@ -213,6 +219,34 @@ final class ReplyModel {
         deliver("Continue.", queued: busy)
     }
 
+    /// Send on a form (MOB-140, CHAT-027): its answers go to Claude as the
+    /// Mac's `<nodus-answers>` envelope, typed in or queued as words are
+    /// (MOB-126). The form shows them answered at once, and opens again,
+    /// as it was filled in, if they don't go.
+    func answer(_ questions: ChatEntry.Questions, _ state: FormState) {
+        guard !readOnly, answered[questions.id] == nil else { return }
+        let message: String
+        do {
+            message = try FormAnswers.message(to: questions.id, spec: questions.spec, state: state)
+        } catch {
+            problem = MachineModel.why(error)
+            return
+        }
+        answered[questions.id] = state
+        drafts[questions.id] = nil
+        let queued = busy
+        go(failed: { [weak self] in
+            self?.answered[questions.id] = nil
+            self?.drafts[questions.id] = state
+        }) { [machine, ref] in
+            if queued {
+                try await machine.enqueue(message, for: ref.session)
+            } else {
+                try await machine.send(message, to: ref.session, in: ref.project)
+            }
+        }
+    }
+
     /// The chat changed: a message of the user's it didn't have goes with
     /// what was handed with the same words, else the oldest (CHAT-052).
     func took(_ rows: [ChatRow]) {
@@ -248,9 +282,12 @@ final class ReplyModel {
     }
 
     /// Runs one send. A failure says why over the field, gives `giveBack`
-    /// back to the field when it's empty, and takes what was handed out of
-    /// the box at once (CHAT-052).
-    private func go(giveBack: String? = nil, handed hand: UUID? = nil, _ send: @escaping () async throws -> Void) {
+    /// back to the field when it's empty, takes what was handed out of the
+    /// box at once (CHAT-052), and runs `failed`.
+    private func go(
+        giveBack: String? = nil, handed hand: UUID? = nil, failed: (() -> Void)? = nil,
+        _ send: @escaping () async throws -> Void
+    ) {
         problem = nil
         going += 1
         Task {
@@ -263,6 +300,7 @@ final class ReplyModel {
                     text = giveBack
                 }
                 handed.removeAll { $0.id == hand }
+                failed?()
             }
         }
     }

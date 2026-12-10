@@ -8,6 +8,9 @@ struct ChatRowView: View {
     let row: ChatRow
     /// `Continue` on an error row that offers it (CHAT-053).
     var carryOn: (() -> Void)?
+    /// What a form sends with, and keeps its answers in (MOB-140); a chat
+    /// that can't send has none, and its forms only show.
+    var reply: ReplyModel?
 
     var body: some View {
         switch row.body {
@@ -38,17 +41,24 @@ struct ChatRowView: View {
         case .tools(let run):
             ToolCard(run: run)
                 .accessibilityIdentifier("chat-tools-\(row.id)")
-        case .visual(let visual):
+        case .visual(let visual, _):
             ShowCard(
                 systemImage: "chart.bar", title: visual.spec["title"]?.string ?? "A chart",
                 state: "Charts show here in a later version.")
-        case .questions(let questions):
-            ShowCard(
-                systemImage: "checklist", title: questions.spec["title"]?.string ?? "Questions for you",
-                state: questions.answered == nil ? "Waiting for your answers" : "Answered",
-                answered: questions.answered != nil
-            )
-            .accessibilityIdentifier("chat-form-\(row.id)")
+        case .questions(let questions, let show):
+            switch show {
+            case .form(let form):
+                FormRow(questions: questions, form: form, reply: reply)
+            case .cant(let what, let why):
+                CantShow(what: what, why: why)
+            default:
+                ShowCard(
+                    systemImage: "checklist", title: questions.spec["title"]?.string ?? "Questions for you",
+                    state: questions.answered == nil ? "Waiting for your answers" : "Answered",
+                    answered: questions.answered != nil
+                )
+                .accessibilityIdentifier("chat-form-\(row.id)")
+            }
         case .page(let page):
             ShowCard(
                 systemImage: "macwindow", title: page.title, state: ChatWords.page(page),
@@ -436,6 +446,27 @@ enum ToolLook {
         case "Bash", "BashOutput", "KillShell", "KillBash": Theme.added
         default: Theme.text3
         }
+    }
+}
+
+/// What can't be shown, and why, in the Mac's words: `This chart can’t be
+/// shown` over the spec's error, quietly.
+struct CantShow: View {
+    let what: String
+    let why: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(what)
+                .foregroundStyle(Theme.text2)
+            Text(why)
+                .foregroundStyle(Theme.text3)
+        }
+        .font(.footnote)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.border, lineWidth: 0.5))
+        .accessibilityElement(children: .combine)
     }
 }
 

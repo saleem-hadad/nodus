@@ -110,7 +110,7 @@ final class ChatModel {
     }
 
     private func show(_ page: ChatPage, arriving: Bool) {
-        let rows = ChatRow.make(page.entries, shown: page.shown)
+        let rows = ChatRow.make(page.entries, shown: page.shown, shows: page.shows)
         if arriving {
             let before = Set(self.rows.map(\.id))
             fresh.formUnion(rows.map(\.id).filter { !before.contains($0) })

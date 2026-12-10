@@ -21,8 +21,10 @@ struct ChatRow: Identifiable, Hashable {
         case user(ChatEntry.User, Shown?)
         case words(ChatEntry.Words)
         case tools([ChatEntry.Tool])
-        case visual(ChatEntry.Visual)
-        case questions(ChatEntry.Questions)
+        /// A chart, stats or a table, with what it shows read (MOB-141).
+        case visual(ChatEntry.Visual, Show?)
+        /// A form, with its questions read (MOB-140).
+        case questions(ChatEntry.Questions, Show?)
         case page(ChatEntry.Page)
         case consult(ChatEntry.Consult)
         case notice(ChatEntry.Notice)
@@ -47,7 +49,9 @@ struct ChatRow: Identifiable, Hashable {
     /// row after the user's carries its name, as the Mac's `rows_of` has
     /// them. A notice or an error row is no one's. Rows the chat doesn't
     /// draw (a newer machine's kind) are left out.
-    static func make(_ entries: [ChatEntry], shown: [String: Shown] = [:]) -> [ChatRow] {
+    static func make(_ entries: [ChatEntry], shown: [String: Shown] = [:], shows: [String: Show] = [:])
+        -> [ChatRow]
+    {
         var rows: [ChatRow] = []
         var claudeSpoke = false
         var i = 0
@@ -74,8 +78,8 @@ struct ChatRow: Identifiable, Hashable {
                 }
                 claude(.tools(run))
             case .words(let words): claude(.words(words))
-            case .visual(let visual): claude(.visual(visual))
-            case .questions(let questions): claude(.questions(questions))
+            case .visual(let visual): claude(.visual(visual, shows[visual.id]))
+            case .questions(let questions): claude(.questions(questions, shows[questions.id]))
             case .page(let page): claude(.page(page))
             case .consult(let consult): claude(.consult(consult))
             case .other: break

@@ -175,7 +175,7 @@ final class ChatUITests: XCTestCase {
     /// Scrolls the chat, as a person would, until `element` is on screen:
     /// up to older rows, or back down when it's below.
     @MainActor
-    private func scroll(until element: XCUIElement, in chat: XCUIElement, swipes: Int = 8) {
+    private func scroll(until element: XCUIElement, in chat: XCUIElement, swipes: Int = 8, line: UInt = #line) {
         for _ in 0..<swipes {
             if element.exists, element.isHittable {
                 return
@@ -186,7 +186,7 @@ final class ChatUITests: XCTestCase {
                 chat.swipeDown(velocity: .slow)
             }
         }
-        XCTAssertTrue(element.exists && element.isHittable, "never scrolled to \(element.description)")
+        XCTAssertTrue(element.exists && element.isHittable, "never scrolled to \(element.description)", line: line)
     }
 
     /// Waits until `element` stops moving, as a list stops gliding.

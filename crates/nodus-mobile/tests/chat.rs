@@ -286,4 +286,15 @@ async fn mob_141_visuals_and_forms_come_read() {
     assert_eq!(form["questions"].as_array().unwrap().len(), 3);
     assert_eq!(form["questions"][0]["choices"][3]["label"], "Other / none of these");
     assert!(form.get("answered").is_none());
+
+    // Every fixture chat's visuals and forms are ones the board's tools
+    // would have taken (TOOLCHAT-001, TOOLCHAT-002): none reads as broken.
+    for (project, session) in [("p-shop", "s-1"), ("p-shop", "s-3"), ("p-shop", "s-5")] {
+        let reader = ChatReader::new(&machine, project.into(), session.into());
+        Arc::clone(&reader).read().await.unwrap();
+        let page = newest(&reader, 1000);
+        for (id, show) in page["shows"].as_object().into_iter().flatten() {
+            assert!(show.get("cant").is_none(), "{session}'s {id}: {show}");
+        }
+    }
 }

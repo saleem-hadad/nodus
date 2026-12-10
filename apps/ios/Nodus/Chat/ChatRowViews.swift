@@ -61,6 +61,7 @@ struct ChatRowView: View {
                 FormRow(questions: questions, form: form, reply: reply)
             case .cant(let what, let why):
                 CantShow(what: what, why: why)
+                    .accessibilityIdentifier("chat-form-\(row.id)")
             default:
                 ShowCard(
                     systemImage: "checklist", title: questions.spec["title"]?.string ?? "Questions for you",

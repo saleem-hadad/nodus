@@ -58,8 +58,10 @@ final class ShowsUITests: XCTestCase {
         XCTAssertTrue(text.hasSuffix("</nodus-answers>"), text)
 
         // Sent, it's answered: read-only, with what was sent.
-        let answered = element("form-answered", in: app)
-        XCTAssertTrue(answered.waitForExistence(timeout: 10), "not shown as answered")
+        let header = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'chat-form-'"))
+            .firstMatch
+        XCTAssertTrue(waitUntil { header.label.contains("Answered") }, "not shown as answered: \(header.label)")
+        XCTAssertTrue(header.label.contains("Pick the hero image"), header.label)
         XCTAssertFalse(element("form-send", in: app).exists, "Send on an answered form")
         Thread.sleep(forTimeInterval: 1)
         // The list keeps its margin as Claude starts working: it was left

@@ -83,8 +83,11 @@
       "title": "Where the rounding goes",
       "questions": [
         {
-          "id": "where",
-          "question": "Round where?"
+          "title": "Round where?",
+          "choices": [
+            "Once, on the order total",
+            "On each line, as now"
+          ]
         }
       ]
     },

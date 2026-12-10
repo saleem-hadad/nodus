@@ -12,6 +12,7 @@ struct FormRow: View {
 
     var body: some View {
         FormCard(
+            id: questions.id,
             form: form,
             answered: form.answered ?? reply?.answered[questions.id],
             state: Binding(
@@ -21,7 +22,8 @@ struct FormRow: View {
         ) {
             reply?.answer(questions, reply?.drafts[questions.id] ?? FormState(form))
         }
-        // No identifier on the card: it would stand in for its fields'.
+        // No identifier on the card: it would stand in for its fields'. The
+        // header has the form's.
     }
 }
 
@@ -32,6 +34,8 @@ struct FormRow: View {
 /// more; and Send, in the form's words. On the raised surface with a
 /// hairline, corners of 14 and the small shadow (CHAT-038).
 struct FormCard: View {
+    /// Its entry's id.
+    let id: String
     let form: FormShow
     /// What was sent: the form shows it, and is read-only.
     let answered: FormState?
@@ -62,6 +66,8 @@ struct FormCard: View {
                     AnsweredBadge()
                 }
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("chat-form-\(id)")
             ForEach(Array(form.questions.enumerated()), id: \.offset) { i, question in
                 QuestionView(
                     index: i, question: question, state: $state, shown: shown, readOnly: readOnly, focus: $focus)
@@ -322,7 +328,6 @@ private struct AnsweredBadge: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background(Theme.sunken, in: Capsule())
-        .accessibilityIdentifier("form-answered")
     }
 }
 

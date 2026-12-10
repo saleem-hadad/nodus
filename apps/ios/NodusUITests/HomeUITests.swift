@@ -87,7 +87,10 @@ final class HomeUITests: XCTestCase {
 
         // Box's, further down, among Studio's.
         let box = need("need-p-api-s-x1", in: app)
-        oldest.swipeUp()
+        // A drag, not a swipe: a swipe on a row of a loaded simulator can
+        // land as a tap, which opens the row's project.
+        let from = oldest.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -500)))
         XCTAssertTrue(box.waitForExistence(timeout: 10))
         XCTAssertTrue(box.label.hasPrefix("Rate-limit the export endpoint, API · Waiting on you"), box.label)
     }

@@ -1081,8 +1081,8 @@ fn long_transcript() -> Lines {
     let form = t.ran(
         "mcp__nodus__ask",
         json!({ "title": "Where the rounding goes", "questions": [
-            { "id": "where", "question": "Round where?", "options": ["Once, on the order total", "On each line, as now"] },
-            { "id": "helper", "question": "Keep the old round() helper?", "options": ["No, remove it", "Yes, for now"] },
+            { "title": "Round where?", "choices": ["Once, on the order total", "On each line, as now"] },
+            { "title": "Keep the old round() helper?", "choices": ["No, remove it", "Yes, for now"] },
         ] }),
         false,
         "The form is in the chat.",
@@ -1385,7 +1385,7 @@ fn every_entry() -> Vec<ChatEntry> {
         ChatEntry::Questions {
             id: "toolu_ask".into(),
             at,
-            spec: json!({ "title": "Where the rounding goes", "questions": [{ "id": "where", "question": "Round where?" }] }),
+            spec: json!({ "title": "Where the rounding goes", "questions": [{ "title": "Round where?", "choices": ["Once, on the order total", "On each line, as now"] }] }),
             answered: Some(json!({ "Round where?": "Once, on the order total" })),
         },
         ChatEntry::Page {

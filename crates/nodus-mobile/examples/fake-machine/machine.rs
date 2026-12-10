@@ -8,6 +8,7 @@
 //! <fixtures>/answers/<group>/<name>.json              a call's answer: `projects:list` → answers/projects/list.json
 //! <fixtures>/answers/<group>/<name>/<projectId>.json  one project's answer, before the one for all: `board:load`
 //! <fixtures>/chats/<sessionId>.jsonl                  a session's transcript, which `session:chat` reads in chunks
+//! <fixtures>/files/<id>.html                         a view's page as a machine serves it, for GET /api/files/<id>
 //! <fixtures>/states/<state>/…                         a state of its own: each file it has stands in for one above
 //! ```
 //!
@@ -27,6 +28,7 @@
 //! session:set-queue  the session's queue replaced
 //! session:send       null, and Claude works: `working`, running
 //! session:write      null; Esc in it ends a turn: `done`, still running
+//! views:call        a page's `submit`: null, kept for the test (CHAT-031)
 //! ```
 //!
 //! It answers from one state at a time: the fixtures as they are, or one of
@@ -65,10 +67,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use futures_util::{SinkExt as _, StreamExt as _};
 use nodus_domain::{Event, QueuedPrompt, SessionStatus};
 use nodus_transcripts::chat::{CHAT_CHUNK_BYTES, read_chunk};
+use nodus_views::VIEW_CSP;
 use nodus_wire::{
-    Answer, CallError, CallFrame, Frame, HELLO_PATH, Hello, HttpError, MAX_FRAME, MachineKind, PAIR_LINK_VERSION,
-    PAIR_REDEEM_PATH, PROVE_PATH, PairLink, PairMachine, PairRedeem, PairRedeemed, Proof, SOCKET_PATH, hint, proof,
-    secret_hash,
+    Answer, CallError, CallFrame, FILES_PATH, Frame, HELLO_PATH, Hello, HttpError, MAX_FRAME, MachineKind,
+    PAIR_LINK_VERSION, PAIR_REDEEM_PATH, PROVE_PATH, PairLink, PairMachine, PairRedeem, PairRedeemed, Proof,
+    SOCKET_PATH, hint, proof, secret_hash,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -218,6 +221,15 @@ impl Fixtures {
             .find("hello.json")
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No hello.json"))?;
         read_json(&file)
+    }
+
+    /// A view's page, `files/<id>.html` in this state (MOB-194). An id
+    /// that isn't one a machine would serve finds nothing.
+    fn file(&self, id: &str) -> Option<String> {
+        if !nodus_wire::files::file_id_ok(id) {
+            return None;
+        }
+        fs::read_to_string(self.find(&format!("files/{id}.html"))?).ok()
     }
 
     /// The events each socket gets as it opens, in this state.
@@ -383,6 +395,19 @@ impl State {
         tokens.iter().any(|kept| kept == token)
     }
 
+    /// Whether a request's `Authorization: Bearer` token is one it takes,
+    /// proved on the same connection first (SRV-030).
+    fn admits(&self, head: &str, proved: Option<&str>) -> bool {
+        header(head, "authorization")
+            .and_then(|value| {
+                value
+                    .get(..7)
+                    .filter(|b| b.eq_ignore_ascii_case("bearer "))
+                    .map(|_| &value[7..])
+            })
+            .is_some_and(|token| proved == Some(token) && self.takes(token))
+    }
+
     /// Something no other code or token is: not secret, as nothing a fake
     /// machine keeps is.
     fn mint(&self, kind: &str) -> String {
@@ -505,6 +530,10 @@ impl State {
                 }
                 Ok(Value::Null)
             }
+            // CHAT-031: a page's answers, which a Mac or a server hands to
+            // the session that put the view up. The fake machine only keeps
+            // the call, for the test to read.
+            "views:call" if text("method") == "submit" => Ok(Value::Null),
             "board:load" => {
                 let mut board = fixtures.answer(call)?;
                 let sessions = self.lock_sessions();
@@ -694,14 +723,7 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
                 proved = Some(token);
             }
             (_, SOCKET_PATH) => {
-                let authorized = header(&head, "authorization")
-                    .and_then(|value| {
-                        value
-                            .get(..7)
-                            .filter(|b| b.eq_ignore_ascii_case("bearer "))
-                            .map(|_| &value[7..])
-                    })
-                    .is_some_and(|token| proved.as_deref() == Some(token) && state.takes(token));
+                let authorized = state.admits(&head, proved.as_deref());
                 let Some(key) = header(&head, "sec-websocket-key").filter(|_| authorized) else {
                     let _ = respond(&mut stream, "401 Unauthorized", "").await;
                     return;
@@ -729,6 +751,18 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
                     Err((status, message)) => {
                         respond(&mut stream, status, &json!(HttpError { message }).to_string()).await
                     }
+                };
+                return;
+            }
+            ("GET", path) if path.starts_with(FILES_PATH) => {
+                // As the socket, only after a proof on this connection.
+                if !state.admits(&head, proved.as_deref()) {
+                    let _ = respond(&mut stream, "401 Unauthorized", "").await;
+                    return;
+                }
+                let _ = match state.fixtures.file(&path[FILES_PATH.len()..]) {
+                    Some(page) => respond_page(&mut stream, &page).await,
+                    None => respond(&mut stream, "404 Not Found", "").await,
                 };
                 return;
             }
@@ -889,6 +923,16 @@ async fn failed(stream: &mut TcpStream, err: &io::Error) -> io::Result<()> {
         message: err.to_string()
     });
     respond(stream, status, &body.to_string()).await
+}
+
+/// A view's page, as a machine serves one (VIEW-022): HTML, with the page's
+/// own policy, never kept.
+async fn respond_page(stream: &mut TcpStream, page: &str) -> io::Result<()> {
+    let answer = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: {VIEW_CSP}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\n\r\n{page}",
+        page.len()
+    );
+    stream.write_all(answer.as_bytes()).await
 }
 
 async fn respond_as(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) -> io::Result<()> {

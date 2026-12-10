@@ -16,7 +16,10 @@
 //! Pairing (MOB-010…) reads the Mac's link and redeems its codes:
 //! [`read_pair_link`] and [`redeem`]. A session's chat (MOB-120) is read
 //! from its machine by a [`ChatReader`], and a queued prompt shows on one
-//! line by [`queued_line`].
+//! line by [`queued_line`]. Its visuals and forms come read for Swift to
+//! draw (MOB-140, MOB-141), and a form's answers go back as
+//! [`form_message`] makes them. A page comes from its machine through
+//! [`Machine::download`] (MOB-142, MOB-194).
 //!
 //! `examples/fake-machine` is a stand-in machine for the app's tests (MOB-197).
 
@@ -27,10 +30,12 @@ use tokio::runtime::Runtime;
 mod chat;
 mod machine;
 mod pairing;
+mod shows;
 
 pub use chat::{ChatReader, queued_line};
-pub use machine::{ConnectionState, Machine, MachineError, MachineListener, MachineStatus};
+pub use machine::{ConnectionState, Machine, MachineError, MachineListener, MachineStatus, PageFile};
 pub use pairing::{ANOTHER_VERSION, DevicePlatform, PairError, PairTarget, Redeemed, read_pair_link, redeem};
+pub use shows::{ShowError, form_message};
 
 uniffi::setup_scaffolding!();
 

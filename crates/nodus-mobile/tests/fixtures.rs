@@ -11,10 +11,12 @@
 //! its project's counts and its waiting rows, so what the phone shows agrees
 //! with itself.
 //!
-//! Three sessions have transcripts, which `session:chat` reads: s-1, short;
-//! s-3, long, with a row of each kind the chat draws (S11); and s-5, which
-//! ended on an error Claude can carry on past (S12). `chat-entries.json` has
-//! one chat entry of each kind.
+//! Four sessions have transcripts, which `session:chat` reads: s-1, short;
+//! s-3, long, with a row of each kind the chat draws (S11); s-5, which
+//! ended on an error Claude can carry on past (S12); and s-2, with a visual,
+//! a page and a form (S13). `files/` holds that page as a machine serves it,
+//! for `GET /api/files/<id>`. `chat-entries.json` has one chat entry of each
+//! kind.
 //!
 //! When they're out of date, this test writes them again and fails: commit
 //! what it wrote.
@@ -28,6 +30,7 @@ use nodus_domain::{
     NeedKind, Project, ProjectStats, QueuedPrompt, Rect, SessionCard, SessionKind, SessionMeta, SessionStatus,
     TranscribeResult,
 };
+use nodus_views::{ViewBoot, build_view_page};
 use nodus_wire::{FEATURES, Hello, MachineKind, PROTOCOL};
 use serde_json::{Map, Value, json};
 
@@ -1158,6 +1161,148 @@ fn overloaded_transcript() -> Lines {
     t
 }
 
+/// The hero options page's view: a lowercase UUID, as the board names a
+/// view, so `GET /api/files/<id>` serves its page (MOB-194).
+const HERO_VIEW: &str = "6f1c2a9e-3b4d-4e8f-9a7c-2d5e8b1f0c34";
+
+/// s-2, Refresh the landing page (S13): how the page did this week as a
+/// visual (stats, a stacked bar chart and a table), three hero images on a
+/// page beside the session, and a form to pick one, not answered yet
+/// (MOB-140…MOB-143).
+fn landing_transcript() -> Lines {
+    let mut t = Lines::starting(48);
+    t.user("Refresh the landing page. Show me how it did this week first, then put some hero images up.");
+    t.say("Here's how the landing page did this week.");
+    let days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let visits = [
+        ("Search", [820, 910, 870, 960, 1010, 640, 590]),
+        ("Direct", [410, 450, 430, 470, 520, 300, 280]),
+        ("Social", [150, 210, 180, 260, 340, 380, 360]),
+    ];
+    let values: Vec<Value> = visits
+        .iter()
+        .flat_map(|(source, counts)| {
+            days.iter()
+                .zip(counts)
+                .map(move |(day, n)| json!({ "day": day, "source": source, "visits": n }))
+        })
+        .collect();
+    t.ran(
+        "mcp__nodus__show_visual",
+        json!({ "visual": {
+            "title": "Landing page this week",
+            "rows": [
+                { "stats": [
+                    { "label": "Visits", "value": "12,560", "note": "+8% on last week", "tone": "good" },
+                    { "label": "Sign-ups", "value": "312", "note": "+3%", "tone": "good" },
+                    { "label": "Bounce rate", "value": "41%", "note": "+2 points", "tone": "bad" }
+                ]},
+                { "chart": {
+                    "title": "Visits by day",
+                    "mark": "bar",
+                    "data": { "values": values },
+                    "encoding": {
+                        "x": { "field": "day", "type": "ordinal", "axis": { "title": null } },
+                        "y": { "field": "visits", "type": "quantitative", "title": "Visits" },
+                        "color": { "field": "source", "type": "nominal" }
+                    }
+                }},
+                { "title": "Top pages", "table": {
+                    "columns": ["Page", "Visits", "Sign-ups"],
+                    "rows": [["Home", 7120, 204], ["Pricing", 3180, 81], ["About", 1460, 19], ["Blog", 800, 8]]
+                }}
+            ]
+        }}),
+        false,
+        "{\"shown\": true}",
+    );
+    t.say("The hero is the weak spot: people leave before they scroll. I've made three new ones.");
+    t.ran(
+        "mcp__nodus__show_page",
+        json!({ "title": "Hero options", "html": HERO_PAGE }),
+        false,
+        &json!({ "view_id": HERO_VIEW, "title": "Hero options" }).to_string(),
+    );
+    t.ran(
+        "mcp__nodus__ask",
+        json!({
+            "title": "Pick the hero image",
+            "questions": [
+                { "tag": "Q1", "title": "Which hero image?", "name": "hero", "choices": [
+                    { "label": "Dusk", "detail": "Warm light over the shop’s street", "recommended": true },
+                    { "label": "Harbour", "detail": "Boats at first light" },
+                    { "label": "Workshop", "detail": "Hands at the bench" }
+                ]},
+                { "tag": "Q2", "title": "Where should it go?", "name": "pages", "multiple": true,
+                  "choices": ["Home", "Pricing", "About"] },
+                { "title": "Anything to change in the headline?", "name": "headline", "type": "text",
+                  "placeholder": "Say what you’d change" }
+            ]
+        }),
+        false,
+        "{\"shown\": true, \"questions\": 3}",
+    );
+    t
+}
+
+/// The hero options page Claude wrote (`show_page`'s `html`): three images,
+/// each picked with `nodus.submit`, which says when it went (CHAT-031).
+const HERO_PAGE: &str = r#"<!doctype html>
+<html><head><title>Hero options</title>
+<style>
+body { padding: 16px; }
+.options { display: grid; gap: 12px; margin-top: 12px; }
+.option { border: 1px solid var(--nodus-border); border-radius: 12px; overflow: hidden; }
+.art { aspect-ratio: 16 / 7; }
+.dusk { background: linear-gradient(160deg, #f6b26b, #e06666 55%, #6d3f73); }
+.harbour { background: linear-gradient(170deg, #cfe2f3, #6fa8dc 50%, #1c4587); }
+.workshop { background: linear-gradient(150deg, #d9c8a9, #a67c52 55%, #4e342e); }
+.row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
+.row div { flex: 1; }
+.row h2 { margin: 0; }
+.row p, .lead, #sent { margin: 0; color: var(--nodus-text-2); }
+#sent { margin-top: 12px; min-height: 19px; }
+</style></head>
+<body>
+<h1>Hero options</h1>
+<p class="lead">Three images for the landing page. Pick one and Claude carries on with it.</p>
+<div class="options">
+<section class="option"><div class="art dusk" role="img" aria-label="Dusk"></div><div class="row"><div><h2>Dusk</h2><p>Warm light over the shop’s street</p></div><button class="nodus-primary" data-hero="Dusk">Pick Dusk</button></div></section>
+<section class="option"><div class="art harbour" role="img" aria-label="Harbour"></div><div class="row"><div><h2>Harbour</h2><p>Boats at first light</p></div><button data-hero="Harbour">Pick Harbour</button></div></section>
+<section class="option"><div class="art workshop" role="img" aria-label="Workshop"></div><div class="row"><div><h2>Workshop</h2><p>Hands at the bench</p></div><button data-hero="Workshop">Pick Workshop</button></div></section>
+</div>
+<p id="sent" role="status"></p>
+<script>
+var buttons = document.querySelectorAll('button[data-hero]');
+buttons.forEach(function (button) {
+  button.addEventListener('click', function () {
+    var hero = button.dataset.hero;
+    buttons.forEach(function (b) { b.disabled = true; });
+    nodus.submit({ hero: hero }).then(function () {
+      document.getElementById('sent').textContent = 'Sent to Claude: ' + hero;
+    }, function (err) {
+      document.getElementById('sent').textContent = err.message;
+      buttons.forEach(function (b) { b.disabled = false; });
+    });
+  });
+});
+</script>
+</body></html>
+"#;
+
+/// The hero options page as a machine serves it (VIEW-022): the board's
+/// theme and the page's bridge in its head.
+fn hero_page() -> String {
+    build_view_page(
+        HERO_PAGE,
+        &ViewBoot {
+            view_id: HERO_VIEW.into(),
+            title: "Hero options".into(),
+            ..ViewBoot::default()
+        },
+    )
+}
+
 /// One of each kind of chat entry (`nodus_domain::ChatEntry`), as the domain
 /// writes them, for NodusKit's models to read (MOB-120).
 fn every_entry() -> Vec<ChatEntry> {
@@ -1362,6 +1507,8 @@ fn the_ios_fixtures_are_the_domains_own_values() {
     writer.file("chats/s-1.jsonl", &lines);
     writer.file("chats/s-3.jsonl", &long_transcript().text());
     writer.file("chats/s-5.jsonl", &overloaded_transcript().text());
+    writer.file("chats/s-2.jsonl", &landing_transcript().text());
+    writer.file(&format!("files/{HERO_VIEW}.html"), &hero_page());
     writer.json("chat-entries.json", &every_entry());
     writer.remove_the_rest();
     assert!(

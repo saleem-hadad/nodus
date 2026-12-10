@@ -53,6 +53,10 @@ struct Newest<'a> {
     /// What each of the user's messages among them shows, by its id: all
     /// but the answers to a form or a page, whose card the entry has.
     shown: BTreeMap<&'a str, Shown>,
+    /// What each visual and form among them shows, read by `nodus-visual`
+    /// (MOB-140, MOB-141), by its id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    shows: BTreeMap<&'a str, serde_json::Value>,
 }
 
 /// What one of the user's messages shows, as the Mac's chat draws it.
@@ -224,7 +228,16 @@ impl ChatReader {
                 _ => None,
             })
             .collect();
-        let newest = Newest { total, entries, shown };
+        let shows = entries
+            .iter()
+            .filter_map(|entry| crate::shows::show(entry).map(|show| (entry.id(), show)))
+            .collect();
+        let newest = Newest {
+            total,
+            entries,
+            shown,
+            shows,
+        };
         nodus_domain::json::to_string(&newest).expect("chat entries are always JSON")
     }
 

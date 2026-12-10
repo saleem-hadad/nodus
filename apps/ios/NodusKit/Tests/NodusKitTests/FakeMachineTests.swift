@@ -187,6 +187,59 @@ struct FakeMachineTests {
         #expect(try await !chat.read(), "nothing new")
     }
 
+    /// MOB-140…MOB-143: s-2's visual and form come read beside its entries,
+    /// a form's answers go as the Mac's envelope, and its page comes from
+    /// the machine with the board's theme and the page's bridge in it.
+    @Test func formsVisualsAndPages() async throws {
+        let fake = try await FakeMachine()
+        defer { fake.stop() }
+        let connection = MachineConnection(url: fake.url, token: "dev")
+        defer { connection.close() }
+        #expect(try await eventually { connection.status.state == .connected })
+
+        let chat = SessionChat(connection, projectId: "p-site", sessionId: "s-2")
+        #expect(try await chat.read())
+        let page = try chat.newest(60)
+        guard case .visual(let visualEntry) = page.entries[2], case .page(let pageEntry) = page.entries[4],
+            case .questions(let questions) = page.entries[5]
+        else {
+            Issue.record("s-2's entries are \(page.entries)")
+            return
+        }
+        guard case .visual(let visual) = page.shows[visualEntry.id], case .form(let form) = page.shows[questions.id]
+        else {
+            Issue.record("s-2's shows are \(page.shows)")
+            return
+        }
+        #expect(visual.title == "Landing page this week")
+        guard case .chart(let plot) = visual.rows[1].body, case .table(let table) = visual.rows[2].body else {
+            Issue.record("the visual's parts are \(visual.rows)")
+            return
+        }
+        #expect(plot.keys == ["Search", "Direct", "Social"])
+        #expect(plot.x?.categories?.first == "Mon")
+        #expect(plot.marks.first?.at == .category("Mon"))
+        #expect(table.numeric == [false, true, true])
+        #expect(form.questions.map(\.choices.count) == [4, 4, 0])
+
+        var state = FormState(form)
+        state.toggle(0, 1, multiple: false)
+        state.toggle(1, 0, multiple: true)
+        state.toggle(1, 2, multiple: true)
+        state.texts[2] = "Shorter"
+        let message = try FormAnswers.message(to: questions.id, spec: questions.spec, state: state)
+        #expect(message.hasPrefix("<nodus-answers to=\"\(questions.id)\" title=\"Pick the hero image\">\n"))
+        #expect(message.contains("\"hero\": \"Harbour\""))
+        #expect(message.contains("\"headline\": \"Shorter\""))
+
+        let view = try #require(pageEntry.viewId)
+        let file = try await connection.download(view)
+        #expect(file.status == 200)
+        #expect(file.contentType == "text/html; charset=utf-8")
+        let html = String(decoding: file.body, as: UTF8.self)
+        #expect(html.contains("--nodus-bg:") && html.contains("nodus.submit"))
+    }
+
     /// SRV-030: a token the machine doesn't keep never reaches it, and the
     /// status says why; calls fail at once.
     @Test func aTokenTheMachineDoesntKeep() async throws {

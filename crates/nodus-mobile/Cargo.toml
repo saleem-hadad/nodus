@@ -29,6 +29,8 @@ nodus-remote.workspace = true
 # with the rest from the start, so a crate that can't shows up here first.
 nodus-terminal.workspace = true
 nodus-transcripts.workspace = true
+# Forms and visuals (27 S13), read as the Mac's chat reads them.
+nodus-visual.workspace = true
 nodus-wire = { workspace = true, features = ["client"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -39,6 +41,8 @@ uniffi = { workspace = true, features = ["macro-scaffolding"] }
 [dev-dependencies]
 # The fake machine (examples/fake-machine), which the tests run too.
 futures-util.workspace = true
+# The hero page in the fixtures, built as a machine serves a view's page.
+nodus-views.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
 tokio-tungstenite.workspace = true
 

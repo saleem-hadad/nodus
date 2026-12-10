@@ -234,6 +234,23 @@ impl ChatReader {
     }
 }
 
+/// A queued prompt on one line, as the queue above the composer shows it
+/// (27 MOB-127): what was typed, without the context a mention adds
+/// (CHAT-062), then what it carries, `Fix it · 1 image, 2 files`
+/// (CHAT-071), as the Mac's queue has it.
+#[uniffi::export]
+pub fn queued_line(message: &str) -> String {
+    let (words, attachments) = nodus_domain::split_attached(message);
+    let typed = split_mentioned(words).map_or(words, |(_, typed)| typed);
+    let words = typed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let carried = nodus_domain::carried_words(&attachments);
+    match (words.is_empty(), carried.is_empty()) {
+        (_, true) => words,
+        (true, false) => carried,
+        (false, false) => format!("{words} · {carried}"),
+    }
+}
+
 impl ChatReader {
     async fn read_all(&self) -> Result<bool, MachineError> {
         let _one = self.reading.lock().await;
@@ -327,6 +344,28 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// CHAT-062, CHAT-071: a queued prompt on one line shows what was typed
+    /// and what it carries, as the Mac's queue does.
+    #[test]
+    fn chat_071_a_queued_prompt_on_one_line() {
+        assert_eq!(queued_line("Round once,\nat the end\n"), "Round once, at the end");
+        let mentioned = format!("{MENTIONED}\n\n- @Building (rail r-build)\n\n---\n\nPut this on @Building");
+        assert_eq!(queued_line(&mentioned), "Put this on @Building");
+        let picture = CaptureAttachment::Image(ImageAttachment {
+            path: "/Users/example/basket.png".into(),
+            thumb: String::new(),
+            copied: None,
+        });
+        let file = CaptureAttachment::File(FileAttachment {
+            path: "/Users/example/receipt.pdf".into(),
+            name: "receipt.pdf".into(),
+            size: 1024,
+        });
+        let both = attached_message("Fix it", &[picture.clone(), file.clone(), file]);
+        assert_eq!(queued_line(&both), "Fix it · 1 image, 2 files");
+        assert_eq!(queued_line(&attached_message("", &[picture])), "1 image");
     }
 
     /// COORD-052: what the board tells a coordinator, and what a coordinator

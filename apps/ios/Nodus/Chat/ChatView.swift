@@ -4,12 +4,16 @@ import SwiftUI
 /// A session's chat (27 MOB-120…MOB-124, MOB-132): its rows as the Mac
 /// draws them, following the newest while it's at the bottom, with `Load
 /// earlier` at the top and a round button back to the newest when you've
-/// scrolled up. Under the last row, what Claude is doing while it works.
-/// Reading only: replying comes with S12. On a machine that's away, it's
-/// the chat as it was last read, under the read-only bar.
+/// scrolled up. Under the last row, what Claude is doing while it works,
+/// and under the chat the composer (MOB-125). On a machine that's away,
+/// it's the chat as it was last read, under the read-only bar, with no
+/// composer (MOB-132).
 struct ChatView: View {
     let machine: MachineModel
     @State private var model: ChatModel
+    @State private var reply: ReplyModel
+    /// The composer's field has the keyboard.
+    @FocusState private var composing: Bool
     @State private var position = ScrollPosition(edge: .bottom)
     /// The list is at its foot, so it follows the newest row.
     @State private var following = true
@@ -17,6 +21,7 @@ struct ChatView: View {
     init(ref: ChatRef, machine: MachineModel) {
         self.machine = machine
         _model = State(initialValue: ChatModel(ref: ref, machine: machine))
+        _reply = State(initialValue: ReplyModel(ref: ref, machine: machine))
     }
 
     private var ref: ChatRef { model.ref }
@@ -30,7 +35,7 @@ struct ChatView: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 top
                 ForEach(Array(model.rows.enumerated()), id: \.element.id) { n, row in
-                    ChatRowView(row: row)
+                    ChatRowView(row: row, carryOn: carryOn(row))
                         .modifier(Arrival(fresh: model.fresh.contains(row.id)) { model.arrived(row.id) })
                         .padding(.top, n == 0 ? 0 : row.isUser || row.header ? 20 : 10)
                 }
@@ -49,6 +54,9 @@ struct ChatView: View {
             .frame(maxWidth: .infinity)
         }
         .accessibilityIdentifier("chat")
+        // A drag down the chat, or a tap on it, puts the keyboard away.
+        .scrollDismissesKeyboard(.interactively)
+        .simultaneousGesture(TapGesture().onEnded { composing = false })
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom)
         .onScrollGeometryChange(for: Bool.self) { geometry in
@@ -57,8 +65,20 @@ struct ChatView: View {
             following = atFoot
         }
         .onChange(of: model.version) {
+            reply.took(model.rows)
             if following {
                 position.scrollTo(edge: .bottom)
+            }
+        }
+        // The queue grew or the composer did: the newest row stays in view.
+        .onChange(of: reply.queue.count + reply.handed.count) {
+            if following {
+                position.scrollTo(edge: .bottom)
+            }
+        }
+        .onChange(of: reply.live) {
+            if !reply.live {
+                reply.stopped()
             }
         }
         .overlay(alignment: .bottom) {
@@ -78,6 +98,11 @@ struct ChatView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             if machine.readOnly {
                 ReadOnlyBar(lastSeen: machine.lastSeen)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !machine.readOnly {
+                Composer(reply: reply, focused: $composing)
             }
         }
         .navigationTitle(title)
@@ -102,12 +127,26 @@ struct ChatView: View {
                 await machine.readBoard(ref.project)
             }
         }
+        .onAppear { reply.took(model.rows) }
         .task { await model.follow() }
+        .task(id: machine.readOnly) {
+            if !machine.readOnly {
+                await reply.follow()
+            }
+        }
         .onDisappear { model.keep() }
     }
 
     private var title: String {
         card?.cardTitle ?? "Session"
+    }
+
+    /// `Continue` for an error row that offers it (MOB-131).
+    private func carryOn(_ row: ChatRow) -> (() -> Void)? {
+        guard case .apiError(let error) = row.body,
+            reply.offersContinue(error, last: row.id == model.lastEntry)
+        else { return nil }
+        return { reply.carryOn(error) }
     }
 
     /// Above the rows: `Load earlier`, or why there are none yet.

@@ -6,6 +6,8 @@ import SwiftUI
 /// notices in the middle.
 struct ChatRowView: View {
     let row: ChatRow
+    /// `Continue` on an error row that offers it (CHAT-053).
+    var carryOn: (() -> Void)?
 
     var body: some View {
         switch row.body {
@@ -16,8 +18,7 @@ struct ChatRowView: View {
             NoticeRow(text: notice.text)
                 .accessibilityIdentifier("chat-notice-\(row.id)")
         case .apiError(let error):
-            ErrorRow(error: error)
-                .accessibilityIdentifier("chat-error-\(row.id)")
+            ErrorRow(error: error, carryOn: carryOn)
         default:
             VStack(alignment: .leading, spacing: 8) {
                 if row.header {
@@ -275,22 +276,44 @@ private struct NoticeRow: View {
 /// comes with replying (S12).
 private struct ErrorRow: View {
     let error: ChatEntry.APIError
+    let carryOn: (() -> Void)?
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.footnote)
-                .foregroundStyle(Theme.waiting)
-            Text(ChatWords.error(error.text))
-                .font(.subheadline)
-                .foregroundStyle(Theme.text2)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(alignment: .center, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.waiting)
+                Text(ChatWords.error(error.text))
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("chat-error-\(error.id)")
+            if let carryOn {
+                // CHAT-053, MOB-131: a round-ended button at its end.
+                Button(action: carryOn) {
+                    Text("Continue")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Theme.elevated, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 0.5))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .transition(.opacity)
+                .accessibilityIdentifier("chat-error-continue")
+            }
         }
         .padding(12)
         .background(Theme.sunken, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border, lineWidth: 0.5))
-        .accessibilityElement(children: .combine)
+        .animation(.easeOut(duration: 0.18), value: carryOn == nil)
     }
 }
 

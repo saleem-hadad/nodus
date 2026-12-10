@@ -19,6 +19,9 @@ final class ChatModel {
     private(set) var total = 0
     /// How many entries are shown.
     private(set) var shownCount = 0
+    /// The chat's last entry, which an error row has to be for Continue
+    /// (CHAT-053).
+    private(set) var lastEntry: String?
     /// It has rows to show, from its machine or its snapshot.
     private(set) var loaded = false
     /// What it shows came from the machine, not from its snapshot.
@@ -115,6 +118,7 @@ final class ChatModel {
         self.rows = rows
         total = page.total
         shownCount = page.entries.count
+        lastEntry = page.entries.last?.id
         loaded = true
         version += 1
     }

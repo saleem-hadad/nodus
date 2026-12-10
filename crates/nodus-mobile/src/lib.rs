@@ -15,7 +15,8 @@
 //!
 //! Pairing (MOB-010…) reads the Mac's link and redeems its codes:
 //! [`read_pair_link`] and [`redeem`]. A session's chat (MOB-120) is read
-//! from its machine by a [`ChatReader`].
+//! from its machine by a [`ChatReader`], and a queued prompt shows on one
+//! line by [`queued_line`].
 //!
 //! `examples/fake-machine` is a stand-in machine for the app's tests (MOB-197).
 
@@ -27,7 +28,7 @@ mod chat;
 mod machine;
 mod pairing;
 
-pub use chat::ChatReader;
+pub use chat::{ChatReader, queued_line};
 pub use machine::{ConnectionState, Machine, MachineError, MachineListener, MachineStatus};
 pub use pairing::{ANOTHER_VERSION, DevicePlatform, PairError, PairTarget, Redeemed, read_pair_link, redeem};
 

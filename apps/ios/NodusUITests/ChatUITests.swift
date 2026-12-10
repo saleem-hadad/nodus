@@ -74,7 +74,13 @@ final class ChatUITests: XCTestCase {
         // At the top, Load earlier shows the rows before (CHAT-002).
         let earlier = element("chat-load-earlier", in: app)
         scroll(until: earlier, in: chat, swipes: 20)
-        earlier.tap()
+        // A tap while the list still glides only stops it: tapped again
+        // once it's still, if nothing loaded.
+        for _ in 0..<3 where earlier.exists {
+            settle(earlier)
+            earlier.tap()
+            _ = waitUntil(3) { !earlier.exists }
+        }
         let first = element("chat-user-l-1", in: app)
         scroll(until: first, in: chat, swipes: 20)
         XCTAssertTrue(first.label.contains("Get the shop running on my Mac first"), first.label)
@@ -178,6 +184,20 @@ final class ChatUITests: XCTestCase {
             }
         }
         XCTAssertTrue(element.exists && element.isHittable, "never scrolled to \(element.description)")
+    }
+
+    /// Waits until `element` stops moving, as a list stops gliding.
+    @MainActor
+    private func settle(_ element: XCUIElement) {
+        var last = element.frame
+        for _ in 0..<15 {
+            Thread.sleep(forTimeInterval: 0.2)
+            let now = element.frame
+            if now == last {
+                return
+            }
+            last = now
+        }
     }
 
     /// Back at the newest row, by the button when it's up.

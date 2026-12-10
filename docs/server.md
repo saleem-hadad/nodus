@@ -60,6 +60,7 @@ The server runs Claude in auto mode, so it should reach none of your team's devi
 - The second grant replaces Tailscale's default rule that lets everything reach everything. Remove that rule (`"src": ["*"]`), or the server can reach every device on your tailnet.
 - `autogroup:self` keeps members' laptops apart: each reaches only their own devices, and everyone reaches the server. To let members reach each other's devices too, make that `dst` `["autogroup:member"]`. Give each person their own Tailscale login; one shared login is one user, so `autogroup:self` can't tell them apart.
 - `udp:7420` carries [calls](#calls)' audio, where a lost packet is let go instead of holding up the rest. Without it, calls still work: their audio stays on the server's TCP port, and on a patchy network it lags more and cuts out now and then. A policy copied from this page before calls used UDP lacks it: add it to the grant.
+- Members' phones are members' devices, so the same two grants let [Nodus on iPhone and iPad](mobile.md) reach the server, and each member's own Mac on port 7421. [The phone's page](mobile.md#the-tailnet-policy) says what it needs.
 - Tailscale refuses a tag nobody owns yet. If you didn't add the policy first, the script joins untagged and says so. Add it, then run `sudo tailscale up --advertise-tags=tag:nodus` on the server.
 - Settings → Servers warns while the server isn't tagged.
 
@@ -77,6 +78,8 @@ The server runs Claude in auto mode, so it should reach none of your team's devi
 5. Tick the projects to show in your grid. Projects other people add stay out of your grid until you tick them in **Show Server Projects…**.
 
 To join a server someone else set up, ask a member to invite your GitHub login, then **Connect to Server…** and sign in with GitHub.
+
+To reach the server from your iPhone or iPad, pair the phone with your Mac: Settings → Phones. One code pairs it with the Mac and every server the Mac is signed in to, as one of your devices. [Nodus on your iPhone and iPad](mobile.md) says how.
 
 If joining goes wrong, the app's log says which step it stopped at: `app.log`, in `~/Library/Application Support/Nodus` on a Mac (Finder → Go → Go to Folder…) and `%APPDATA%\Nodus` on Windows (type it in File Explorer's address bar). Drag it into a GitHub issue (Help → Report a Problem… makes one), or send it to whoever helps you. It holds no tokens.
 

@@ -47,3 +47,16 @@ enum DevAppearance {
         #endif
     }
 }
+
+/// What else a debug build takes at launch.
+enum DevFlags {
+    /// `-NodusForgetMachines`: every paired machine, token and snapshot is
+    /// forgotten before the app starts, so a UI test starts from nothing.
+    static func forgetMachines(arguments: [String]) -> Bool {
+        #if DEBUG
+            arguments.contains("-NodusForgetMachines")
+        #else
+            false
+        #endif
+    }
+}

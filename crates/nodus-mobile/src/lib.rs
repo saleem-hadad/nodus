@@ -13,6 +13,9 @@
 //! Swift never needs one: async calls are awaited from Swift's side, and the
 //! listener is called from the runtime's threads.
 //!
+//! Pairing (MOB-010…) reads the Mac's link and redeems its codes:
+//! [`read_pair_link`] and [`redeem`].
+//!
 //! `examples/fake-machine` is a stand-in machine for the app's tests (MOB-197).
 
 use std::sync::OnceLock;
@@ -20,8 +23,10 @@ use std::sync::OnceLock;
 use tokio::runtime::Runtime;
 
 mod machine;
+mod pairing;
 
 pub use machine::{ConnectionState, Machine, MachineError, MachineListener, MachineStatus};
+pub use pairing::{ANOTHER_VERSION, DevicePlatform, PairError, PairTarget, Redeemed, read_pair_link, redeem};
 
 uniffi::setup_scaffolding!();
 

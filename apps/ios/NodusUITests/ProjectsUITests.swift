@@ -52,7 +52,7 @@ final class ProjectsUITests: XCTestCase {
         continueAfterFailure = false
         let machine = try FakeMachine.url()
         let app = XCUIApplication()
-        app.launchArguments = ["-NodusDevMachine", machine, "-NodusDevToken", "dev"]
+        app.launchArguments = ["-NodusForgetMachines", "-NodusDevMachine", machine, "-NodusDevToken", "dev"]
         if let look {
             app.launchArguments += ["-NodusAppearance", look.rawValue]
         }

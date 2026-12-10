@@ -188,6 +188,7 @@ async fn a_token_the_machine_doesnt_keep_is_turned_down() {
     let (machine, mut hearing) = connect(&fake.url(), "not-the-token");
     let status = until(&mut hearing, ConnectionState::Offline).await;
     assert_eq!(status.error.as_deref(), Some(nodus_remote::TOKEN_REFUSED));
+    assert!(status.token_refused);
     assert!(status.hello.is_some());
     let err = call(&machine, "projects:list", Value::Null).await.unwrap_err();
     assert_eq!(
@@ -211,6 +212,7 @@ async fn reconnects_when_the_machine_comes_back() {
     fake.stop();
     let status = until(&mut hearing, ConnectionState::Offline).await;
     assert!(status.error.is_some());
+    assert!(!status.token_refused, "{status:?}");
 
     let _back = fake_machine(url.trim_start_matches("http://"), None).await;
     until(&mut hearing, ConnectionState::Connected).await;

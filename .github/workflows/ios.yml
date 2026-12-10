@@ -80,13 +80,16 @@ jobs:
               out.write(f"udid={best[1]}\n")
           '
 
+      # rust-cache brings target/ back, with the last run's result bundle,
+      # which xcodebuild won't overwrite, and its screenshots: start without.
       - name: Build and test the app
-        run: >-
-          xcodebuild test
-          -project apps/ios/Nodus.xcodeproj
-          -scheme Nodus
-          -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}"
-          -resultBundlePath target/nodus-mobile/Nodus.xcresult
+        run: |
+          rm -rf target/nodus-mobile/Nodus.xcresult target/nodus-mobile/screenshots
+          xcodebuild test \
+            -project apps/ios/Nodus.xcodeproj \
+            -scheme Nodus \
+            -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
+            -resultBundlePath target/nodus-mobile/Nodus.xcresult
 
       - name: Screenshots and results
         if: ${{ !cancelled() }}

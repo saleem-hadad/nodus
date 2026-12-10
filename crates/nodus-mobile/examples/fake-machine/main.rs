@@ -9,7 +9,9 @@
 //! ```
 //!
 //! It says where it listens in its first line on stdout, and runs until it's
-//! stopped. `--bind 127.0.0.1:0` picks a free port.
+//! stopped. `--bind 127.0.0.1:0` picks a free port. It pairs phones too:
+//! `GET /fake/pair-link` gives a pairing link with a fresh code
+//! (`machine.rs` lists its routes for tests).
 
 #![allow(clippy::print_stdout, reason = "the fake machine says where it listens on stdout")]
 

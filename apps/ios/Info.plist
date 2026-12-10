@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The app's own Info.plist keys, which build settings can't give. Xcode
+  merges them with the ones it makes (GENERATE_INFOPLIST_FILE). It sits
+  outside Nodus/, so the folder's synchronized group doesn't copy it as a
+  resource.
+
+  The `nodus` URL scheme (27 MOB-013): the pairing QR holds a
+  nodus://pair#… link, so the system Camera opens the app with it.
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>dev.saleem.nodus.ios.pair</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>nodus</string>
+			</array>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+		</dict>
+	</array>
+</dict>
+</plist>

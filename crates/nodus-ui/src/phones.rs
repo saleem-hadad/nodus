@@ -5,10 +5,14 @@
 //!
 //! A debug build listens on `NODUS_PHONES_BIND` instead of Tailscale when
 //! it's given one, a loopback address, for tests and the driver (MOB-048).
+//!
+//! Until the iPhone app ships, a release build has no phones at all, no
+//! Settings → Phones and nothing answering, unless it's launched with
+//! `NODUS_PHONES=1` (MOB-050).
 
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use gpui::{AsyncApp, Global};
@@ -57,9 +61,27 @@ pub async fn tailscale_up(phones: &Arc<Phones>, cx: &mut AsyncApp) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether this app has phones (MOB-050): always in a debug build, and in a
+/// release one only when launched with `NODUS_PHONES=1`, until the iPhone
+/// app ships.
+pub fn offered() -> bool {
+    static OFFERED: LazyLock<bool> =
+        LazyLock::new(|| offered_in(cfg!(debug_assertions), std::env::var("NODUS_PHONES").ok().as_deref()));
+    *OFFERED
+}
+
+/// `offered` for a build with or without debug assertions and the
+/// `NODUS_PHONES` it was launched with.
+pub fn offered_in(debug: bool, flag: Option<&str>) -> bool {
+    debug || flag == Some("1")
+}
+
 /// Starts answering phones for `nodus`, in its runtime; none when it
-/// can't (logged).
+/// can't (logged), or when this app has no phones (`offered`).
 pub fn start(nodus: &Nodus, user_data: &Path) -> Option<Arc<Phones>> {
+    if !offered() {
+        return None;
+    }
     match Phones::start(nodus.clone(), user_data, debug_bind()) {
         Ok(phones) => Some(Arc::new(phones)),
         Err(err) => {

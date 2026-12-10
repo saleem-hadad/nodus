@@ -89,13 +89,19 @@ impl Section {
         Self::Phones,
     ];
 
-    /// The sections down the sidebar: Phones is a Mac's (27 MOB-050).
+    /// The sections down the sidebar: Phones is a Mac's, and only when
+    /// this app has phones (27 MOB-050).
     pub fn shown() -> &'static [Self] {
-        if cfg!(target_os = "macos") {
-            &Self::ALL
-        } else {
-            &Self::ALL[..6]
-        }
+        #[cfg(target_os = "macos")]
+        let phones = crate::phones::offered();
+        #[cfg(not(target_os = "macos"))]
+        let phones = false;
+        Self::offered(phones)
+    }
+
+    /// The sections down the sidebar, with Phones or without.
+    fn offered(phones: bool) -> &'static [Self] {
+        if phones { &Self::ALL } else { &Self::ALL[..6] }
     }
 
     pub fn label(self) -> &'static str {
@@ -1630,13 +1636,35 @@ mod tests {
         assert_eq!(Section::Board.step(1), Section::CaptureVoice);
         assert_eq!(Section::Updates.step(-1), Section::Notifications);
         assert_eq!(Section::Updates.step(1), Section::Servers);
-        // 27 MOB-050: Phones comes after Servers, on a Mac.
-        if cfg!(target_os = "macos") {
+        // 27 MOB-050: Phones comes after Servers, where it's shown.
+        if Section::shown().contains(&Section::Phones) {
             assert_eq!(Section::Servers.step(1), Section::Phones);
             assert_eq!(Section::Phones.step(1), Section::Phones);
         } else {
             assert_eq!(Section::Servers.step(1), Section::Servers);
         }
+    }
+
+    /// 27 MOB-050: until the iPhone app ships, a release build leaves
+    /// Phones out unless it's launched with `NODUS_PHONES=1`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn phones_is_left_out_of_a_release_build_without_nodus_phones() {
+        use crate::phones::offered_in;
+        for flag in [None, Some(""), Some("0"), Some("true")] {
+            assert!(!offered_in(false, flag), "{flag:?}");
+            assert!(!Section::offered(offered_in(false, flag)).contains(&Section::Phones));
+        }
+        assert!(offered_in(false, Some("1")));
+        assert_eq!(Section::offered(offered_in(false, Some("1"))), &Section::ALL);
+        // A debug build always has it, for tests and the driver.
+        assert!(offered_in(true, None));
+        // The sidebar follows this build and the NODUS_PHONES it ran with.
+        let flag = std::env::var("NODUS_PHONES").ok();
+        assert_eq!(
+            Section::shown().contains(&Section::Phones),
+            offered_in(cfg!(debug_assertions), flag.as_deref())
+        );
     }
 
     #[test]

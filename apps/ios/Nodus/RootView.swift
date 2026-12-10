@@ -2,28 +2,32 @@ import NodusKit
 import SwiftUI
 
 /// The app's one window (27 MOB-103, MOB-210): the home or the sidebar,
-/// then What needs you or a project's tabs, then the detail. On an iPhone,
-/// or an iPad too narrow for columns (MOB-211), they stack: the home is
-/// What needs you, Working now and the projects by machine, and a project
-/// opens over it. On an iPad they sit side by side, with What needs you
-/// picked at first.
+/// then What needs you or a project's tabs, then a session's chat. On an
+/// iPhone, or an iPad too narrow for columns (MOB-211), they stack: the
+/// home is What needs you, Working now and the projects by machine, a
+/// project opens over it, and a chat over that. On an iPad they sit side by
+/// side, with What needs you picked at first.
 struct RootView: View {
     @Environment(Machines.self) private var machines
     @Environment(Pairing.self) private var pairing
     @Environment(\.horizontalSizeClass) private var width
     @State private var route: Route?
+    /// The chat in the detail (MOB-120).
+    @State private var chat: ChatRef?
     @State private var columns = NavigationSplitViewVisibility.all
+    /// The column on top while they stack.
+    @State private var compact = NavigationSplitViewColumn.sidebar
     @State private var settings = false
 
     var body: some View {
         @Bindable var pairing = pairing
-        NavigationSplitView(columnVisibility: $columns) {
+        NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compact) {
             Sidebar(stacked: width != .regular, route: $route, settings: $settings)
         } content: {
             switch route {
             case .project(let ref):
                 if let machine = machines.machine(ref.machine), let project = machine.project(ref.project) {
-                    ProjectView(project: project, machine: machine)
+                    ProjectView(project: project, machine: machine, chat: $chat)
                         .id(ref)
                 } else {
                     NothingPicked()
@@ -37,7 +41,10 @@ struct RootView: View {
             }
         } detail: {
             Group {
-                if case .project(let ref) = route, let machine = machines.machine(ref.machine),
+                if let chat, let machine = machines.machine(chat.machine) {
+                    ChatView(ref: chat, machine: machine)
+                        .id(chat)
+                } else if case .project(let ref) = route, let machine = machines.machine(ref.machine),
                     let project = machine.project(ref.project)
                 {
                     ProjectSummary(project: project, machine: machine)
@@ -55,6 +62,14 @@ struct RootView: View {
         .tint(Theme.accent.color)
         .onAppear { fit(width) }
         .onChange(of: width) { fit(width) }
+        // Another project, or the home: the chat beside goes, as a message
+        // does in Mail when another mailbox is picked.
+        .onChange(of: route) {
+            if let chat, route != .needs, route != .project(chat.projectRef) {
+                self.chat = nil
+            }
+        }
+        .environment(\.openChat, OpenChat { ref in open(ref) })
         .sheet(isPresented: $settings) {
             SettingsView()
         }
@@ -64,6 +79,21 @@ struct RootView: View {
                 PairSheet(start: start)
             }
         }
+    }
+
+    /// Opens a session's chat from a row of What needs you or Working now:
+    /// beside the list on an iPad, and over its project when they stack, so
+    /// Back goes to the project.
+    private func open(_ ref: ChatRef) {
+        if width == .regular {
+            if route != .needs {
+                route = .project(ref.projectRef)
+            }
+        } else {
+            route = .project(ref.projectRef)
+            compact = .detail
+        }
+        chat = ref
     }
 
     /// Side by side, What needs you is picked when nothing else is; stacked,
@@ -94,6 +124,19 @@ struct ReadOnlyBar: View {
             }
             .accessibilityIdentifier("read-only")
     }
+}
+
+/// Opens a session's chat (MOB-120), from wherever a row names one.
+struct OpenChat {
+    let open: (ChatRef) -> Void
+
+    func callAsFunction(_ ref: ChatRef) {
+        open(ref)
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var openChat = OpenChat { _ in }
 }
 
 /// The iPad's detail before a project is picked: the app's mark, still.

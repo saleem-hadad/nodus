@@ -59,7 +59,7 @@ fn newest(reader: &ChatReader, count: u32) -> Value {
 async fn a_transcript_becomes_the_macs_chat_entries() {
     let (_fake, machine) = connected(&fixtures()).await;
     let reader = ChatReader::new(&machine, "p-shop".into(), "s-1".into());
-    assert_eq!(newest(&reader, 50), json!({ "total": 0, "entries": [] }));
+    assert_eq!(newest(&reader, 50), json!({ "total": 0, "entries": [], "shown": {} }));
 
     assert!(Arc::clone(&reader).read().await.unwrap());
     // 09:50 on 9 December 2026, in ms since the epoch.
@@ -96,6 +96,10 @@ async fn a_transcript_becomes_the_macs_chat_entries() {
                     "markdown": "Each line is **rounded before** the lines are added up, so the cents drift. Rounding once, at the end, fixes it.\n\nShall I make the change?",
                 },
             ],
+            // What the user's bubble shows: here, what was typed.
+            "shown": {
+                "u-1": { "words": "The checkout total is a cent off sometimes. Can you find out why?" },
+            },
         })
     );
     assert_eq!(reader.total(), 4);
@@ -137,6 +141,16 @@ async fn a_long_chat_comes_newest_first_in_as_many_rows_as_asked() {
     assert_eq!(answers["kind"], "user");
     assert_eq!(answers["answers"]["to"], form["id"]);
     assert_eq!(answers["answers"]["title"], "Where the rounding goes");
+    // The answers' card is drawn from the entry; every other message of the
+    // user's has its words.
+    let shown = all["shown"].as_object().unwrap();
+    let users = entries.iter().filter(|entry| entry["kind"] == "user").count();
+    assert_eq!(shown.len(), users - 1);
+    assert!(!shown.contains_key(answers["id"].as_str().unwrap()));
+    assert_eq!(
+        shown["l-1"]["words"],
+        "Get the shop running on my Mac first, and check its tests pass."
+    );
     // The failed test, the edits' line counts and the API error.
     let tests: Vec<Option<&Value>> = entries
         .iter()
@@ -233,5 +247,5 @@ async fn no_transcript_is_an_empty_chat() {
     let (_fake, machine) = connected(&fixtures()).await;
     let reader = ChatReader::new(&machine, "p-shop".into(), "s-new".into());
     assert!(!Arc::clone(&reader).read().await.unwrap());
-    assert_eq!(newest(&reader, 50), json!({ "total": 0, "entries": [] }));
+    assert_eq!(newest(&reader, 50), json!({ "total": 0, "entries": [], "shown": {} }));
 }

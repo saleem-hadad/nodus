@@ -163,11 +163,11 @@ The phone is one more client of the wire (18 SRV-022…SRV-027). It speaks to ea
 
 ### A session
 
-- **MOB-120** **The chat** is the Mac's (16): the user's bubbles (CHAT-005, CHAT-037), Claude's words in Markdown (CHAT-009), tool calls on cards (CHAT-038), notices (CHAT-039), answers cards (CHAT-007) and error rows (CHAT-016, CHAT-053). Its rows come from `session:chat` (SRV-166) through `ChatReader` (MOB-190), which turns the transcript into the Mac's `ChatEntry` rows.
+- **MOB-120** **The chat** is the Mac's (16): the user's bubbles (CHAT-005, CHAT-037), Claude's words in Markdown (CHAT-009), tool calls on cards (CHAT-038), notices (CHAT-039), answers cards (CHAT-007) and error rows (CHAT-016, CHAT-053). Its rows come from `session:chat` (SRV-166) through `ChatReader` (MOB-190), which turns the transcript into the Mac's `ChatEntry` rows and says what each of the user's messages shows, by the Mac's rules: the words without a mention's or an attachment's context (CHAT-062, CHAT-069), what it carried by name, and what the board told a coordinator as quiet rows (COORD-052). A session opens from its row in Sessions (MOB-116), What needs you or Working now: beside the list on an iPad, and over its project on an iPhone, so Back goes to the project. Until S13, a form, a chart, a page or a consultation is a card with its title and how it stands (a page's as CHAT-028 words it); fenced code is plain.
 - **MOB-121** **Reading** follows SRV-166's pace: every 250 ms while the session runs, every 2 s while it doesn't.
 - **MOB-122** **Scrolling.** The list follows the newest row while it's at the bottom and stays put while you read further up. Scrolled up, a round button takes it back to the newest row (CHAT-036). The chat opens at the newest 60 entries of what its machine read, which is the transcript's last 16 MiB, as on the Mac (CHAT-002). At the top, `Load earlier` shows 60 more of those, and the rows you were reading stay where they were.
 - **MOB-123** **Light motion.** New rows fade and rise into place over 200 ms; nothing springs or pops (CHAT-040's motion isn't the phone's). With Reduce Motion, they just appear.
-- **MOB-124** **While Claude works,** under the last row: the dots, what Claude is doing, and the turn's time (CHAT-019).
+- **MOB-124** **While Claude works,** under the last row: the dots, what Claude is doing, and the turn's time when the phone saw the turn start (CHAT-019, MOB-109). While it waits on the user, a red dot and `Claude needs you`.
 - **MOB-125** **The composer** has the field, the mic (MOB-129) and Send. On iPhone the keyboard's return is a new line, and Send sends. With a hardware keyboard, Return sends and ⇧Return is a new line (CHAT-020). Its placeholder says what Send will do, as CHAT-020's does.
 - **MOB-126** **Sending.** While Claude is idle, the words go with `session:send` (CHAT-022). While it works or waits on the user, they're queued with `session:enqueue` (CHAT-021, SRV-167).
 - **MOB-127** **The queue** sits above the composer, numbered, from `session:queue` and kept by `queue` events. Each prompt has `Send now` while Claude works (CHAT-049), then `Edit` (back into the field and out of the queue) and `Remove`, both through `session:set-queue`.
@@ -175,7 +175,7 @@ The phone is one more client of the wire (18 SRV-022…SRV-027). It speaks to ea
 - **MOB-129** **The mic** records AAC in an m4a and sends it to the paired Mac's `voice:transcribe` (MOB-038), whichever machine the session is on. The words go into the field at the caret (CHAT-030). While it records, the mic is red with the level around it, and a tap stops it.
 - **MOB-130** **When the mic can't.** With no Mac paired or reachable: `Voice goes through your Mac, and it can’t be reached.` With no key on the Mac, VOICE-011's words. With the microphone not allowed: `Allow the microphone for Nodus in Settings.` with `Open Settings`.
 - **MOB-131** **Continue.** A passing error row that's the chat's last, with Claude idle, has `Continue`, which sends `Continue.` (CHAT-053).
-- **MOB-132** **Read-only chat.** On an away machine (MOB-112) the chat opens as it last was, with no composer, and the bar says why.
+- **MOB-132** **Read-only chat.** On an away machine (MOB-112) the chat opens as it last was, with no composer, and the bar says why. The snapshot keeps the newest 60 entries of the 20 chats opened most recently (MOB-102); `Load earlier` waits for the machine.
 
 ### Answering Claude
 

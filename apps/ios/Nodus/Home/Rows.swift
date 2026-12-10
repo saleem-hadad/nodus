@@ -21,6 +21,12 @@ struct NeedRow: Identifiable {
         ProjectRef(machine: machine.id, project: need.projectId)
     }
 
+    /// The session it opens (MOB-120): the one waiting, or that put up the
+    /// form, or a ticket's or a view's last session.
+    var chat: ChatRef? {
+        need.sessionId.map { ChatRef(machine: machine.id, project: need.projectId, session: $0) }
+    }
+
     /// The test's name for it: its project and what it's about.
     var testID: String {
         "need-\(need.projectId)-\(need.sessionId ?? need.ticketId ?? need.viewId ?? need.title)"
@@ -53,6 +59,10 @@ struct WorkingRow: Identifiable {
 
     var ref: ProjectRef {
         ProjectRef(machine: machine.id, project: project.id)
+    }
+
+    var chat: ChatRef? {
+        ChatRef(machine: machine.id, project: project.id, session: card.sessionId)
     }
 }
 

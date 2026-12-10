@@ -56,6 +56,9 @@ enum Theme {
     // Claude's colour (spec 15): the sparkle's, and only for what Claude does.
     static let sparkle = ThemeColor(.css("sparkle"), light: 0xbf5af2, dark: 0xbf5af2)
 
+    // Searches' glyphs in the chat (CHAT-047), not Claude's sparkle.
+    static let purple = ThemeColor(.css("purple"), light: 0x8250df, dark: 0xa371f7)
+
     /// Every colour above, by its name here.
     static let all: [(name: String, color: ThemeColor)] = [
         ("window", window), ("canvas", canvas), ("canvasDot", canvasDot), ("elevated", elevated),
@@ -65,7 +68,7 @@ enum Theme {
         ("working", working), ("waiting", waiting), ("done", done), ("added", added), ("removed", removed),
         ("notePaper", notePaper), ("noteInk", noteInk), ("inkGraphite", inkGraphite), ("inkRed", inkRed),
         ("inkOrange", inkOrange), ("inkGreen", inkGreen), ("inkBlue", inkBlue), ("inkPurple", inkPurple),
-        ("link", link), ("sparkle", sparkle),
+        ("link", link), ("sparkle", sparkle), ("purple", purple),
     ]
 
     /// A project's colour, the same in both appearances: the front of its

@@ -834,6 +834,11 @@ impl Lines {
         uuid
     }
 
+    /// The user comes back after a while.
+    fn pause(&mut self, minutes: u32) {
+        self.second += minutes * 60;
+    }
+
     fn user(&mut self, text: &str) {
         self.add(
             20,
@@ -966,6 +971,7 @@ fn long_transcript() -> Lines {
          No test covers a basket whose lines round differently from its total.",
     );
 
+    t.pause(8);
     t.user("Read through the checkout and tell me how a total is worked out, start to finish.");
     t.say("I'll start from the cart and follow a total through to the receipt.");
     t.ran("Glob", json!({ "pattern": "src/**/*.ts" }), false, "(24 files)");
@@ -1005,6 +1011,7 @@ fn long_transcript() -> Lines {
          So there are three places that round on their own.",
     );
 
+    t.pause(5);
     t.user("Which of those round, and when?");
     t.ran(
         "Grep",
@@ -1024,8 +1031,10 @@ fn long_transcript() -> Lines {
          | `receipt.ts` | each line, after tax |\n\n\
          A cent goes missing when lines rounded one at a time add up to something other than the total rounded once.",
     );
+    t.pause(4);
     t.compacted();
 
+    t.pause(1);
     t.user("Write that down in NOTES.md so we don't lose it.");
     t.ran(
         "Write",
@@ -1035,6 +1044,7 @@ fn long_transcript() -> Lines {
     );
     t.say("Done: *NOTES.md* lists the four places and when each one rounds.");
 
+    t.pause(3);
     t.user("Also check the refunds code");
     t.ran(
         "Grep",
@@ -1045,6 +1055,7 @@ fn long_transcript() -> Lines {
     t.read("src/refunds/refund.ts");
     t.interrupted();
 
+    t.pause(2);
     t.user("Move the rounding into one place, so every total goes through total.ts.");
     t.say("I'll find every caller first.");
     t.ran(
@@ -1114,6 +1125,7 @@ fn long_transcript() -> Lines {
         "API Error: 529 Overloaded. This is a server-side issue, usually temporary. Try again in a moment.",
     );
 
+    t.pause(3);
     t.user("Continue.");
     t.say(S3_LAST);
     t.ran("Bash", json!({ "command": "npm test" }), false, "42 passing");

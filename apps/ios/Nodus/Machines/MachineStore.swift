@@ -16,8 +16,8 @@ struct SavedMachine: Codable, Hashable, Sendable {
 
 /// What the phone last read from a machine (MOB-102), so a machine it can't
 /// reach still opens, read-only (MOB-112): its projects and their counts,
-/// what needs you there, and the boards it read for their cards. Later
-/// slices add chats.
+/// what needs you there, the boards it read for their cards, and the newest
+/// rows of the chats it opened (MOB-132).
 struct Snapshot: Codable, Hashable, Sendable {
     var hello: Hello?
     var projects: [Project]
@@ -26,6 +26,14 @@ struct Snapshot: Codable, Hashable, Sendable {
     /// know `needs:list`.
     var needs: [Need]?
     var boards: [String: BoardSnapshot]?
+    /// By session; nil in a snapshot from before S11.
+    var chats: [String: SavedChat]?
+    var savedAt: Date
+}
+
+/// A chat as the phone last showed it: its newest rows (MOB-132).
+struct SavedChat: Codable, Hashable, Sendable {
+    var page: ChatPage
     var savedAt: Date
 }
 

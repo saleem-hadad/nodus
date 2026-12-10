@@ -29,7 +29,18 @@ cargo run -p nodus-mobile --example fake-machine -- --fixtures apps/ios/Fixtures
 xcrun simctl launch booted dev.saleem.nodus.ios -NodusDevMachine http://127.0.0.1:7420 -NodusDevToken dev
 ```
 
-`-NodusAppearance light|dark` sets its look over the system's.
+`-NodusAppearance light|dark` sets its look over the system's, and `-NodusForgetMachines` forgets every paired machine, token and snapshot first.
+
+To pair with the fake machine as a phone pairs with a Mac (MOB-010…), give the app a link with a fresh code:
+
+```sh
+apps/ios/scripts/fake-machine.sh start
+xcrun simctl openurl booted "$(apps/ios/scripts/fake-machine.sh link)"
+```
+
+The first time on a simulator, iOS asks `Open in “Nodus”?` (the UI tests answer it). Paste Link in the app takes the same link as text. How to pair a real phone, and what Tailscale needs, is in [docs/mobile.md](../../docs/mobile.md).
+
+`scripts/live-pair.py <simulator> [light|dark]` pairs the app with the real Mac app, driven through its `NODUS_AUTOMATION` harness, and a dev `nodus-server`: the QR in Settings → Phones is read off a screenshot and opened with `simctl openurl`. It needs `cargo build -p nodus -p nodus-server` and the app installed on the simulator first, and leaves screenshots in `target/nodus-mobile/live`.
 
 ## Testing
 

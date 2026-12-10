@@ -11,7 +11,9 @@ final class FakeMachine {
     let process = Process()
     let url: String
 
-    init() async throws {
+    /// One answering from `state`, one of the fixtures' `states/`, or from
+    /// the fixtures as they are.
+    init(state: String? = nil) async throws {
         let built = ProcessInfo.processInfo.environment["NODUS_FAKE_MACHINE"]
             .map { URL(filePath: $0) }
             ?? repository.appending(path: "target/debug/examples/fake-machine")
@@ -20,6 +22,7 @@ final class FakeMachine {
         }
         process.executableURL = built
         process.arguments = ["--fixtures", fixtures.path(percentEncoded: false), "--bind", "127.0.0.1:0"]
+            + (state.map { ["--state", $0] } ?? [])
         let output = Pipe()
         process.standardOutput = output
         try process.run()
@@ -238,6 +241,30 @@ struct FakeMachineTests {
         #expect(file.contentType == "text/html; charset=utf-8")
         let html = String(decoding: file.body, as: UTF8.self)
         #expect(html.contains("--nodus-bg:") && html.contains("nodus.submit"))
+    }
+
+    /// MOB-144…MOB-146: in `states/dialog`, s-1's screen shows a permission
+    /// ask, read through the Rust `Screen` at the session's size; `Yes`
+    /// sends its number, and the dialog goes.
+    @Test func aPermissionAskOnTheScreen() async throws {
+        let fake = try await FakeMachine(state: "dialog")
+        defer { fake.stop() }
+        let connection = MachineConnection(url: fake.url, token: "dev")
+        defer { connection.close() }
+        let screen = SessionScreen(connection, projectId: "p-shop", sessionId: "s-1")
+        defer { screen.close() }
+        var dialogs = screen.dialogs.makeAsyncIterator()
+
+        let asked = try #require(await dialogs.next() ?? nil)
+        #expect(asked.question.last == "Do you want to proceed?")
+        #expect(asked.options.map(\.label) == ["Yes", "Yes, and don’t ask again for: python3 *", "No"])
+        #expect(asked.options.map(\.keys) == ["1", "2", "3"])
+        #expect(asked.cancels)
+        #expect(screen.lines.cols == 100 && screen.lines.rows == 30)
+        #expect(try await screen.pick("Yes") == "1")
+        let gone = await dialogs.next()
+        #expect(gone == .some(nil))
+        #expect(screen.dialog == nil)
     }
 
     /// SRV-030: a token the machine doesn't keep never reaches it, and the

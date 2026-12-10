@@ -5,15 +5,18 @@ import SwiftUI
 /// draws them, following the newest while it's at the bottom, with `Load
 /// earlier` at the top and a round button back to the newest when you've
 /// scrolled up. Under the last row, what Claude is doing while it works,
-/// and under the chat the composer (MOB-125). On a machine that's away,
-/// it's the chat as it was last read, under the read-only bar, with no
-/// composer (MOB-132).
+/// and under the chat the composer (MOB-125). While Claude shows a dialog
+/// in its terminal, the `Claude needs you` sheet comes up over it
+/// (MOB-144). On a machine that's away, it's the chat as it was last read,
+/// under the read-only bar, with no composer (MOB-132).
 struct ChatView: View {
     let machine: MachineModel
     @Environment(Machines.self) private var machines
     @State private var mic = MicModel()
     @State private var model: ChatModel
     @State private var reply: ReplyModel
+    /// Claude's dialog in the session's terminal (MOB-144).
+    @State private var dialog: DialogModel
     /// The composer's field has the keyboard.
     @FocusState private var composing: Bool
     @State private var position = ScrollPosition(edge: .bottom)
@@ -26,6 +29,7 @@ struct ChatView: View {
         self.machine = machine
         _model = State(initialValue: ChatModel(ref: ref, machine: machine))
         _reply = State(initialValue: ReplyModel(ref: ref, machine: machine))
+        _dialog = State(initialValue: DialogModel(ref: ref, machine: machine))
     }
 
     private var ref: ChatRef { model.ref }
@@ -131,6 +135,14 @@ struct ChatView: View {
         .fullScreenCover(item: $page) { page in
             PageScreen(machine: machine, page: page)
         }
+        .sheet(isPresented: $dialog.showing) {
+            DialogSheet(model: dialog)
+                .presentationDragIndicator(.visible)
+        }
+        // CHAT-033: words typed in now would answer Claude's question.
+        .onChange(of: dialog.dialog != nil, initial: true) { _, asking in
+            reply.asking = asking
+        }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -147,6 +159,21 @@ struct ChatView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("chat-title")
             }
+            // MOB-149: the sheet closed by hand waits here.
+            if dialog.dialog != nil, !dialog.showing {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        dialog.showing = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle().fill(Theme.waiting).frame(width: 7, height: 7)
+                            Text("Claude needs you")
+                        }
+                        .font(.footnote.weight(.medium))
+                    }
+                    .accessibilityIdentifier("chat-needs-you")
+                }
+            }
         }
         .task(id: machine.readOnly) {
             if !machine.readOnly, machine.boards[ref.project] == nil {
@@ -158,6 +185,13 @@ struct ChatView: View {
         .task(id: machine.readOnly) {
             if !machine.readOnly {
                 await reply.follow()
+            }
+        }
+        // MOB-145: the session's screen, while it runs and its machine is
+        // there; closed when the chat closes (MOB-077).
+        .task(id: !machine.readOnly && card?.live == true) {
+            if !machine.readOnly, card?.live == true {
+                await dialog.follow()
             }
         }
         .onDisappear {

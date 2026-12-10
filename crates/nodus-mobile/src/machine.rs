@@ -175,6 +175,13 @@ impl Machine {
     }
 }
 
+impl Machine {
+    /// Its connection, for what reads through it: a [`crate::ChatReader`].
+    pub(crate) fn remote(&self) -> Arc<Remote> {
+        Arc::clone(&self.remote)
+    }
+}
+
 impl Drop for Machine {
     fn drop(&mut self) {
         self.close();

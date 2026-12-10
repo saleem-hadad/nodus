@@ -1,0 +1,135 @@
+[
+  {
+    "kind": "user",
+    "id": "u-1",
+    "at": 1765270800000,
+    "text": "Move the rounding into one place"
+  },
+  {
+    "kind": "user",
+    "id": "u-2",
+    "at": 1765270800000,
+    "text": "Then add a test for it",
+    "queued": true
+  },
+  {
+    "kind": "user",
+    "id": "u-3",
+    "at": 1765270800000,
+    "text": "Use cents everywhere",
+    "midTurn": true
+  },
+  {
+    "kind": "user",
+    "id": "u-4",
+    "at": 1765270800000,
+    "text": "<nodus-answers to=\"toolu_ask\" title=\"Where the rounding goes\">\n{\n  \"Round where?\": \"Once, on the order total\"\n}\n</nodus-answers>",
+    "answers": {
+      "to": "toolu_ask",
+      "title": "Where the rounding goes",
+      "answers": {
+        "Round where?": "Once, on the order total"
+      }
+    }
+  },
+  {
+    "kind": "text",
+    "id": "a-1:0:0",
+    "at": 1765270800000,
+    "markdown": "Each line is **rounded before** the lines are added up."
+  },
+  {
+    "kind": "tool",
+    "id": "toolu_1",
+    "at": 1765270800000,
+    "name": "Edit",
+    "detail": "total.ts",
+    "done": true,
+    "changes": {
+      "added": 5,
+      "removed": 2
+    }
+  },
+  {
+    "kind": "tool",
+    "id": "toolu_2",
+    "at": 1765270800000,
+    "name": "Bash",
+    "detail": "npm test",
+    "failed": true,
+    "done": true
+  },
+  {
+    "kind": "tool",
+    "id": "toolu_3",
+    "at": 1765270800000,
+    "name": "Bash",
+    "detail": "npm run lint"
+  },
+  {
+    "kind": "visual",
+    "id": "toolu_4",
+    "at": 1765270800000,
+    "spec": {
+      "title": "Orders a day",
+      "mark": "bar"
+    }
+  },
+  {
+    "kind": "questions",
+    "id": "toolu_ask",
+    "at": 1765270800000,
+    "spec": {
+      "title": "Where the rounding goes",
+      "questions": [
+        {
+          "id": "where",
+          "question": "Round where?"
+        }
+      ]
+    },
+    "answered": {
+      "Round where?": "Once, on the order total"
+    }
+  },
+  {
+    "kind": "page",
+    "id": "toolu_5",
+    "at": 1765270800000,
+    "title": "Three checkouts",
+    "viewId": "v-1"
+  },
+  {
+    "kind": "consult",
+    "id": "toolu_6",
+    "at": 1765270800000,
+    "consult": {
+      "consultant": "ux",
+      "rounds": [
+        {
+          "ask": "How should the total read?",
+          "answer": "Keep the total on one line."
+        }
+      ]
+    }
+  },
+  {
+    "kind": "notice",
+    "id": "n-1",
+    "at": 1765270800000,
+    "text": "Interrupted"
+  },
+  {
+    "kind": "error",
+    "id": "e-1",
+    "at": 1765270800000,
+    "text": "API Error: 529 Overloaded",
+    "passing": true
+  },
+  {
+    "kind": "error",
+    "id": "e-2",
+    "at": 1765270800000,
+    "text": "API Error: Your usage limit was reached"
+  }
+]

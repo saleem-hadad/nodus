@@ -41,10 +41,18 @@ struct ChatRowView: View {
         case .tools(let run):
             ToolCard(run: run)
                 .accessibilityIdentifier("chat-tools-\(row.id)")
-        case .visual(let visual, _):
-            ShowCard(
-                systemImage: "chart.bar", title: visual.spec["title"]?.string ?? "A chart",
-                state: "Charts show here in a later version.")
+        case .visual(let visual, let show):
+            switch show {
+            case .visual(let read):
+                VisualCard(visual: read)
+            case .cant(let what, let why):
+                CantShow(what: what, why: why)
+            default:
+                // From a snapshot kept before visuals were read.
+                ShowCard(
+                    systemImage: "chart.bar", title: visual.spec["title"]?.string ?? "A chart",
+                    state: "Shows once its machine is back")
+            }
         case .questions(let questions, let show):
             switch show {
             case .form(let form):

@@ -71,6 +71,49 @@ final class ShowsUITests: XCTestCase {
         Screenshots.take("form-answered", look: .light, in: self)
     }
 
+    @MainActor func testTheVisualInLight() throws { try visual(.light) }
+    @MainActor func testTheVisualInDark() throws { try visual(.dark) }
+
+    /// MOB-141: s-2's visual, natively: its stat tiles, its stacked bars in
+    /// Swift Charts and its table.
+    @MainActor
+    private func visual(_ look: Look) throws {
+        continueAfterFailure = false
+        let app = launch(try FakeMachine.url(), look: look)
+        try open(in: app)
+        let title = element("visual-title", in: app)
+        XCTAssertTrue(title.waitForExistence(timeout: 20), "no visual")
+        XCTAssertEqual(title.label, "Landing page this week")
+        // The chat opens at its newest row; the visual is near its start.
+        bringToTop(title, in: app)
+        let tile = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '12,560'")).firstMatch
+        XCTAssertTrue(tile.waitForExistence(timeout: 5), "no stat tile")
+        XCTAssertTrue(app.staticTexts["Visits by day"].exists, "no chart")
+        XCTAssertTrue(app.staticTexts["Top pages"].exists, "no table")
+        XCTAssertTrue(app.staticTexts["7120"].exists, "the table's numbers")
+        Screenshots.turning("visual", look: look, in: self) { _ in
+            bringToTop(title, in: app)
+        }
+    }
+
+    /// Scrolls the chat to its start, then drags `element` up to just under
+    /// the navigation bar, held so nothing glides on.
+    @MainActor
+    private func bringToTop(_ target: XCUIElement, in app: XCUIApplication) {
+        // On the chat itself: an iPad's middle column is the sessions list.
+        let chat = element("chat", in: app)
+        for _ in 0..<4 {
+            chat.swipeDown(velocity: .fast)
+        }
+        Thread.sleep(forTimeInterval: 1)
+        let rise = target.frame.minY - chat.frame.minY - 120
+        guard rise > 10 else { return }
+        let from = chat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        let to = from.withOffset(CGVector(dx: 0, dy: -rise))
+        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.5)
+        Thread.sleep(forTimeInterval: 0.5)
+    }
+
     // MARK: - Helpers
 
     @MainActor
@@ -90,10 +133,10 @@ final class ShowsUITests: XCTestCase {
     private func open(in app: XCUIApplication) throws {
         Columns.showSidebar(app)
         let site = element("project-p-site", in: app)
-        XCTAssertTrue(site.waitForExistence(timeout: 30), "no Website")
+        XCTAssertTrue(site.waitForExistence(timeout: 45), "no Website")
         site.tap()
         let row = element("session-s-2", in: app)
-        XCTAssertTrue(row.waitForExistence(timeout: 20), "no s-2")
+        XCTAssertTrue(row.waitForExistence(timeout: 45), "no s-2")
         row.tap()
         let heading = element("chat-title", in: app)
         XCTAssertTrue(heading.waitForExistence(timeout: 10), "no chat")

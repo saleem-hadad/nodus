@@ -57,7 +57,7 @@ public struct VisualPart: Codable, Hashable, Sendable {
     public var body: Body
 
     public indirect enum Body: Hashable, Sendable {
-        case chart(Plot)
+        case chart(ChartPlot)
         case stats([StatTile])
         case table(TableShow)
         case text(String)
@@ -74,7 +74,7 @@ public struct VisualPart: Codable, Hashable, Sendable {
         let fields = try decoder.container(keyedBy: Keys.self)
         title = try fields.decodeIfPresent(String.self, forKey: .title)
         switch try fields.decode(String.self, forKey: .kind) {
-        case "chart": body = .chart(try fields.decode(Plot.self, forKey: .chart))
+        case "chart": body = .chart(try fields.decode(ChartPlot.self, forKey: .chart))
         case "stats": body = .stats(try fields.decode([StatTile].self, forKey: .stats))
         case "table": body = .table(try fields.decode(TableShow.self, forKey: .table))
         case "text": body = .text(try fields.decode(String.self, forKey: .text))
@@ -128,7 +128,7 @@ public struct TableShow: Codable, Hashable, Sendable {
 /// A chart's data, grouped, aggregated, ordered and stacked as the Mac's
 /// chart has it (`nodus_visual::Plot`), with the axes, ticks and legend
 /// left to Swift Charts.
-public struct Plot: Codable, Hashable, Sendable {
+public struct ChartPlot: Codable, Hashable, Sendable {
     /// `bar`, `line`, `area`, `point`, `circle`, `square` or `arc`.
     public var mark: String
     /// Bars that run across: y is the categories, x the measure.

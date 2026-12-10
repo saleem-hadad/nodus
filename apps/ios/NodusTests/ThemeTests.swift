@@ -67,6 +67,20 @@ func css() throws -> (light: [String: RGBA], dark: [String: RGBA]) {
     return (light, light.merging(variables(sheet[dark.upperBound...])) { $1 })
 }
 
+/// `VisualTheme::light()` and `dark()`'s palettes, series by series.
+func palette() throws -> (light: [RGBA], dark: [RGBA]) {
+    let rust = try source("crates/nodus-visual/src/scene.rs")
+    func hues(after start: String) -> [RGBA] {
+        guard let from = rust.range(of: start), let list = rust.range(of: "palette: [", range: from.upperBound..<rust.endIndex),
+            let end = rust.range(of: "]", range: list.upperBound..<rust.endIndex)
+        else { return [] }
+        return rust[list.upperBound..<end.lowerBound].matches(of: /0x([0-9a-fA-F]{6})/).map {
+            RGBA(integerLiteral: UInt32($0.1, radix: 16)!)
+        }
+    }
+    return (hues(after: "pub fn light() -> Self"), hues(after: "pub fn dark() -> Self"))
+}
+
 @Suite("The board's theme as SwiftUI colours")
 struct ThemeTests {
     /// MOB-195: every colour is the Mac's, in both appearances, so a change
@@ -74,12 +88,15 @@ struct ThemeTests {
     @Test func everyColourIsTheMacs() throws {
         let rust = try tokens()
         let sheet = try css()
+        let chart = try palette()
         #expect(rust.light.count > 40 && rust.dark.count > 40)
+        #expect(chart.light.count == 8 && chart.dark.count == 8)
         for (name, theme) in Theme.all {
             let (light, dark): (RGBA?, RGBA?) =
                 switch theme.source {
                 case .tokens(let field): (rust.light[field], rust.dark[field])
                 case .css(let variable): (sheet.light[variable], sheet.dark[variable])
+                case .chart(let i): (chart.light[safe: i], chart.dark[safe: i])
                 }
             #expect(theme.light == light, "\(name) in light is \(theme.light), not \(light.map(\.description) ?? "missing")")
             #expect(theme.dark == dark, "\(name) in dark is \(theme.dark), not \(dark.map(\.description) ?? "missing")")

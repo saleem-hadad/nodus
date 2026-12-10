@@ -59,6 +59,22 @@ enum Theme {
     // Searches' glyphs in the chat (CHAT-047), not Claude's sparkle.
     static let purple = ThemeColor(.css("purple"), light: 0x8250df, dark: 0xa371f7)
 
+    /// A chart's series, first series first (MOB-141): `VisualTheme`'s
+    /// palette in crates/nodus-visual/src/scene.rs, eight hues ordered so
+    /// neighbours stay apart for colour-blind readers, stepped for the dark
+    /// surface. A chart has at most eight series.
+    static let series: [ThemeColor] = [
+        (0x2a78d6, 0x3987e5), (0xeb6834, 0xd95926), (0x1baf7a, 0x199e70), (0xeda100, 0xc98500),
+        (0xe87ba4, 0xd55181), (0x008300, 0x1f9a1f), (0x4a3aa7, 0x9085e9), (0xe34948, 0xe66767),
+    ].enumerated().map { i, hues in
+        ThemeColor(.chart(i), light: RGBA(integerLiteral: hues.0), dark: RGBA(integerLiteral: hues.1))
+    }
+
+    /// Series `i`'s colour, the first one's past the palette's end.
+    static func series(_ i: Int) -> ThemeColor {
+        series.indices.contains(i) ? series[i] : series[0]
+    }
+
     /// Every colour above, by its name here.
     static let all: [(name: String, color: ThemeColor)] = [
         ("window", window), ("canvas", canvas), ("canvasDot", canvasDot), ("elevated", elevated),
@@ -69,7 +85,7 @@ enum Theme {
         ("notePaper", notePaper), ("noteInk", noteInk), ("inkGraphite", inkGraphite), ("inkRed", inkRed),
         ("inkOrange", inkOrange), ("inkGreen", inkGreen), ("inkBlue", inkBlue), ("inkPurple", inkPurple),
         ("link", link), ("sparkle", sparkle), ("purple", purple),
-    ]
+    ] + series.enumerated().map { ("series\($0)", $1) }
 
     /// A project's colour, the same in both appearances: the front of its
     /// folder on the Mac (`folder_hues(…).front_bottom` in
@@ -105,6 +121,9 @@ struct ThemeColor: Hashable, Sendable, ShapeStyle {
         case tokens(String)
         /// A `--nodus-…` variable of theme.css, by the rest of its name.
         case css(String)
+        /// A chart's series colour in `VisualTheme`'s palette, by its place
+        /// (crates/nodus-visual/src/scene.rs).
+        case chart(Int)
     }
 
     init(_ source: Source, light: RGBA, dark: RGBA) {

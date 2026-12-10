@@ -1,0 +1,128 @@
+# TestFlight builds of the iPhone and iPad app (spec 27, S20). Started by
+# hand (Actions › TestFlight › Run workflow), from main or any branch that
+# has this file. It archives the app, then `xcodebuild -exportArchive` signs
+# it for the App Store and uploads it to App Store Connect, which hands it to
+# TestFlight once Apple has processed it. The build number is the run's
+# number, so each run's build is new to App Store Connect.
+#
+# The archive isn't signed, so no development certificate or device is
+# needed. The export signs it for the Mac app's Apple team (APPLE_TEAM_ID)
+# with an App Store Connect API key, with which Xcode makes the cloud-managed
+# distribution certificate and the App Store profile itself.
+#
+# Secrets, by name only: ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_P8 (the key's
+# .p8 file, as it is or in base64; the key needs the Admin role to make the
+# certificate) and APPLE_TEAM_ID reach only the upload step, past the check
+# that they're set. None is ever printed. What has to exist first, the App ID and
+# the app record for dev.saleem.nodus.ios: apps/ios/README.md (TestFlight).
+name: TestFlight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-testflight
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      # Before anything's built: a run without the key can't upload.
+      - name: Check the secrets
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          missing=
+          for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 APPLE_TEAM_ID; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::A TestFlight build needs these secrets:$missing. See apps/ios/README.md (TestFlight)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # The toolchain rust-toolchain.toml pins, with the phone's and the
+      # simulator's standard libraries (build-rust.sh makes every slice).
+      - run: rustup toolchain install
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - run: xcodebuild -version
+
+      # The release framework, which Xcode needs before it can resolve
+      # NodusKit. The scheme's pre-build action makes it again, near instant.
+      - name: The Rust core
+        run: apps/ios/scripts/build-rust.sh
+
+      # xcodebuild echoes the build settings it's given, so the team goes
+      # only to the export, in its options file.
+      - name: Archive
+        env:
+          BUILD: ${{ github.run_number }}
+        run: >-
+          xcodebuild archive
+          -project apps/ios/Nodus.xcodeproj
+          -scheme Nodus
+          -configuration Release
+          -destination generic/platform=iOS
+          -archivePath "$RUNNER_TEMP/Nodus.xcarchive"
+          CODE_SIGNING_ALLOWED=NO
+          CURRENT_PROJECT_VERSION="$BUILD"
+
+      - name: Sign and upload
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/asc/AuthKey.p8"
+          mkdir -p "$(dirname "$key")"
+          case "$ASC_KEY_P8" in
+            *"BEGIN PRIVATE KEY"*) printf '%s\n' "$ASC_KEY_P8" > "$key" ;;
+            *) printf '%s' "$ASC_KEY_P8" | base64 --decode > "$key" ;;
+          esac
+
+          # The build number is ours, the run's, not one Xcode picks.
+          options="$RUNNER_TEMP/ExportOptions.plist"
+          plutil -create xml1 "$options"
+          plutil -insert method -string app-store-connect "$options"
+          plutil -insert destination -string upload "$options"
+          plutil -insert signingStyle -string automatic "$options"
+          plutil -insert teamID -string "$APPLE_TEAM_ID" "$options"
+          plutil -insert manageAppVersionAndBuildNumber -bool NO "$options"
+          plutil -insert uploadSymbols -bool YES "$options"
+
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/Nodus.xcarchive" \
+            -exportOptionsPlist "$options" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$key" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      - name: Forget the key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/asc"
+
+      - name: Summary
+        run: |
+          plist="$RUNNER_TEMP/Nodus.xcarchive/Info.plist"
+          version=$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' "$plist")
+          build=$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleVersion' "$plist")
+          echo "Uploaded Nodus $version ($build) to App Store Connect. It shows in TestFlight once Apple has processed it." >> "$GITHUB_STEP_SUMMARY"

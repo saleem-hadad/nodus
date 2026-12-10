@@ -4423,6 +4423,7 @@ dependencies = [
  "nodus-transcripts",
  "nodus-updater",
  "nodus-views",
+ "nodus-visual",
  "nodus-voice",
  "notify",
  "reqwest",

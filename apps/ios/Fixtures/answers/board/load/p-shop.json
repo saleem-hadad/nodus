@@ -1,0 +1,136 @@
+{
+  "project": {
+    "id": "p-shop",
+    "name": "Shop",
+    "repoPath": "/Users/example/Code/shop",
+    "color": "orange",
+    "createdAt": 1762678800000,
+    "openedAt": 1765270500000,
+    "worktrees": true
+  },
+  "cards": [
+    {
+      "sessionId": "s-1",
+      "x": 0,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765268880000,
+      "meta": {
+        "sessionId": "s-1",
+        "title": "Fix the checkout total",
+        "lastAssistantText": "Each line is rounded before the lines are added up, so the cents drift. Shall I make the change?",
+        "messageCount": 8,
+        "createdAt": 1765268880000,
+        "updatedAt": 1765270080000,
+        "transcriptPath": "/Users/example/.claude/projects/s-1.jsonl"
+      },
+      "status": "waiting",
+      "live": true
+    },
+    {
+      "sessionId": "s-3",
+      "x": 320,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765269480000,
+      "meta": {
+        "sessionId": "s-3",
+        "title": "Move the totals into one place",
+        "lastAssistantText": "Moving the rounding into total.ts, then its callers.",
+        "messageCount": 8,
+        "createdAt": 1765269480000,
+        "updatedAt": 1765270680000,
+        "transcriptPath": "/Users/example/.claude/projects/s-3.jsonl"
+      },
+      "status": "working",
+      "live": true
+    },
+    {
+      "sessionId": "s-4",
+      "x": 640,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765267080000,
+      "rail": "r-build",
+      "ticket": "t-4",
+      "meta": {
+        "sessionId": "s-4",
+        "title": "T-4 Add the CSV export",
+        "messageCount": 8,
+        "createdAt": 1765267080000,
+        "updatedAt": 1765268280000,
+        "transcriptPath": "/Users/example/.claude/projects/s-4.jsonl"
+      },
+      "status": "waiting",
+      "live": true
+    },
+    {
+      "sessionId": "s-5",
+      "x": 0,
+      "y": 220,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765258800000,
+      "meta": {
+        "sessionId": "s-5",
+        "title": "Tidy the README",
+        "lastAssistantText": "The README now starts with how to run the shop on your Mac.",
+        "messageCount": 8,
+        "createdAt": 1765258800000,
+        "updatedAt": 1765260000000,
+        "transcriptPath": "/Users/example/.claude/projects/s-5.jsonl"
+      },
+      "status": "done",
+      "live": false
+    },
+    {
+      "sessionId": "s-7",
+      "kind": "terminal",
+      "x": 320,
+      "y": 220,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765264200000,
+      "status": "done",
+      "live": true
+    },
+    {
+      "sessionId": "s-8",
+      "x": 640,
+      "y": 220,
+      "archived": true,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765010400000,
+      "archivedAt": 1765011600000,
+      "meta": {
+        "sessionId": "s-8",
+        "title": "Try a one-page checkout",
+        "messageCount": 8,
+        "createdAt": 1765010400000,
+        "updatedAt": 1765011600000,
+        "transcriptPath": "/Users/example/.claude/projects/s-8.jsonl"
+      },
+      "status": "done",
+      "live": false
+    }
+  ],
+  "archive": {
+    "x": -320,
+    "y": 0,
+    "w": 240,
+    "h": 160
+  },
+  "sections": [],
+  "notes": [],
+  "views": [],
+  "ink": []
+}

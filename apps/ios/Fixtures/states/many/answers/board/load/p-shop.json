@@ -1,0 +1,104 @@
+{
+  "project": {
+    "id": "p-shop",
+    "name": "Shop",
+    "repoPath": "/Users/example/Code/shop",
+    "color": "orange",
+    "createdAt": 1762678800000,
+    "openedAt": 1765270500000,
+    "worktrees": true
+  },
+  "cards": [
+    {
+      "sessionId": "s-1",
+      "x": 0,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765269420000,
+      "meta": {
+        "sessionId": "s-1",
+        "title": "Fix the checkout total",
+        "lastAssistantText": "Shall I round once, at the end?",
+        "messageCount": 8,
+        "createdAt": 1765269420000,
+        "updatedAt": 1765270620000,
+        "transcriptPath": "/Users/example/.claude/projects/s-1.jsonl"
+      },
+      "status": "waiting",
+      "live": true
+    },
+    {
+      "sessionId": "s-3",
+      "x": 320,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765269480000,
+      "meta": {
+        "sessionId": "s-3",
+        "title": "Move the totals into one place",
+        "lastAssistantText": "Moving the rounding into total.ts, then its callers.",
+        "messageCount": 8,
+        "createdAt": 1765269480000,
+        "updatedAt": 1765270680000,
+        "transcriptPath": "/Users/example/.claude/projects/s-3.jsonl"
+      },
+      "status": "working",
+      "live": true
+    },
+    {
+      "sessionId": "s-5",
+      "x": 640,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765258800000,
+      "meta": {
+        "sessionId": "s-5",
+        "title": "Shipping for Europe",
+        "lastAssistantText": "Three ways to ship to Europe are up for you to pick from.",
+        "messageCount": 8,
+        "createdAt": 1765258800000,
+        "updatedAt": 1765260000000,
+        "transcriptPath": "/Users/example/.claude/projects/s-5.jsonl"
+      },
+      "status": "done",
+      "live": true
+    },
+    {
+      "sessionId": "s-s9",
+      "x": 0,
+      "y": 220,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765262100000,
+      "rail": "r-build",
+      "ticket": "t-9",
+      "meta": {
+        "sessionId": "s-s9",
+        "title": "T-9 Gift cards",
+        "messageCount": 8,
+        "createdAt": 1765262100000,
+        "updatedAt": 1765263300000,
+        "transcriptPath": "/Users/example/.claude/projects/s-s9.jsonl"
+      },
+      "status": "done",
+      "live": false
+    }
+  ],
+  "archive": {
+    "x": -320,
+    "y": 0,
+    "w": 240,
+    "h": 160
+  },
+  "sections": [],
+  "notes": [],
+  "views": [],
+  "ink": []
+}

@@ -1,0 +1,43 @@
+{
+  "project": {
+    "id": "p-docs",
+    "name": "Docs",
+    "repoPath": "/Users/example/Code/docs",
+    "color": "purple",
+    "createdAt": 1762678800000,
+    "openedAt": 1765256400000
+  },
+  "cards": [
+    {
+      "sessionId": "s-x4",
+      "x": 0,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765266600000,
+      "rail": "r-docs",
+      "ticket": "t-7",
+      "meta": {
+        "sessionId": "s-x4",
+        "title": "T-7 Document the webhooks",
+        "messageCount": 8,
+        "createdAt": 1765266600000,
+        "updatedAt": 1765267800000,
+        "transcriptPath": "/Users/example/.claude/projects/s-x4.jsonl"
+      },
+      "status": "done",
+      "live": false
+    }
+  ],
+  "archive": {
+    "x": -320,
+    "y": 0,
+    "w": 240,
+    "h": 160
+  },
+  "sections": [],
+  "notes": [],
+  "views": [],
+  "ink": []
+}

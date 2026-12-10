@@ -4,10 +4,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nodus_mobile::{ConnectionState, Machine, MachineError, MachineListener, MachineStatus};
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
 #[path = "../examples/fake-machine/machine.rs"]
@@ -218,4 +220,155 @@ async fn reconnects_when_the_machine_comes_back() {
     until(&mut hearing, ConnectionState::Connected).await;
     let projects = call(&machine, "projects:list", Value::Null).await.unwrap();
     assert_eq!(projects, fixture("answers/projects/list.json"));
+}
+
+/// One request to one of the fake machine's own routes: its status line
+/// and body.
+async fn request(url: &str, method: &str, path: &str) -> (String, String) {
+    let mut stream = TcpStream::connect(url.trim_start_matches("http://")).await.unwrap();
+    let head = format!("{method} {path} HTTP/1.1\r\nHost: fake\r\nContent-Length: 0\r\n\r\n");
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    // It closes once it has answered.
+    let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer)).await;
+    let answer = String::from_utf8(answer).unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
+    (head.lines().next().unwrap_or_default().to_owned(), body.to_owned())
+}
+
+/// The next event the listener hears, skipping statuses.
+async fn next_event(hearing: &mut mpsc::UnboundedReceiver<Heard>) -> Value {
+    let wait = async {
+        loop {
+            match hearing.recv().await {
+                Some(Heard::Event(event)) => return event,
+                Some(_) => {}
+                None => panic!("the listener went"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), wait)
+        .await
+        .expect("no event")
+}
+
+/// 27 S10: a state answers from its own files, and from the fixtures' for
+/// the rest; a call about one project answers that project's; and a state
+/// that comes in while a socket is open sends it the state's events.
+#[tokio::test]
+async fn answers_from_a_state_and_tells_open_sockets_of_the_next() {
+    let loaded = Fixtures::load(&fixtures(), TOKEN, None)
+        .unwrap()
+        .in_state(Some("many"))
+        .unwrap();
+    let fake = FakeMachine::start("127.0.0.1:0", loaded).await.unwrap();
+    let (machine, mut hearing) = connect(&fake.url(), TOKEN);
+    let status = until(&mut hearing, ConnectionState::Connected).await;
+    // The state has no hello of its own: Studio's.
+    let hello: Value = serde_json::from_str(&status.hello.unwrap()).unwrap();
+    assert_eq!(hello, fixture("hello.json"));
+    assert_eq!(next_event(&mut hearing).await, fixture("states/many/events.json")[0]);
+
+    let needs = call(&machine, "needs:list", Value::Null).await.unwrap();
+    assert_eq!(needs, fixture("states/many/answers/needs/list.json"));
+    let billing = call(&machine, "board:load", json!({ "projectId": "p-billing" }))
+        .await
+        .unwrap();
+    assert_eq!(billing, fixture("states/many/answers/board/load/p-billing.json"));
+    // What the state leaves out is the fixtures' own.
+    let queue = call(
+        &machine,
+        "session:queue",
+        json!({ "projectId": "p-shop", "sessionId": "s-1" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(queue, fixture("answers/session/queue.json"));
+    let nowhere = call(&machine, "board:load", json!({ "projectId": "p-nowhere" })).await;
+    assert!(matches!(nowhere, Err(MachineError::Call { .. })), "{nowhere:?}");
+
+    // Nothing needs you now: the open socket hears it.
+    let (line, _) = request(&fake.url(), "POST", "/fake/state?name=none").await;
+    assert_eq!(line, "HTTP/1.1 200 OK");
+    let event = next_event(&mut hearing).await;
+    assert_eq!(event, fixture("states/none/events.json")[0]);
+    assert_eq!(event["p"]["needs"], json!([]));
+    let needs = call(&machine, "needs:list", Value::Null).await.unwrap();
+    assert_eq!(needs, json!([]));
+
+    // Back to the fixtures as they are, with their events.
+    let (line, _) = request(&fake.url(), "POST", "/fake/state").await;
+    assert_eq!(line, "HTTP/1.1 200 OK");
+    assert_eq!(next_event(&mut hearing).await, fixture("events.json")[0]);
+    let shop = call(&machine, "board:load", json!({ "projectId": "p-shop" }))
+        .await
+        .unwrap();
+    assert_eq!(shop, fixture("answers/board/load/p-shop.json"));
+
+    // A state that isn't there changes nothing.
+    let (line, body) = request(&fake.url(), "POST", "/fake/state?name=nope").await;
+    assert_eq!(line, "HTTP/1.1 404 Not Found", "{body}");
+    let (line, _) = request(&fake.url(), "POST", "/fake/state?name=../states").await;
+    assert_eq!(line, "HTTP/1.1 404 Not Found");
+    let needs = call(&machine, "needs:list", Value::Null).await.unwrap();
+    assert_eq!(needs, fixture("answers/needs/list.json"));
+    machine.close();
+}
+
+/// 27 S10: a spare in a state of its own, with its own hello: Box, a
+/// server.
+#[tokio::test]
+async fn a_spare_in_a_state_of_its_own() {
+    let fake = fake_machine("127.0.0.1:0", None).await;
+    let (line, body) = request(&fake.url(), "POST", "/fake/spare?state=box").await;
+    assert_eq!(line, "HTTP/1.1 200 OK", "{body}");
+    let spare: Value = serde_json::from_str(&body).unwrap();
+    let (machine, mut hearing) = connect(spare["url"].as_str().unwrap(), TOKEN);
+    let status = until(&mut hearing, ConnectionState::Connected).await;
+    let hello: Value = serde_json::from_str(&status.hello.unwrap()).unwrap();
+    assert_eq!(hello, fixture("states/box/hello.json"));
+    assert_eq!(hello["name"], "Box");
+    let projects = call(&machine, "projects:list", Value::Null).await.unwrap();
+    assert_eq!(projects, fixture("states/box/answers/projects/list.json"));
+
+    let (line, _) = request(&fake.url(), "POST", "/fake/spare?state=nope").await;
+    assert_eq!(line, "HTTP/1.1 404 Not Found");
+    machine.close();
+}
+
+/// 27 S10: with live times, a need from 42 minutes before the fixtures'
+/// now has waited 42 minutes now, in answers and events alike. Counts
+/// aren't times, and stay as they are.
+#[tokio::test]
+async fn live_times_move_the_fixtures_times_to_now() {
+    let loaded = Fixtures::load(&fixtures(), TOKEN, None).unwrap().live_times();
+    let fake = FakeMachine::start("127.0.0.1:0", loaded).await.unwrap();
+    let (machine, mut hearing) = connect(&fake.url(), TOKEN);
+    until(&mut hearing, ConnectionState::Connected).await;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as f64;
+    let minutes_before = |since: &Value, then: f64| (then - since.as_f64().unwrap()) / 60_000.0;
+
+    let given = fixture("answers/needs/list.json");
+    let needs = call(&machine, "needs:list", Value::Null).await.unwrap();
+    assert_eq!(needs.as_array().unwrap().len(), given.as_array().unwrap().len());
+    for (need, as_given) in needs.as_array().unwrap().iter().zip(given.as_array().unwrap()) {
+        let waited = minutes_before(&need["since"], now);
+        let before = minutes_before(&as_given["since"], fake::FIXTURES_NOW);
+        assert!((waited - before).abs() < 1.0, "waited {waited} minutes, not {before}");
+    }
+    let mut needs_event = None;
+    for _ in 0..4 {
+        let event = next_event(&mut hearing).await;
+        if event["ev"] == "needs" {
+            needs_event = Some(event);
+            break;
+        }
+    }
+    let event = needs_event.expect("no needs event");
+    let waited = minutes_before(&event["p"]["needs"][0]["since"], now);
+    assert!((waited - 42.0).abs() < 1.0, "{event}");
+
+    let stats = call(&machine, "projects:stats", Value::Null).await.unwrap();
+    assert_eq!(stats, fixture("answers/projects/stats.json"));
+    machine.close();
 }

@@ -1,0 +1,41 @@
+{
+  "project": {
+    "id": "p-support",
+    "name": "Support bot",
+    "repoPath": "/Users/example/Code/support-bot",
+    "color": "blue",
+    "createdAt": 1762678800000
+  },
+  "cards": [
+    {
+      "sessionId": "s-x7",
+      "x": 0,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765269360000,
+      "meta": {
+        "sessionId": "s-x7",
+        "title": "Escalate angry customers",
+        "lastAssistantText": "Three ways to escalate are up for you to choose from.",
+        "messageCount": 8,
+        "createdAt": 1765269360000,
+        "updatedAt": 1765270560000,
+        "transcriptPath": "/Users/example/.claude/projects/s-x7.jsonl"
+      },
+      "status": "done",
+      "live": true
+    }
+  ],
+  "archive": {
+    "x": -320,
+    "y": 0,
+    "w": 240,
+    "h": 160
+  },
+  "sections": [],
+  "notes": [],
+  "views": [],
+  "ink": []
+}

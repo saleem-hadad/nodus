@@ -30,7 +30,7 @@ final class ProjectsUITests: XCTestCase {
         let shop = project("p-shop", in: app)
         XCTAssertTrue(shop.waitForExistence(timeout: 30), "the fake machine's projects never showed")
         XCTAssertEqual(shop.label, "Shop, 1 working · 2 waiting")
-        XCTAssertEqual(project("p-site", in: app).label, "Website, 1 working · 1 waiting")
+        XCTAssertEqual(project("p-site", in: app).label, "Website, 1 working · 0 waiting")
         XCTAssertFalse(project("p-old", in: app).exists, "an archived project is listed")
         XCTAssertTrue(app.staticTexts["Studio"].exists)
         XCTAssertTrue(app.staticTexts["Mac"].exists)

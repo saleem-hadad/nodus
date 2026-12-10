@@ -1,0 +1,62 @@
+{
+  "project": {
+    "id": "p-api",
+    "name": "API",
+    "repoPath": "/Users/example/Code/api",
+    "color": "green",
+    "createdAt": 1762678800000,
+    "openedAt": 1765269000000
+  },
+  "cards": [
+    {
+      "sessionId": "s-x1",
+      "x": 0,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765268520000,
+      "meta": {
+        "sessionId": "s-x1",
+        "title": "Rate-limit the export endpoint",
+        "lastAssistantText": "Should the limit be per member or per server?",
+        "messageCount": 8,
+        "createdAt": 1765268520000,
+        "updatedAt": 1765269720000,
+        "transcriptPath": "/Users/example/.claude/projects/s-x1.jsonl"
+      },
+      "status": "waiting",
+      "live": true
+    },
+    {
+      "sessionId": "s-x2",
+      "x": 320,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765269180000,
+      "meta": {
+        "sessionId": "s-x2",
+        "title": "Add pagination to /orders",
+        "lastAssistantText": "Writing the tests for the next-page cursor.",
+        "messageCount": 8,
+        "createdAt": 1765269180000,
+        "updatedAt": 1765270380000,
+        "transcriptPath": "/Users/example/.claude/projects/s-x2.jsonl"
+      },
+      "status": "working",
+      "live": true
+    }
+  ],
+  "archive": {
+    "x": -320,
+    "y": 0,
+    "w": 240,
+    "h": 160
+  },
+  "sections": [],
+  "notes": [],
+  "views": [],
+  "ink": []
+}

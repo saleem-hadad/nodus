@@ -1,0 +1,83 @@
+{
+  "project": {
+    "id": "p-data",
+    "name": "Data pipeline",
+    "repoPath": "/Users/example/Code/data-pipeline",
+    "color": "yellow",
+    "createdAt": 1762678800000,
+    "openedAt": 1765252800000
+  },
+  "cards": [
+    {
+      "sessionId": "s-d1",
+      "x": 0,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765267560000,
+      "meta": {
+        "sessionId": "s-d1",
+        "title": "Load the March events",
+        "lastAssistantText": "Loading day 18 of 31.",
+        "messageCount": 8,
+        "createdAt": 1765267560000,
+        "updatedAt": 1765268760000,
+        "transcriptPath": "/Users/example/.claude/projects/s-d1.jsonl"
+      },
+      "status": "working",
+      "live": true
+    },
+    {
+      "sessionId": "s-d4",
+      "x": 320,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765268700000,
+      "rail": "r-data",
+      "ticket": "t-31",
+      "meta": {
+        "sessionId": "s-d4",
+        "title": "T-31 Backfill March",
+        "messageCount": 8,
+        "createdAt": 1765268700000,
+        "updatedAt": 1765269900000,
+        "transcriptPath": "/Users/example/.claude/projects/s-d4.jsonl"
+      },
+      "status": "done",
+      "live": false
+    },
+    {
+      "sessionId": "s-d9",
+      "x": 640,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "viewOf": "v-signups",
+      "autoMode": true,
+      "createdAt": 1765176000000,
+      "meta": {
+        "sessionId": "s-d9",
+        "title": "",
+        "messageCount": 8,
+        "createdAt": 1765176000000,
+        "updatedAt": 1765177200000,
+        "transcriptPath": "/Users/example/.claude/projects/s-d9.jsonl"
+      },
+      "status": "waiting",
+      "live": true
+    }
+  ],
+  "archive": {
+    "x": -320,
+    "y": 0,
+    "w": 240,
+    "h": 160
+  },
+  "sections": [],
+  "notes": [],
+  "views": [],
+  "ink": []
+}

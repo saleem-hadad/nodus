@@ -1,0 +1,62 @@
+{
+  "project": {
+    "id": "p-billing",
+    "name": "Billing",
+    "repoPath": "/Users/example/Code/billing",
+    "color": "red",
+    "createdAt": 1762678800000,
+    "openedAt": 1765268100000
+  },
+  "cards": [
+    {
+      "sessionId": "s-b1",
+      "x": 0,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765268940000,
+      "meta": {
+        "sessionId": "s-b1",
+        "title": "Split invoices by currency",
+        "lastAssistantText": "Adding a currency column to the invoices table.",
+        "messageCount": 8,
+        "createdAt": 1765268940000,
+        "updatedAt": 1765270140000,
+        "transcriptPath": "/Users/example/.claude/projects/s-b1.jsonl"
+      },
+      "status": "working",
+      "live": true
+    },
+    {
+      "sessionId": "s-b9",
+      "x": 320,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "viewOf": "v-refunds",
+      "autoMode": true,
+      "createdAt": 1765269120000,
+      "meta": {
+        "sessionId": "s-b9",
+        "title": "",
+        "messageCount": 8,
+        "createdAt": 1765269120000,
+        "updatedAt": 1765270320000,
+        "transcriptPath": "/Users/example/.claude/projects/s-b9.jsonl"
+      },
+      "status": "waiting",
+      "live": true
+    }
+  ],
+  "archive": {
+    "x": -320,
+    "y": 0,
+    "w": 240,
+    "h": 160
+  },
+  "sections": [],
+  "notes": [],
+  "views": [],
+  "ink": []
+}

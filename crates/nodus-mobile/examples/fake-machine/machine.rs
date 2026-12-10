@@ -3,10 +3,12 @@
 //! (SRV-030) and its WebSocket, answering from a fixtures folder.
 //!
 //! ```text
-//! <fixtures>/hello.json                  what GET /api/hello answers (nodus_wire::Hello)
-//! <fixtures>/events.json                 events sent as each socket opens (nodus_domain::Event[]), if any
-//! <fixtures>/answers/<group>/<name>.json a call's answer: `projects:list` → answers/projects/list.json
-//! <fixtures>/chats/<sessionId>.jsonl     a session's transcript, which `session:chat` reads in chunks
+//! <fixtures>/hello.json                               what GET /api/hello answers (nodus_wire::Hello)
+//! <fixtures>/events.json                              events sent as each socket opens (nodus_domain::Event[]), if any
+//! <fixtures>/answers/<group>/<name>.json              a call's answer: `projects:list` → answers/projects/list.json
+//! <fixtures>/answers/<group>/<name>/<projectId>.json  one project's answer, before the one for all: `board:load`
+//! <fixtures>/chats/<sessionId>.jsonl                  a session's transcript, which `session:chat` reads in chunks
+//! <fixtures>/states/<state>/…                         a state of its own: each file it has stands in for one above
 //! ```
 //!
 //! Answers are read on each call, so a test can change one as it runs. `watch`
@@ -14,13 +16,21 @@
 //! Every call is appended to the record file, when there is one, as a JSON
 //! line `{ "call", "args" }`.
 //!
+//! It answers from one state at a time: the fixtures as they are, or one of
+//! `states/` (`--state`, a spare's `?state=`, or `POST /fake/state`). With
+//! live times ([`Fixtures::live_times`]), every time it sends is moved on by
+//! as long as it's been since [`FIXTURES_NOW`], when the fixtures happen, so
+//! a need from 12 minutes before then has waited 12 minutes now.
+//!
 //! It pairs phones as a Mac or a server does (MOB-011…MOB-022), and has a few
 //! routes of its own for tests, outside the wire:
 //!
 //! ```text
 //! GET  /fake/pair-link[?as=mac|server]  a pairing link with a fresh code, as text: nodus://pair#…
 //! POST /api/pair/redeem                 { code, deviceName, platform } → { token }, a token it takes from then on
-//! POST /fake/spare                      → { url }: another fake machine on a free port, with tokens of its own
+//! POST /fake/spare[?state=<state>]      → { url }: another fake machine on a free port, with tokens of its own
+//! POST /fake/state[?name=<state>]       answers from that state from now on (no name: the fixtures as they
+//!                                       are), and sends every open socket the state's events
 //! POST /fake/stop                       stops this one, as a machine that went to sleep
 //! ```
 //!
@@ -47,7 +57,7 @@ use nodus_wire::{
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, broadcast};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
@@ -56,6 +66,15 @@ use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 
 /// The token a fake machine takes unless it's told another.
 pub const TOKEN: &str = "dev";
+
+/// When the fixtures happen, in ms since the epoch: 9 December 2025, 09:00
+/// UTC, `DAY` in tests/fixtures.rs.
+pub const FIXTURES_NOW: f64 = 1_765_270_800_000.0;
+
+/// The fields that hold a time, which live times move: a need's `since`, a
+/// queued prompt's `at`, a project's or card's `createdAt` and `openedAt`, a
+/// transcript's `updatedAt`.
+const TIMES: [&str; 6] = ["since", "at", "createdAt", "openedAt", "updatedAt", "archivedAt"];
 
 /// The longest request head it reads, and the longest body.
 const MAX_HEAD: usize = 16 * 1024;
@@ -71,14 +90,18 @@ const CODE_GONE: &str = "That code has expired or was used. Show a new one on yo
 /// The fake machine's routes for tests.
 const PAIR_LINK_PATH: &str = "/fake/pair-link";
 const SPARE_PATH: &str = "/fake/spare";
+const STATE_PATH: &str = "/fake/state";
 const STOP_PATH: &str = "/fake/stop";
 
 /// What a fake machine answers from, and with which token.
 pub struct Fixtures {
     dir: PathBuf,
     token: String,
-    hello: Hello,
-    events: Vec<Event>,
+    /// The state it answers from: one of `states/`, or the fixtures as
+    /// they are.
+    state: Mutex<Option<String>>,
+    /// How far live times move the fixtures' times, in ms.
+    shift: Option<f64>,
     record: Option<Mutex<File>>,
     record_path: Option<PathBuf>,
 }
@@ -88,31 +111,97 @@ impl Fixtures {
     /// wire fails here, not halfway through a test. `record`, when given,
     /// is a file the calls are appended to.
     pub fn load(dir: &Path, token: &str, record: Option<&Path>) -> io::Result<Self> {
-        let hello = read_json(&dir.join("hello.json"))?;
-        let events_path = dir.join("events.json");
-        let events = if events_path.exists() {
-            read_json(&events_path)?
-        } else {
-            Vec::new()
-        };
         let file = match record {
             Some(path) => Some(Mutex::new(OpenOptions::new().create(true).append(true).open(path)?)),
             None => None,
         };
-        Ok(Self {
+        let fixtures = Self {
             dir: dir.to_owned(),
             token: token.to_owned(),
-            hello,
-            events,
+            state: Mutex::new(None),
+            shift: None,
             record: file,
             record_path: record.map(Path::to_owned),
-        })
+        };
+        fixtures.check()?;
+        Ok(fixtures)
+    }
+
+    /// The same, answering from `state` in `states/`.
+    pub fn in_state(self, state: Option<&str>) -> io::Result<Self> {
+        self.set_state(state)?;
+        Ok(self)
+    }
+
+    /// The same, with every time it sends moved on from [`FIXTURES_NOW`] to
+    /// now.
+    pub fn live_times(mut self) -> Self {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        self.shift = Some(now.as_millis() as f64 - FIXTURES_NOW);
+        self
     }
 
     /// The same fixtures again, for a spare machine, with the same record
-    /// file.
-    fn again(&self) -> io::Result<Self> {
-        Self::load(&self.dir, &self.token, self.record_path.as_deref())
+    /// file and live times, in `state`.
+    fn again(&self, state: Option<&str>) -> io::Result<Self> {
+        let mut again = Self::load(&self.dir, &self.token, self.record_path.as_deref())?.in_state(state)?;
+        again.shift = self.shift;
+        Ok(again)
+    }
+
+    /// Answers from `state` from now on: one of `states/`, or with none,
+    /// the fixtures as they are. One that isn't there, or whose hello or
+    /// events don't read, leaves it as it was.
+    fn set_state(&self, state: Option<&str>) -> io::Result<()> {
+        let state = state.filter(|name| !name.is_empty());
+        if let Some(name) = state
+            && (name.contains(['/', '\\', '.']) || !self.dir.join("states").join(name).is_dir())
+        {
+            return Err(io::Error::new(io::ErrorKind::NotFound, format!("No state {name}")));
+        }
+        let was = std::mem::replace(&mut *self.lock_state(), state.map(str::to_owned));
+        if let Err(err) = self.check() {
+            *self.lock_state() = was;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the state's hello and events read.
+    fn check(&self) -> io::Result<()> {
+        self.hello()?;
+        self.events()?;
+        Ok(())
+    }
+
+    /// Where a fixture is in the state it answers from: the state's own, or
+    /// the one it stands in for. None when neither is there.
+    fn find(&self, path: &str) -> Option<PathBuf> {
+        let own = self
+            .lock_state()
+            .as_ref()
+            .map(|state| self.dir.join("states").join(state).join(path));
+        own.into_iter().chain([self.dir.join(path)]).find(|file| file.exists())
+    }
+
+    /// What `GET /api/hello` answers in this state.
+    fn hello(&self) -> io::Result<Hello> {
+        let file = self
+            .find("hello.json")
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No hello.json"))?;
+        read_json(&file)
+    }
+
+    /// The events each socket gets as it opens, in this state.
+    fn events(&self) -> io::Result<Vec<Event>> {
+        match self.find("events.json") {
+            Some(file) => read_json(&file),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// The answer to one call.
@@ -122,18 +211,42 @@ impl Fixtures {
             "watch" => Ok(Value::Null),
             "session:chat" => Ok(self.chat(&call.args)),
             _ => {
-                let file = match name.split_once(':') {
-                    Some((group, rest)) => self.dir.join("answers").join(group).join(format!("{rest}.json")),
-                    None => self.dir.join("answers").join(format!("{name}.json")),
+                let answer = match name.split_once(':') {
+                    Some((group, rest)) => format!("answers/{group}/{rest}"),
+                    None => format!("answers/{name}"),
                 };
-                if !file.exists() {
-                    return Err(CallError::new(
-                        name,
-                        format!("The fake machine has no answer for {name}"),
-                    ));
-                }
-                read_json(&file).map_err(|err| CallError::new(name, format!("{}: {err}", file.display())))
+                let project = call
+                    .args
+                    .get("projectId")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty() && !id.contains(['/', '\\', '.']));
+                let file = project
+                    .and_then(|id| self.find(&format!("{answer}/{id}.json")))
+                    .or_else(|| self.find(&format!("{answer}.json")))
+                    .ok_or_else(|| CallError::new(name, format!("The fake machine has no answer for {name}")))?;
+                let mut value: Value =
+                    read_json(&file).map_err(|err| CallError::new(name, format!("{}: {err}", file.display())))?;
+                self.move_times(&mut value);
+                Ok(value)
             }
+        }
+    }
+
+    /// An event as it goes over the socket, its times moved.
+    fn event_text(&self, event: &Event) -> Message {
+        let text = Frame::Event(event.clone()).to_text();
+        if self.shift.is_none() {
+            return Message::Text(Utf8Bytes::from(text));
+        }
+        let mut value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        self.move_times(&mut value);
+        Message::Text(Utf8Bytes::from(value.to_string()))
+    }
+
+    /// Moves every time in `value` on to now, with live times.
+    fn move_times(&self, value: &mut Value) {
+        if let Some(shift) = self.shift {
+            move_times(value, shift);
         }
     }
 
@@ -156,6 +269,25 @@ impl Fixtures {
     }
 }
 
+/// Adds `shift` ms to every time in `value`: a number in one of [`TIMES`]
+/// that's a time in ms since the epoch, not a count.
+fn move_times(value: &mut Value, shift: f64) {
+    match value {
+        Value::Object(fields) => {
+            for (key, field) in fields.iter_mut() {
+                match field.as_f64() {
+                    Some(time) if TIMES.contains(&key.as_str()) && time > 1e12 => {
+                        *field = json!((time + shift).round());
+                    }
+                    _ => move_times(field, shift),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| move_times(item, shift)),
+        _ => {}
+    }
+}
+
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
     let text = fs::read_to_string(path)?;
     nodus_domain::json::from_str(&text).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
@@ -170,6 +302,8 @@ struct State {
     codes: Mutex<Vec<(String, Instant)>>,
     minted: AtomicU64,
     spares: Mutex<Vec<FakeMachine>>,
+    /// Events for every open socket, as a state comes in.
+    events: broadcast::Sender<Event>,
     stopping: Notify,
 }
 
@@ -198,7 +332,8 @@ impl State {
 
     /// A pairing link with a fresh code (MOB-011), naming this machine as
     /// the Mac or as a server.
-    fn pair_link(&self, query: &str) -> String {
+    fn pair_link(&self, query: &str) -> io::Result<String> {
+        let hello = self.fixtures.hello()?;
         let code = self.mint("code");
         self.codes
             .lock()
@@ -206,13 +341,13 @@ impl State {
             .push((code.clone(), Instant::now()));
         let me = PairMachine {
             url: self.url.clone(),
-            name: self.fixtures.hello.name.clone(),
+            name: hello.name,
             code,
         };
         let as_mac = match query_value(query, "as") {
             "mac" => true,
             "server" => false,
-            _ => self.fixtures.hello.kind == MachineKind::Mac,
+            _ => hello.kind == MachineKind::Mac,
         };
         let link = if as_mac {
             PairLink {
@@ -227,7 +362,7 @@ impl State {
                 servers: vec![me],
             }
         };
-        link.to_link()
+        Ok(link.to_link())
     }
 
     /// `POST /api/pair/redeem` (MOB-022): a live code, used up, for a new
@@ -251,6 +386,17 @@ impl State {
             .unwrap_or_else(PoisonError::into_inner)
             .push(token.clone());
         Ok(PairRedeemed { token })
+    }
+
+    /// `POST /fake/state`: answers from `name` from now on, and tells every
+    /// open socket, with the state's events.
+    fn switch(&self, name: Option<&str>) -> io::Result<()> {
+        self.fixtures.set_state(name)?;
+        for event in self.fixtures.events()? {
+            // No socket open is no one to tell.
+            let _ = self.events.send(event);
+        }
+        Ok(())
     }
 }
 
@@ -278,6 +424,7 @@ impl FakeMachine {
             codes: Mutex::new(Vec::new()),
             minted: AtomicU64::new(0),
             spares: Mutex::new(Vec::new()),
+            events: broadcast::channel(64).0,
             stopping: Notify::new(),
         });
         let serving = tokio::spawn(async move {
@@ -328,8 +475,13 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         match (method, path) {
             (_, HELLO_PATH) => {
-                let body = nodus_domain::json::to_string(&state.fixtures.hello).unwrap_or_default();
-                let _ = respond(&mut stream, "200 OK", &body).await;
+                let _ = match state.fixtures.hello() {
+                    Ok(hello) => {
+                        let body = nodus_domain::json::to_string(&hello).unwrap_or_default();
+                        respond(&mut stream, "200 OK", &body).await
+                    }
+                    Err(err) => failed(&mut stream, &err).await,
+                };
                 return;
             }
             (_, PROVE_PATH) => {
@@ -370,7 +522,7 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
                     .max_message_size(Some(MAX_FRAME))
                     .max_frame_size(Some(MAX_FRAME));
                 let socket = WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await;
-                talk(socket, &state.fixtures).await;
+                talk(socket, &state).await;
                 return;
             }
             ("POST", PAIR_REDEEM_PATH) => {
@@ -386,12 +538,17 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
                 return;
             }
             ("GET", PAIR_LINK_PATH) => {
-                let link = state.pair_link(query);
-                let _ = respond_as(&mut stream, "200 OK", "text/plain; charset=utf-8", &link).await;
+                let _ = match state.pair_link(query) {
+                    Ok(link) => respond_as(&mut stream, "200 OK", "text/plain; charset=utf-8", &link).await,
+                    Err(err) => failed(&mut stream, &err).await,
+                };
                 return;
             }
             ("POST", SPARE_PATH) => {
-                let spare = match (state.fixtures.again(), TcpListener::bind("127.0.0.1:0").await) {
+                let spare = match (
+                    state.fixtures.again(Some(query_value(query, "state"))),
+                    TcpListener::bind("127.0.0.1:0").await,
+                ) {
                     (Ok(fixtures), Ok(listener)) => FakeMachine::listen(listener, fixtures),
                     (Err(err), _) | (_, Err(err)) => Err(err),
                 };
@@ -401,14 +558,14 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
                         state.spares.lock().unwrap_or_else(PoisonError::into_inner).push(spare);
                         respond(&mut stream, "200 OK", &body).await
                     }
-                    Err(err) => {
-                        respond(
-                            &mut stream,
-                            "500 Internal Server Error",
-                            &json!({ "message": err.to_string() }).to_string(),
-                        )
-                        .await
-                    }
+                    Err(err) => failed(&mut stream, &err).await,
+                };
+                return;
+            }
+            ("POST", STATE_PATH) => {
+                let _ = match state.switch(Some(query_value(query, "name"))) {
+                    Ok(()) => respond(&mut stream, "200 OK", "{}").await,
+                    Err(err) => failed(&mut stream, &err).await,
                 };
                 return;
             }
@@ -426,27 +583,41 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
     }
 }
 
-/// The socket: the fixtures' events first, then an answer to each call.
-async fn talk(socket: WebSocketStream<TcpStream>, fixtures: &Fixtures) {
+/// The socket: the state's events first, then an answer to each call, and
+/// the events of each state that comes in after.
+async fn talk(socket: WebSocketStream<TcpStream>, state: &State) {
+    let fixtures = &state.fixtures;
     let (mut sink, mut stream) = socket.split();
-    for event in &fixtures.events {
-        if sink.send(text(&Frame::Event(event.clone()))).await.is_err() {
+    let mut later = state.events.subscribe();
+    for event in fixtures.events().unwrap_or_default() {
+        if sink.send(fixtures.event_text(&event)).await.is_err() {
             return;
         }
     }
-    while let Some(Ok(message)) = stream.next().await {
-        let Message::Text(frame) = message else {
-            continue;
+    loop {
+        let sending = tokio::select! {
+            message = stream.next() => match message {
+                Some(Ok(Message::Text(frame))) => match Frame::parse(frame.as_str()) {
+                    Ok(Frame::Call(call)) => {
+                        fixtures.record(&call.call, &call.args);
+                        text(&Frame::Answer(Answer {
+                            id: call.id,
+                            result: fixtures.answer(&call),
+                        }))
+                    }
+                    _ => continue,
+                },
+                Some(Ok(_)) => continue,
+                _ => return,
+            },
+            event = later.recv() => match event {
+                Ok(event) => fixtures.event_text(&event),
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
         };
-        if let Ok(Frame::Call(call)) = Frame::parse(frame.as_str()) {
-            fixtures.record(&call.call, &call.args);
-            let answer = Frame::Answer(Answer {
-                id: call.id,
-                result: fixtures.answer(&call),
-            });
-            if sink.send(text(&answer)).await.is_err() {
-                return;
-            }
+        if sink.send(sending).await.is_err() {
+            return;
         }
     }
 }
@@ -500,6 +671,19 @@ fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 /// An answer that leaves the connection open for the next request.
 async fn respond(stream: &mut TcpStream, status: &str, body: &str) -> io::Result<()> {
     respond_as(stream, status, "application/json", body).await
+}
+
+/// What a route that couldn't do it answers: why, as a server says it.
+async fn failed(stream: &mut TcpStream, err: &io::Error) -> io::Result<()> {
+    let status = if err.kind() == io::ErrorKind::NotFound {
+        "404 Not Found"
+    } else {
+        "500 Internal Server Error"
+    };
+    let body = json!(HttpError {
+        message: err.to_string()
+    });
+    respond(stream, status, &body.to_string()).await
 }
 
 async fn respond_as(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) -> io::Result<()> {

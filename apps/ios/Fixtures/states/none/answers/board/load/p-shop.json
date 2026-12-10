@@ -1,0 +1,83 @@
+{
+  "project": {
+    "id": "p-shop",
+    "name": "Shop",
+    "repoPath": "/Users/example/Code/shop",
+    "color": "orange",
+    "createdAt": 1762678800000,
+    "openedAt": 1765270500000,
+    "worktrees": true
+  },
+  "cards": [
+    {
+      "sessionId": "s-1",
+      "x": 0,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765269060000,
+      "meta": {
+        "sessionId": "s-1",
+        "title": "Fix the checkout total",
+        "lastAssistantText": "The total is rounded once, at the end, and the tests pass.",
+        "messageCount": 8,
+        "createdAt": 1765269060000,
+        "updatedAt": 1765270260000,
+        "transcriptPath": "/Users/example/.claude/projects/s-1.jsonl"
+      },
+      "status": "done",
+      "live": true
+    },
+    {
+      "sessionId": "s-3",
+      "x": 320,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765267200000,
+      "meta": {
+        "sessionId": "s-3",
+        "title": "Move the totals into one place",
+        "lastAssistantText": "Every total goes through total.ts now.",
+        "messageCount": 8,
+        "createdAt": 1765267200000,
+        "updatedAt": 1765268400000,
+        "transcriptPath": "/Users/example/.claude/projects/s-3.jsonl"
+      },
+      "status": "done",
+      "live": false
+    },
+    {
+      "sessionId": "s-5",
+      "x": 640,
+      "y": 0,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765258800000,
+      "meta": {
+        "sessionId": "s-5",
+        "title": "Tidy the README",
+        "lastAssistantText": "The README now starts with how to run the shop on your Mac.",
+        "messageCount": 8,
+        "createdAt": 1765258800000,
+        "updatedAt": 1765260000000,
+        "transcriptPath": "/Users/example/.claude/projects/s-5.jsonl"
+      },
+      "status": "done",
+      "live": false
+    }
+  ],
+  "archive": {
+    "x": -320,
+    "y": 0,
+    "w": 240,
+    "h": 160
+  },
+  "sections": [],
+  "notes": [],
+  "views": [],
+  "ink": []
+}

@@ -1,0 +1,25 @@
+[
+  {
+    "id": "p-api",
+    "name": "API",
+    "repoPath": "/Users/example/Code/api",
+    "color": "green",
+    "createdAt": 1762678800000,
+    "openedAt": 1765269000000
+  },
+  {
+    "id": "p-docs",
+    "name": "Docs",
+    "repoPath": "/Users/example/Code/docs",
+    "color": "purple",
+    "createdAt": 1762678800000,
+    "openedAt": 1765256400000
+  },
+  {
+    "id": "p-support",
+    "name": "Support bot",
+    "repoPath": "/Users/example/Code/support-bot",
+    "color": "blue",
+    "createdAt": 1762678800000
+  }
+]

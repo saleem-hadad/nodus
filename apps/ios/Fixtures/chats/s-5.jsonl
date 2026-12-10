@@ -1,0 +1,9 @@
+{"type":"user","message":{"role":"user","content":"Tidy the README: start with how to run the shop on a Mac."},"uuid":"l-1","timestamp":"2026-12-09T09:30:20Z"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"I'll read it first."}]},"uuid":"l-2","timestamp":"2026-12-09T09:30:24Z"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_03","name":"Read","input":{"file_path":"/Users/example/Code/shop/README.md"}}]},"uuid":"l-3","timestamp":"2026-12-09T09:30:26Z"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_03","is_error":false,"content":[{"type":"text","text":"(the file)"}]}]},"uuid":"l-4","timestamp":"2026-12-09T09:30:27Z"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_05","name":"Edit","input":{"file_path":"/Users/example/Code/shop/README.md","old_string":"# Shop","new_string":"# Shop\n\nRun it on your Mac with `npm install`, then `npm run dev`."}}]},"uuid":"l-5","timestamp":"2026-12-09T09:30:29Z"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_05","is_error":false,"content":[{"type":"text","text":"The file was updated."}]}]},"uuid":"l-6","timestamp":"2026-12-09T09:30:30Z"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"The README now starts with how to run the shop on your Mac."}]},"uuid":"l-7","timestamp":"2026-12-09T09:30:34Z"}
+{"type":"user","message":{"role":"user","content":"Add a line about running the tests too."},"uuid":"l-8","timestamp":"2026-12-09T09:35:54Z"}
+{"type":"assistant","isApiErrorMessage":true,"error":"overloaded","message":{"role":"assistant","content":[{"type":"text","text":"API Error: 529 Overloaded. This is a server-side issue, usually temporary. Try again in a moment."}]},"uuid":"l-9","timestamp":"2026-12-09T09:36:34Z"}

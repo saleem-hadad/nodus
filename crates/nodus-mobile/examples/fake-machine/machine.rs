@@ -14,7 +14,20 @@
 //! Answers are read on each call, so a test can change one as it runs. `watch`
 //! answers null, and a call with no answer fails in the fake machine's words.
 //! Every call is appended to the record file, when there is one, as a JSON
-//! line `{ "call", "args" }`.
+//! line `{ "call", "args" }`, and kept by the machine that had it, for
+//! `GET /fake/calls`.
+//!
+//! What a phone sends a session lands as it would on a Mac (27 S12): it keeps
+//! each session's queue and turn, tells every open socket with `queue` and
+//! `status` events, and answers `session:queue` and `board:load` with them.
+//!
+//! ```text
+//! session:queue      the session's queue: as the state's `queue` events had it, until the phone changes it
+//! session:enqueue    → the prompt, queued after the others
+//! session:set-queue  the session's queue replaced
+//! session:send       null, and Claude works: `working`, running
+//! session:write      null; Esc in it ends a turn: `done`, still running
+//! ```
 //!
 //! It answers from one state at a time: the fixtures as they are, or one of
 //! `states/` (`--state`, a spare's `?state=`, or `POST /fake/state`). With
@@ -26,11 +39,13 @@
 //! routes of its own for tests, outside the wire:
 //!
 //! ```text
+//! GET  /fake/calls                      the calls this machine had, not its spares', one JSON line each
 //! GET  /fake/pair-link[?as=mac|server]  a pairing link with a fresh code, as text: nodus://pair#…
 //! POST /api/pair/redeem                 { code, deviceName, platform } → { token }, a token it takes from then on
 //! POST /fake/spare[?state=<state>]      → { url }: another fake machine on a free port, with tokens of its own
 //! POST /fake/state[?name=<state>]       answers from that state from now on (no name: the fixtures as they
-//!                                       are), and sends every open socket the state's events
+//!                                       are), forgets what the phone changed, and sends every open socket
+//!                                       the state's events
 //! POST /fake/stop                       stops this one, as a machine that went to sleep
 //! ```
 //!
@@ -38,6 +53,7 @@
 //! Each code works once, for 10 minutes. A redeem is recorded as the call
 //! `pair:redeem`, with the phone's name and platform but not the code.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::net::SocketAddr;
@@ -47,7 +63,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use nodus_domain::Event;
+use nodus_domain::{Event, QueuedPrompt, SessionStatus};
 use nodus_transcripts::chat::{CHAT_CHUNK_BYTES, read_chunk};
 use nodus_wire::{
     Answer, CallError, CallFrame, Frame, HELLO_PATH, Hello, HttpError, MAX_FRAME, MachineKind, PAIR_LINK_VERSION,
@@ -88,6 +104,7 @@ const CODE_LIVES: Duration = Duration::from_secs(10 * 60);
 const CODE_GONE: &str = "That code has expired or was used. Show a new one on your Mac.";
 
 /// The fake machine's routes for tests.
+const CALLS_PATH: &str = "/fake/calls";
 const PAIR_LINK_PATH: &str = "/fake/pair-link";
 const SPARE_PATH: &str = "/fake/spare";
 const STATE_PATH: &str = "/fake/state";
@@ -104,6 +121,8 @@ pub struct Fixtures {
     shift: Option<f64>,
     record: Option<Mutex<File>>,
     record_path: Option<PathBuf>,
+    /// The calls this machine had, as the record file's lines.
+    calls: Mutex<Vec<String>>,
 }
 
 impl Fixtures {
@@ -122,6 +141,7 @@ impl Fixtures {
             shift: None,
             record: file,
             record_path: record.map(Path::to_owned),
+            calls: Mutex::new(Vec::new()),
         };
         fixtures.check()?;
         Ok(fixtures)
@@ -265,11 +285,37 @@ impl Fixtures {
     }
 
     fn record(&self, call: &str, args: &Value) {
+        let line = json!({ "call": call, "args": args }).to_string();
         if let Some(file) = &self.record {
-            let line = json!({ "call": call, "args": args });
             let mut file = file.lock().unwrap_or_else(PoisonError::into_inner);
             let _ = writeln!(file, "{line}");
         }
+        self.calls.lock().unwrap_or_else(PoisonError::into_inner).push(line);
+    }
+
+    /// The calls this machine had, one JSON line each.
+    fn calls(&self) -> String {
+        let calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        calls.iter().map(|line| format!("{line}\n")).collect()
+    }
+
+    /// The queue the state's events give a session, or none.
+    fn queue_of(&self, session: &str) -> Vec<QueuedPrompt> {
+        self.events()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Queue { session_id, items } if session_id == session => Some(items),
+                _ => None,
+            })
+            .next_back()
+            .unwrap_or_default()
+    }
+
+    /// A time the phone sent, as the fixtures have it: live times move it
+    /// on again as it goes out.
+    fn fixture_time(&self, time: f64) -> f64 {
+        time - self.shift.unwrap_or(0.0)
     }
 }
 
@@ -306,9 +352,23 @@ struct State {
     codes: Mutex<Vec<(String, Instant)>>,
     minted: AtomicU64,
     spares: Mutex<Vec<FakeMachine>>,
-    /// Events for every open socket, as a state comes in.
+    /// What the phone changed: each session's queue and turn.
+    sessions: Mutex<Sessions>,
+    /// Events for every open socket, as a state comes in or a session
+    /// changes.
     events: broadcast::Sender<Event>,
     stopping: Notify,
+}
+
+/// Each session's queue and turn, once the phone changed them, as a Mac or
+/// a server keeps them. The rest are as the state has them.
+#[derive(Default)]
+struct Sessions {
+    /// Their times as the fixtures have them.
+    queues: HashMap<String, Vec<QueuedPrompt>>,
+    /// Each session's status and whether it's running.
+    turns: HashMap<String, (SessionStatus, bool)>,
+    queued: u64,
 }
 
 impl State {
@@ -392,10 +452,140 @@ impl State {
         Ok(PairRedeemed { token })
     }
 
-    /// `POST /fake/state`: answers from `name` from now on, and tells every
-    /// open socket, with the state's events.
+    /// The answer to one call: a session's queue and turn as the phone left
+    /// them (27 S12), else the state's.
+    fn answer(&self, call: &CallFrame) -> Result<Value, CallError> {
+        let name = call.call.as_str();
+        let args = &call.args;
+        let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let session = text("sessionId");
+        let fixtures = &self.fixtures;
+        match name {
+            "session:queue" => {
+                let mut queue = json!(self.queue(&session));
+                fixtures.move_times(&mut queue);
+                Ok(queue)
+            }
+            "session:enqueue" => {
+                let mut sessions = self.lock_sessions();
+                sessions.queued += 1;
+                let prompt = QueuedPrompt {
+                    id: format!("fake-q-{}", sessions.queued),
+                    text: text("text"),
+                    at: fixtures.fixture_time(now_ms()),
+                };
+                drop(sessions);
+                let mut queue = self.queue(&session);
+                queue.push(prompt.clone());
+                self.set_queue(&session, queue);
+                let mut prompt = json!(prompt);
+                fixtures.move_times(&mut prompt);
+                Ok(prompt)
+            }
+            "session:set-queue" => {
+                let items: Vec<QueuedPrompt> = serde_json::from_value(args.get("items").cloned().unwrap_or_default())
+                    .map_err(|err| CallError::new(name, format!("Bad arguments: {err}")))?;
+                let items = items
+                    .into_iter()
+                    .map(|item| QueuedPrompt {
+                        at: fixtures.fixture_time(item.at),
+                        ..item
+                    })
+                    .collect();
+                self.set_queue(&session, items);
+                Ok(Value::Null)
+            }
+            "session:send" => {
+                self.set_turn(&session, SessionStatus::Working, true);
+                Ok(Value::Null)
+            }
+            "session:write" => {
+                if text("data").contains('\u{1b}') {
+                    self.set_turn(&session, SessionStatus::Done, true);
+                }
+                Ok(Value::Null)
+            }
+            "board:load" => {
+                let mut board = fixtures.answer(call)?;
+                let sessions = self.lock_sessions();
+                if let Some(cards) = board.get_mut("cards").and_then(Value::as_array_mut) {
+                    for card in cards {
+                        let id = card.get("sessionId").and_then(Value::as_str).unwrap_or_default();
+                        if let Some(&(status, live)) = sessions.turns.get(id) {
+                            card["status"] = json!(status);
+                            card["live"] = json!(live);
+                        }
+                    }
+                }
+                Ok(board)
+            }
+            _ => fixtures.answer(call),
+        }
+    }
+
+    fn lock_sessions(&self) -> std::sync::MutexGuard<'_, Sessions> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A session's queue: as the phone left it, else as the state has it.
+    fn queue(&self, session: &str) -> Vec<QueuedPrompt> {
+        let kept = self.lock_sessions().queues.get(session).cloned();
+        kept.unwrap_or_else(|| self.fixtures.queue_of(session))
+    }
+
+    /// Keeps a session's queue and tells every open socket.
+    fn set_queue(&self, session: &str, items: Vec<QueuedPrompt>) {
+        self.lock_sessions().queues.insert(session.to_owned(), items.clone());
+        let _ = self.events.send(Event::Queue {
+            session_id: session.to_owned(),
+            items,
+        });
+    }
+
+    /// Keeps a session's turn and tells every open socket, when it changed:
+    /// a status event comes only on a change.
+    fn set_turn(&self, session: &str, status: SessionStatus, live: bool) {
+        let was = self.lock_sessions().turns.insert(session.to_owned(), (status, live));
+        if was != Some((status, live)) {
+            let _ = self.events.send(Event::Status {
+                session_id: session.to_owned(),
+                status,
+                live,
+            });
+        }
+    }
+
+    /// One of the state's events as a socket that opens now gets it: a
+    /// session's queue and turn as the phone left them.
+    fn as_kept(&self, event: Event) -> Event {
+        let sessions = self.lock_sessions();
+        match event {
+            Event::Queue { session_id, items } => Event::Queue {
+                items: sessions.queues.get(&session_id).cloned().unwrap_or(items),
+                session_id,
+            },
+            Event::Status {
+                session_id,
+                status,
+                live,
+            } => {
+                let (status, live) = sessions.turns.get(&session_id).copied().unwrap_or((status, live));
+                Event::Status {
+                    session_id,
+                    status,
+                    live,
+                }
+            }
+            event => event,
+        }
+    }
+
+    /// `POST /fake/state`: answers from `name` from now on, forgetting what
+    /// the phone changed, and tells every open socket, with the state's
+    /// events.
     fn switch(&self, name: Option<&str>) -> io::Result<()> {
         self.fixtures.set_state(name)?;
+        *self.lock_sessions() = Sessions::default();
         for event in self.fixtures.events()? {
             // No socket open is no one to tell.
             let _ = self.events.send(event);
@@ -428,6 +618,7 @@ impl FakeMachine {
             codes: Mutex::new(Vec::new()),
             minted: AtomicU64::new(0),
             spares: Mutex::new(Vec::new()),
+            sessions: Mutex::new(Sessions::default()),
             events: broadcast::channel(64).0,
             stopping: Notify::new(),
         });
@@ -541,6 +732,11 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
                 };
                 return;
             }
+            ("GET", CALLS_PATH) => {
+                let calls = state.fixtures.calls();
+                let _ = respond_as(&mut stream, "200 OK", "application/x-ndjson", &calls).await;
+                return;
+            }
             ("GET", PAIR_LINK_PATH) => {
                 let _ = match state.pair_link(query) {
                     Ok(link) => respond_as(&mut stream, "200 OK", "text/plain; charset=utf-8", &link).await,
@@ -594,7 +790,7 @@ async fn talk(socket: WebSocketStream<TcpStream>, state: &State) {
     let (mut sink, mut stream) = socket.split();
     let mut later = state.events.subscribe();
     for event in fixtures.events().unwrap_or_default() {
-        if sink.send(fixtures.event_text(&event)).await.is_err() {
+        if sink.send(fixtures.event_text(&state.as_kept(event))).await.is_err() {
             return;
         }
     }
@@ -606,7 +802,7 @@ async fn talk(socket: WebSocketStream<TcpStream>, state: &State) {
                         fixtures.record(&call.call, &call.args);
                         text(&Frame::Answer(Answer {
                             id: call.id,
-                            result: fixtures.answer(&call),
+                            result: state.answer(&call),
                         }))
                     }
                     _ => continue,
@@ -628,6 +824,11 @@ async fn talk(socket: WebSocketStream<TcpStream>, state: &State) {
 
 fn text(frame: &Frame) -> Message {
     Message::Text(Utf8Bytes::from(frame.to_text()))
+}
+
+fn now_ms() -> f64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    now.as_millis() as f64
 }
 
 /// A query's value by its key, or empty.

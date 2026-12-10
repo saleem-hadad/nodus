@@ -6,13 +6,15 @@
 //! The fixtures themselves are Studio, a Mac with a few things that need
 //! you. `states/` holds the fake machine's other states (S10): `none`, with
 //! nothing that needs you and nothing working; `many`, with more of both
-//! than a phone's screen holds; and `box`, a server of its own. Each board's
-//! cards make its project's counts and its waiting rows, so what the phone
-//! shows agrees with itself.
+//! than a phone's screen holds; `box`, a server of its own; and `nokey`,
+//! whose Mac has no key to transcribe with (S12). Each board's cards make
+//! its project's counts and its waiting rows, so what the phone shows agrees
+//! with itself.
 //!
-//! Two sessions have transcripts, which `session:chat` reads: s-1, short,
-//! and s-3, long, with a row of each kind the chat draws (S11).
-//! `chat-entries.json` has one chat entry of each kind.
+//! Three sessions have transcripts, which `session:chat` reads: s-1, short;
+//! s-3, long, with a row of each kind the chat draws (S11); and s-5, which
+//! ended on an error Claude can carry on past (S12). `chat-entries.json` has
+//! one chat entry of each kind.
 //!
 //! When they're out of date, this test writes them again and fails: commit
 //! what it wrote.
@@ -1133,6 +1135,29 @@ fn long_transcript() -> Lines {
     t
 }
 
+/// s-5, a short session whose last turn ended on an API error another
+/// request can get past, with Claude idle: the error row has `Continue`
+/// (CHAT-053, MOB-131).
+fn overloaded_transcript() -> Lines {
+    let mut t = Lines::starting(30);
+    t.user("Tidy the README: start with how to run the shop on a Mac.");
+    t.say("I'll read it first.");
+    t.read("README.md");
+    t.edit(
+        "README.md",
+        "# Shop",
+        "# Shop\n\nRun it on your Mac with `npm install`, then `npm run dev`.",
+    );
+    t.say("The README now starts with how to run the shop on your Mac.");
+    t.pause(5);
+    t.user("Add a line about running the tests too.");
+    t.api_error(
+        "overloaded",
+        "API Error: 529 Overloaded. This is a server-side issue, usually temporary. Try again in a moment.",
+    );
+    t
+}
+
 /// One of each kind of chat entry (`nodus_domain::ChatEntry`), as the domain
 /// writes them, for NodusKit's models to read (MOB-120).
 fn every_entry() -> Vec<ChatEntry> {
@@ -1319,16 +1344,24 @@ fn the_ios_fixtures_are_the_domains_own_values() {
     none().write(&mut writer, "states/none/");
     many().write(&mut writer, "states/many/");
     server().write(&mut writer, "states/box/");
-    writer.json("answers/session/queue.json", &queue());
     writer.json(
         "answers/voice/transcribe.json",
         &TranscribeResult::Text {
             text: "Round the total once, at the end".into(),
         },
     );
+    // `states/nokey`: a Mac with no xAI key, in VOICE-011's words.
+    writer.json(
+        "states/nokey/answers/voice/transcribe.json",
+        &TranscribeResult::Failed {
+            error: "Add an xAI API key in Settings to speak prompts.".into(),
+            key_problem: Some(true),
+        },
+    );
     let lines: String = transcript().iter().map(|line| format!("{line}\n")).collect();
     writer.file("chats/s-1.jsonl", &lines);
     writer.file("chats/s-3.jsonl", &long_transcript().text());
+    writer.file("chats/s-5.jsonl", &overloaded_transcript().text());
     writer.json("chat-entries.json", &every_entry());
     writer.remove_the_rest();
     assert!(

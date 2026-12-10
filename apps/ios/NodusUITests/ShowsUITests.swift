@@ -18,6 +18,7 @@ final class ShowsUITests: XCTestCase {
         let dusk = element("form-choice-0-0", in: app)
         XCTAssertTrue(dusk.waitForExistence(timeout: 20), "no form")
         reveal(harbour, in: app)
+        clearOfTheBar(dusk, in: app)
         harbour.tap()
         XCTAssertTrue(waitUntil { harbour.isSelected }, "Harbour isn't picked")
         dusk.tap()
@@ -162,6 +163,25 @@ final class ShowsUITests: XCTestCase {
         let to = from.withOffset(CGVector(dx: 0, dy: -rise))
         from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.5)
         Thread.sleep(forTimeInterval: 0.5)
+    }
+
+    /// Drags the chat down until `target` is clear of the navigation bar.
+    /// The chat opens at its newest row, which on a shorter iPhone leaves
+    /// the form's first choices under the bar: they count as hittable
+    /// there, but a tap lands on the bar.
+    @MainActor
+    private func clearOfTheBar(_ target: XCUIElement, in app: XCUIApplication) {
+        let chat = element("chat", in: app)
+        let bar = app.navigationBars.firstMatch
+        for _ in 0..<3 {
+            let top = (bar.exists ? bar.frame.maxY : chat.frame.minY) + 40
+            let drop = min(top - target.frame.minY, chat.frame.height * 0.6)
+            guard drop > 10 else { return }
+            let from = chat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+            let to = from.withOffset(CGVector(dx: 0, dy: drop))
+            from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.5)
+            Thread.sleep(forTimeInterval: 0.5)
+        }
     }
 
     // MARK: - Helpers

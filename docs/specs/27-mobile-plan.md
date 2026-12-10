@@ -246,6 +246,7 @@ No change in behaviour. `crates/nodus-server/src/socket.rs`, `http.rs` and `disp
 1. Move the CHAT-033 dialog rule from `crates/nodus-ui/src/chat/view.rs` into `nodus-terminal` as a function both apps use, and add option parsing (`❯ 1. Yes` …). Check: `cargo test -p nodus-terminal`, and the Mac's chat tests still pass.
 2. `Screen` in `nodus-mobile`: `session:open` at the session's own size, a headless terminal, and the dialog with its options. Add "take the current size" to `session:open`, which can't say it today (MOB-075). Check: a Rust test feeds a recorded permission-prompt screen and gets the options back.
 3. The "Claude needs you" sheet, with option buttons that send the keys, and a read-only Show terminal. Check: a UI test against a fake machine that streams a permission prompt, and the keys the fake machine receives.
+4. Check: `cargo test -p nodus-terminal -p nodus-mobile -p nodus-wire --features nodus-wire/client`, `cargo test -p nodus-server --no-fail-fast`, `cargo test -p nodus-core --lib`, the Mac's chat tests (`cargo test -p nodus-ui --lib chat::`), `cargo clippy -p nodus-terminal -p nodus-mobile -p nodus-server -p nodus-wire -p nodus-core -p nodus-ui --all-targets -- -D warnings` (and `-p nodus-mobile --features bindgen`), `cargo fmt --all --check`, `swift test --package-path apps/ios/NodusKit`, and `xcodebuild test` on iPhone 27.2 and iPad 27.2.
 
 ### S15 · iOS: one line to start something. Needs: S10
 1. `capture:guess` in the core and in `dispatch.rs`, reusing spec 07's guess. Check: a wire test with a stubbed guesser.

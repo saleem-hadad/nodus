@@ -645,38 +645,38 @@ fn legend(cx: &mut Ctx<'_>, top: f32, entries: &[(String, Rgba)], key: Key) -> f
 /// One bar, segment or point of a line: a domain value (a category's index
 /// or a number), its series and group, and its aggregated value.
 #[derive(Debug, Clone)]
-struct Mk {
-    d: f64,
-    s: usize,
-    g: usize,
-    value: f64,
+pub(crate) struct Mk {
+    pub(crate) d: f64,
+    pub(crate) s: usize,
+    pub(crate) g: usize,
+    pub(crate) value: f64,
     /// Where it starts and ends on the measure axis (stacked), or 0 and
     /// the value.
-    lo: f64,
-    hi: f64,
+    pub(crate) lo: f64,
+    pub(crate) hi: f64,
     /// The data rows it sums.
-    rows: Vec<usize>,
+    pub(crate) rows: Vec<usize>,
     /// Nearest the baseline in its stack, and furthest from it.
-    base: bool,
-    end: bool,
+    pub(crate) base: bool,
+    pub(crate) end: bool,
 }
 
 /// A bar, line or area chart's data, grouped, ordered and stacked.
-struct Prepared<'a> {
-    dom: &'a FieldDef,
-    meas: &'a FieldDef,
-    discrete: bool,
-    cats: Vec<String>,
+pub(crate) struct Prepared<'a> {
+    pub(crate) dom: &'a FieldDef,
+    pub(crate) meas: &'a FieldDef,
+    pub(crate) discrete: bool,
+    pub(crate) cats: Vec<String>,
     /// Distinct domain values, ascending, when it's continuous.
-    values: Vec<f64>,
-    series: Vec<String>,
-    subs: Vec<String>,
-    marks: Vec<Mk>,
-    stacked: bool,
-    normalize: bool,
+    pub(crate) values: Vec<f64>,
+    pub(crate) series: Vec<String>,
+    pub(crate) subs: Vec<String>,
+    pub(crate) marks: Vec<Mk>,
+    pub(crate) stacked: bool,
+    pub(crate) normalize: bool,
 }
 
-fn prepare<'a>(chart: &'a Chart) -> Prepared<'a> {
+pub(crate) fn prepare<'a>(chart: &'a Chart) -> Prepared<'a> {
     let e = &chart.encoding;
     let horizontal = chart.horizontal();
     let (dom, meas) = match (&e.x, &e.y) {
@@ -985,7 +985,7 @@ fn field_text(f: &FieldDef, row: &Row) -> String {
 }
 
 /// The default plot height.
-fn plot_height(chart: &Chart, bands: usize, horizontal: bool) -> f32 {
+pub(crate) fn plot_height(chart: &Chart, bands: usize, horizontal: bool) -> f32 {
     match chart.height {
         Some(h) => h,
         None if horizontal => (bands as f32 * 26.0).clamp(100.0, 600.0),
@@ -1423,22 +1423,36 @@ fn lines(cx: &mut Ctx<'_>, chart: &Chart, p: &Prepared<'_>, f: &Frame, with_time
 
 // -- Dots ------------------------------------------------------------------------
 
-/// Points, circles and squares: each axis by its own type.
-fn dots(chart: &Chart, cx: &mut Ctx<'_>, top: f32) -> f32 {
+/// A dot: where it sits on each axis (a category's index or a value), its
+/// series, and the data rows it stands for.
+#[derive(Debug, Clone)]
+pub(crate) struct Dot {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) s: usize,
+    pub(crate) rows: Vec<usize>,
+}
+
+/// A dot chart's data: its dots, each axis's categories in order, and its
+/// series in order.
+pub(crate) struct Dots {
+    pub(crate) dots: Vec<Dot>,
+    pub(crate) series: Vec<String>,
+    pub(crate) xcats: Vec<String>,
+    pub(crate) ycats: Vec<String>,
+}
+
+/// The dots of a point, circle or square chart: aggregated where an axis
+/// says so, and with each axis's categories and the series ordered.
+pub(crate) fn dot_data(chart: &Chart) -> Option<Dots> {
     let e = &chart.encoding;
-    let (Some(xd), Some(yd)) = (&e.x, &e.y) else { return top };
-    let theme = cx.theme.clone();
+    let (Some(xd), Some(yd)) = (&e.x, &e.y) else {
+        return None;
+    };
     let series_ch = chart.series_channel();
-    let tips = e.tooltip.as_ref().is_none_or(|t| !t.is_empty());
 
     // Categories along discrete axes, series, and the dots.
     let (mut xi, mut yi, mut si) = (Index::default(), Index::default(), Index::default());
-    struct Dot {
-        x: f64,
-        y: f64,
-        s: usize,
-        rows: Vec<usize>,
-    }
     let pos = |ch: &FieldDef, row: &Row, ix: &mut Index| -> Option<f64> {
         if ch.kind.is_discrete() {
             ch.text(row).map(|t| ix.of(t) as f64)
@@ -1521,6 +1535,31 @@ fn dots(chart: &Chart, cx: &mut Ctx<'_>, top: f32) -> f32 {
         }
         true
     });
+
+    Some(Dots {
+        dots,
+        series,
+        xcats,
+        ycats,
+    })
+}
+
+/// Points, circles and squares: each axis by its own type.
+fn dots(chart: &Chart, cx: &mut Ctx<'_>, top: f32) -> f32 {
+    let e = &chart.encoding;
+    let (Some(xd), Some(yd)) = (&e.x, &e.y) else { return top };
+    let theme = cx.theme.clone();
+    let series_ch = chart.series_channel();
+    let tips = e.tooltip.as_ref().is_none_or(|t| !t.is_empty());
+    let Some(Dots {
+        dots,
+        series,
+        xcats,
+        ycats,
+    }) = dot_data(chart)
+    else {
+        return top;
+    };
 
     let mut top = top;
     if series_ch.is_some_and(|c| c.legend) && series.len() >= 2 {
@@ -1702,14 +1741,25 @@ fn wedge(cx: f32, cy: f32, outer: f32, inner: f32, a0: f32, a1: f32) -> Vec<[f32
     pts
 }
 
-/// Pies and donuts, with the legend to the right when there's room, or
-/// below.
-fn arc(chart: &Chart, cx: &mut Ctx<'_>, top: f32) -> f32 {
+/// A pie's or donut's slices: their names and values in the order they go
+/// round, the data rows each stands for, and the order their colours come
+/// in.
+pub(crate) struct Slices {
+    pub(crate) names: Vec<String>,
+    pub(crate) values: Vec<f64>,
+    pub(crate) rows: Vec<Vec<usize>>,
+    /// The color channel's own order: a slice's colour is its place here,
+    /// so sorting by size doesn't repaint it.
+    pub(crate) color_order: Vec<String>,
+}
+
+/// The slices of an arc chart, each aggregated, in the color channel's
+/// order or theta's when it sorts.
+pub(crate) fn slices(chart: &Chart) -> Option<Slices> {
     let e = &chart.encoding;
     let (Some(theta), Some(color)) = (&e.theta, &e.color) else {
-        return top;
+        return None;
     };
-    let theme = cx.theme.clone();
     let mut ix = Index::default();
     let mut sums: Vec<(Vec<f64>, Vec<usize>)> = Vec::new();
     let count = theta.aggregate == Some(crate::spec::Aggregate::Count);
@@ -1749,8 +1799,32 @@ fn arc(chart: &Chart, cx: &mut Ctx<'_>, top: f32) -> f32 {
     // Colours follow the slice's place in the color channel's own order,
     // so sorting by size doesn't repaint them.
     let color_order = order(ix.names.clone(), Some(color), &|_| 0.0);
+    Some(Slices {
+        values: names.iter().map(|n| values[ix.at[n]]).collect(),
+        rows: names.iter().map(|n| sums[ix.at[n]].1.clone()).collect(),
+        names,
+        color_order,
+    })
+}
+
+/// Pies and donuts, with the legend to the right when there's room, or
+/// below.
+fn arc(chart: &Chart, cx: &mut Ctx<'_>, top: f32) -> f32 {
+    let e = &chart.encoding;
+    let (Some(theta), Some(_)) = (&e.theta, &e.color) else {
+        return top;
+    };
+    let theme = cx.theme.clone();
+    let Some(Slices {
+        names,
+        values: vals,
+        rows: slice_rows,
+        color_order,
+    }) = slices(chart)
+    else {
+        return top;
+    };
     let color_of = |name: &str| theme.series(color_order.iter().position(|n| n == name).unwrap_or(0));
-    let vals: Vec<f64> = names.iter().map(|n| values[ix.at[n]]).collect();
     let total: f64 = vals.iter().filter(|v| **v > 0.0).sum();
     let angles = arc_angles(&vals);
 
@@ -1798,7 +1872,7 @@ fn arc(chart: &Chart, cx: &mut Ctx<'_>, top: f32) -> f32 {
         if !tips {
             continue;
         }
-        let rows = &sums[ix.at[name]].1;
+        let rows = &slice_rows[i];
         let lines = if let Some(fields) = e.tooltip.as_ref().filter(|t| !t.is_empty()) {
             tip_fields(&chart.data, fields, rows, theta, *v)
         } else {

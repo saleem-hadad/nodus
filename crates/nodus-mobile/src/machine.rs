@@ -98,6 +98,18 @@ pub trait MachineListener: Send + Sync {
     fn notice(&self, notice: String);
 }
 
+/// A file a machine served: its status, type, policy and bytes.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PageFile {
+    pub status: u16,
+    /// `""` when it gave none.
+    pub content_type: String,
+    /// A page's own policy (`VIEW_CSP`), which the phone's web view keeps;
+    /// `""` when it gave none.
+    pub content_security_policy: String,
+    pub body: Vec<u8>,
+}
+
 /// One board machine, kept connected until it's closed or dropped.
 #[derive(uniffi::Object)]
 pub struct Machine {
@@ -159,6 +171,32 @@ impl Machine {
                 message: DISCONNECTED.to_owned(),
             }),
         }
+    }
+
+    /// `GET /api/files/<id>` (MOB-194): an upload, a board picture, or a
+    /// view's page as the machine serves it, with the board's theme and the
+    /// page's bridge already in it (VIEW-022). Its status is the machine's,
+    /// so a 404 comes back as a file to show; it fails only when no answer
+    /// came: the machine isn't connected, or it didn't answer in time.
+    pub async fn download(&self, id: String) -> Result<PageFile, MachineError> {
+        let remote = Arc::clone(&self.remote);
+        let answer = crate::runtime().spawn(async move { remote.download(&id).await }).await;
+        let file = match answer {
+            Ok(file) => file?,
+            Err(_) => {
+                return Err(MachineError::Call {
+                    channel: "files:download".to_owned(),
+                    message: DISCONNECTED.to_owned(),
+                });
+            }
+        };
+        let header = |name: &str| file.header(name).unwrap_or_default().to_owned();
+        Ok(PageFile {
+            status: file.status,
+            content_type: header("content-type"),
+            content_security_policy: header("content-security-policy"),
+            body: file.body,
+        })
     }
 
     /// Gets these projects' events from now on, and no others' (SRV-026),

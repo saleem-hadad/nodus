@@ -249,3 +249,52 @@ async fn no_transcript_is_an_empty_chat() {
     assert!(!Arc::clone(&reader).read().await.unwrap());
     assert_eq!(newest(&reader, 50), json!({ "total": 0, "entries": [], "shown": {} }));
 }
+
+/// MOB-140, MOB-141: s-2's visual and form come read for Swift, beside the
+/// entries: the visual's stats, chart and table, and the form's questions
+/// with their choices lettered, not answered yet. The page is an entry of
+/// its own, with its view.
+#[tokio::test]
+async fn mob_141_visuals_and_forms_come_read() {
+    let (_fake, machine) = connected(&fixtures()).await;
+    let reader = ChatReader::new(&machine, "p-site".into(), "s-2".into());
+    assert!(Arc::clone(&reader).read().await.unwrap());
+    let page = newest(&reader, 50);
+    let entries = page["entries"].as_array().unwrap();
+    let kinds: Vec<&str> = entries.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["user", "text", "visual", "text", "page", "questions"]);
+    assert_eq!(entries[4]["viewId"], "6f1c2a9e-3b4d-4e8f-9a7c-2d5e8b1f0c34");
+
+    let shows = page["shows"].as_object().unwrap();
+    assert_eq!(shows.len(), 2);
+    let visual = &shows[entries[2]["id"].as_str().unwrap()]["visual"];
+    assert_eq!(visual["title"], "Landing page this week");
+    let parts: Vec<&str> = visual["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|part| part["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(parts, ["stats", "chart", "table"]);
+    let chart = &visual["rows"][1]["chart"];
+    assert_eq!(chart["keys"], json!(["Search", "Direct", "Social"]));
+    assert_eq!(chart["marks"].as_array().unwrap().len(), 21);
+    assert_eq!(visual["rows"][2]["table"]["numeric"], json!([false, true, true]));
+
+    let form = &shows[entries[5]["id"].as_str().unwrap()]["form"];
+    assert_eq!(form["title"], "Pick the hero image");
+    assert_eq!(form["questions"].as_array().unwrap().len(), 3);
+    assert_eq!(form["questions"][0]["choices"][3]["label"], "Other / none of these");
+    assert!(form.get("answered").is_none());
+
+    // Every fixture chat's visuals and forms are ones the board's tools
+    // would have taken (TOOLCHAT-001, TOOLCHAT-002): none reads as broken.
+    for (project, session) in [("p-shop", "s-1"), ("p-shop", "s-3"), ("p-shop", "s-5")] {
+        let reader = ChatReader::new(&machine, project.into(), session.into());
+        Arc::clone(&reader).read().await.unwrap();
+        let page = newest(&reader, 1000);
+        for (id, show) in page["shows"].as_object().into_iter().flatten() {
+            assert!(show.get("cant").is_none(), "{session}'s {id}: {show}");
+        }
+    }
+}

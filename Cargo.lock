@@ -4509,6 +4509,8 @@ dependencies = [
  "nodus-remote",
  "nodus-terminal",
  "nodus-transcripts",
+ "nodus-views",
+ "nodus-visual",
  "nodus-wire",
  "serde",
  "serde_json",

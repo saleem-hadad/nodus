@@ -1,0 +1,424 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"><style>:root {
+  color-scheme: light dark;
+  --nodus-bg: #ffffff;
+  --nodus-surface: rgba(0, 0, 0, 0.035);
+  --nodus-hover: rgba(0, 0, 0, 0.05);
+  --nodus-pressed: rgba(0, 0, 0, 0.09);
+  --nodus-selected: rgba(0, 122, 255, 0.14);
+  --nodus-text: rgba(0, 0, 0, 0.88);
+  --nodus-text-2: rgba(0, 0, 0, 0.56);
+  --nodus-text-3: rgba(0, 0, 0, 0.36);
+  --nodus-border: rgba(0, 0, 0, 0.1);
+  --nodus-border-strong: rgba(0, 0, 0, 0.18);
+  --nodus-accent: #007aff;
+  --nodus-accent-hover: #0068d9;
+  --nodus-on-accent: #ffffff;
+  --nodus-focus: rgba(0, 122, 255, 0.5);
+  --nodus-green: #2da44e;
+  --nodus-red: #cf222e;
+  --nodus-orange: #ff9500;
+  --nodus-yellow: #d4a72c;
+  --nodus-purple: #8250df;
+  --nodus-working: #ff9500;
+  --nodus-waiting: #ff3b30;
+  --nodus-done: #007aff;
+  --nodus-sparkle: #bf5af2;
+  --nodus-font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif;
+  --nodus-mono: 'SF Mono', ui-monospace, Menlo, Monaco, monospace;
+  --nodus-radius: 6px;
+  --nodus-fast: 120ms;
+  --nodus-med: 220ms;
+  --nodus-slow: 420ms;
+  --nodus-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --nodus-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --nodus-ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --nodus-ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --nodus-note-yellow: #ffea9f;
+  --nodus-note-blue: #96ddfd;
+  --nodus-note-green: #b1e9b8;
+  --nodus-note-pink: #fcbbd7;
+  --nodus-note-purple: #d7bcf9;
+  --nodus-note-orange: #ffd49b;
+  --nodus-note-red: #ffb0aa;
+  --nodus-note-graphite: #cfcfd3;
+  --nodus-note-ink: rgba(0, 0, 0, 0.82);
+  --nodus-note-ink-2: rgba(0, 0, 0, 0.5);
+  --nodus-note-shadow: 0 1px 1.5px rgba(0, 0, 0, 0.08), 0 8px 16px -8px rgba(0, 0, 0, 0.3);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --nodus-bg: #2a2a2d;
+    --nodus-surface: rgba(255, 255, 255, 0.04);
+    --nodus-hover: rgba(255, 255, 255, 0.07);
+    --nodus-pressed: rgba(255, 255, 255, 0.12);
+    --nodus-selected: rgba(10, 132, 255, 0.24);
+    --nodus-text: rgba(255, 255, 255, 0.9);
+    --nodus-text-2: rgba(255, 255, 255, 0.58);
+    --nodus-text-3: rgba(255, 255, 255, 0.36);
+    --nodus-border: rgba(255, 255, 255, 0.1);
+    --nodus-border-strong: rgba(255, 255, 255, 0.18);
+    --nodus-accent: #0a84ff;
+    --nodus-accent-hover: #3396ff;
+    --nodus-focus: rgba(10, 132, 255, 0.55);
+    --nodus-green: #3fb950;
+    --nodus-red: #f85149;
+    --nodus-orange: #ff9f0a;
+    --nodus-yellow: #e3b341;
+    --nodus-purple: #a371f7;
+    --nodus-working: #ff9f0a;
+    --nodus-waiting: #ff453a;
+    --nodus-done: #0a84ff;
+    --nodus-note-yellow: #ead58b;
+    --nodus-note-blue: #81c8e9;
+    --nodus-note-green: #9cd4a4;
+    --nodus-note-pink: #e7a6c4;
+    --nodus-note-purple: #c2a7e5;
+    --nodus-note-orange: #eabf87;
+    --nodus-note-red: #ea9b96;
+    --nodus-note-graphite: #bababf;
+    --nodus-note-shadow: 0 1px 1.5px rgba(0, 0, 0, 0.3), 0 8px 18px -8px rgba(0, 0, 0, 0.6);
+  }
+}
+:where(html, body) {
+  margin: 0;
+  background: var(--nodus-bg);
+  color: var(--nodus-text);
+  font: 13px/1.45 var(--nodus-font);
+  -webkit-font-smoothing: antialiased;
+}
+/* A view without the board's panel (background: false) sits straight on the board. */
+:where(html.nodus-bare, html.nodus-bare body) { background: transparent; }
+:where(a) { color: var(--nodus-accent); }
+::selection { background: var(--nodus-selected); }
+:where(:focus-visible) { outline: 2px solid var(--nodus-focus); outline-offset: 1px; }
+:where(h1, h2, h3, h4) { margin: 0 0 6px; font-size: 13px; font-weight: 600; line-height: 1.35; }
+:where(h1) { font-size: 15px; }
+:where(h2) { font-size: 14px; }
+:where(p) { margin: 0 0 8px; }
+:where(small) { font-size: 11px; color: var(--nodus-text-3); }
+:where(hr) { border: 0; border-top: 1px solid var(--nodus-border); margin: 10px 0; }
+:where(img, svg, canvas, video) { max-width: 100%; }
+:where(code, kbd, samp, pre) { font-family: var(--nodus-mono); font-size: 12px; }
+:where(code, kbd) { padding: 1px 4px; border-radius: 4px; background: var(--nodus-surface); }
+:where(pre) { margin: 0 0 8px; padding: 8px 10px; border-radius: var(--nodus-radius); background: var(--nodus-surface); overflow: auto; }
+:where(pre code) { padding: 0; background: none; }
+:where(table) { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+:where(th) { padding: 5px 8px; text-align: left; font-size: 11px; font-weight: 500; color: var(--nodus-text-3); border-bottom: 1px solid var(--nodus-border); }
+:where(td) { padding: 6px 8px; border-bottom: 1px solid var(--nodus-border); }
+:where(tr:last-child > td) { border-bottom: 0; }
+:where(button, input, select, textarea) { box-sizing: border-box; font: inherit; color: inherit; }
+:where(button, select, input:not([type=checkbox], [type=radio], [type=range], [type=color])) {
+  height: 26px;
+  border-radius: var(--nodus-radius);
+}
+:where(button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 0;
+  background: var(--nodus-surface);
+  font-weight: 500;
+  cursor: default;
+  transition: background-color var(--nodus-fast) var(--nodus-ease);
+}
+:where(button:hover) { background: var(--nodus-hover); }
+:where(button:active) { background: var(--nodus-pressed); }
+:where(button:disabled) { opacity: 0.45; }
+:where(.nodus-primary) { background: var(--nodus-accent); color: var(--nodus-on-accent); }
+:where(.nodus-primary:hover) { background: var(--nodus-accent-hover); }
+:where(.nodus-primary:active) { background: var(--nodus-accent); }
+:where(.nodus-ghost) { background: transparent; }
+:where(input:not([type=checkbox], [type=radio], [type=range], [type=color]), textarea, select) {
+  padding: 0 8px;
+  border: 1px solid var(--nodus-border);
+  background: var(--nodus-surface);
+  transition: border-color var(--nodus-fast) var(--nodus-ease), box-shadow var(--nodus-fast) var(--nodus-ease);
+}
+:where(textarea) { padding: 6px 8px; border-radius: var(--nodus-radius); resize: vertical; }
+:where(input, textarea, select):focus-visible { outline: 0; border-color: var(--nodus-accent); box-shadow: 0 0 0 3px var(--nodus-focus); }
+:where(input, textarea)::placeholder { color: var(--nodus-text-3); }
+:where(select) {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 24px;
+  background: var(--nodus-surface) url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%238e8e93%22 stroke-width=%222.4%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22m6 9 6 6 6-6%22/%3E%3C/svg%3E") right 7px center / 12px no-repeat;
+}
+:where(input[type=checkbox], input[type=radio], input[type=range], progress) { accent-color: var(--nodus-accent); }
+:where(progress) { height: 4px; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 5px; background: var(--nodus-border-strong) padding-box; }
+:where(.nodus-dot) {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nodus-text-3);
+  vertical-align: middle;
+}
+:where(.nodus-dot.is-working) { background: var(--nodus-working); }
+:where(.nodus-dot.is-waiting) { background: var(--nodus-waiting); }
+:where(.nodus-dot.is-done) { background: var(--nodus-done); }
+:where(.nodus-dot.is-working, .nodus-dot.is-waiting)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: inherit;
+}
+:where(.nodus-dot.is-working)::after { animation: nodus-breathe 1.6s ease-in-out infinite alternate; }
+:where(.nodus-dot.is-waiting)::after { animation: nodus-pulse 1.1s ease-out infinite; }
+@keyframes nodus-breathe {
+  from { opacity: 0.22; transform: scale(1.75); }
+  to { opacity: 0.1; transform: scale(2.25); }
+}
+@keyframes nodus-pulse {
+  from { opacity: 0.55; transform: scale(1); }
+  to { opacity: 0; transform: scale(3); }
+}
+:where(.nodus-enter) { animation: nodus-enter var(--nodus-med) var(--nodus-ease-out) both; }
+@keyframes nodus-enter {
+  from { opacity: 0; transform: translateY(4px); }
+}
+:where(.nodus-thinking) {
+  color: transparent;
+  background: linear-gradient(90deg, var(--nodus-text-3) 0%, var(--nodus-text) 40%, var(--nodus-sparkle) 50%, var(--nodus-text) 60%, var(--nodus-text-3) 100%) 100% 0 / 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: nodus-sweep 1.8s ease-in-out infinite;
+}
+@keyframes nodus-sweep {
+  to { background-position: 0% 0; }
+}
+:where(.nodus-sparkle) {
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background: var(--nodus-sparkle);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22black%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z%22/%3E%3Cpath d=%22M20 2v4%22/%3E%3Cpath d=%22M22 4h-4%22/%3E%3Ccircle cx=%224%22 cy=%2220%22 r=%222%22/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22black%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z%22/%3E%3Cpath d=%22M20 2v4%22/%3E%3Cpath d=%22M22 4h-4%22/%3E%3Ccircle cx=%224%22 cy=%2220%22 r=%222%22/%3E%3C/svg%3E") center / contain no-repeat;
+  vertical-align: middle;
+  animation: nodus-twinkle 1.6s ease-in-out infinite;
+}
+@keyframes nodus-twinkle {
+  50% { opacity: 0.55; transform: scale(0.82) rotate(12deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .nodus-thinking { color: var(--nodus-text-2); background: none; }
+  .nodus-sparkle, .nodus-dot::after { animation: none !important; }
+}
+</style><script>
+(function () {
+  var boot = {"viewId":"6f1c2a9e-3b4d-4e8f-9a7c-2d5e8b1f0c34","title":"Hero options"};
+  var seq = 0, pending = {}, listeners = {};
+  var current = { data: boot.data, state: boot.state, results: boot.results || {}, tickets: boot.tickets || [] };
+  // A ticket the page handed to the board lifted: the click that comes with
+  // letting it go isn't the page's (VIEW-170).
+  var drags = 0, lifted = false;
+  // A view without the board's panel: its ground is the board (theme.css).
+  if (boot.background === false) document.documentElement.classList.add('nodus-bare');
+  function post(msg) { msg.nodus = 1; parent.postMessage(msg, '*'); }
+  function call(method, args) {
+    return new Promise(function (resolve, reject) {
+      var id = ++seq;
+      pending[id] = { resolve: resolve, reject: reject };
+      post({ id: id, method: method, args: args || {} });
+    });
+  }
+  function report(err) {
+    var text = err && (err.stack || err.message) ? (err.stack || err.message) : String(err);
+    post({ error: String(text).slice(0, 2000) });
+  }
+  function emit(event, payload) {
+    (listeners[event] || []).slice().forEach(function (fn) {
+      try { fn(payload); } catch (err) { report(err); }
+    });
+  }
+  function whenReady(fn) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn, { once: true });
+    else Promise.resolve().then(fn);
+  }
+  window.addEventListener('message', function (e) {
+    if (e.source !== parent) return;
+    var m = e.data;
+    if (!m || m.nodus !== 1) return;
+    if (m.id) {
+      var p = pending[m.id];
+      if (!p) return;
+      delete pending[m.id];
+      if (m.error) p.reject(new Error(m.error)); else p.resolve(m.result);
+      return;
+    }
+    if (m.event === 'data') { current.data = m.payload; nodus.data = m.payload; }
+    else if (m.event === 'state') { current.state = m.payload; nodus.state = m.payload; }
+    else if (m.event === 'result' && m.payload) { current.results[m.payload.name] = m.payload; }
+    else if (m.event === 'tickets') { current.tickets = m.payload; }
+    else if (m.event === 'ticketlift' && drags > 0) { lifted = true; }
+    if (m.event) emit(m.event, m.payload);
+  });
+  var nodus = {
+    viewId: boot.viewId,
+    title: boot.title,
+    canStartSessions: Boolean(boot.startsSessions),
+    ticketTray: boot.ticketTray !== false,
+    acceptsTickets: Boolean(boot.acceptsTickets),
+    data: current.data,
+    state: current.state,
+    results: current.results,
+    on: function (event, fn) {
+      (listeners[event] = listeners[event] || []).push(fn);
+      if (event === 'data' || event === 'state' || event === 'tickets') {
+        whenReady(function () {
+          if (current[event] !== undefined && (listeners[event] || []).indexOf(fn) >= 0) {
+            try { fn(current[event]); } catch (err) { report(err); }
+          }
+        });
+      }
+      return function () {
+        listeners[event] = (listeners[event] || []).filter(function (f) { return f !== fn; });
+      };
+    },
+    setState: function (state) {
+      current.state = state;
+      nodus.state = state;
+      return call('setState', { state: state });
+    },
+    run: function (name) { return call('run', { name: name }); },
+    ask: function (prompt) { return call('ask', { prompt: prompt }); },
+    sessions: function () { return call('sessions'); },
+    notes: function () { return call('notes'); },
+    views: function () { return call('views'); },
+    view: function (id) { return call('view', { id: id }); },
+    git: function () { return call('git'); },
+    openSession: function (id) { return call('openSession', { id: id }); },
+    startSession: function (prompt, options) {
+      return call('startSession', { prompt: prompt, title: options && options.title });
+    },
+    openUrl: function (url) { return call('openUrl', { url: url }); },
+    submit: function (answers) { return call('submit', { answers: answers }); },
+    tickets: {
+      list: function () { return call('tickets'); },
+      sync: function (items) { return call('syncTickets', { items: items }); },
+      add: function (items) { return call('addTickets', { items: items }); },
+      remove: function (refs) { return call('removeTickets', { refs: Array.isArray(refs) ? refs : [refs] }); },
+      drag: function (ref, event) {
+        var args = { ref: ref };
+        if (event) { args.x = event.clientX; args.y = event.clientY; }
+        drags++;
+        function settled() { if (--drags === 0) lifted = false; }
+        var answer = call('dragTicket', args);
+        answer.then(settled, settled);
+        return answer;
+      }
+    }
+  };
+  window.nodus = nodus;
+  window.addEventListener('error', function (e) { report(e.error || e.message); });
+  window.addEventListener('unhandledrejection', function (e) { report(e.reason); });
+  window.addEventListener('load', function () { post({ loaded: true }); });
+  document.addEventListener('click', function (e) {
+    if (!lifted) return;
+    lifted = false;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+  // Links open in the browser. The frame itself never leaves the view.
+  document.addEventListener('click', function (e) {
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    var href = a.getAttribute('href') || '';
+    if (href.charAt(0) === '#') return;
+    e.preventDefault();
+    if (/^https?:/i.test(a.href)) call('openUrl', { url: a.href });
+  }, true);
+  // Scrolling over the page scrolls it where something in it can scroll that
+  // way. Otherwise the board gets the scroll, to pan as it would over any
+  // card, and a pinch always zooms the board. A gesture stays with whichever
+  // of the two it started on.
+  function room(pos, max, d) { return d < 0 ? pos > 0 : pos < max - 1; }
+  function scrolls(el, dx, dy) {
+    var root = document.documentElement;
+    for (; el && el !== root && el.nodeType === 1; el = el.parentElement) {
+      var s = getComputedStyle(el);
+      if (dy && /auto|scroll/.test(s.overflowY) && room(el.scrollTop, el.scrollHeight - el.clientHeight, dy)) return true;
+      if (dx && /auto|scroll/.test(s.overflowX) && room(el.scrollLeft, el.scrollWidth - el.clientWidth, dx)) return true;
+    }
+    // The page itself. While the root's overflow is visible, the body's is the page's.
+    var axis = dy ? 'overflowY' : 'overflowX';
+    var overflow = getComputedStyle(root)[axis];
+    if (overflow === 'visible' && document.body) overflow = getComputedStyle(document.body)[axis];
+    if (/hidden|clip/.test(overflow)) return false;
+    return dy
+      ? room(root.scrollTop, root.scrollHeight - root.clientHeight, dy)
+      : room(root.scrollLeft, root.scrollWidth - root.clientWidth, dx);
+  }
+  var toBoard = false, lastWheel = 0;
+  window.addEventListener('wheel', function (e) {
+    if (e.defaultPrevented || (!e.deltaX && !e.deltaY)) return;
+    var now = Date.now();
+    if (e.ctrlKey) toBoard = true;
+    else if (now - lastWheel > 250) {
+      var across = Math.abs(e.deltaX) > Math.abs(e.deltaY);
+      toBoard = !scrolls(e.target, across ? e.deltaX : 0, across ? 0 : e.deltaY);
+    }
+    lastWheel = now;
+    if (!toBoard) return;
+    e.preventDefault();
+    post({ wheel: {
+      dx: e.deltaX, dy: e.deltaY, mode: e.deltaMode, x: e.clientX, y: e.clientY,
+      ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey, meta: e.metaKey
+    } });
+  }, { passive: false });
+})();
+</script><title>Hero options</title>
+<style>
+body { padding: 16px; }
+.options { display: grid; gap: 12px; margin-top: 12px; }
+.option { border: 1px solid var(--nodus-border); border-radius: 12px; overflow: hidden; }
+.art { aspect-ratio: 16 / 7; }
+.dusk { background: linear-gradient(160deg, #f6b26b, #e06666 55%, #6d3f73); }
+.harbour { background: linear-gradient(170deg, #cfe2f3, #6fa8dc 50%, #1c4587); }
+.workshop { background: linear-gradient(150deg, #d9c8a9, #a67c52 55%, #4e342e); }
+.row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
+.row div { flex: 1; }
+.row h2 { margin: 0; }
+.row p, .lead, #sent { margin: 0; color: var(--nodus-text-2); }
+#sent { margin-top: 12px; min-height: 19px; }
+</style></head>
+<body>
+<h1>Hero options</h1>
+<p class="lead">Three images for the landing page. Pick one and Claude carries on with it.</p>
+<div class="options">
+<section class="option"><div class="art dusk" role="img" aria-label="Dusk"></div><div class="row"><div><h2>Dusk</h2><p>Warm light over the shop’s street</p></div><button class="nodus-primary" data-hero="Dusk">Pick Dusk</button></div></section>
+<section class="option"><div class="art harbour" role="img" aria-label="Harbour"></div><div class="row"><div><h2>Harbour</h2><p>Boats at first light</p></div><button data-hero="Harbour">Pick Harbour</button></div></section>
+<section class="option"><div class="art workshop" role="img" aria-label="Workshop"></div><div class="row"><div><h2>Workshop</h2><p>Hands at the bench</p></div><button data-hero="Workshop">Pick Workshop</button></div></section>
+</div>
+<p id="sent" role="status"></p>
+<script>
+var buttons = document.querySelectorAll('button[data-hero]');
+buttons.forEach(function (button) {
+  button.addEventListener('click', function () {
+    var hero = button.dataset.hero;
+    buttons.forEach(function (b) { b.disabled = true; });
+    nodus.submit({ hero: hero }).then(function () {
+      document.getElementById('sent').textContent = 'Sent to Claude: ' + hero;
+    }, function (err) {
+      document.getElementById('sent').textContent = err.message;
+      buttons.forEach(function (b) { b.disabled = false; });
+    });
+  });
+});
+</script>
+</body></html>

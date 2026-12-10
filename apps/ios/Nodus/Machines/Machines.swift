@@ -383,6 +383,26 @@ final class MachineModel: Identifiable {
             as: TranscribeResult.self)
     }
 
+    /// A view's page as the machine serves it, its theme and bridge in it
+    /// (MOB-142, MOB-194).
+    func page(_ viewId: String) async throws -> PageFile {
+        try await connection.download(viewId)
+    }
+
+    /// A call from a page's bridge (MOB-143): `views:call`, which a Mac or
+    /// a server answers as it does for its own window's pages, `nodus.submit`
+    /// among them (CHAT-031).
+    func viewCall(_ method: String, args: JSONValue, view: String, in project: Project.ID) async throws -> JSONValue {
+        struct ViewCall: Encodable {
+            var projectId: String
+            var viewId: String
+            var method: String
+            var args: JSONValue
+        }
+        return try await connection.call(
+            "views:call", ViewCall(projectId: project, viewId: view, method: method, args: args), as: JSONValue.self)
+    }
+
     /// Keys to a session's terminal: Esc stops Claude (MOB-128).
     func write(_ data: String, to session: String) async throws {
         _ = try await connection.call("session:write", ["sessionId": session, "data": data], as: NoAnswer.self)

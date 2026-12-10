@@ -31,11 +31,15 @@ public struct ChatPage: Codable, Hashable, Sendable {
     /// What each of the user's messages among them shows, by its id, as the
     /// Mac's chat draws it; the answers to a form or a page aren't in it.
     public var shown: [String: Shown]
+    /// What each visual and form among them shows, by its id, read as the
+    /// Mac's chat reads it (MOB-140, MOB-141).
+    public var shows: [String: Show]
 
-    public init(total: Int, entries: [ChatEntry], shown: [String: Shown] = [:]) {
+    public init(total: Int, entries: [ChatEntry], shown: [String: Shown] = [:], shows: [String: Show] = [:]) {
         self.total = total
         self.entries = entries
         self.shown = shown
+        self.shows = shows
     }
 
     public init(from decoder: any Decoder) throws {
@@ -43,6 +47,7 @@ public struct ChatPage: Codable, Hashable, Sendable {
         total = try fields.decode(Int.self, forKey: .total)
         entries = try fields.decode([ChatEntry].self, forKey: .entries)
         shown = try fields.decodeIfPresent([String: Shown].self, forKey: .shown) ?? [:]
+        shows = try fields.decodeIfPresent([String: Show].self, forKey: .shows) ?? [:]
     }
 }
 

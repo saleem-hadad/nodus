@@ -531,3 +531,63 @@ async fn a_phones_replies_land_as_on_a_mac() {
     assert_eq!(shop, fixture("answers/board/load/p-shop.json"));
     machine.close();
 }
+
+/// The hero options page's view, in the fixtures' s-2 chat.
+const HERO_VIEW: &str = "6f1c2a9e-3b4d-4e8f-9a7c-2d5e8b1f0c34";
+
+/// MOB-142, MOB-194: a view's page comes from its machine over the phone's
+/// token, as the machine serves it: HTML with its own policy, the board's
+/// theme and the page's bridge in its head. A page that isn't there is a
+/// 404 to show, not a failed call.
+#[tokio::test]
+async fn mob_194_a_views_page_comes_from_its_machine() {
+    let fake = fake_machine("127.0.0.1:0", None).await;
+    let (machine, mut hearing) = connect(&fake.url(), TOKEN);
+    until(&mut hearing, ConnectionState::Connected).await;
+
+    let page = machine.download(HERO_VIEW.into()).await.unwrap();
+    assert_eq!(page.status, 200);
+    assert_eq!(page.content_type, "text/html; charset=utf-8");
+    assert!(page.content_security_policy.starts_with("default-src 'none'"));
+    let html = String::from_utf8(page.body).unwrap();
+    assert!(html.contains("--nodus-bg:"), "the board's theme");
+    assert!(
+        html.contains(&format!("\"viewId\":\"{HERO_VIEW}\"")),
+        "the bridge's boot"
+    );
+    assert!(html.contains("nodus.submit({ hero: hero })"), "the page Claude wrote");
+
+    let missing = machine
+        .download("00000000-0000-4000-8000-000000000000".into())
+        .await
+        .unwrap();
+    assert_eq!(missing.status, 404);
+
+    // Without the token's proof, the route turns the request down.
+    let (line, _) = request(&fake.url(), "GET", &format!("/api/files/{HERO_VIEW}")).await;
+    assert_eq!(line, "HTTP/1.1 401 Unauthorized");
+    machine.close();
+}
+
+/// CHAT-031, MOB-143: a page's `nodus.submit` is `views:call`'s `submit`,
+/// which reaches the machine with the answers; the machine hands them to
+/// the session that put the page up.
+#[tokio::test]
+async fn mob_143_a_pages_submit_reaches_its_machine() {
+    let fake = fake_machine("127.0.0.1:0", None).await;
+    let (machine, mut hearing) = connect(&fake.url(), TOKEN);
+    until(&mut hearing, ConnectionState::Connected).await;
+    let args = json!({
+        "projectId": "p-site",
+        "viewId": HERO_VIEW,
+        "method": "submit",
+        "args": { "answers": { "hero": "Dusk" } }
+    });
+    assert_eq!(call(&machine, "views:call", args.clone()).await.unwrap(), Value::Null);
+    let calls = calls_of(&fake.url()).await;
+    assert!(
+        calls.contains(&json!({ "call": "views:call", "args": args })),
+        "{calls:?}"
+    );
+    machine.close();
+}

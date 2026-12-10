@@ -19,6 +19,8 @@ struct ChatView: View {
     @State private var position = ScrollPosition(edge: .bottom)
     /// The list is at its foot, so it follows the newest row.
     @State private var following = true
+    /// The page open full screen (MOB-142).
+    @State private var page: OpenPage?
 
     init(ref: ChatRef, machine: MachineModel) {
         self.machine = machine
@@ -34,26 +36,29 @@ struct ChatView: View {
 
     var body: some View {
         ScrollView {
+            // The list spans the chat, and each row keeps to the column:
+            // following the newest row lines the list's leading edge up
+            // with the chat's, so a list inset by the column's margin was
+            // left scrolled sideways by it.
             LazyVStack(alignment: .leading, spacing: 0) {
                 top
+                    .modifier(Column())
                 ForEach(Array(model.rows.enumerated()), id: \.element.id) { n, row in
-                    ChatRowView(row: row, carryOn: carryOn(row))
+                    ChatRowView(row: row, carryOn: carryOn(row), reply: sending, openPage: opener)
                         .modifier(Arrival(fresh: model.fresh.contains(row.id)) { model.arrived(row.id) })
                         .padding(.top, n == 0 ? 0 : row.isUser || row.header ? 20 : 10)
+                        .modifier(Column())
                 }
                 if let working {
                     working
                         .padding(.top, 12)
+                        .modifier(Column())
                         .transition(.opacity)
                 }
             }
             .scrollTargetLayout()
-            .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 20)
-            // A column on an iPad's wide detail, as on the Mac.
-            .frame(maxWidth: 760)
-            .frame(maxWidth: .infinity)
         }
         .accessibilityIdentifier("chat")
         // A drag down the chat, or a tap on it, puts the keyboard away.
@@ -123,6 +128,9 @@ struct ChatView: View {
                 }
             }
         }
+        .fullScreenCover(item: $page) { page in
+            PageScreen(machine: machine, page: page)
+        }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -160,6 +168,23 @@ struct ChatView: View {
 
     private var title: String {
         card?.cardTitle ?? "Session"
+    }
+
+    /// What forms send with: none while the machine is away (MOB-132).
+    private var sending: ReplyModel? {
+        machine.readOnly ? nil : reply
+    }
+
+    /// What opens a page card's page: nothing while the machine is away.
+    private var opener: ((ChatEntry.Page) -> Void)? {
+        guard !machine.readOnly else { return nil }
+        return { open($0) }
+    }
+
+    /// A page card's page, full screen (MOB-142).
+    private func open(_ entry: ChatEntry.Page) {
+        guard let view = entry.viewId else { return }
+        page = OpenPage(viewId: view, title: entry.title, project: ref.project)
     }
 
     /// `Continue` for an error row that offers it (MOB-131).
@@ -227,6 +252,17 @@ struct ChatView: View {
         default:
             return nil
         }
+    }
+}
+
+/// A row in the chat's column: 16 points in from the chat's sides, and at
+/// most 760 wide on an iPad's wide detail, as on the Mac, in the middle.
+private struct Column: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: 760, alignment: .leading)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity)
     }
 }
 

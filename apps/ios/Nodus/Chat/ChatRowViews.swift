@@ -8,6 +8,11 @@ struct ChatRowView: View {
     let row: ChatRow
     /// `Continue` on an error row that offers it (CHAT-053).
     var carryOn: (() -> Void)?
+    /// What a form sends with, and keeps its answers in (MOB-140); a chat
+    /// that can't send has none, and its forms only show.
+    var reply: ReplyModel?
+    /// Opens a page full screen (MOB-142); none while its machine is away.
+    var openPage: ((ChatEntry.Page) -> Void)?
 
     var body: some View {
         switch row.body {
@@ -38,21 +43,48 @@ struct ChatRowView: View {
         case .tools(let run):
             ToolCard(run: run)
                 .accessibilityIdentifier("chat-tools-\(row.id)")
-        case .visual(let visual):
-            ShowCard(
-                systemImage: "chart.bar", title: visual.spec["title"]?.string ?? "A chart",
-                state: "Charts show here in a later version.")
-        case .questions(let questions):
-            ShowCard(
-                systemImage: "checklist", title: questions.spec["title"]?.string ?? "Questions for you",
-                state: questions.answered == nil ? "Waiting for your answers" : "Answered",
-                answered: questions.answered != nil
-            )
-            .accessibilityIdentifier("chat-form-\(row.id)")
+        case .visual(let visual, let show):
+            switch show {
+            case .visual(let read):
+                VisualCard(visual: read)
+            case .cant(let what, let why):
+                CantShow(what: what, why: why)
+            default:
+                // From a snapshot kept before visuals were read.
+                ShowCard(
+                    systemImage: "chart.bar", title: visual.spec["title"]?.string ?? "A chart",
+                    state: "Shows once its machine is back")
+            }
+        case .questions(let questions, let show):
+            switch show {
+            case .form(let form):
+                FormRow(questions: questions, form: form, reply: reply)
+            case .cant(let what, let why):
+                CantShow(what: what, why: why)
+                    .accessibilityIdentifier("chat-form-\(row.id)")
+            default:
+                ShowCard(
+                    systemImage: "checklist", title: questions.spec["title"]?.string ?? "Questions for you",
+                    state: questions.answered == nil ? "Waiting for your answers" : "Answered",
+                    answered: questions.answered != nil
+                )
+                .accessibilityIdentifier("chat-form-\(row.id)")
+            }
         case .page(let page):
-            ShowCard(
+            let card = ShowCard(
                 systemImage: "macwindow", title: page.title, state: ChatWords.page(page),
-                answered: page.answered != nil)
+                answered: page.answered != nil, opens: openPage != nil && page.viewId != nil)
+            if let openPage, page.viewId != nil {
+                Button {
+                    openPage(page)
+                } label: {
+                    card
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chat-page-\(row.id)")
+            } else {
+                card
+            }
         case .consult(let consult):
             ShowCard(
                 systemImage: "person.2", title: "Asked \(consult.consult.consultant)",
@@ -439,6 +471,27 @@ enum ToolLook {
     }
 }
 
+/// What can't be shown, and why, in the Mac's words: `This chart can’t be
+/// shown` over the spec's error, quietly.
+struct CantShow: View {
+    let what: String
+    let why: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(what)
+                .foregroundStyle(Theme.text2)
+            Text(why)
+                .foregroundStyle(Theme.text3)
+        }
+        .font(.footnote)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.border, lineWidth: 0.5))
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// A chart, form, page or consultation in the chat, as a card: its glyph,
 /// title and how it stands, with the small shadow (CHAT-038). Forms,
 /// charts and pages open in a later slice (S13).
@@ -448,6 +501,8 @@ private struct ShowCard: View {
     let state: String
     var answered = false
     var detail: String?
+    /// A tap opens it: a chevron at its end.
+    var opens = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -479,6 +534,11 @@ private struct ShowCard: View {
                 }
             }
             Spacer(minLength: 0)
+            if opens {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.text3)
+            }
         }
         .padding(12)
         .background(Theme.elevated, in: RoundedRectangle(cornerRadius: 12))

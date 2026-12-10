@@ -7,6 +7,7 @@ The app of spec 27 (`docs/specs/27-mobile.md`), built slice by slice from `docs/
 - `Fixtures/`: what the fake machine answers, written by `crates/nodus-mobile/tests/fixtures.rs`.
 - `scripts/build-rust.sh`: the Rust core as `NodusKit/NodusCore.xcframework`, its Swift bindings, and the fake machine.
 - `scripts/fake-machine.sh`: starts and stops the fake machine for the UI tests.
+- `AppIcon.svg`: the app's icon, the Mac's full bleed and opaque, as the App Store wants it. `scripts/app-icon.sh` draws it into `Nodus/Assets.xcassets`.
 
 ## Building
 

@@ -246,6 +246,12 @@ final class MachineModel: Identifiable {
         SessionChat(connection, projectId: project, sessionId: session)
     }
 
+    /// A session's screen on this machine, opened as it is, for Claude's
+    /// dialogs (MOB-145); close it when the chat closes (MOB-077).
+    func screen(_ project: Project.ID, _ session: String) -> SessionScreen {
+        SessionScreen(connection, projectId: project, sessionId: session)
+    }
+
     /// A chat as it last showed, while its machine is away (MOB-132).
     func savedChat(_ session: String) -> ChatPage? {
         chats[session]?.page

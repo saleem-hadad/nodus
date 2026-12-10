@@ -171,8 +171,8 @@ async fn a_paired_phone_gets_the_macs_own_projects_only() {
         Request::SessionOpen {
             project_id: "infra".into(),
             session_id: "s-1".into(),
-            cols: 80.0,
-            rows: 24.0,
+            cols: Some(80.0),
+            rows: Some(24.0),
         },
     ] {
         let err = client.call(&request).await.unwrap_err();

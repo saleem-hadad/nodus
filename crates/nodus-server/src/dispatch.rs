@@ -163,7 +163,11 @@ pub(crate) async fn answer(nodus: Nodus, member: Option<String>, request: Reques
             rows,
         } => done(
             channel,
-            nodus.sessions().open(&project_id, &session_id, cols, rows).await,
+            match cols.zip(rows) {
+                Some((cols, rows)) => nodus.sessions().open(&project_id, &session_id, cols, rows).await,
+                // 27 MOB-075: at the size it has.
+                None => nodus.sessions().open_as_it_is(&project_id, &session_id).await,
+            },
         ),
         // SRV-142: the member writing is whom the next prompt is from.
         Request::SessionWrite { session_id, data } => {

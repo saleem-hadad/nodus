@@ -16,6 +16,8 @@ use nodus_remote::{CallError, DISCONNECTED, Remote, RemoteEvent, Status, TOKEN_R
 use serde_json::{Map, Value};
 use tokio::task::AbortHandle;
 
+use crate::screen::{self, Screens};
+
 /// Why a call failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum MachineError {
@@ -91,7 +93,8 @@ pub trait MachineListener: Send + Sync {
     fn status(&self, status: MachineStatus);
     /// One of the machine's events as the wire sends it, `{ "ev", "p" }`
     /// (`nodus_domain::Event`): a session's status, `needs`, a board that
-    /// changed, others' presence, the call's roster…
+    /// changed, others' presence, the call's roster… A session's output and
+    /// its terminal's size go to its [`crate::Screen`] instead.
     fn event(&self, event: String);
     /// The machine's news for every member, `{ "kind", "message" }`, such
     /// as a device signing in (SRV-042).
@@ -114,8 +117,10 @@ pub struct PageFile {
 #[derive(uniffi::Object)]
 pub struct Machine {
     remote: Arc<Remote>,
-    /// Hands the remote's events to the listener.
+    /// Hands the remote's events to the listener, and its sessions' output
+    /// to their screens.
     passing: AbortHandle,
+    screens: Screens,
 }
 
 #[uniffi::export]
@@ -127,12 +132,28 @@ impl Machine {
     pub fn connect(url: &str, token: &str, listener: Arc<dyn MachineListener>) -> Arc<Self> {
         let runtime = crate::runtime();
         let (remote, mut events) = Remote::start(runtime.handle(), url, token);
+        let screens = Screens::default();
+        let theirs = Arc::clone(&screens);
         let passing = runtime
             .spawn(async move {
+                let mut connected = false;
                 while let Some(event) = events.next().await {
                     match event {
-                        RemoteEvent::Status(status) => listener.status(status.into()),
-                        RemoteEvent::Event(event) => listener.event(json(&event)),
+                        RemoteEvent::Status(status) => {
+                            // MOB-145: the machine forgot the screens the
+                            // last connection had open.
+                            let now = status.state == ServerState::Connected;
+                            if now && !connected {
+                                screen::reconnected(&theirs);
+                            }
+                            connected = now;
+                            listener.status(status.into());
+                        }
+                        RemoteEvent::Event(event) => {
+                            if !screen::hand(&theirs, &event) {
+                                listener.event(json(&event));
+                            }
+                        }
                         RemoteEvent::Notice(notice) => listener.notice(json(&notice)),
                     }
                 }
@@ -141,6 +162,7 @@ impl Machine {
         Arc::new(Self {
             remote: Arc::new(remote),
             passing,
+            screens,
         })
     }
 
@@ -217,6 +239,11 @@ impl Machine {
     /// Its connection, for what reads through it: a [`crate::ChatReader`].
     pub(crate) fn remote(&self) -> Arc<Remote> {
         Arc::clone(&self.remote)
+    }
+
+    /// The screens open on it, by session (MOB-145).
+    pub(crate) fn screens(&self) -> Screens {
+        Arc::clone(&self.screens)
     }
 }
 

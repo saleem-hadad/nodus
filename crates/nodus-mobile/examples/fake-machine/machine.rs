@@ -9,6 +9,7 @@
 //! <fixtures>/answers/<group>/<name>/<projectId>.json  one project's answer, before the one for all: `board:load`
 //! <fixtures>/chats/<sessionId>.jsonl                  a session's transcript, which `session:chat` reads in chunks
 //! <fixtures>/files/<id>.html                         a view's page as a machine serves it, for GET /api/files/<id>
+//! <fixtures>/screens/<sessionId>.ansi                 a session's terminal output at 100 × 30, for session:open
 //! <fixtures>/states/<state>/…                         a state of its own: each file it has stands in for one above
 //! ```
 //!
@@ -27,9 +28,15 @@
 //! session:enqueue    → the prompt, queued after the others
 //! session:set-queue  the session's queue replaced
 //! session:send       null, and Claude works: `working`, running
-//! session:write      null; Esc in it ends a turn: `done`, still running
+//! session:write      null; Esc in it ends a turn: `done`, still running; into a dialog, answers it (below)
+//! session:open       the session's screen (MOB-145), as a machine sends it: its size first (`pty-size`),
+//!                    then the answer, its replay half the screen, then the rest as `pty-data`; running
 //! views:call        a page's `submit`: null, kept for the test (CHAT-031)
 //! ```
+//!
+//! Keys written into a session whose screen shows a dialog answer it: the
+//! screen clears to Claude's next lines, and Claude works (Esc: its turn
+//! ends). The answered screen is what the session replays from then on.
 //!
 //! It answers from one state at a time: the fixtures as they are, or one of
 //! `states/` (`--state`, a spare's `?state=`, or `POST /fake/state`). With
@@ -55,7 +62,7 @@
 //! Each code works once, for 10 minutes. A redeem is recorded as the call
 //! `pair:redeem`, with the phone's name and platform but not the code.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::net::SocketAddr;
@@ -105,6 +112,16 @@ const CODE_LIVES: Duration = Duration::from_secs(10 * 60);
 /// What a code that's unknown, used or expired gets, in a server's words
 /// (MOB-022).
 const CODE_GONE: &str = "That code has expired or was used. Show a new one on your Mac.";
+
+/// The size of every screen in the fixtures, as they were recorded.
+const SCREEN_SIZE: (f64, f64) = (100.0, 30.0);
+
+/// What a session's screen shows once its dialog is answered: Claude's
+/// next lines, on a cleared screen.
+const ANSWERED: &str = "\x1b[2J\x1b[H\u{23fa} Bash(python3 -c \"print(6*7)\")\r\n  \u{23bf}  42\r\n";
+
+/// How much of a screen goes in each `pty-data` after the open's replay.
+const SCREEN_CHUNK: usize = 1024;
 
 /// The fake machine's routes for tests.
 const CALLS_PATH: &str = "/fake/calls";
@@ -230,6 +247,16 @@ impl Fixtures {
             return None;
         }
         fs::read_to_string(self.find(&format!("files/{id}.html"))?).ok()
+    }
+
+    /// A session's terminal output, `screens/<sessionId>.ansi` in this
+    /// state (MOB-145): none for a session with no screen.
+    fn screen(&self, session: &str) -> Option<String> {
+        if session.is_empty() || session.contains(['/', '\\', '.']) {
+            return None;
+        }
+        let bytes = fs::read(self.find(&format!("screens/{session}.ansi"))?).ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     /// The events each socket gets as it opens, in this state.
@@ -381,6 +408,8 @@ struct Sessions {
     /// Each session's status and whether it's running.
     turns: HashMap<String, (SessionStatus, bool)>,
     queued: u64,
+    /// The sessions whose dialog the phone answered (MOB-146).
+    answered: HashSet<String>,
 }
 
 impl State {
@@ -525,7 +554,18 @@ impl State {
                 Ok(Value::Null)
             }
             "session:write" => {
-                if text("data").contains('\u{1b}') {
+                let esc = text("data").contains('\u{1b}');
+                // MOB-146: keys into a dialog answer it, and Claude goes on.
+                if fixtures.screen(&session).is_some() && self.lock_sessions().answered.insert(session.clone()) {
+                    let _ = self.events.send(Event::PtyData {
+                        session_id: session.clone(),
+                        data: ANSWERED.to_owned(),
+                    });
+                    if !esc {
+                        self.set_turn(&session, SessionStatus::Working, true);
+                    }
+                }
+                if esc {
                     self.set_turn(&session, SessionStatus::Done, true);
                 }
                 Ok(Value::Null)
@@ -550,6 +590,60 @@ impl State {
             }
             _ => fixtures.answer(call),
         }
+    }
+
+    /// `session:open` (MOB-145), as a machine sends it: the terminal's size,
+    /// the answer with half the screen as its replay, then the rest as the
+    /// session's output. A session with no screen opens with nothing to
+    /// replay, at the size it starts at.
+    fn open_session(&self, call: &CallFrame) -> Vec<Message> {
+        let session = call
+            .args
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let answered = self.lock_sessions().answered.contains(&session);
+        let Some(mut screen) = self.fixtures.screen(&session) else {
+            return vec![text(&Frame::Answer(Answer {
+                id: call.id,
+                result: Ok(json!({ "replay": "", "live": true })),
+            }))];
+        };
+        if answered {
+            screen.push_str(ANSWERED);
+        }
+        let (cols, rows) = SCREEN_SIZE;
+        let mut half = screen.len() / 2;
+        while !screen.is_char_boundary(half) {
+            half -= 1;
+        }
+        let (replay, rest) = screen.split_at(half);
+        let mut frames = vec![
+            self.fixtures.event_text(&Event::PtySize {
+                session_id: session.clone(),
+                cols,
+                rows,
+            }),
+            text(&Frame::Answer(Answer {
+                id: call.id,
+                result: Ok(json!({ "replay": replay, "live": true })),
+            })),
+        ];
+        let mut rest = rest;
+        while !rest.is_empty() {
+            let mut end = rest.len().min(SCREEN_CHUNK);
+            while !rest.is_char_boundary(end) {
+                end -= 1;
+            }
+            let (data, after) = rest.split_at(end);
+            frames.push(self.fixtures.event_text(&Event::PtyData {
+                session_id: session.clone(),
+                data: data.to_owned(),
+            }));
+            rest = after;
+        }
+        frames
     }
 
     fn lock_sessions(&self) -> std::sync::MutexGuard<'_, Sessions> {
@@ -832,6 +926,15 @@ async fn talk(socket: WebSocketStream<TcpStream>, state: &State) {
         let sending = tokio::select! {
             message = stream.next() => match message {
                 Some(Ok(Message::Text(frame))) => match Frame::parse(frame.as_str()) {
+                    Ok(Frame::Call(call)) if call.call == "session:open" => {
+                        fixtures.record(&call.call, &call.args);
+                        for frame in state.open_session(&call) {
+                            if sink.send(frame).await.is_err() {
+                                return;
+                            }
+                        }
+                        continue;
+                    }
                     Ok(Frame::Call(call)) => {
                         fixtures.record(&call.call, &call.args);
                         text(&Frame::Answer(Answer {

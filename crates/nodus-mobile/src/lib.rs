@@ -19,7 +19,9 @@
 //! line by [`queued_line`]. Its visuals and forms come read for Swift to
 //! draw (MOB-140, MOB-141), and a form's answers go back as
 //! [`form_message`] makes them. A page comes from its machine through
-//! [`Machine::download`] (MOB-142, MOB-194).
+//! [`Machine::download`] (MOB-142, MOB-194). A session's [`Screen`] reads
+//! the dialog Claude shows in its terminal, with the keys that answer it
+//! (MOB-144…MOB-149).
 //!
 //! `examples/fake-machine` is a stand-in machine for the app's tests (MOB-197).
 
@@ -30,11 +32,13 @@ use tokio::runtime::Runtime;
 mod chat;
 mod machine;
 mod pairing;
+mod screen;
 mod shows;
 
 pub use chat::{ChatReader, queued_line};
 pub use machine::{ConnectionState, Machine, MachineError, MachineListener, MachineStatus, PageFile};
 pub use pairing::{ANOTHER_VERSION, DevicePlatform, PairError, PairTarget, Redeemed, read_pair_link, redeem};
+pub use screen::{Screen, ScreenDialog, ScreenLines, ScreenListener, ScreenOption};
 pub use shows::{ShowError, form_message};
 
 uniffi::setup_scaffolding!();

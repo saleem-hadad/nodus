@@ -425,8 +425,8 @@ impl App {
             .ok(Request::SessionOpen {
                 project_id: project_id.into(),
                 session_id: id.clone(),
-                cols: 100.0,
-                rows: 30.0,
+                cols: Some(100.0),
+                rows: Some(30.0),
             })
             .await;
         self.output.insert(id.clone(), opened.replay);

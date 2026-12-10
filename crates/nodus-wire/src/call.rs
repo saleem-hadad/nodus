@@ -184,8 +184,18 @@ calls! {
     SessionCreate = "session:create" { project_id: String, opts: CreateSessionOptions },
     /// `OpenSessionResult`. The session's `pty-data` comes to this
     /// connection from now on, after what `replay` holds, until
-    /// `session:close` (SRV-026).
-    SessionOpen = "session:open" { project_id: String, session_id: String, cols: f64, rows: f64 },
+    /// `session:close` (SRV-026). Without `cols` and `rows`, the terminal
+    /// keeps the size it has, this connection has no size of its own, so
+    /// its typing never resizes it, and a session that isn't running isn't
+    /// started (`live` is false; 27 MOB-075).
+    SessionOpen = "session:open" {
+        project_id: String,
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cols: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows: Option<f64>,
+    },
     /// `null`: no more of the session's `pty-data` to this connection (SRV-026).
     SessionClose = "session:close" { session_id: String },
     /// `null`: keys to the session's terminal, in the order they were sent.
@@ -659,14 +669,30 @@ mod tests {
             Request::SessionOpen {
                 project_id: "p1".into(),
                 session_id: "s1".into(),
-                cols: 100.0,
-                rows: 30.5,
+                cols: Some(100.0),
+                rows: Some(30.5),
             }
         );
         assert_eq!(open.name(), "session:open");
         assert_eq!(
             nodus_domain::json::to_string(&open.args()).unwrap(),
             r#"{"projectId":"p1","sessionId":"s1","cols":100,"rows":30.5}"#
+        );
+
+        // 27 MOB-075: a phone opens it at the size it has.
+        let as_it_is = Request::from_call("session:open", json!({ "projectId": "p1", "sessionId": "s1" })).unwrap();
+        assert_eq!(
+            as_it_is,
+            Request::SessionOpen {
+                project_id: "p1".into(),
+                session_id: "s1".into(),
+                cols: None,
+                rows: None,
+            }
+        );
+        assert_eq!(
+            nodus_domain::json::to_string(&as_it_is.args()).unwrap(),
+            r#"{"projectId":"p1","sessionId":"s1"}"#
         );
     }
 

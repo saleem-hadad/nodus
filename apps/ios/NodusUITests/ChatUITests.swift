@@ -74,13 +74,16 @@ final class ChatUITests: XCTestCase {
         // At the top, Load earlier shows the rows before (CHAT-002).
         let earlier = element("chat-load-earlier", in: app)
         scroll(until: earlier, in: chat, swipes: 20)
-        // A tap while the list still glides only stops it: tapped again
-        // once it's still, if nothing loaded.
+        // A tap while the list still glides only stops it, and one under the
+        // navigation bar's glass goes to the bar: the list goes right to its
+        // top and is still first, and it's tapped again if nothing loaded.
         for _ in 0..<3 where earlier.exists {
+            chat.swipeDown(velocity: .slow)
             settle(earlier)
             earlier.tap()
             _ = waitUntil(3) { !earlier.exists }
         }
+        XCTAssertFalse(earlier.exists, "Load earlier didn't load")
         let first = element("chat-user-l-1", in: app)
         scroll(until: first, in: chat, swipes: 20)
         XCTAssertTrue(first.label.contains("Get the shop running on my Mac first"), first.label)

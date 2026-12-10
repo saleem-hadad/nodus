@@ -156,15 +156,16 @@ final class HomeUITests: XCTestCase {
 
     // MARK: the corner
 
-    /// MOB-019, MOB-114: the gear opens Settings, and + waits for S15; on an
-    /// iPad they're over the detail, where the corner is in portrait too.
+    /// MOB-019, MOB-114: the gear opens Settings, and + is there to start
+    /// something (StartUITests); on an iPad they're over the detail, where
+    /// the corner is in portrait too.
     @MainActor
     func testTheGearOpensSettings() throws {
         let app = try launch([try FakeMachine.spare()], nil)
         XCTAssertTrue(title("What needs you · 4", in: app).waitForExistence(timeout: 30))
         let start = app.buttons["start"]
         XCTAssertTrue(start.exists)
-        XCTAssertFalse(start.isEnabled)
+        XCTAssertTrue(start.isEnabled)
         app.buttons["settings"].tap()
         XCTAssertTrue(app.collectionViews["settings-list"].waitForExistence(timeout: 10), "no Settings")
     }

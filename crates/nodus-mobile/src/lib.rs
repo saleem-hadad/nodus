@@ -34,12 +34,14 @@ mod machine;
 mod pairing;
 mod screen;
 mod shows;
+mod start;
 
 pub use chat::{ChatReader, queued_line};
 pub use machine::{ConnectionState, Machine, MachineError, MachineListener, MachineStatus, PageFile};
 pub use pairing::{ANOTHER_VERSION, DevicePlatform, PairError, PairTarget, Redeemed, read_pair_link, redeem};
 pub use screen::{Screen, ScreenDialog, ScreenLines, ScreenListener, ScreenOption};
 pub use shows::{ShowError, form_message};
+pub use start::NO_TEXT;
 
 uniffi::setup_scaffolding!();
 

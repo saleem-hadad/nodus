@@ -34,6 +34,18 @@
 //! views:call        a page's `submit`: null, kept for the test (CHAT-031)
 //! ```
 //!
+//! One line from the phone (27 S15) starts a session as a Mac or a server
+//! would, and a stand-in for Claude guesses where it goes:
+//!
+//! ```text
+//! capture:guess      the first project the phone sent whose name the line has (any case), "It names <name>.";
+//!                    else no project and why, as a machine says it (MOB-073)
+//! session:create     → its card, at the spot asked, its title the prompt's first line, and Claude working; it's
+//!                    on its project's board:load from then on, and its chat is the prompt. A prompt with
+//!                    `CANT-START` in it fails, in the machine's words, and nothing is made (MOB-165)
+//! board:save-note    null
+//! ```
+//!
 //! Keys written into a session whose screen shows a dialog answer it: the
 //! screen clears to Claude's next lines, and Claude works (Esc: its turn
 //! ends). The answered screen is what the session replays from then on.
@@ -118,6 +130,39 @@ const SCREEN_SIZE: (f64, f64) = (100.0, 30.0);
 
 /// What a session's screen shows once its dialog is answered: Claude's
 /// next lines, on a cleared screen.
+/// What `session:create` says for a prompt with `CANT-START` in it.
+const CANT_START: &str = "Claude Code isn’t installed on this machine. Install it and try again.";
+
+/// What the stand-in for Claude's guess says when the line names none of
+/// the projects (MOB-073).
+const NO_GUESS: &str = "Claude couldn’t say where it goes.";
+
+/// `capture:guess` (MOB-071), as a stand-in for Claude: the first project
+/// the phone sent whose name the line has, in any case.
+fn guess(args: &Value) -> Value {
+    let text = args
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_lowercase();
+    let projects = args
+        .get("projects")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let named = projects.iter().find(|p| {
+        let name = p.get("name").and_then(Value::as_str).unwrap_or_default().to_lowercase();
+        !name.is_empty() && text.contains(&name)
+    });
+    match named {
+        Some(project) => json!({
+            "projectId": project["id"],
+            "why": format!("It names {}.", project["name"].as_str().unwrap_or_default()),
+        }),
+        None => json!({ "why": NO_GUESS }),
+    }
+}
+
 const ANSWERED: &str = "\x1b[2J\x1b[H\u{23fa} Bash(python3 -c \"print(6*7)\")\r\n  \u{23bf}  42\r\n";
 
 /// How much of a screen goes in each `pty-data` after the open's replay.
@@ -410,6 +455,17 @@ struct Sessions {
     queued: u64,
     /// The sessions whose dialog the phone answered (MOB-146).
     answered: HashSet<String>,
+    /// The sessions the phone started (27 S15), oldest first: each one's
+    /// project, its card, its times as the fixtures have them, and its
+    /// first prompt.
+    started: Vec<Started>,
+}
+
+/// A session the phone started (MOB-164).
+struct Started {
+    project: String,
+    card: Value,
+    prompt: String,
 }
 
 impl State {
@@ -574,10 +630,28 @@ impl State {
             // the session that put the view up. The fake machine only keeps
             // the call, for the test to read.
             "views:call" if text("method") == "submit" => Ok(Value::Null),
+            "capture:guess" => Ok(guess(args)),
+            "session:create" => self.start(args),
+            "board:save-note" => Ok(Value::Null),
+            "session:chat"
+                if self
+                    .lock_sessions()
+                    .started
+                    .iter()
+                    .any(|s| s.card["sessionId"] == session) =>
+            {
+                Ok(self.started_chat(&session, args))
+            }
             "board:load" => {
                 let mut board = fixtures.answer(call)?;
                 let sessions = self.lock_sessions();
                 if let Some(cards) = board.get_mut("cards").and_then(Value::as_array_mut) {
+                    let project = text("projectId");
+                    for started in sessions.started.iter().filter(|s| s.project == project) {
+                        let mut card = started.card.clone();
+                        fixtures.move_times(&mut card);
+                        cards.push(card);
+                    }
                     for card in cards {
                         let id = card.get("sessionId").and_then(Value::as_str).unwrap_or_default();
                         if let Some(&(status, live)) = sessions.turns.get(id) {
@@ -590,6 +664,102 @@ impl State {
             }
             _ => fixtures.answer(call),
         }
+    }
+
+    /// `session:create` (MOB-164): a card where it was asked for, Claude
+    /// working on the prompt, as a machine starts one. A project it doesn't
+    /// have, or a prompt with `CANT-START`, fails and makes nothing.
+    fn start(&self, args: &Value) -> Result<Value, CallError> {
+        let name = "session:create";
+        let project = args
+            .get("projectId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let opts = args.get("opts").cloned().unwrap_or_default();
+        let prompt = opts
+            .get("initialPrompt")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let known = self
+            .fixtures
+            .answer(&CallFrame {
+                id: 0,
+                call: "projects:list".to_owned(),
+                args: json!({}),
+            })
+            .ok()
+            .and_then(|projects| projects.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .any(|p| p["id"] == project.as_str());
+        if !known {
+            return Err(CallError::new(name, format!("Unknown project {project}")));
+        }
+        if prompt.contains("CANT-START") {
+            return Err(CallError::new(name, CANT_START));
+        }
+        let at = self.fixtures.fixture_time(now_ms());
+        let mut sessions = self.lock_sessions();
+        let id = format!("fake-s-{}", sessions.started.len() + 1);
+        let title: String = prompt.lines().next().unwrap_or_default().chars().take(80).collect();
+        let card = json!({
+            "sessionId": id,
+            "x": opts.get("x").cloned().unwrap_or(json!(0)),
+            "y": opts.get("y").cloned().unwrap_or(json!(0)),
+            "archived": false,
+            "createdByApp": true,
+            "autoMode": opts.get("autoMode").cloned().unwrap_or(json!(false)),
+            "expanded": opts.get("expanded").cloned().unwrap_or(json!(false)),
+            "createdAt": at,
+            "meta": {
+                "sessionId": id,
+                "title": title,
+                "messageCount": 1,
+                "createdAt": at,
+                "updatedAt": at,
+                "transcriptPath": format!("/Users/example/.claude/projects/{id}.jsonl"),
+            },
+            "status": "working",
+            "live": true,
+        });
+        sessions.started.push(Started {
+            project,
+            card: card.clone(),
+            prompt,
+        });
+        drop(sessions);
+        self.set_turn(&id, SessionStatus::Working, true);
+        let mut card = card;
+        self.fixtures.move_times(&mut card);
+        Ok(card)
+    }
+
+    /// A started session's chat (SRV-166): its prompt, as Claude Code's
+    /// transcript has the user's first message, in one chunk.
+    fn started_chat(&self, session: &str, args: &Value) -> Value {
+        let sessions = self.lock_sessions();
+        let prompt = sessions
+            .started
+            .iter()
+            .find(|s| s.card["sessionId"] == session)
+            .map(|s| s.prompt.clone())
+            .unwrap_or_default();
+        let line = json!({
+            "type": "user",
+            "uuid": format!("{session}-u-1"),
+            "timestamp": "2025-12-09T09:00:00Z",
+            "message": { "role": "user", "content": prompt },
+        });
+        let text = format!("{line}\n");
+        let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
+        let all = text.len() as u64;
+        json!({
+            "file": format!("fake-{session}"),
+            "text": if offset == 0 { text } else { String::new() },
+            "offset": all,
+        })
     }
 
     /// `session:open` (MOB-145), as a machine sends it: the terminal's size,

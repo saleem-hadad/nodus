@@ -3,10 +3,9 @@
 //! left. The "Making it" part of `src/main/capture.ts`.
 
 use nodus_board::BoxFuture;
-use nodus_board::geometry::{
-    EXPANDED_W, NEW_CARD_H, Point, Size, VIEW_H, VIEW_W, card_size, dock_rect, find_free_spot,
-};
+use nodus_board::geometry::{EXPANDED_W, NEW_CARD_H, Point, Size, VIEW_H, VIEW_W};
 use nodus_board::notes::{fit_note, obstacles};
+pub use nodus_board::spot::{DEFAULT_WINDOW, spot_on_board};
 use nodus_domain::js;
 use nodus_domain::json::number_to_string;
 use nodus_domain::{
@@ -22,8 +21,6 @@ use crate::text::{TITLE_MAX, title_from, with_screen};
 
 /// How much of what's typed a capture keeps, in UTF-16 units.
 pub const MAX_TEXT_CHARS: usize = 20_000;
-/// Where captures go when the board window isn't open: its default size.
-pub const DEFAULT_WINDOW: (f64, f64) = (1440.0, 920.0);
 /// At most this many attachments come along.
 pub const MAX_ATTACHMENTS: usize = 20;
 
@@ -182,50 +179,6 @@ pub fn clean_attachments(raw: &Value) -> Vec<CaptureAttachment> {
 /// [`clean_attachments`] for attachments the window already typed.
 pub fn clean(attachments: &[CaptureAttachment]) -> Vec<CaptureAttachment> {
     clean_attachments(&serde_json::to_value(attachments).unwrap_or(Value::Null))
-}
-
-/// A string JavaScript reads as true.
-fn set(value: Option<&str>) -> bool {
-    value.is_some_and(|v| !v.is_empty())
-}
-
-/// Near the middle of the board as the window last showed it, in the
-/// nearest free spot (CAP-133); without a saved view of it, right of the
-/// right-most card, else right of the archive dock.
-pub fn spot_on_board(board: &BoardState, size: Size, window: (f64, f64)) -> Point {
-    let dock = dock_rect(board.archive);
-    let preferred = match board.viewport {
-        Some(vp) if vp.zoom > 0.0 => Point {
-            x: (window.0 / 2.0 - vp.x) / vp.zoom - size.w / 2.0,
-            y: (window.1 / 2.0 - vp.y) / vp.zoom - size.h / 2.0,
-        },
-        _ => {
-            let cards = board
-                .nodes
-                .values()
-                .filter(|n| !n.archived && !set(n.run_of.as_deref()) && !set(n.view_of.as_deref()) && !n.off_board());
-            // The right-most; on a tie, the earlier one.
-            let right = cards.fold(None, |best: Option<&nodus_domain::BoardNode>, n| match best {
-                Some(b) if b.x >= n.x => Some(b),
-                _ => Some(n),
-            });
-            match right {
-                Some(card) => Point {
-                    x: card.x + card_size(Some(card)).w + 32.0,
-                    y: card.y,
-                },
-                None => Point {
-                    x: dock.x + dock.w + 80.0,
-                    y: dock.y,
-                },
-            }
-        }
-    };
-    let spot = find_free_spot(preferred, &obstacles(board, None), Some(dock), size);
-    Point {
-        x: js::round(spot.x),
-        y: js::round(spot.y),
-    }
 }
 
 /// What making a capture reaches.

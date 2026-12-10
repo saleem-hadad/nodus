@@ -19,6 +19,7 @@ struct Sidebar: View {
     let stacked: Bool
     @Binding var route: Route?
     @Binding var settings: Bool
+    @Binding var starting: Bool
 
     var body: some View {
         let needs = machines.needs
@@ -66,25 +67,26 @@ struct Sidebar: View {
         .navigationTitle(stacked ? HomeTitle.text(needs.count) : "Nodus")
         .toolbar {
             if stacked {
-                HomeButtons(settings: $settings)
+                HomeButtons(settings: $settings, starting: $starting)
             }
         }
     }
 }
 
 /// The home's buttons, top right (MOB-019, MOB-114): Settings, and + to
-/// start something. On an iPad they're over the detail, where the corner is
-/// in either orientation.
+/// start something in one line (MOB-160). On an iPad they're over the
+/// detail, where the corner is in either orientation.
 struct HomeButtons: ToolbarContent {
     @Binding var settings: Bool
+    @Binding var starting: Bool
+    @Environment(Machines.self) private var machines
 
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .topBarTrailing) {
             Button("Settings", systemImage: "gearshape") { settings = true }
                 .accessibilityIdentifier("settings")
-            // One line to start something (MOB-160) comes with S15.
-            Button("Start Something", systemImage: "plus") {}
-                .disabled(true)
+            Button("Start Something", systemImage: "plus") { starting = true }
+                .disabled(machines.all.isEmpty)
                 .accessibilityIdentifier("start")
         }
     }

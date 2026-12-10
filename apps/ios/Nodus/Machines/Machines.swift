@@ -49,6 +49,17 @@ final class Machines {
         all.flatMap(\.working)
     }
 
+    /// The Mac that turns what's said on the phone into words (MOB-038,
+    /// MOB-129): the session's own machine when it's a Mac, else another
+    /// Mac it can reach. None when no Mac can be reached: servers have no
+    /// key to transcribe with.
+    func voice(for machine: MachineModel) -> MachineModel? {
+        if machine.kind == .mac, !machine.readOnly {
+            return machine
+        }
+        return all.first { $0.kind == .mac && !$0.readOnly }
+    }
+
     /// Asks every machine again at once (MOB-117).
     func refresh() async {
         await withTaskGroup(of: Void.self) { group in
@@ -137,6 +148,9 @@ final class MachineModel: Identifiable {
     private(set) var turnStarted: [String: Date] = [:]
     /// The chats opened, as they last showed, by session (MOB-132).
     private(set) var chats: [String: SavedChat] = [:]
+    /// The prompts queued for the sessions whose chats were opened
+    /// (MOB-127), kept by `queue` events.
+    private(set) var queues: [String: [QueuedPrompt]] = [:]
     /// Why the last ask failed, until one works.
     private(set) var problem: String?
     /// What it shows came from its last snapshot, not from it.
@@ -318,6 +332,62 @@ final class MachineModel: Identifiable {
         _ = try? await connection.call("devices:revoke", ["id": mine.id], as: NoAnswer.self)
     }
 
+    /// Reads a session's queue (MOB-127); `queue` events keep it from then on.
+    func readQueue(_ session: String) async {
+        if let items = try? await connection.call(
+            "session:queue", ["sessionId": session], as: [QueuedPrompt].self)
+        {
+            queues[session] = items
+        }
+    }
+
+    /// Words typed in at Claude's prompt (CHAT-022, MOB-126): an idle
+    /// Claude takes them now, a working one at its next step, and a session
+    /// that isn't running resumes with them.
+    func send(_ text: String, to session: String, in project: Project.ID) async throws {
+        _ = try await connection.call(
+            "session:send", ["projectId": project, "sessionId": session, "text": text], as: NoAnswer.self)
+    }
+
+    /// Words queued for when Claude's turn ends (CHAT-021, MOB-126).
+    func enqueue(_ text: String, for session: String) async throws {
+        let prompt = try await connection.call(
+            "session:enqueue", ["sessionId": session, "text": text], as: QueuedPrompt.self)
+        // Its `queue` event may have come first.
+        if queues[session]?.contains(where: { $0.id == prompt.id }) != true {
+            queues[session, default: []].append(prompt)
+        }
+    }
+
+    /// A session's queue replaced (MOB-127): at once here, then on the
+    /// machine, whose `queue` event says the same.
+    func setQueue(_ items: [QueuedPrompt], for session: String) async throws {
+        queues[session] = items
+        struct Queue: Encodable {
+            var sessionId: String
+            var items: [QueuedPrompt]
+        }
+        _ = try await connection.call("session:set-queue", Queue(sessionId: session, items: items), as: NoAnswer.self)
+    }
+
+    /// A recording turned into words, by a Mac (MOB-038): `audio` is an
+    /// m4a. A `projectId` of the Mac's own hints the words with its names.
+    func transcribe(_ audio: Data, projectId: String?) async throws -> TranscribeResult {
+        struct Recording: Encodable {
+            var audio: String
+            var mimeType = "audio/mp4"
+            var projectId: String?
+        }
+        return try await connection.call(
+            "voice:transcribe", Recording(audio: audio.base64EncodedString(), projectId: projectId),
+            as: TranscribeResult.self)
+    }
+
+    /// Keys to a session's terminal: Esc stops Claude (MOB-128).
+    func write(_ data: String, to session: String) async throws {
+        _ = try await connection.call("session:write", ["sessionId": session, "data": data], as: NoAnswer.self)
+    }
+
     /// Stops talking to it, at once.
     func close() {
         connection.close()
@@ -376,6 +446,8 @@ final class MachineModel: Identifiable {
             Task { await refresh() }
         case .event(.status(let session, let status, let live)):
             heard(session, status, live: live)
+        case .event(.queue(let session, let items)):
+            queues[session] = items
         case .event(.needs(let needs)):
             self.needs = needs
             needsUnknown = false

@@ -31,7 +31,6 @@ let decoders: [String: @Sendable (String) throws -> Void] = [
     "answers/projects/stats.json": { _ = try fixture($0, as: [String: ProjectStats].self) },
     "answers/needs/list.json": { _ = try fixture($0, as: [Need].self) },
     "answers/board/load/<projectId>.json": { _ = try fixture($0, as: BoardSnapshot.self) },
-    "answers/session/queue.json": { _ = try fixture($0, as: [QueuedPrompt].self) },
     "answers/voice/transcribe.json": { _ = try fixture($0, as: TranscribeResult.self) },
     "chat-entries.json": { _ = try fixture($0, as: [ChatEntry].self) },
 ]
@@ -146,7 +145,7 @@ struct FixtureTests {
     @Test func theEventsAsASocketOpens() throws {
         let events = try fixture("events.json", as: [MachineEvent].self)
         let needs = try fixture("answers/needs/list.json", as: [Need].self)
-        let queue = try fixture("answers/session/queue.json", as: [QueuedPrompt].self)
+        let queue = [QueuedPrompt(id: "q-1", text: "Then add a test for it", at: 1_765_270_680_000)]
         #expect(
             events == [
                 .status(sessionId: "s-1", status: .waiting, live: true),

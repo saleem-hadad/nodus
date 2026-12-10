@@ -275,15 +275,12 @@ async fn answers_from_a_state_and_tells_open_sockets_of_the_next() {
         .await
         .unwrap();
     assert_eq!(billing, fixture("states/many/answers/board/load/p-billing.json"));
-    // What the state leaves out is the fixtures' own.
-    let queue = call(
-        &machine,
-        "session:queue",
-        json!({ "projectId": "p-shop", "sessionId": "s-1" }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(queue, fixture("answers/session/queue.json"));
+    // A session's queue is as the state's events have it: `many` queues
+    // nothing, where the fixtures queue a prompt for s-1.
+    let queue = call(&machine, "session:queue", json!({ "sessionId": "s-1" }))
+        .await
+        .unwrap();
+    assert_eq!(queue, json!([]));
     let nowhere = call(&machine, "board:load", json!({ "projectId": "p-nowhere" })).await;
     assert!(matches!(nowhere, Err(MachineError::Call { .. })), "{nowhere:?}");
 
@@ -308,6 +305,10 @@ async fn answers_from_a_state_and_tells_open_sockets_of_the_next() {
         .await
         .unwrap();
     assert_eq!(shop, fixture("answers/board/load/p-shop.json"));
+    let queue = call(&machine, "session:queue", json!({ "sessionId": "s-1" }))
+        .await
+        .unwrap();
+    assert_eq!(queue[0]["text"], "Then add a test for it");
 
     // A state that isn't there changes nothing.
     let (line, body) = request(&fake.url(), "POST", "/fake/state?name=nope").await;
@@ -374,5 +375,159 @@ async fn live_times_move_the_fixtures_times_to_now() {
 
     let stats = call(&machine, "projects:stats", Value::Null).await.unwrap();
     assert_eq!(stats, fixture("answers/projects/stats.json"));
+    machine.close();
+}
+
+/// The opening events, which every socket gets first.
+async fn opening(hearing: &mut mpsc::UnboundedReceiver<Heard>) -> Vec<Value> {
+    let mut events = Vec::new();
+    for _ in 0..fixture("events.json").as_array().unwrap().len() {
+        events.push(next_event(hearing).await);
+    }
+    events
+}
+
+/// The calls one fake machine had, by its own route.
+async fn calls_of(url: &str) -> Vec<Value> {
+    let (line, body) = request(url, "GET", "/fake/calls").await;
+    assert_eq!(line, "HTTP/1.1 200 OK");
+    body.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
+/// 27 S12: what a phone sends a session lands as on a Mac. Sending starts a
+/// turn, prompts queue and come out again, Esc ends the turn, and every
+/// socket hears each change; a socket that opens later, and `board:load`,
+/// see them too. Each machine keeps its own calls, and a state that comes
+/// in forgets the changes.
+#[tokio::test]
+async fn a_phones_replies_land_as_on_a_mac() {
+    let fake = fake_machine("127.0.0.1:0", None).await;
+    let (machine, mut hearing) = connect(&fake.url(), TOKEN);
+    until(&mut hearing, ConnectionState::Connected).await;
+    opening(&mut hearing).await;
+    let s5 = |more: Value| {
+        let mut args = json!({ "projectId": "p-shop", "sessionId": "s-5" });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        args
+    };
+
+    assert_eq!(call(&machine, "session:queue", s5(json!({}))).await.unwrap(), json!([]));
+    let sent = call(&machine, "session:send", s5(json!({ "text": "Make it shorter" })))
+        .await
+        .unwrap();
+    assert_eq!(sent, Value::Null);
+    assert_eq!(
+        next_event(&mut hearing).await,
+        json!({ "ev": "status", "p": { "sessionId": "s-5", "status": "working", "live": true } })
+    );
+
+    let first = call(
+        &machine,
+        "session:enqueue",
+        s5(json!({ "text": "Then check the links" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (&first["id"], &first["text"]),
+        (&json!("fake-q-1"), &json!("Then check the links"))
+    );
+    let event = next_event(&mut hearing).await;
+    assert_eq!(event["ev"], "queue");
+    assert_eq!(event["p"]["items"], json!([first]));
+    let second = call(&machine, "session:enqueue", s5(json!({ "text": "And the badges" })))
+        .await
+        .unwrap();
+    assert_eq!(next_event(&mut hearing).await["p"]["items"], json!([first, second]));
+    let queue = call(&machine, "session:queue", s5(json!({}))).await.unwrap();
+    assert_eq!(queue, json!([first, second]));
+
+    let set = call(&machine, "session:set-queue", s5(json!({ "items": [second] })))
+        .await
+        .unwrap();
+    assert_eq!(set, Value::Null);
+    assert_eq!(next_event(&mut hearing).await["p"]["items"], json!([second]));
+
+    let shop = call(&machine, "board:load", json!({ "projectId": "p-shop" }))
+        .await
+        .unwrap();
+    let card = shop["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["sessionId"] == "s-5")
+        .unwrap();
+    assert_eq!((&card["status"], &card["live"]), (&json!("working"), &json!(true)));
+
+    // Keys without Esc change nothing; Esc ends the turn.
+    call(&machine, "session:write", json!({ "sessionId": "s-5", "data": "1" }))
+        .await
+        .unwrap();
+    call(
+        &machine,
+        "session:write",
+        json!({ "sessionId": "s-5", "data": "\u{1b}" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        next_event(&mut hearing).await,
+        json!({ "ev": "status", "p": { "sessionId": "s-5", "status": "done", "live": true } })
+    );
+
+    // A socket that opens now hears s-1's queue as the phone left it.
+    call(
+        &machine,
+        "session:set-queue",
+        json!({ "sessionId": "s-1", "items": [] }),
+    )
+    .await
+    .unwrap();
+    let (later, mut later_hearing) = connect(&fake.url(), TOKEN);
+    until(&mut later_hearing, ConnectionState::Connected).await;
+    let events = opening(&mut later_hearing).await;
+    assert_eq!(
+        events[2],
+        json!({ "ev": "queue", "p": { "sessionId": "s-1", "items": [] } })
+    );
+    later.close();
+
+    let names: Vec<String> = calls_of(&fake.url())
+        .await
+        .iter()
+        .map(|call| call["call"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "session:queue",
+            "session:send",
+            "session:enqueue",
+            "session:enqueue",
+            "session:queue",
+            "session:set-queue",
+            "board:load",
+            "session:write",
+            "session:write",
+            "session:set-queue",
+        ]
+    );
+    // A spare keeps its own.
+    let (_, body) = request(&fake.url(), "POST", "/fake/spare").await;
+    let spare: Value = serde_json::from_str(&body).unwrap();
+    assert!(calls_of(spare["url"].as_str().unwrap()).await.is_empty());
+
+    // A state that comes in forgets what the phone changed.
+    let (line, _) = request(&fake.url(), "POST", "/fake/state").await;
+    assert_eq!(line, "HTTP/1.1 200 OK");
+    assert_eq!(call(&machine, "session:queue", s5(json!({}))).await.unwrap(), json!([]));
+    let queue = call(&machine, "session:queue", json!({ "sessionId": "s-1" }))
+        .await
+        .unwrap();
+    assert_eq!(queue, fixture("events.json")[2]["p"]["items"]);
+    let shop = call(&machine, "board:load", json!({ "projectId": "p-shop" }))
+        .await
+        .unwrap();
+    assert_eq!(shop, fixture("answers/board/load/p-shop.json"));
     machine.close();
 }

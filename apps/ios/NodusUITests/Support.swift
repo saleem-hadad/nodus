@@ -37,6 +37,15 @@ enum FakeMachine {
         (try? String(contentsOf: folder.appending(path: "calls.jsonl"), encoding: .utf8)) ?? ""
     }
 
+    /// The calls one machine had, a spare's own, in order: each `{ call,
+    /// args }`. Every simulator shares the record file, so a test on a
+    /// spare reads its own here.
+    static func calls(of machine: String) throws -> [[String: Any]] {
+        try request("GET", "\(machine)/fake/calls")
+            .split(separator: "\n")
+            .compactMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+    }
+
     /// A pairing link with a fresh code from the fake machine at `machine`
     /// (MOB-011): the machine's own route for tests.
     static func pairLink(_ machine: String) throws -> String {
@@ -46,7 +55,7 @@ enum FakeMachine {
     /// Another fake machine on a free port, with tokens of its own, which a
     /// test can stop without stopping the one other simulators share. With
     /// a `state`, it answers from that state of the fixtures (`none`,
-    /// `many`, `box`).
+    /// `many`, `box`, `nokey`).
     static func spare(state: String? = nil) throws -> String {
         let answer = try request("POST", "\(try url())/fake/spare" + (state.map { "?state=\($0)" } ?? ""))
         guard let fields = try JSONSerialization.jsonObject(with: Data(answer.utf8)) as? [String: Any],

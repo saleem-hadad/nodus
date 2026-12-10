@@ -59,6 +59,22 @@ enum DevAppearance {
 
 /// What else a debug build takes at launch.
 enum DevFlags {
+    /// `-NodusCannedMic [denied]`: the mic records half a second of silence
+    /// with no microphone, for UI tests (MOB-129); `denied` stands for a
+    /// microphone that isn't allowed (MOB-130).
+    enum CannedMic: Equatable {
+        case allowed, denied
+    }
+
+    static func cannedMic(arguments: [String]) -> CannedMic? {
+        #if DEBUG
+            guard let at = arguments.firstIndex(of: "-NodusCannedMic") else { return nil }
+            return at + 1 < arguments.count && arguments[at + 1] == "denied" ? .denied : .allowed
+        #else
+            return nil
+        #endif
+    }
+
     /// `-NodusForgetMachines`: every paired machine, token and snapshot is
     /// forgotten before the app starts, so a UI test starts from nothing.
     static func forgetMachines(arguments: [String]) -> Bool {

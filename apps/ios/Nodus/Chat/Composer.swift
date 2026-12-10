@@ -8,8 +8,12 @@ import SwiftUI
 /// line and Esc stops Claude (MOB-212).
 struct Composer: View {
     @Bindable var reply: ReplyModel
+    let mic: MicModel
     /// The field has the keyboard: the chat puts it away when tapped.
     var focused: FocusState<Bool>.Binding
+    /// A tap on the mic (MOB-129).
+    let speak: () -> Void
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         VStack(spacing: 8) {
@@ -26,6 +30,9 @@ struct Composer: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 12)
                     .accessibilityIdentifier("chat-reply-problem")
+            }
+            if let problem = mic.problem {
+                micProblem(problem)
             }
             pill
         }
@@ -44,7 +51,7 @@ struct Composer: View {
     /// keyboard (CHAT-041), with Send or stop at its end.
     private var pill: some View {
         HStack(alignment: .bottom, spacing: 6) {
-            TextField(reply.placeholder, text: $reply.text, axis: .vertical)
+            TextField(reply.placeholder, text: $reply.text, selection: $reply.selection, axis: .vertical)
                 .lineLimit(1...6)
                 .font(.body)
                 .foregroundStyle(Theme.text)
@@ -59,10 +66,16 @@ struct Composer: View {
                     return .handled
                 }
                 .onKeyPress(.escape) {
+                    // VOICE-041: Esc cancels a recording first.
+                    if mic.phase == .recording {
+                        mic.cancel()
+                        return .handled
+                    }
                     guard reply.working else { return .ignored }
                     reply.stop()
                     return .handled
                 }
+            MicButton(mic: mic, action: speak)
             if reply.stops {
                 StopButton { reply.stop() }
                     .transition(.scale(scale: 0.85).combined(with: .opacity))
@@ -84,6 +97,33 @@ struct Composer: View {
             color: .black.opacity(focused.wrappedValue ? 0.1 : 0.05), radius: focused.wrappedValue ? 10 : 6, y: 2
         )
         .animation(.easeOut(duration: 0.16), value: focused.wrappedValue)
+    }
+}
+
+extension Composer {
+    /// Why the mic couldn't (MOB-130), with `Open Settings` when the
+    /// microphone isn't allowed.
+    fileprivate func micProblem(_ problem: MicModel.Problem) -> some View {
+        HStack(spacing: 8) {
+            Text(problem.text)
+                .font(.footnote)
+                .foregroundStyle(Theme.text2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("chat-mic-problem")
+            if problem.settings {
+                Button("Open Settings") {
+                    if let settings = URL(string: UIApplication.openSettingsURLString) {
+                        openURL(settings)
+                    }
+                }
+                .font(.footnote.weight(.medium))
+                .buttonStyle(.borderless)
+                .tint(Theme.accent.color)
+                .fixedSize()
+                .accessibilityIdentifier("chat-mic-settings")
+            }
+        }
+        .padding(.horizontal, 12)
     }
 }
 

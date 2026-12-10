@@ -49,6 +49,17 @@ final class Machines {
         all.flatMap(\.working)
     }
 
+    /// The Mac that turns what's said on the phone into words (MOB-038,
+    /// MOB-129): the session's own machine when it's a Mac, else another
+    /// Mac it can reach. None when no Mac can be reached: servers have no
+    /// key to transcribe with.
+    func voice(for machine: MachineModel) -> MachineModel? {
+        if machine.kind == .mac, !machine.readOnly {
+            return machine
+        }
+        return all.first { $0.kind == .mac && !$0.readOnly }
+    }
+
     /// Asks every machine again at once (MOB-117).
     func refresh() async {
         await withTaskGroup(of: Void.self) { group in
@@ -357,6 +368,19 @@ final class MachineModel: Identifiable {
             var items: [QueuedPrompt]
         }
         _ = try await connection.call("session:set-queue", Queue(sessionId: session, items: items), as: NoAnswer.self)
+    }
+
+    /// A recording turned into words, by a Mac (MOB-038): `audio` is an
+    /// m4a. A `projectId` of the Mac's own hints the words with its names.
+    func transcribe(_ audio: Data, projectId: String?) async throws -> TranscribeResult {
+        struct Recording: Encodable {
+            var audio: String
+            var mimeType = "audio/mp4"
+            var projectId: String?
+        }
+        return try await connection.call(
+            "voice:transcribe", Recording(audio: audio.base64EncodedString(), projectId: projectId),
+            as: TranscribeResult.self)
     }
 
     /// Keys to a session's terminal: Esc stops Claude (MOB-128).

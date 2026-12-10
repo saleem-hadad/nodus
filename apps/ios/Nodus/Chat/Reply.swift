@@ -1,6 +1,7 @@
 import Foundation
 import NodusKit
 import Observation
+import SwiftUI
 
 /// What the composer sends a session, and how it stands (27 MOB-125…
 /// MOB-131): words typed in at Claude's prompt while it's idle, queued while
@@ -11,6 +12,9 @@ final class ReplyModel {
     let ref: ChatRef
     /// The field's words.
     var text = ""
+    /// The field's caret, or what's selected in it: where spoken words go
+    /// (CHAT-030).
+    var selection: TextSelection?
     /// Why the last thing sent didn't go, over the field, until the next.
     private(set) var problem: String?
     /// Sent while Claude worked, until the chat has them (CHAT-052).
@@ -131,6 +135,18 @@ final class ReplyModel {
         } else {
             ("Queued · \(queue.count)", "Claude stopped before its turn ended")
         }
+    }
+
+    /// Words said into the mic, put in at the caret (CHAT-030, MOB-129),
+    /// which then follows them.
+    func put(_ words: String) {
+        var range: Range<String.Index>?
+        if case .selection(let selected) = selection?.indices {
+            range = selected
+        }
+        let (text, caret) = Spoken.insert(words, into: text, at: range)
+        self.text = text
+        selection = TextSelection(insertionPoint: text.index(text.startIndex, offsetBy: caret))
     }
 
     /// Reads the session's queue, which `queue` events keep from then on.

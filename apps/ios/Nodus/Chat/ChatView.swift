@@ -10,6 +10,8 @@ import SwiftUI
 /// composer (MOB-132).
 struct ChatView: View {
     let machine: MachineModel
+    @Environment(Machines.self) private var machines
+    @State private var mic = MicModel()
     @State private var model: ChatModel
     @State private var reply: ReplyModel
     /// The composer's field has the keyboard.
@@ -59,10 +61,21 @@ struct ChatView: View {
         .simultaneousGesture(TapGesture().onEnded { composing = false })
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom)
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            geometry.visibleRect.maxY >= geometry.contentSize.height - 40
-        } action: { _, atFoot in
-            following = atFoot
+        .onScrollGeometryChange(for: Foot.self) { geometry in
+            Foot(
+                height: geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom,
+                atFoot: geometry.visibleRect.maxY >= geometry.contentSize.height - 40)
+        } action: { old, new in
+            // The keyboard, the composer or the queue above it changed how
+            // much of the list shows: one that followed the newest row still
+            // does, rather than be left past its foot or short of it.
+            if new.height != old.height {
+                if following {
+                    position.scrollTo(edge: .bottom)
+                }
+            } else {
+                following = new.atFoot
+            }
         }
         .onChange(of: model.version) {
             reply.took(model.rows)
@@ -102,7 +115,12 @@ struct ChatView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !machine.readOnly {
-                Composer(reply: reply, focused: $composing)
+                Composer(reply: reply, mic: mic, focused: $composing) {
+                    let mac = machines.voice(for: machine)
+                    // Only the Mac's own projects hint the words (VOICE-012).
+                    let project = mac === machine ? ref.project : nil
+                    Task { await mic.tap(mac: mac, projectId: project, put: reply.put) }
+                }
             }
         }
         .navigationTitle(title)
@@ -134,7 +152,10 @@ struct ChatView: View {
                 await reply.follow()
             }
         }
-        .onDisappear { model.keep() }
+        .onDisappear {
+            model.keep()
+            mic.cancel()
+        }
     }
 
     private var title: String {
@@ -207,6 +228,12 @@ struct ChatView: View {
             return nil
         }
     }
+}
+
+/// How much of the chat's list shows, and whether its foot does.
+private struct Foot: Equatable {
+    var height: CGFloat
+    var atFoot: Bool
 }
 
 /// The round button back to the newest row (MOB-122, CHAT-036).

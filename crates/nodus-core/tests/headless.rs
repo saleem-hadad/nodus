@@ -2581,6 +2581,137 @@ async fn rails_start_tickets_in_order_and_give_a_failed_one_a_second_try() {
     world.stop(nodus).await;
 }
 
+/// RAIL-195: a ticket's turn that asks the user a form's questions (`ask`,
+/// or a `questions` fence) waits for their answers on the same try, keeping
+/// its place, and their answer or a reply typed into its chat makes it
+/// working again. RAIL-196: so does a reply once its try is over, and its
+/// session can then report on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rails_tickets_wait_for_the_users_answers_and_go_on_when_they_reply() {
+    use nodus_core::domain::{BoardTicket, TicketStatus};
+    let world = World::new().await;
+    let nodus = world.start().await;
+    let project = plain_project(&world, &nodus, "shop").await;
+    let mut events = Events::new(&nodus);
+    let rails = nodus.rails();
+    let rail = rails.create(&project.id, None, None).await.unwrap();
+    let pace = nodus_core::RailPatch {
+        pace: Some(1.0),
+        ..Default::default()
+    };
+    rails.change(&project.id, &rail.id, &pace).await.unwrap();
+    let one = rails
+        .add_ticket(
+            &project.id,
+            &rail.id,
+            &new_ticket("Free disk", "Free some disk.", &[], &[]),
+        )
+        .await
+        .unwrap();
+    let two = rails
+        .add_ticket(&project.id, &rail.id, &new_ticket("Next", "Then this.", &[], &[]))
+        .await
+        .unwrap();
+    let working = ticket_until(&nodus, &project.id, &one.id, |t| !t.sessions.is_empty()).await;
+    let session = working.sessions[0].clone();
+    events.printed(&session, "stand-in ready").await;
+    let (port, token) = hook_target(&world.env_of(&session));
+    let waiting = |t: &BoardTicket| {
+        t.status == TicketStatus::NeedsYou && t.reason.as_deref() == Some("Its session is waiting for you")
+    };
+
+    // RAIL-195: the `ask` form ends the turn, and the ticket waits for the
+    // answers on the same try, keeping its place.
+    hook(port, &token, &session, "UserPromptSubmit", &json!({ "prompt": "go" })).await;
+    let ask = json!({ "tool_name": "mcp__nodus__ask", "tool_input": { "title": "Disk", "questions": [] } });
+    hook(port, &token, &session, "PreToolUse", &ask).await;
+    hook(port, &token, &session, "PostToolUse", &ask).await;
+    hook(port, &token, &session, "Stop", &json!({})).await;
+    events.status(&session, SessionStatus::Done, true).await;
+    let asked = ticket_until(&nodus, &project.id, &one.id, waiting).await;
+    assert_eq!(asked.tries, 1);
+    assert_eq!(
+        ticket_now(&nodus, &project.id, &two.id).await.unwrap().status,
+        TicketStatus::Waiting
+    );
+    // The answers come as its next prompt.
+    let answers = "<nodus-answers>\n{\"Delete the old simulators?\":\"Yes\"}\n</nodus-answers>";
+    hook(
+        port,
+        &token,
+        &session,
+        "UserPromptSubmit",
+        &json!({ "prompt": answers }),
+    )
+    .await;
+    events.status(&session, SessionStatus::Working, true).await;
+    let answered = ticket_until(&nodus, &project.id, &one.id, |t| t.status == TicketStatus::Working).await;
+    assert_eq!((answered.tries, answered.reason), (1, None));
+
+    // A form in the turn's last words asks too, and a reply typed into its
+    // chat answers it.
+    let fence = "Before I go on:\n\n```questions\n{\"title\":\"Disk\",\"questions\":[]}\n```";
+    hook(
+        port,
+        &token,
+        &session,
+        "Stop",
+        &json!({ "last_assistant_message": fence }),
+    )
+    .await;
+    events.status(&session, SessionStatus::Done, true).await;
+    ticket_until(&nodus, &project.id, &one.id, waiting).await;
+    hook(
+        port,
+        &token,
+        &session,
+        "UserPromptSubmit",
+        &json!({ "prompt": "go yes" }),
+    )
+    .await;
+    events.status(&session, SessionStatus::Working, true).await;
+    ticket_until(&nodus, &project.id, &one.id, |t| t.status == TicketStatus::Working).await;
+
+    // RAIL-196: a question in plain words is a failed try (RAIL-080), and a
+    // second leaves it needing the user, its place freed (RAIL-082)…
+    let words = json!({ "last_assistant_message": "Should I delete the old simulators?" });
+    hook(port, &token, &session, "Stop", &words).await;
+    events.status(&session, SessionStatus::Done, true).await;
+    events
+        .printed(
+            &session,
+            "[Nodus] T-1 isn’t finished: you ended your turn without calling finish_ticket. Have one more go",
+        )
+        .await;
+    turn(&world, &mut events, &session, "Stop", words).await;
+    let failed = ticket_until(&nodus, &project.id, &one.id, |t| t.status == TicketStatus::NeedsYou).await;
+    assert_eq!(
+        failed.reason.as_deref(),
+        Some("Ended its turn without saying it’s done")
+    );
+    ticket_until(&nodus, &project.id, &two.id, |t| !t.sessions.is_empty()).await;
+    // …until the user replies in its chat: it works again on one try, as
+    // `Retry` gives it, and its session's report counts.
+    hook(
+        port,
+        &token,
+        &session,
+        "UserPromptSubmit",
+        &json!({ "prompt": "go yes" }),
+    )
+    .await;
+    events.status(&session, SessionStatus::Working, true).await;
+    let back = ticket_until(&nodus, &project.id, &one.id, |t| t.status == TicketStatus::Working).await;
+    assert_eq!((back.tries, back.reason, back.report), (1, None, None));
+    let report = json!({ "done": true, "summary": "Deleted the old simulators." });
+    tool(port, &token, &session, "finish_ticket", report).await.unwrap();
+    hook(port, &token, &session, "Stop", &json!({})).await;
+    let done = ticket_until(&nodus, &project.id, &one.id, |t| t.status == TicketStatus::Done).await;
+    assert_eq!(done.results.summary.as_deref(), Some("Deleted the old simulators."));
+
+    world.stop(nodus).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rails_give_each_ticket_a_worktree_once_claude_code_trusts_the_folder() {
     use nodus_core::domain::TicketStatus;

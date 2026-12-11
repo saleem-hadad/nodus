@@ -83,6 +83,13 @@ fn outcome(ticket: &BoardTicket, failure: Option<&TurnError>, live: bool) -> Out
     }
 }
 
+/// RAIL-195: whether a ticket's turn that ended waits for the user's
+/// answers rather than being judged: it asked them a form's questions, and
+/// ended on no error with its process running and no report from it.
+fn waits_for_answers(ticket: &BoardTicket, signal: &Signal) -> bool {
+    signal.asked && signal.failure.is_none() && signal.live && ticket.report.is_none()
+}
+
 /// SRV-230: on a server, a turn its account ended (its limit, or one of
 /// RAIL-083's errors) is the pool's: moved, waiting, or the user's when
 /// every account has stopped, in the pool's words. None for any other end.
@@ -148,16 +155,24 @@ impl Nodus {
         (ticket.latest_session() == Some(session_id) && at_work).then_some(ticket)
     }
 
-    /// RAIL-062, RAIL-064: what a ticket's session did, for the ticket its
-    /// turn worked on then.
+    /// RAIL-062, RAIL-064, RAIL-195, RAIL-196: what a ticket's session did,
+    /// for the ticket its turn worked on then.
     async fn on_signal(&self, project_id: &str, signal: &Signal) {
+        let board = &self.inner.board;
+        if signal.prompted {
+            board.ticket_prompted(project_id, &signal.ticket, &signal.session_id);
+            return;
+        }
         let Some(ticket) = self.working_ticket(project_id, &signal.session_id, &signal.ticket) else {
             return;
         };
-        let board = &self.inner.board;
         match signal.status {
             SessionStatus::Working => board.ticket_session_waiting(project_id, &ticket.id, false),
             SessionStatus::Waiting => board.ticket_session_waiting(project_id, &ticket.id, true),
+            SessionStatus::Done if waits_for_answers(&ticket, signal) => {
+                self.inner.not_stopped_at_limit(&ticket.id);
+                board.ticket_session_waiting(project_id, &ticket.id, true);
+            }
             SessionStatus::Done => {
                 let failure = signal.failure.clone();
                 self.turn_ended(project_id, &ticket, &signal.session_id, signal.live, failure)
@@ -791,5 +806,52 @@ mod tests {
             outcome(&t, Some(&error("server_error", "boom")), true),
             Outcome::Failed(TryFailure::Error("boom".into()))
         );
+    }
+
+    fn ended(asked: bool) -> Signal {
+        Signal {
+            project_id: "p".into(),
+            session_id: "s".into(),
+            ticket: "t".into(),
+            status: SessionStatus::Done,
+            live: true,
+            failure: None,
+            asked,
+            prompted: false,
+        }
+    }
+
+    #[test]
+    fn rail_195_a_turn_that_asked_the_user_waits_for_their_answers() {
+        let mut t = ticket();
+        assert!(waits_for_answers(&t, &ended(true)));
+        // One that didn't ask is judged (RAIL-064), and fails with no report.
+        assert!(!waits_for_answers(&t, &ended(false)));
+        // One that ended on an error, or whose process stopped, is judged.
+        let failed = Signal {
+            failure: Some(error("server_error", "boom")),
+            ..ended(true)
+        };
+        assert!(!waits_for_answers(&t, &failed));
+        let stopped = Signal {
+            live: false,
+            ..ended(true)
+        };
+        assert!(!waits_for_answers(&t, &stopped));
+        // A report from that turn is judged as it says, asked or not.
+        t.report = Some(report(false, &[]));
+        assert!(!waits_for_answers(&t, &ended(true)));
+    }
+
+    #[test]
+    fn rail_195_a_form_in_the_turns_last_words_asks() {
+        use super::super::asks_in_words;
+        assert!(asks_in_words(
+            "Two things first:\n\n```questions\n{\"title\":\"Disk\",\"questions\":[]}\n```\n"
+        ));
+        assert!(!asks_in_words("Should I delete the simulators?"));
+        // Another fence, or one never closed, isn't a form.
+        assert!(!asks_in_words("```json\n{}\n```"));
+        assert!(!asks_in_words("```questions\n{"));
     }
 }

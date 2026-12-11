@@ -146,5 +146,38 @@ struct HomeTests {
         let read = try JSONDecoder.store.decode(Snapshot.self, from: Data(older.utf8))
         #expect(read.needs == nil)
         #expect(read.boards == nil)
+        #expect(read.rails == nil)
+    }
+
+    /// MOB-102, MOB-112: a snapshot keeps the rails read, so an away
+    /// machine's Rails tab shows them as they last were.
+    @Test func snapshotsKeepRails() throws {
+        let store = store()
+        defer { store.forgetEverything() }
+        let rails = try fixture("rails-glance.json", as: [RailGlance].self)
+        let snapshot = Snapshot(
+            hello: nil, projects: [], stats: [:], needs: nil, rails: ["p-shop": rails],
+            savedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        store.keep(snapshot, for: "http://studio")
+        #expect(store.snapshot(for: "http://studio")?.rails?["p-shop"] == rails)
+    }
+
+    /// MOB-185: only a server whose hello doesn't list `rails` has none; a
+    /// Mac, or a machine not heard from yet, has them.
+    @Test func whichMachinesHaveNoRails() throws {
+        let hello = { (kind: String, features: String) in
+            try JSONDecoder().decode(
+                Hello.self,
+                from: Data(
+                    #"{"name":"Box","kind":"\#(kind)","version":"1.0.0","protocol":1,"needsSetup":false,"features":\#(features)}"#
+                        .utf8))
+        }
+        #expect(RailsTab.noRails(try hello("server", #"["coordinators"]"#)))
+        #expect(!RailsTab.noRails(try hello("server", #"["rails","coordinators"]"#)))
+        #expect(!RailsTab.noRails(try hello("mac", "[]")))
+        #expect(!RailsTab.noRails(nil))
+        let older = try JSONDecoder().decode(
+            Hello.self, from: Data(#"{"name":"Old","version":"0.9.0","protocol":1,"needsSetup":false}"#.utf8))
+        #expect(RailsTab.noRails(older))
     }
 }

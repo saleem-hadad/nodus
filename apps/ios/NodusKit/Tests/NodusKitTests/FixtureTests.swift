@@ -33,6 +33,7 @@ let decoders: [String: @Sendable (String) throws -> Void] = [
     "answers/board/load/<projectId>.json": { _ = try fixture($0, as: BoardSnapshot.self) },
     "answers/voice/transcribe.json": { _ = try fixture($0, as: TranscribeResult.self) },
     "chat-entries.json": { _ = try fixture($0, as: [ChatEntry].self) },
+    "rails-glance.json": { _ = try fixture($0, as: [RailGlance].self) },
 ]
 
 /// The kind of fixture at `path`, as `decoders` names it.
@@ -122,6 +123,45 @@ struct FixtureTests {
         #expect(cards["s-8"]?.archived == true)
         let site = try fixture("answers/board/load/p-site.json", as: BoardSnapshot.self)
         #expect(site.cards.first { $0.sessionId == "s-6" }?.viewOf == "v-sales")
+    }
+
+    /// Shop's three rails (S16), as Rust reads them for the Rails tab
+    /// (MOB-180, MOB-181): counts, tickets in needs order with what each is
+    /// doing and the session a tap opens, the places of those that moved
+    /// on last, and Release's footer.
+    @Test func shopsRails() throws {
+        let rails = try fixture("rails-glance.json", as: [RailGlance].self)
+        #expect(rails.map(\.name) == ["Building", "Review", "Release"])
+        let building = rails[0]
+        #expect(building.counts.map(\.text) == ["2 waiting", "1 needs you", "3 moved on"])
+        #expect(building.counts.map { $0.needsYou == true } == [false, true, false])
+        #expect(building.tickets.map(\.label) == ["T-4", "T-6", "T-5", "T-1", "T-2", "T-3"])
+        let t4 = building.tickets[0]
+        #expect(t4.status == .needsYou)
+        #expect(t4.needsYou == true)
+        #expect(t4.state == "Needs you: Checks failed: the export test")
+        #expect(t4.sessionId == "s-4")
+        #expect(building.tickets[1].sessionId == nil)
+        #expect(building.tickets[2].state == "Waiting for T-4")
+        #expect(building.tickets[2].unmet == true)
+        #expect(building.tickets[3].status == .movedOn)
+        #expect(building.tickets[3].state == "Moved on to Review")
+        #expect(building.footer == nil)
+        #expect(rails[1].tickets.first?.status == .checking)
+        #expect(rails[2].footer?.text == "Paused")
+        #expect(rails[2].counts.map(\.text) == ["1 waiting", "1 done"])
+    }
+
+    /// The board read from a `board:load` answer gives its rails too.
+    @Test func aBoardsRailsReadInRust() throws {
+        let answer = try String(
+            contentsOf: fixtures.appending(path: "answers/board/load/p-shop.json"), encoding: .utf8)
+        let rails = try RailGlance.of(board: answer, now: Date(timeIntervalSince1970: 1_765_270_800))
+        #expect(rails == (try fixture("rails-glance.json", as: [RailGlance].self)))
+        let site = try String(
+            contentsOf: fixtures.appending(path: "answers/board/load/p-site.json"), encoding: .utf8)
+        #expect(try RailGlance.of(board: site).isEmpty)
+        #expect(throws: RailsError.self) { try RailGlance.of(board: "{}") }
     }
 
     /// The fake machine's states (S10): nothing, many, and a server.

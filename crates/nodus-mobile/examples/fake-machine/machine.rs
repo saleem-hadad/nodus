@@ -46,6 +46,16 @@
 //! board:save-note    null
 //! ```
 //!
+//! A ticket that needs you is settled from the phone (27 S16) as a machine
+//! settles it, and kept so from then on: `board:load` has it as it is now,
+//! `needs:list` no longer lists it, and every open socket hears
+//! `board-changed` and `needs`:
+//!
+//! ```text
+//! rails:retry        null; it's `working` on a second try and its session works, or `waiting` with no session
+//! rails:mark-done    → the ticket, done; an arrow that moves tickets on from its rail moves it there, `waiting`
+//! ```
+//!
 //! Keys written into a session whose screen shows a dialog answer it: the
 //! screen clears to Claude's next lines, and Claude works (Esc: its turn
 //! ends). The answered screen is what the session replays from then on.
@@ -84,7 +94,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use nodus_domain::{Event, QueuedPrompt, SessionStatus};
+use nodus_domain::{Event, Need, QueuedPrompt, SessionStatus};
 use nodus_transcripts::chat::{CHAT_CHUNK_BYTES, read_chunk};
 use nodus_views::VIEW_CSP;
 use nodus_wire::{
@@ -319,25 +329,30 @@ impl Fixtures {
             "watch" => Ok(Value::Null),
             "session:chat" => Ok(self.chat(&call.args)),
             _ => {
-                let answer = match name.split_once(':') {
-                    Some((group, rest)) => format!("answers/{group}/{rest}"),
-                    None => format!("answers/{name}"),
-                };
-                let project = call
-                    .args
-                    .get("projectId")
-                    .and_then(Value::as_str)
-                    .filter(|id| !id.is_empty() && !id.contains(['/', '\\', '.']));
-                let file = project
-                    .and_then(|id| self.find(&format!("{answer}/{id}.json")))
-                    .or_else(|| self.find(&format!("{answer}.json")))
-                    .ok_or_else(|| CallError::new(name, format!("The fake machine has no answer for {name}")))?;
-                let mut value: Value =
-                    read_json(&file).map_err(|err| CallError::new(name, format!("{}: {err}", file.display())))?;
+                let mut value = self.as_written(call)?;
                 self.move_times(&mut value);
                 Ok(value)
             }
         }
+    }
+
+    /// A call's answer file as it's written, its times the fixtures'.
+    fn as_written(&self, call: &CallFrame) -> Result<Value, CallError> {
+        let name = call.call.as_str();
+        let answer = match name.split_once(':') {
+            Some((group, rest)) => format!("answers/{group}/{rest}"),
+            None => format!("answers/{name}"),
+        };
+        let project = call
+            .args
+            .get("projectId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty() && !id.contains(['/', '\\', '.']));
+        let file = project
+            .and_then(|id| self.find(&format!("{answer}/{id}.json")))
+            .or_else(|| self.find(&format!("{answer}.json")))
+            .ok_or_else(|| CallError::new(name, format!("The fake machine has no answer for {name}")))?;
+        read_json(&file).map_err(|err| CallError::new(name, format!("{}: {err}", file.display())))
     }
 
     /// An event as it goes over the socket, its times moved.
@@ -459,6 +474,9 @@ struct Sessions {
     /// project, its card, its times as the fixtures have them, and its
     /// first prompt.
     started: Vec<Started>,
+    /// The tickets the phone retried or marked done (27 S16), by id, as
+    /// the board has them from then on, their times the fixtures'.
+    tickets: HashMap<String, Value>,
 }
 
 /// A session the phone started (MOB-164).
@@ -642,8 +660,16 @@ impl State {
             {
                 Ok(self.started_chat(&session, args))
             }
+            "rails:retry" | "rails:mark-done" => self.settle(call),
+            "needs:list" => {
+                let mut needs = json!(self.needs()?);
+                fixtures.move_times(&mut needs);
+                Ok(needs)
+            }
             "board:load" => {
-                let mut board = fixtures.answer(call)?;
+                let mut board = fixtures.as_written(call)?;
+                self.with_kept_tickets(&mut board);
+                fixtures.move_times(&mut board);
                 let sessions = self.lock_sessions();
                 if let Some(cards) = board.get_mut("cards").and_then(Value::as_array_mut) {
                     let project = text("projectId");
@@ -816,6 +842,132 @@ impl State {
         frames
     }
 
+    /// `rails:retry` and `rails:mark-done` (RAIL-084, MOB-183), as a
+    /// machine settles a ticket that needs you. Retry makes it `working` on
+    /// a second try, its session working again, or `waiting` when it has
+    /// no session yet. Mark done makes it done, and an arrow that moves
+    /// tickets on from its rail moves it to the next one, `waiting` there.
+    /// Every open socket hears that the board and what needs you changed.
+    /// A ticket that doesn't need you is refused in the machine's words.
+    fn settle(&self, call: &CallFrame) -> Result<Value, CallError> {
+        let name = call.call.as_str();
+        let text = |key: &str| {
+            call.args
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let (project, id) = (text("projectId"), text("ticketId"));
+        let mut board = self.fixtures.as_written(&CallFrame {
+            id: 0,
+            call: "board:load".to_owned(),
+            args: json!({ "projectId": project }),
+        })?;
+        self.with_kept_tickets(&mut board);
+        let mut ticket = board["tickets"]
+            .as_array()
+            .and_then(|tickets| tickets.iter().find(|t| t["id"] == id.as_str()))
+            .cloned()
+            .ok_or_else(|| CallError::new(name, "That ticket is gone"))?;
+        if ticket["status"] != "needsYou" {
+            return Err(CallError::new(name, "That ticket doesn’t need you"));
+        }
+        let fields = ticket.as_object_mut().expect("a ticket is an object");
+        fields.remove("reason");
+        let session = fields
+            .get("sessions")
+            .and_then(Value::as_array)
+            .and_then(|s| s.last())
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let now = self.fixtures.fixture_time(now_ms());
+        let answer = if name == "rails:retry" {
+            match &session {
+                Some(_) => {
+                    fields.insert("status".into(), json!("working"));
+                    fields.insert("tries".into(), json!(1));
+                }
+                None => {
+                    fields.insert("status".into(), json!("waiting"));
+                    fields.remove("tries");
+                }
+            }
+            Value::Null
+        } else {
+            let rail = fields["rail"].as_str().unwrap_or_default().to_owned();
+            fields.remove("tries");
+            fields.insert("status".into(), json!("done"));
+            fields.insert("doneAt".into(), json!(now));
+            let passed = fields.entry("passed").or_insert_with(|| json!([]));
+            if let Some(passed) = passed.as_array_mut()
+                && passed.last() != Some(&json!(rail))
+            {
+                passed.push(json!(rail));
+            }
+            let next = board["links"].as_array().into_iter().flatten().find_map(|link| {
+                (link["from"]["node"] == rail.as_str() && link["transfer"] == "move")
+                    .then(|| link["to"]["node"].as_str().map(str::to_owned))
+                    .flatten()
+            });
+            if let Some(next) = next {
+                fields.insert("rail".into(), json!(next));
+                fields.insert("status".into(), json!("waiting"));
+                fields.insert("since".into(), json!(now));
+            }
+            ticket.clone()
+        };
+        self.lock_sessions().tickets.insert(id, ticket);
+        if name == "rails:retry"
+            && let Some(session) = &session
+        {
+            self.set_turn(session, SessionStatus::Working, true);
+        }
+        let _ = self.events.send(Event::BoardChanged { project_id: project });
+        if let Ok(needs) = self.needs() {
+            let _ = self.events.send(Event::Needs { needs });
+        }
+        let mut answer = answer;
+        self.fixtures.move_times(&mut answer);
+        Ok(answer)
+    }
+
+    /// A board as the fixtures write it, with the tickets the phone
+    /// settled as they are now.
+    fn with_kept_tickets(&self, board: &mut Value) {
+        let sessions = self.lock_sessions();
+        if let Some(tickets) = board.get_mut("tickets").and_then(Value::as_array_mut) {
+            for ticket in tickets {
+                if let Some(kept) = ticket["id"].as_str().and_then(|id| sessions.tickets.get(id)) {
+                    *ticket = kept.clone();
+                }
+            }
+        }
+    }
+
+    /// What needs you, as the state has it, less the tickets the phone
+    /// settled; its times the fixtures'.
+    fn needs(&self) -> Result<Vec<Need>, CallError> {
+        let name = "needs:list";
+        let needs = self.fixtures.as_written(&CallFrame {
+            id: 0,
+            call: name.to_owned(),
+            args: json!({}),
+        })?;
+        let needs: Vec<Need> =
+            serde_json::from_value(needs).map_err(|err| CallError::new(name, format!("needs/list.json: {err}")))?;
+        let sessions = self.lock_sessions();
+        Ok(needs
+            .into_iter()
+            .filter(|need| {
+                need.ticket_id
+                    .as_ref()
+                    .and_then(|id| sessions.tickets.get(id))
+                    .is_none_or(|kept| kept["status"] == "needsYou")
+            })
+            .collect())
+    }
+
     fn lock_sessions(&self) -> std::sync::MutexGuard<'_, Sessions> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -851,6 +1003,12 @@ impl State {
     /// One of the state's events as a socket that opens now gets it: a
     /// session's queue and turn as the phone left them.
     fn as_kept(&self, event: Event) -> Event {
+        // What needs you, less the tickets the phone settled (27 S16).
+        if let Event::Needs { needs } = event {
+            return Event::Needs {
+                needs: self.needs().unwrap_or(needs),
+            };
+        }
         let sessions = self.lock_sessions();
         match event {
             Event::Queue { session_id, items } => Event::Queue {

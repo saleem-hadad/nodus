@@ -101,6 +101,7 @@ struct NeedsSections: View {
     let working: [WorkingRow]
     let opening: Opening
     @Environment(\.openChat) private var openChat
+    @State private var settler = TicketSettler()
 
     /// How a row opens its project: as a link, in the home's own column,
     /// or by picking it in the sidebar beside.
@@ -116,9 +117,24 @@ struct NeedsSections: View {
             }
             ForEach(needs) { row in
                 open(row.ref, chat: row.chat) { NeedRowView(row: row) }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        // MOB-107: a ticket's row settles it, unless its
+                        // machine is away (MOB-112).
+                        if let ticket = row.ticket, !row.machine.readOnly {
+                            Button { settler.start(ticket, .markDone) } label: {
+                                Label("Mark done", systemImage: "checkmark")
+                            }
+                            .tint(Theme.done.color)
+                            Button { settler.start(ticket, .retry) } label: {
+                                Label("Retry", systemImage: "arrow.clockwise")
+                            }
+                            .tint(Theme.working.color)
+                        }
+                    }
             }
         }
         .listRowBackground(Theme.elevated.color)
+        .ticketSettling(settler)
         if !working.isEmpty {
             Section {
                 ForEach(working) { row in

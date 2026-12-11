@@ -1,7 +1,7 @@
 {
   "p-shop": {
-    "total": 6,
-    "active": 5,
+    "total": 9,
+    "active": 8,
     "working": 1,
     "waiting": 2,
     "running": {

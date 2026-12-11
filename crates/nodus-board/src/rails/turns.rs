@@ -1,8 +1,9 @@
 //! A ticket's tries, the board's side (RAIL-060…RAIL-069, RAIL-080…RAIL-084,
-//! RAIL-137): claimed before its session starts, started in a session of its
-//! own, its session waiting for the user, and its turn ending done or
-//! failed; and rails pausing at the usage limit and going on (RAIL-090…
-//! RAIL-093). The core decides when, as it steps the rails.
+//! RAIL-137, RAIL-196): claimed before its session starts, started in a
+//! session of its own, its session waiting for the user, and its turn ending
+//! done or failed, or a prompt bringing it back to work; and rails pausing at
+//! the usage limit and going on (RAIL-090…RAIL-093). The core decides when,
+//! as it steps the rails.
 
 use std::collections::HashMap;
 
@@ -14,7 +15,7 @@ use nodus_domain::{
 
 use nodus_store::BoardState;
 
-use super::order::{Tickets, WAITING_FOR_YOU, takes_a_place};
+use super::order::{Tickets, WAITING_FOR_YOU, own_session, takes_a_place};
 use super::outputs::rails_after;
 use super::text::{self, Checkout, TryFailure};
 use super::{Retry, diagram};
@@ -371,6 +372,42 @@ impl Board {
                 }
                 _ => false,
             }
+        });
+        if changed {
+            self.rails_changed(project_id);
+        }
+    }
+
+    /// RAIL-196: a prompt started a turn of a ticket's latest session while
+    /// the ticket needs the user: it's `working` again. One whose session
+    /// waited for them (RAIL-062, RAIL-195) goes on with the same try; one
+    /// whose try was over gets one more, as `Retry` gives it (RAIL-084),
+    /// judged by its own report (RAIL-063). Not one a view holds
+    /// (TICKET-053), nor a loose one whose session isn't its ▶'s (TICKET-032).
+    pub fn ticket_prompted(&self, project_id: &str, ticket_id: &str, session_id: &str) {
+        let changed = self.store.update(|state| {
+            let board = state.board_mut(project_id);
+            let Some(ticket) = board.tickets.get(ticket_id) else {
+                return false;
+            };
+            let runs = ticket.on_rail() || board.nodes.get(session_id).is_some_and(|n| own_session(ticket, n));
+            if ticket.status != TicketStatus::NeedsYou
+                || ticket.latest_session() != Some(session_id)
+                || ticket.held_by().is_some()
+                || !runs
+            {
+                return false;
+            }
+            let Some(t) = board.tickets.get_mut(ticket_id) else {
+                return false;
+            };
+            if t.reason.as_deref() != Some(WAITING_FOR_YOU) {
+                t.tries = 1;
+                t.report = None;
+            }
+            t.status = TicketStatus::Working;
+            t.reason = None;
+            true
         });
         if changed {
             self.rails_changed(project_id);

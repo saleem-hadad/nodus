@@ -28,6 +28,9 @@ struct Snapshot: Codable, Hashable, Sendable {
     var boards: [String: BoardSnapshot]?
     /// By session; nil in a snapshot from before S11.
     var chats: [String: SavedChat]?
+    /// The rails of the boards read, by project; nil in a snapshot from
+    /// before S16.
+    var rails: [String: [RailGlance]]?
     var savedAt: Date
 }
 

@@ -33,6 +33,9 @@ nodus-terminal.workspace = true
 nodus-transcripts.workspace = true
 # Forms and visuals (27 S13), read as the Mac's chat reads them.
 nodus-visual.workspace = true
+# A board's call (27 S19): the Mac's own call audio, with the app's audio
+# engine as its device.
+nodus-voice.workspace = true
 nodus-wire = { workspace = true, features = ["client"] }
 serde.workspace = true
 serde_json.workspace = true

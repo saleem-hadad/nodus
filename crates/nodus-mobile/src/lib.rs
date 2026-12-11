@@ -23,7 +23,9 @@
 //! the dialog Claude shows in its terminal, with the keys that answer it
 //! (MOB-144…MOB-149). A project's rails are read from its board by
 //! [`rails_at_a_glance`] (MOB-180), and its board drawn by [`board_scene`]
-//! (MOB-200) and changed on an iPad by [`change_board`] (MOB-220).
+//! (MOB-200) and changed on an iPad by [`change_board`] (MOB-220). A
+//! server board's call is joined by a [`CallLink`] (MOB-240), with the
+//! Mac's call audio and the app's audio engine as its device.
 //!
 //! `examples/fake-machine` is a stand-in machine for the app's tests (MOB-197).
 
@@ -32,6 +34,7 @@ use std::sync::OnceLock;
 use tokio::runtime::Runtime;
 
 mod board;
+mod call;
 mod chat;
 mod edits;
 mod machine;
@@ -42,6 +45,9 @@ mod shows;
 mod start;
 
 pub use board::{BoardError, BoardViewport, board_scene, fit_board};
+pub use call::{
+    CALL_RATE, CallLevel, CallLink, CallListener, CallPhase, CallState, OTHER_DEVICE, SERVER_GONE, login_color,
+};
 pub use chat::{ChatReader, queued_line};
 pub use edits::{BoardCall, BoardChange, change_board, make_board_calls};
 pub use machine::{ConnectionState, Machine, MachineError, MachineListener, MachineStatus, PageFile};

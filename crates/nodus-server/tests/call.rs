@@ -7,7 +7,9 @@
 //! call socket, datagrams dropped, tickets ending, and apps and servers
 //! from before. Then the app's side (UI-343…UI-348): app cores
 //! on stand-in voice units joining, hearing, muting, moving and leaving,
-//! and a voice prompt showing in the roster.
+//! and a voice prompt showing in the roster. And the phone's (27 S19):
+//! nodus-mobile's `CallLink` beside a Mac app, with a stand-in for the
+//! phone's audio engine.
 //!
 //! The real binary on loopback, as `together.rs` runs it, with three members
 //! signed in already: Octo (on two devices), Alice and Bob. The projects are
@@ -27,6 +29,7 @@ use nodus_core::{
     NodusConfig, SafeStorage,
 };
 use nodus_domain::{CallRoster, Event, Project, ServerState};
+use nodus_mobile as phone;
 use nodus_voice::call::{Call as VoiceCall, CallDevice, CallError as VoiceCallError, CallTap};
 use nodus_wire::call_socket::{
     AUDIO_HEADER, AudioHeader, CALL_FULL, Datagram, MAX_DATAGRAM, MAX_OPUS, Probe, ProbeKind, SPURT_START, TICKET_LEN,
@@ -1376,6 +1379,11 @@ fn talking() -> Vec<f32> {
     voice(0, 48_000, true)
 }
 
+/// The tests that talk through Opus both ways take turns: in a debug build,
+/// two at once under the full run's load drop frames and miss their
+/// deadlines.
+static TALKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The app runs no sessions of its own here: its host is never started.
 struct NoHost;
 
@@ -1520,6 +1528,7 @@ async fn hears(app: &Nodus, slot: u8, received: u64, played: u64) {
 /// and leave; one call at a time; the server going ends the call.
 #[tokio::test(flavor = "multi_thread")]
 async fn two_apps_talk_mute_move_and_leave() {
+    let _turn = TALKING.lock().await;
     let world = World::new(true);
     let server = world.serve();
     let shop = world.project(&server, "shop").await;
@@ -1700,6 +1709,269 @@ async fn hello_without_calls(listener: tokio::net::TcpListener, upstream: &str) 
         }
     });
     url
+}
+
+// ---------------------------------------------------------------------------
+// The phone's side (27 MOB-240…MOB-252, S19): nodus-mobile's `CallLink` on a
+// `Machine`, with a stand-in for the app's audio engine, in a call with a
+// Mac app core.
+
+/// What a phone's machine and its call tell the app: whether it's
+/// connected, the rosters, the call's states and how it ended.
+#[derive(Default)]
+struct PhoneEars {
+    connected: AtomicBool,
+    rosters: Mutex<Vec<CallRoster>>,
+    states: Mutex<Vec<phone::CallState>>,
+    /// Once it ended: why, or nothing after Leave.
+    ended: Mutex<Option<Option<String>>>,
+}
+
+impl phone::MachineListener for PhoneEars {
+    fn status(&self, status: phone::MachineStatus) {
+        let connected = status.state == phone::ConnectionState::Connected;
+        self.connected.store(connected, Ordering::SeqCst);
+    }
+
+    fn event(&self, event: String) {
+        if let Ok(Event::Call(roster)) = nodus_domain::json::from_str::<Event>(&event) {
+            self.rosters.lock().unwrap().push(roster);
+        }
+    }
+
+    fn notice(&self, _notice: String) {}
+}
+
+impl phone::CallListener for PhoneEars {
+    fn changed(&self, state: phone::CallState) {
+        self.states.lock().unwrap().push(state);
+    }
+
+    fn ended(&self, message: Option<String>) {
+        *self.ended.lock().unwrap() = Some(message);
+    }
+}
+
+impl PhoneEars {
+    /// The phone's machine at `url` with Octo's phone token, once it's
+    /// connected, watching `projects`.
+    async fn connect(self: &Arc<Self>, url: &str, projects: &[&Project]) -> Arc<phone::Machine> {
+        let machine = phone::Machine::connect(url, OCTO_PHONE_TOKEN, Arc::clone(self) as _);
+        waits_for(|| self.connected.load(Ordering::SeqCst), "the phone to connect").await;
+        machine.watch(projects.iter().map(|p| p.id.clone()).collect());
+        machine
+    }
+
+    /// Joins `project`'s call on `machine`, hearing it here.
+    fn join(self: &Arc<Self>, machine: &Arc<phone::Machine>, project: &str) -> Arc<phone::CallLink> {
+        phone::CallLink::join(machine, project.to_owned(), Arc::clone(self) as _).unwrap()
+    }
+
+    /// The call's latest state, once `wanted` says so of it.
+    async fn state(&self, wanted: impl Fn(&phone::CallState) -> bool) -> phone::CallState {
+        let latest = || self.states.lock().unwrap().last().cloned();
+        waits_for(|| latest().is_some_and(|s| wanted(&s)), "the phone's call as wanted").await;
+        latest().unwrap()
+    }
+
+    /// Why the call ended, once it has.
+    async fn ended(&self) -> Option<String> {
+        waits_for(|| self.ended.lock().unwrap().is_some(), "the phone's call to end").await;
+        self.ended.lock().unwrap().clone().unwrap()
+    }
+}
+
+/// Waits until `what` is true.
+async fn waits_for(what: impl Fn() -> bool, why: &str) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !what() {
+        assert!(tokio::time::Instant::now() < deadline, "waited too long for {why}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The app's audio engine, stood in for: the room its microphone hears 10
+/// ms at a time, with a voice over it while `talking`, and the call's mix
+/// taken as its speaker takes it, keeping the loudest sample played.
+struct Engine {
+    talking: Arc<AtomicBool>,
+    loudest: Arc<Mutex<f32>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Engine {
+    fn start(link: &Arc<phone::CallLink>) -> Self {
+        let talking = Arc::new(AtomicBool::new(false));
+        let loudest = Arc::new(Mutex::new(0f32));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (speaking, playing, stopping, link) = (
+            Arc::clone(&talking),
+            Arc::clone(&loudest),
+            Arc::clone(&stop),
+            Arc::clone(link),
+        );
+        let thread = std::thread::spawn(move || {
+            let mut next = std::time::Instant::now();
+            let mut at = 0;
+            while !stopping.load(Ordering::SeqCst) {
+                link.input(voice(at, 480, speaking.load(Ordering::SeqCst)), phone::CALL_RATE);
+                let out = link.output(480);
+                let peak = out.iter().fold(0f32, |peak, s| peak.max(s.abs()));
+                let mut loudest = playing.lock().unwrap();
+                *loudest = loudest.max(peak);
+                drop(loudest);
+                at += 480;
+                next += Duration::from_millis(10);
+                std::thread::sleep(next.saturating_duration_since(std::time::Instant::now()));
+            }
+        });
+        Self {
+            talking,
+            loudest,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn talk(&self, talking: bool) {
+        self.talking.store(talking, Ordering::SeqCst);
+    }
+
+    fn loudest(&self) -> f32 {
+        *self.loudest.lock().unwrap()
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// MOB-241…MOB-248: a phone joins a board's call muted, beside a Mac app;
+/// its talking reaches the Mac only once unmuted, over UDP; it hears the
+/// Mac and sees his level; muted again it sends nothing; its voice prompt
+/// shows in the roster; and Leave takes it out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_joins_talks_hears_mutes_and_leaves() {
+    let _turn = TALKING.lock().await;
+    let world = World::new(true);
+    let server = world.serve();
+    let shop = world.project(&server, "shop").await;
+    let (bob, mut bobs) = signed_in(&world, &server.url, "bob", BOB_TOKEN, &[&shop]).await;
+    bob.calls().join(&shop.id).await.unwrap();
+
+    let ears = Arc::new(PhoneEars::default());
+    let machine = ears.connect(&server.url, &[&shop]).await;
+    let link = ears.join(&machine, &shop.id);
+    assert_eq!(link.project_id(), shop.id);
+    let joined = ears.state(|s| s.phase == phone::CallPhase::In).await;
+    assert!(joined.muted);
+    assert_eq!(joined.slot, Some(1));
+    let engine = Engine::start(&link);
+
+    // Who's in, on the Mac and on the phone's own socket (MOB-247).
+    let roster = app_roster(&mut bobs, &shop.id, |r| r.people.len() == 2).await;
+    assert_eq!(people(&roster), ["bob/d-bob@0 on -", "octo/d-octo-phone@1 on -"]);
+    let on_phone = || ears.rosters.lock().unwrap().last().cloned();
+    waits_for(|| on_phone().is_some_and(|r| r.people.len() == 2), "the phone's roster").await;
+    assert_eq!(people(&on_phone().unwrap()), people(&roster));
+
+    // Muted, its talking goes nowhere (MOB-246).
+    engine.talk(true);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(heard(&bob, 1), (0, 0));
+
+    // Unmuted, the Mac hears it, and its audio goes over UDP (MOB-245).
+    link.set_muted(false);
+    ears.state(|s| !s.muted).await;
+    hears(&bob, 1, 40, 40).await;
+    waits_for(|| link.over_udp(), "the phone's audio over UDP").await;
+    my_call(&bob, |c| c.is_some_and(|c| c.level(1) > 0.2)).await;
+
+    // The Mac talks: the phone plays it, and shows his level (MOB-244).
+    bob.calls().set_muted(false);
+    my_call(&bob, |c| c.is_some_and(|c| !c.muted)).await;
+    assert!(bob.calls().feed(&talking()));
+    ears.state(|s| s.levels.iter().any(|l| l.slot == 0 && l.level > 0.2))
+        .await;
+    waits_for(|| engine.loudest() > 0.02, "the phone to play the Mac").await;
+
+    // Muted again: what was on its way arrives, then nothing more reaches
+    // the Mac.
+    link.set_muted(true);
+    ears.state(|s| s.muted).await;
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let stopped = loop {
+        let (before, _) = heard(&bob, 1);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if heard(&bob, 1).0 == before {
+            break before;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "still hearing the muted phone");
+    };
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(heard(&bob, 1).0, stopped);
+
+    // A voice prompt on the phone shows in the roster, and goes (MOB-248).
+    link.set_prompting(true);
+    ears.state(|s| s.prompting).await;
+    app_roster(&mut bobs, &shop.id, |r| {
+        r.people.iter().any(|p| p.slot == 1 && p.prompting)
+    })
+    .await;
+    link.set_prompting(false);
+    app_roster(&mut bobs, &shop.id, |r| {
+        r.people.len() == 2 && r.people.iter().all(|p| !p.prompting)
+    })
+    .await;
+
+    // Leave: out at once, with nothing to say.
+    link.leave();
+    assert_eq!(ears.ended().await, None);
+    app_roster(&mut bobs, &shop.id, |r| r.people.len() == 1).await;
+    my_call(&bob, |c| c.is_some_and(|c| c.levels.iter().all(|(slot, _)| *slot != 1))).await;
+    drop(engine);
+}
+
+/// MOB-242, MOB-243, MOB-240: the member's Mac joining takes the phone out,
+/// which says so; an unknown project is refused in the server's words; and
+/// a server from before calls has none to join.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_is_taken_out_refused_and_kept_out_where_there_are_no_calls() {
+    let world = World::new(true);
+    let server = world.serve();
+    let shop = world.project(&server, "shop").await;
+    let (laptop, _) = signed_in(&world, &server.url, "laptop", OCTO_TOKEN, &[&shop]).await;
+
+    let ears = Arc::new(PhoneEars::default());
+    let machine = ears.connect(&server.url, &[&shop]).await;
+    let _link = ears.join(&machine, &shop.id);
+    ears.state(|s| s.phase == phone::CallPhase::In).await;
+    laptop.calls().join(&shop.id).await.unwrap();
+    assert_eq!(ears.ended().await.as_deref(), Some(phone::OTHER_DEVICE));
+
+    let refused = Arc::new(PhoneEars::default());
+    let _link = refused.join(&machine, "no-such-project");
+    assert_eq!(
+        refused.ended().await.as_deref(),
+        Some("Unknown project no-such-project")
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let before = hello_without_calls(listener, &server.url).await;
+    let old = Arc::new(PhoneEars::default());
+    let machine = old.connect(&before, &[&shop]).await;
+    let Err(phone::MachineError::Call { message, .. }) =
+        phone::CallLink::join(&machine, shop.id.clone(), Arc::clone(&old) as _)
+    else {
+        panic!("joined a call on a server without calls");
+    };
+    assert_eq!(message, nodus_remote::NO_CALLS);
 }
 
 /// The live recipe (T-96), run by hand: `cargo test -p nodus-server --test

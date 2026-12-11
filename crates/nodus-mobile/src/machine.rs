@@ -11,12 +11,13 @@
 
 use std::sync::Arc;
 
-use nodus_domain::{ServerState, Viewport};
+use nodus_domain::{Event, ServerState, Viewport};
 use nodus_remote::{CallError, DISCONNECTED, Remote, RemoteEvent, Status, TOKEN_REFUSED};
 use nodus_wire::PresenceFrame;
 use serde_json::{Map, Value};
 use tokio::task::AbortHandle;
 
+use crate::call::Calls;
 use crate::screen::{self, Screens};
 
 /// Why a call failed.
@@ -122,6 +123,8 @@ pub struct Machine {
     /// to their screens.
     passing: AbortHandle,
     screens: Screens,
+    /// Its board calls the phone is in, which its rosters go to.
+    calls: Calls,
 }
 
 #[uniffi::export]
@@ -135,6 +138,8 @@ impl Machine {
         let (remote, mut events) = Remote::start(runtime.handle(), url, token);
         let screens = Screens::default();
         let theirs = Arc::clone(&screens);
+        let calls = Calls::default();
+        let rosters = calls.clone();
         let passing = runtime
             .spawn(async move {
                 let mut connected = false;
@@ -151,6 +156,11 @@ impl Machine {
                             listener.status(status.into());
                         }
                         RemoteEvent::Event(event) => {
+                            // Who's in a call the phone is in, for its jitter
+                            // buffers; the app draws it too (MOB-247).
+                            if let Event::Call(roster) = &event {
+                                rosters.hand(roster);
+                            }
                             if !screen::hand(&theirs, &event) {
                                 listener.event(json(&event));
                             }
@@ -164,6 +174,7 @@ impl Machine {
             remote: Arc::new(remote),
             passing,
             screens,
+            calls,
         })
     }
 
@@ -261,6 +272,11 @@ impl Machine {
     /// The screens open on it, by session (MOB-145).
     pub(crate) fn screens(&self) -> Screens {
         Arc::clone(&self.screens)
+    }
+
+    /// Its board calls the phone is in (MOB-242).
+    pub(crate) fn calls(&self) -> &Calls {
+        &self.calls
     }
 }
 

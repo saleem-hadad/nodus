@@ -54,6 +54,8 @@ ring.workspace = true
 reqwest = { workspace = true, features = ["native-tls"] }
 
 [dev-dependencies]
+# The phone's side of a call (27 S19), in tests/call.rs.
+nodus-mobile.workspace = true
 nodus-remote.workspace = true
 nodus-transcripts.workspace = true
 nodus-voice.workspace = true

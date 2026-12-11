@@ -28,6 +28,7 @@ nodus-feedback = { path = "crates/nodus-feedback" }
 nodus-git = { path = "crates/nodus-git" }
 nodus-host = { path = "crates/nodus-host" }
 nodus-host-proto = { path = "crates/nodus-host-proto" }
+nodus-mobile = { path = "crates/nodus-mobile" }
 nodus-platform = { path = "crates/nodus-platform" }
 nodus-remote = { path = "crates/nodus-remote" }
 nodus-server = { path = "crates/nodus-server" }

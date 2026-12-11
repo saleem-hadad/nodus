@@ -1140,6 +1140,7 @@ impl BoardToolHandlers for StoreHandlers {
     /// RAIL-151: a rail made as New › Rail makes one, with its arrows.
     /// Asked for a brain, it gets one as `Give it a brain` gives it
     /// (RAIL-120); one that can't start leaves it simple, and says why.
+    /// 30 LAND-002: a server's rails don't land on main yet.
     fn create_rail<'a>(
         &'a self,
         project_id: &'a str,
@@ -1147,6 +1148,9 @@ impl BoardToolHandlers for StoreHandlers {
         args: &'a Value,
     ) -> BoxFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
+            if self.on_server && args.get("lands").is_some_and(|l| !l.is_null()) {
+                return Err(nodus_board::rails::landing::NOT_ON_SERVERS.into());
+            }
             let made = self.board.create_rail_from(project_id, self_id, args)?;
             let mut answer = made.answer;
             if made.brain {

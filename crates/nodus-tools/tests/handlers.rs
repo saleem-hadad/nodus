@@ -2875,6 +2875,26 @@ async fn create_rail_defaults_to_new_rails_rail_beside_the_callers_card() {
     assert_eq!(f.links().len(), 2);
 }
 
+/// 30 LAND-020, LAND-002: create_rail lands on main when asked, but not on
+/// a server's board yet.
+#[tokio::test]
+async fn create_rail_lands_on_main_when_asked_but_not_on_a_server() {
+    let f = Fixture::new();
+    let args = json!({ "name": "Building", "checks": { "commands": ["cargo test"] }, "lands": "main" });
+    let made = f.handlers.create_rail("p1", "s1", &args).await.unwrap();
+    assert_eq!(made["lands"], "main");
+    let on_server = f.handlers_with_starter(None, true);
+    let args = json!({ "name": "Shipping", "checks": { "commands": ["cargo test"] }, "lands": "main" });
+    let err = on_server.create_rail("p1", "s1", &args).await.unwrap_err();
+    assert_eq!(err.0, "Rails on a server don’t land on main yet");
+    // Without lands, a server makes it as before.
+    let made = on_server
+        .create_rail("p1", "s1", &json!({ "name": "Shipping", "lands": null }))
+        .await
+        .unwrap();
+    assert!(made.get("lands").is_none());
+}
+
 /// RAIL-151, RAIL-120: asked for a brain, the core gives it one as Give it
 /// a brain does; one that can't start leaves it simple, and says why.
 #[tokio::test]

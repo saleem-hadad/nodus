@@ -35,15 +35,20 @@ pub const FIX_SCHEMA: &str = r#"{"type":"object","properties":{"setup":{"type":"
 /// CHECK-084: the first paragraph every run but the fix starts with.
 const ABOUT_CHECKS: &str = "You choose the checks for a rail on Nodus, a board of Claude Code sessions for one project. A rail is a work queue: a Claude Code session does each ticket on it in its own worktree and opens a pull request. Before a ticket counts as done, Nodus runs the rail's checks itself.";
 
-/// CHECK-084: what a check is, as every run but the fix says it.
-const CHECKS_LINE: &str = "- checks: each a command (a shell line run in the ticket's worktree, as the project really runs it, never a watch mode or anything that waits for input) or an agent (a sentence a fresh Claude judges by reading the changes and the pull request, for what no command can check; never whether the work does what the ticket asked, which its session reports itself), with name a short name for a command, such as cargo clippy, ciOnly for a command that only runs in CI, and careful for an agent check that needs a closer look.";
+/// 30 LAND-023: [`ABOUT_CHECKS`] on a rail that lands on main, which needs
+/// a command that runs here (LAND-002).
+const ABOUT_LANDING_CHECKS: &str = "You choose the checks for a rail on Nodus, a board of Claude Code sessions for one project. A rail is a work queue: a Claude Code session does each ticket on it in its own worktree. This rail lands each ticket on the default branch without a pull request: Nodus brings the ticket's commits up to date with the default branch, runs the rail's checks on them itself, and pushes them only when they pass. So its checks always keep at least one command that runs here, not ciOnly.";
 
-/// CHECK-084: `Write:` and its lines, after the first paragraph.
-const WRITE_CHECKS: &str = "Write:
-- before: one shell line that sets a fresh worktree up on this machine before the commands, such as installing packages or starting a database. Empty when nothing's needed, and never what only CI's machines need, such as installing a toolchain.
-- checks: each a command (a shell line run in the ticket's worktree, as the project really runs it, never a watch mode or anything that waits for input) or an agent (a sentence a fresh Claude judges by reading the changes and the pull request, for what no command can check; never whether the work does what the ticket asked, which its session reports itself), with name a short name for a command, such as cargo clippy, ciOnly for a command that only runs in CI, and careful for an agent check that needs a closer look.
-- ci: true when the repository runs CI on pull requests and this rail should wait for it.
-- from: the files you read them from, in a few words.";
+/// CHECK-084: `Write:`'s line for the Before line.
+const BEFORE_LINE: &str = "- before: one shell line that sets a fresh worktree up on this machine before the commands, such as installing packages or starting a database. Empty when nothing's needed, and never what only CI's machines need, such as installing a toolchain.";
+
+/// CHECK-084: `Write:`'s line for CI: on a pull request, or (30 LAND-023)
+/// on the default branch after a ticket lands.
+const CI_LINE: &str = "- ci: true when the repository runs CI on pull requests and this rail should wait for it.";
+const CI_LANDING_LINE: &str = "- ci: true when the repository runs CI on pushes to the default branch and this rail should follow it after each ticket lands.";
+
+/// CHECK-084: `Write:`'s last line.
+const FROM_LINE: &str = "- from: the files you read them from, in a few words.";
 
 /// CHECK-084: the last paragraph of choosing a rail's checks.
 const CHOOSE_WHAT_FITS: &str = "Choose what fits the rail's job: a rail that builds or fixes code runs the project's format, lint, build and test commands; a rail that reviews might only wait for CI, or have one agent check. Take the commands from CLAUDE.md, AGENTS.md, the CI workflows and the package scripts. Be quick: read only what you need.";
@@ -54,19 +59,53 @@ const ADD_ONE: &str = "The user wrote a check to add, in words. Write it as one 
 /// CHECK-086: what changing the checks asks, after the first paragraph.
 const CHANGE_THEM: &str = "The user wrote how to change the rail's checks. Write them all as they should be: change only what the user asks for, and keep every other line as it is.";
 
-/// CHECK-084: `Add checks`'s system prompt.
-pub fn choose_system_prompt() -> String {
-    format!("{ABOUT_CHECKS}\n\n{WRITE_CHECKS}\n\n{CHOOSE_WHAT_FITS}")
+/// CHECK-084: the first paragraph, for a rail that lands on main or not.
+fn about_checks(lands: bool) -> &'static str {
+    if lands { ABOUT_LANDING_CHECKS } else { ABOUT_CHECKS }
+}
+
+/// CHECK-084: what a check is, as every run but the fix says it. An agent
+/// check reads the pull request, or (30 LAND-023) on a rail that lands on
+/// main, the session's report.
+fn checks_line(lands: bool) -> String {
+    let reads = if lands {
+        "the changes and the session's report"
+    } else {
+        "the changes and the pull request"
+    };
+    format!(
+        "- checks: each a command (a shell line run in the ticket's worktree, as the project really runs it, never a watch mode or anything that waits for input) or an agent (a sentence a fresh Claude judges by reading {reads}, for what no command can check; never whether the work does what the ticket asked, which its session reports itself), with name a short name for a command, such as cargo clippy, ciOnly for a command that only runs in CI, and careful for an agent check that needs a closer look."
+    )
+}
+
+/// CHECK-084: `Write:` and its lines, after the first paragraph.
+fn write_checks(lands: bool) -> String {
+    let ci = if lands { CI_LANDING_LINE } else { CI_LINE };
+    format!("Write:\n{BEFORE_LINE}\n{}\n{ci}\n{FROM_LINE}", checks_line(lands))
+}
+
+/// CHECK-084: `Add checks`'s system prompt, for a rail that lands on main
+/// (30 LAND-023) or not.
+pub fn choose_system_prompt(lands: bool) -> String {
+    format!(
+        "{}\n\n{}\n\n{CHOOSE_WHAT_FITS}",
+        about_checks(lands),
+        write_checks(lands)
+    )
 }
 
 /// CHECK-085: `Add a check…`'s system prompt.
-pub fn add_system_prompt() -> String {
-    format!("{ABOUT_CHECKS}\n\n{ADD_ONE}\n\n{CHECKS_LINE}")
+pub fn add_system_prompt(lands: bool) -> String {
+    format!("{}\n\n{ADD_ONE}\n\n{}", about_checks(lands), checks_line(lands))
 }
 
 /// CHECK-086: `Change them…`'s system prompt.
-pub fn change_system_prompt() -> String {
-    format!("{ABOUT_CHECKS}\n\n{CHANGE_THEM}\n\n{WRITE_CHECKS}\n\n{CHOOSE_WHAT_FITS}")
+pub fn change_system_prompt(lands: bool) -> String {
+    format!(
+        "{}\n\n{CHANGE_THEM}\n\n{}\n\n{CHOOSE_WHAT_FITS}",
+        about_checks(lands),
+        write_checks(lands)
+    )
 }
 
 /// CHECK-088: the setup's fix's system prompt (verbatim).
@@ -85,14 +124,15 @@ pub const WORDS_MAX: usize = 300;
 pub const WHY_MAX: usize = 300;
 
 /// What `Add checks` is asked with (CHECK-084): the rail's name, its line
-/// as RAIL-180 writes it, and the names of the rails whose arrows lead
-/// into and out of it.
+/// as RAIL-180 writes it, the names of the rails whose arrows lead into and
+/// out of it, and whether it lands on main (30 LAND-023).
 #[derive(Debug, Clone, Copy)]
 pub struct ChecksAsk<'a> {
     pub name: &'a str,
     pub line: &'a str,
     pub from: &'a [String],
     pub to: &'a [String],
+    pub lands: bool,
 }
 
 /// Which of part D's runs failed, for its words (CHECK-087).
@@ -160,9 +200,10 @@ pub fn choose_prompt(ask: &ChecksAsk<'_>) -> String {
 
 /// CHECK-085: a rail's checks as `Add a check…` and `Change them…` tell
 /// Claude about them: `Its checks now:` and a line each, `Before: <line>`
-/// with one, and whether it waits for CI. `Its checks now: none.` with
-/// none.
-pub fn checks_now(checks: Option<&RailChecks>) -> String {
+/// with one, and whether it waits for CI, or (30 LAND-023) on a rail that
+/// lands on main, follows CI on the default branch. `Its checks now:
+/// none.` with none.
+pub fn checks_now(checks: Option<&RailChecks>, lands: bool) -> String {
     let Some(checks) = checks.filter(|c| c.any() || c.before.is_some()) else {
         return "Its checks now: none.".to_owned();
     };
@@ -179,23 +220,24 @@ pub fn checks_now(checks: Option<&RailChecks>) -> String {
     if let Some(before) = checks.before.as_deref().filter(|b| !b.is_empty()) {
         out.push_str(&format!("\nBefore: {before}"));
     }
-    out.push_str(if checks.ci {
-        "\nIt waits for CI on the pull request."
-    } else {
-        "\nIt doesn’t wait for CI."
+    out.push_str(match (checks.ci, lands) {
+        (true, false) => "\nIt waits for CI on the pull request.",
+        (true, true) => "\nIt follows CI on the default branch after each ticket lands.",
+        (false, _) => "\nIt doesn’t wait for CI.",
     });
     out
 }
 
 /// CHECK-085, CHECK-086: the prompt of `Add a check…` (`add`) or `Change
-/// them…`, with the user's words and the rail's checks as they are.
-pub fn change_prompt(name: &str, words: &str, checks: Option<&RailChecks>, add: bool) -> String {
+/// them…`, with the user's words and the rail's checks as they are, on a
+/// rail that lands on main (`lands`) or not.
+pub fn change_prompt(name: &str, words: &str, checks: Option<&RailChecks>, add: bool, lands: bool) -> String {
     let ask = if add {
         format!("Add a check to the rail “{name}”. The user wrote:")
     } else {
         format!("Change the checks of the rail “{name}”. The user wrote:")
     };
-    format!("{ask}\n\n{words}\n\n{}", checks_now(checks))
+    format!("{ask}\n\n{words}\n\n{}", checks_now(checks, lands))
 }
 
 /// CHECK-088: what the setup's fix hears of a step that didn't pass, as a
@@ -235,17 +277,17 @@ pub fn fix_prompt(name: &str, before: Option<&str>, steps: &[&CheckStep]) -> Str
 
 /// CHECK-084: `Add checks`'s `claude` arguments.
 pub fn choose_args(ask: &ChecksAsk<'_>) -> Vec<String> {
-    headless_args(CHECKS_SCHEMA, &choose_system_prompt(), &choose_prompt(ask))
+    headless_args(CHECKS_SCHEMA, &choose_system_prompt(ask.lands), &choose_prompt(ask))
 }
 
 /// CHECK-085, CHECK-086: `Add a check…`'s (`add`) or `Change them…`'s
 /// `claude` arguments.
-pub fn change_args(name: &str, words: &str, checks: Option<&RailChecks>, add: bool) -> Vec<String> {
-    let prompt = change_prompt(name, words, checks, add);
+pub fn change_args(name: &str, words: &str, checks: Option<&RailChecks>, add: bool, lands: bool) -> Vec<String> {
+    let prompt = change_prompt(name, words, checks, add, lands);
     if add {
-        headless_args(ADD_SCHEMA, &add_system_prompt(), &prompt)
+        headless_args(ADD_SCHEMA, &add_system_prompt(lands), &prompt)
     } else {
-        headless_args(CHECKS_SCHEMA, &change_system_prompt(), &prompt)
+        headless_args(CHECKS_SCHEMA, &change_system_prompt(lands), &prompt)
     }
 }
 
@@ -413,7 +455,8 @@ pub async fn choose_checks(
 }
 
 /// `rails:change-checks` with `add` (CHECK-085): the check the user's words
-/// make, and the Before line it needs, in the project's folder.
+/// make, and the Before line it needs, in the project's folder, for a rail
+/// that lands on main (`lands`) or not.
 pub async fn add_check(
     runner: &dyn Runner,
     env: &Env,
@@ -421,13 +464,16 @@ pub async fn add_check(
     name: &str,
     words: &str,
     checks: Option<&RailChecks>,
+    lands: bool,
 ) -> Result<AddedCheck, ChecksError> {
-    let (stdout, stderr, code) = run(runner, env, repo_path, change_args(name, words, checks, true)).await?;
+    let args = change_args(name, words, checks, true, lands);
+    let (stdout, stderr, code) = run(runner, env, repo_path, args).await?;
     read_added(&stdout, &stderr, code)
 }
 
 /// `rails:change-checks` (CHECK-086): the rail's checks as the user's words
-/// change them, in the project's folder.
+/// change them, in the project's folder, for a rail that lands on main
+/// (`lands`) or not.
 pub async fn change_checks(
     runner: &dyn Runner,
     env: &Env,
@@ -435,8 +481,10 @@ pub async fn change_checks(
     name: &str,
     words: &str,
     checks: Option<&RailChecks>,
+    lands: bool,
 ) -> Result<RailChecks, ChecksError> {
-    let (stdout, stderr, code) = run(runner, env, repo_path, change_args(name, words, checks, false)).await?;
+    let args = change_args(name, words, checks, false, lands);
+    let (stdout, stderr, code) = run(runner, env, repo_path, args).await?;
     read_checks(&stdout, &stderr, code)
 }
 
@@ -483,7 +531,7 @@ mod tests {
 
     #[test]
     fn check_084_check_086_tell_claude_what_checks_are() {
-        let choose = choose_system_prompt();
+        let choose = choose_system_prompt(false);
         assert!(choose.starts_with(
             "You choose the checks for a rail on Nodus, a board of Claude Code sessions for one project. A rail is a work queue: a Claude Code session does each ticket on it in its own worktree and opens a pull request. Before a ticket counts as done, Nodus runs the rail's checks itself.\n\nWrite:\n- before: one shell line that sets a fresh worktree up on this machine before the commands,"
         ));
@@ -491,14 +539,56 @@ mod tests {
         assert!(choose.ends_with("Take the commands from CLAUDE.md, AGENTS.md, the CI workflows and the package scripts. Be quick: read only what you need."));
         assert_eq!(choose.matches("\n\n").count(), 2);
         assert_eq!(choose.matches("\n- ").count(), 4);
-        let add = add_system_prompt();
+        let add = add_system_prompt(false);
         assert!(add.starts_with(ABOUT_CHECKS));
         assert!(add.contains("\n\nThe user wrote a check to add, in words. Write it as one check, as it should run in this repository, and the Before line, as it is unless the new check needs more set up.\n\n- checks: each a command"));
         assert!(add.ends_with("careful for an agent check that needs a closer look."));
-        let change = change_system_prompt();
+        let change = change_system_prompt(false);
         assert!(change.starts_with(&format!("{ABOUT_CHECKS}\n\nThe user wrote how to change the rail's checks. Write them all as they should be: change only what the user asks for, and keep every other line as it is.\n\nWrite:\n")));
         assert!(change.ends_with(CHOOSE_WHAT_FITS));
-        assert!(WRITE_CHECKS.contains(CHECKS_LINE));
+        assert!(write_checks(false).contains(&checks_line(false)));
+    }
+
+    #[test]
+    fn land_023_a_landing_rails_checks_keep_a_command_and_follow_ci_on_main() {
+        let choose = choose_system_prompt(true);
+        assert!(choose.starts_with(
+            "You choose the checks for a rail on Nodus, a board of Claude Code sessions for one project. A rail is a work queue: a Claude Code session does each ticket on it in its own worktree. This rail lands each ticket on the default branch without a pull request: Nodus brings the ticket's commits up to date with the default branch, runs the rail's checks on them itself, and pushes them only when they pass. So its checks always keep at least one command that runs here, not ciOnly.\n\nWrite:\n- before:"
+        ));
+        assert!(choose.contains(
+            "or an agent (a sentence a fresh Claude judges by reading the changes and the session's report, for what no command can check;"
+        ));
+        assert!(choose.contains(
+            "\n- ci: true when the repository runs CI on pushes to the default branch and this rail should follow it after each ticket lands.\n- from:"
+        ));
+        assert!(choose.ends_with(CHOOSE_WHAT_FITS));
+        for prompt in [choose, add_system_prompt(true), change_system_prompt(true)] {
+            assert!(prompt.starts_with(ABOUT_LANDING_CHECKS));
+            assert!(!prompt.contains("pull request."), "{prompt}");
+            assert!(!prompt.contains("the changes and the pull request"), "{prompt}");
+        }
+        assert_eq!(choose_system_prompt(true).matches("\n\n").count(), 2);
+        assert_eq!(choose_system_prompt(true).matches("\n- ").count(), 4);
+        // Its checks now follow CI on the default branch.
+        let mut checks = rail_checks();
+        assert!(
+            checks_now(Some(&checks), true).ends_with("\nIt follows CI on the default branch after each ticket lands.")
+        );
+        checks.ci = false;
+        assert!(checks_now(Some(&checks), true).ends_with("\nIt doesn’t wait for CI."));
+        // Asked about a landing rail, each run says so.
+        let ask = ChecksAsk {
+            name: "Building",
+            line: "- Building: a fresh session for each ticket, 2 at a time, simple.",
+            from: &[],
+            to: &[],
+            lands: true,
+        };
+        assert_eq!(choose_args(&ask)[18], choose_system_prompt(true));
+        let add = change_args("Building", "x", Some(&checks), true, true);
+        assert_eq!(add[18], add_system_prompt(true));
+        let change = change_args("Building", "x", Some(&checks), false, true);
+        assert_eq!(change[18], change_system_prompt(true));
     }
 
     #[test]
@@ -509,6 +599,7 @@ mod tests {
             line,
             from: &[],
             to: &[],
+            lands: false,
         };
         assert_eq!(
             choose_prompt(&alone),
@@ -529,7 +620,7 @@ mod tests {
         let args = choose_args(&alone);
         assert_eq!(&args[..3], ["-p", "--model", "sonnet"]);
         assert_eq!(args[14], CHECKS_SCHEMA);
-        assert_eq!(args[18], choose_system_prompt());
+        assert_eq!(args[18], choose_system_prompt(false));
         assert_eq!(args[19], choose_prompt(&alone));
         assert_eq!(args.len(), 20);
     }
@@ -561,7 +652,7 @@ mod tests {
     fn check_085_check_086_ask_with_the_words_and_the_checks_now() {
         let checks = rail_checks();
         assert_eq!(
-            change_prompt("Building", "lint it too", Some(&checks), true),
+            change_prompt("Building", "lint it too", Some(&checks), true, false),
             "Add a check to the rail “Building”. The user wrote:\n\nlint it too\n\nIts checks now:\n\
              - command: npm test\n\
              - command, CI only: npm run e2e\n\
@@ -571,21 +662,21 @@ mod tests {
              It waits for CI on the pull request."
         );
         assert_eq!(
-            change_prompt("Building", "drop the agent checks", None, false),
+            change_prompt("Building", "drop the agent checks", None, false, false),
             "Change the checks of the rail “Building”. The user wrote:\n\ndrop the agent checks\n\nIts checks now: none."
         );
         let mut no_ci = checks.clone();
         (no_ci.ci, no_ci.before, no_ci.list) = (false, None, no_ci.list[..1].to_vec());
         assert_eq!(
-            checks_now(Some(&no_ci)),
+            checks_now(Some(&no_ci), false),
             "Its checks now:\n- command: npm test\nIt doesn’t wait for CI."
         );
-        let add = change_args("Building", "x", Some(&checks), true);
-        assert_eq!((add[14].as_str(), &add[18]), (ADD_SCHEMA, &add_system_prompt()));
-        let change = change_args("Building", "x", Some(&checks), false);
+        let add = change_args("Building", "x", Some(&checks), true, false);
+        assert_eq!((add[14].as_str(), &add[18]), (ADD_SCHEMA, &add_system_prompt(false)));
+        let change = change_args("Building", "x", Some(&checks), false, false);
         assert_eq!(
             (change[14].as_str(), &change[18]),
-            (CHECKS_SCHEMA, &change_system_prompt())
+            (CHECKS_SCHEMA, &change_system_prompt(false))
         );
     }
 
@@ -879,6 +970,7 @@ mod tests {
             line,
             from: &[],
             to: &[],
+            lands: false,
         };
         eprintln!("rails:draft-checks “Building”");
         match choose_checks(&Printing, &env, &dir, &ask).await {

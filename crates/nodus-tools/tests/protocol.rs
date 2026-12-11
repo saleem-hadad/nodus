@@ -527,7 +527,7 @@ async fn tools_let_every_session_mark_a_ticket_done() {
         .clone();
     assert_eq!(
         tool["description"],
-        "Marks a ticket on a rail on this session’s Nodus board done, as its Mark done does, with your report: a two- or three-sentence summary of what was done, and the pull requests’ URLs. A session working on it is stopped first. Then its rail’s arrows send it on to the next rails; send_to picks which of them it goes to, and [] keeps it done on this rail. Use it when the user asks for a ticket to be marked done, such as one whose work was finished after its try ended. Not for the ticket you’re working on: report on that one with finish_ticket."
+        "Marks a ticket on a rail on this session’s Nodus board done, as its Mark done does, with your report: a two- or three-sentence summary of what was done, and the pull requests’ URLs, none on a rail that lands on main. A session working on it is stopped first. Then its rail’s arrows send it on to the next rails; send_to picks which of them it goes to, and [] keeps it done on this rail. Use it when the user asks for a ticket to be marked done, such as one whose work was finished after its try ended. Not for the ticket you’re working on: report on that one with finish_ticket."
     );
     assert_eq!(tool["inputSchema"]["required"], json!(["ticket", "summary"]));
     let inputs: Vec<&str> = tool["inputSchema"]["properties"]
@@ -1130,7 +1130,23 @@ async fn tools_describe_create_rail_and_the_instructions_name_it() {
     let keys: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
     assert_eq!(
         keys,
-        ["name", "job", "processor", "pace", "brain", "checks", "after", "at"]
+        [
+            "name",
+            "job",
+            "processor",
+            "pace",
+            "brain",
+            "checks",
+            "lands",
+            "after",
+            "at"
+        ]
+    );
+    // 30 LAND-020: it lands on main only when asked to.
+    assert_eq!(schema["properties"]["lands"]["enum"], json!(["main"]));
+    assert_eq!(
+        schema["properties"]["lands"]["description"],
+        "main to land each ticket on the default branch after the rail’s checks, instead of opening a pull request; needs command checks. Only when the user asks for it. Leave it out and each ticket opens a pull request."
     );
     assert_eq!(
         schema["properties"]["processor"]["enum"],

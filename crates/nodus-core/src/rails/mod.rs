@@ -1092,6 +1092,7 @@ impl RailsApi<'_> {
                     line: &asked.line,
                     from: &asked.from,
                     to: &asked.to,
+                    lands: asked.rail.lands_on_main(),
                 };
                 let checks = nodus_actions::choose_checks(&*inner.runner, &env, &repo, &ask)
                     .await
@@ -1152,12 +1153,12 @@ impl RailsApi<'_> {
                     .ok_or_else(|| CommandError::new(CHANNEL, RAIL_GONE))?;
                 let repo = self.repo(CHANNEL, project_id)?;
                 let env = self.nodus.env().await;
-                let (name, was) = (asked.name.as_str(), asked.checks.as_ref());
+                let (name, was, lands) = (asked.name.as_str(), asked.checks.as_ref(), asked.lands_on_main());
                 let failed = |err: nodus_actions::ChecksError| {
                     CommandError::new(CHANNEL, err.message(nodus_actions::ChecksRun::Change))
                 };
                 let checks = if add {
-                    let added = nodus_actions::add_check(&*inner.runner, &env, &repo, name, &words, was)
+                    let added = nodus_actions::add_check(&*inner.runner, &env, &repo, name, &words, was, lands)
                         .await
                         .map_err(failed)?;
                     let mut checks = was.cloned().unwrap_or_default();
@@ -1172,7 +1173,7 @@ impl RailsApi<'_> {
                     }
                     checks
                 } else {
-                    nodus_actions::change_checks(&*inner.runner, &env, &repo, name, &words, was)
+                    nodus_actions::change_checks(&*inner.runner, &env, &repo, name, &words, was, lands)
                         .await
                         .map_err(failed)?
                 };

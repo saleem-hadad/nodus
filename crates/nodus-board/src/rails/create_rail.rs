@@ -3,18 +3,20 @@
 //! job, processor and pace a session gives it and arrows to rails already
 //! there, beside the session's card, near a point or inside a frame. A
 //! brain, when it's asked for, is the core's to start, as `Give it a brain`
-//! starts one (RAIL-120).
+//! starts one (RAIL-120). It lands its tickets on main only when the call
+//! says so (30 LAND-020), as LAND-002 lets a rail.
 //!
 //! As the drawing tools do, it checks everything it's given before it
 //! changes anything, so a call that fails leaves the board as it was.
 
 use nodus_domain::js::{self, trim};
 use nodus_domain::{
-    BoardLink, BoardRail, CheckKind, InkColor, LinkEnd, RailCheck, RailChecks, RailProcessor, Rect, Transfer,
+    BoardLink, BoardRail, CheckKind, InkColor, Lands, LinkEnd, RailCheck, RailChecks, RailProcessor, Rect, Transfer,
 };
 use nodus_store::BoardState;
 use serde_json::{Map, Value};
 
+use super::landing::{self, FRESH_ONLY, NEEDS_CHECKS};
 use super::order::Tickets;
 use super::tools::{rail_json, rail_named, rails_of};
 use super::{PACE_RANGE, SIZE, put_rail, rail_obstacles, rail_rects, room_for_a_rail};
@@ -28,6 +30,7 @@ const PROCESSOR: &str = "processor must be fresh (a fresh session for each ticke
 const CHECKS: &str =
     "checks must be {\"before\": …, \"commands\": […]}: what Nodus runs in each ticket’s worktree before it’s done";
 const COMMANDS: &str = "checks.commands must be a list of shell lines, such as [\"cargo test\"]";
+const LANDS: &str = "lands must be main, to land each ticket on the default branch; leave it out for pull requests";
 
 /// What `create_rail` made: what it answers, the rail's id, and whether
 /// it's to have a brain, which the core starts (RAIL-120).
@@ -131,6 +134,30 @@ fn checks(args: &Value) -> Result<Option<RailChecks>, String> {
     super::checks::cleaned(&given, None)
 }
 
+/// 30 LAND-020: `lands`, `"main"` or left out.
+fn lands(args: &Value) -> Result<Option<Lands>, String> {
+    match args.get("lands") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_str()
+            .map(trim)
+            .and_then(Lands::parse)
+            .map(Some)
+            .ok_or_else(|| LANDS.to_owned()),
+    }
+}
+
+/// 30 LAND-002: why a rail made with these can't land, with what to change.
+fn landing_refusal(processor: RailProcessor, checks: Option<&RailChecks>, lands: Option<Lands>) -> Option<String> {
+    let mut rail = BoardRail::new("", "", 0.0, 0.0, 0.0);
+    (rail.processor, rail.checks, rail.lands) = (processor, checks.cloned(), lands);
+    landing::refusal(&rail).map(|why| match why {
+        NEEDS_CHECKS => format!("{why}: give it checks.commands, or leave lands out"),
+        FRESH_ONLY => format!("{why}: leave processor out, or leave lands out"),
+        _ => why.to_owned(),
+    })
+}
+
 fn brain(args: &Value) -> Result<bool, String> {
     match args.get("brain") {
         None | Some(Value::Null) => Ok(false),
@@ -217,6 +244,10 @@ fn create(board: &mut BoardState, self_id: &str, args: &Value, now: f64) -> Resu
     let name = name(board, args)?;
     let (job, processor, pace, brain) = (job(args)?, processor(args)?, pace(args)?, brain(args)?);
     let checks = checks(args)?;
+    let lands = lands(args)?;
+    if let Some(why) = landing_refusal(processor, checks.as_ref(), lands) {
+        return Err(why);
+    }
     let after = after(board, args)?;
     let at = tool_at(board, args)?;
     room_for_a_rail(board).map_err(|err| err.to_string())?;
@@ -261,6 +292,7 @@ fn create(board: &mut BoardState, self_id: &str, args: &Value, now: f64) -> Resu
     rail.processor = processor;
     rail.pace = pace;
     rail.checks = checks;
+    rail.lands = lands;
     let rail = rail.clone();
     let links: Vec<BoardLink> = after
         .iter()

@@ -306,7 +306,14 @@ impl Board {
     /// RAIL-082: a ticket needing the user, with why (up to 300 units). Its
     /// rail's brain hears of it (RAIL-124).
     pub fn ticket_needs_you(&self, project_id: &str, ticket_id: &str, reason: &str) {
-        self.needs_you_as(project_id, ticket_id, reason, RailEventKind::NeedsYou);
+        self.needs_you_as(project_id, ticket_id, reason, RailEventKind::NeedsYou, None);
+    }
+
+    /// 30 LAND-014: a ticket git wouldn't land needs the user, with why;
+    /// its rail's brain hears it couldn't land (LAND-022).
+    pub fn ticket_couldnt_land(&self, project_id: &str, ticket_id: &str, reason: &str) {
+        let heard = super::brain::couldnt_land_text(reason);
+        self.needs_you_as(project_id, ticket_id, reason, RailEventKind::NeedsYou, Some(&heard));
     }
 
     /// RAIL-126: a failed try on a rail with a brain: the ticket needs the
@@ -318,10 +325,11 @@ impl Board {
         } else {
             RailEventKind::NeedsYou
         };
-        self.needs_you_as(project_id, ticket_id, reason, kind);
+        self.needs_you_as(project_id, ticket_id, reason, kind, None);
     }
 
-    fn needs_you_as(&self, project_id: &str, ticket_id: &str, reason: &str, kind: RailEventKind) {
+    /// The brain hears `heard`, or else `kind`'s words with the reason.
+    fn needs_you_as(&self, project_id: &str, ticket_id: &str, reason: &str, kind: RailEventKind, heard: Option<&str>) {
         let reason = slice_utf16(trim(reason), 0, BoardTicket::REASON_MAX);
         let now = self.now();
         let changed = self.store.update(|state| {
@@ -332,7 +340,8 @@ impl Board {
             t.status = TicketStatus::NeedsYou;
             t.reason = Some(reason.clone());
             let rail = t.rail.clone();
-            super::brain::heard(board, &rail, ticket_id, kind, &reason, now);
+            let heard = heard.map_or_else(|| super::brain::event_text(kind, &reason), str::to_owned);
+            super::brain::heard_as(board, &rail, ticket_id, kind, heard, now);
             // VIEW-178: and the brain of the view it was made in.
             super::held::heard_needs_you(board, ticket_id, &reason, now);
             true

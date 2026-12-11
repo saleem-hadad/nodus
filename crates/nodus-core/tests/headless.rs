@@ -5323,7 +5323,7 @@ async fn rails_claude_chooses_and_changes_a_rails_checks() {
     assert_eq!(set.change.rails.len(), 1);
     assert_eq!(set.change.rails[0].0.as_ref().map(|r| r.checks.clone()), Some(None));
     // CHECK-084: asked about the rail, read-only, in the project's folder.
-    let asked = asked_with(&log, &nodus_actions::choose_system_prompt());
+    let asked = asked_with(&log, &nodus_actions::choose_system_prompt(false));
     assert_eq!(asked.len(), 2, "the stand-in logs only the runs it answers");
     let args = asked.last().unwrap();
     assert_eq!(&args[..3], ["-p", "--model", "sonnet"]);
@@ -5353,7 +5353,7 @@ async fn rails_claude_chooses_and_changes_a_rails_checks() {
         (CheckKind::Agent, "The PR shows the change in light and dark", true)
     );
     assert_eq!((checks.list.len(), checks.before.as_deref()), (4, Some("npm ci")));
-    let asked = asked_with(&log, &nodus_actions::add_system_prompt());
+    let asked = asked_with(&log, &nodus_actions::add_system_prompt(false));
     assert_eq!(
         asked[0].last().unwrap(),
         "Add a check to the rail “Building”. The user wrote:\n\nscreenshots in light and dark\n\nIts checks now:\n\
@@ -5389,7 +5389,7 @@ async fn rails_claude_chooses_and_changes_a_rails_checks() {
     assert_eq!(lines, ["npm test", "npm run e2e"]);
     assert_eq!(checks.list[0].id, test_id);
     assert_eq!(checks.list[0].name.as_deref(), Some("npm test"), "its name stays");
-    let asked = asked_with(&log, &nodus_actions::change_system_prompt());
+    let asked = asked_with(&log, &nodus_actions::change_system_prompt(false));
     assert!(
         asked[0]
             .last()

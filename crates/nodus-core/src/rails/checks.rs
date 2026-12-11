@@ -398,6 +398,7 @@ impl Nodus {
                 }
             }
             Some(RunEnded::NeedsYou(reason)) => board.ticket_needs_you(project_id, ticket_id, &reason),
+            Some(RunEnded::CouldntLand(reason)) => board.ticket_couldnt_land(project_id, ticket_id, &reason),
             Some(RunEnded::Conflict(retry)) => {
                 if let Err(err) = self.hand_over(project_id, &retry).await {
                     let why = format!("Couldn’t start its session: {}", err.message());

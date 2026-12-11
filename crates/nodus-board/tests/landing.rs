@@ -3,7 +3,7 @@
 //! rail is told to commit and not push, its run of the rail's checks comes
 //! between `Up to date with main` and `Land on main`, and the run ends done
 //! with what landed, back in its session after a conflict with no try
-//! spent, or the user's.
+//! spent, or the user's, its rail's brain hearing which (part B).
 
 #![allow(clippy::needless_pass_by_value)]
 
@@ -17,8 +17,8 @@ use nodus_board::rails::setup::{rail_patch, settle_step};
 use nodus_board::rails::text::{self, Checkout, FINISH_RULES, FINISH_RULES_LANDING};
 use nodus_board::rails::{NewTicket, RailPatch};
 use nodus_domain::{
-    BoardRail, BoardTicket, CheckEnd, CheckState, CheckStepKind, Landed, Lands, RailProcessor, TicketStatus,
-    TicketWorktree,
+    BoardRail, BoardTicket, CheckEnd, CheckState, CheckStepKind, DraftedRail, Landed, Lands, RailDraft, RailProcessor,
+    TicketStatus, TicketWorktree,
 };
 use serde_json::json;
 
@@ -382,7 +382,7 @@ async fn land_014_a_push_git_refused_needs_the_user() {
     assert_eq!(
         f.board
             .end_landing("p", &t.id, run.at, &Landing::CouldntLand(why.into())),
-        Some(RunEnded::NeedsYou(why.into()))
+        Some(RunEnded::CouldntLand(why.into()))
     );
     let t = f.board.ticket("p", &t.id).unwrap();
     assert_eq!(
@@ -391,6 +391,134 @@ async fn land_014_a_push_git_refused_needs_the_user() {
         "the core says it needs you"
     );
     assert_eq!(t.check_run.unwrap().end, Some(CheckEnd::CouldntLand));
+}
+
+#[tokio::test]
+async fn land_020_create_rail_lands_on_main_when_asked() {
+    let f = Fixture::new();
+    f.put(node(A, json!({ "x": 0, "y": 0, "createdByApp": true })));
+    let args = json!({ "name": "Building", "checks": { "commands": ["cargo test"] }, "lands": "main" });
+    let made = f.board.create_rail_from("p", A, &args).unwrap();
+    assert_eq!(made.answer["lands"], "main");
+    assert!(f.board.rail("p", &made.rail_id).unwrap().lands_on_main());
+    assert_eq!(f.board.list_rails("p")["rails"][0]["lands"], "main");
+    // A rail whose tickets open pull requests says nothing of it.
+    let review = f
+        .board
+        .create_rail_from("p", A, &json!({ "name": "Review", "lands": null }))
+        .unwrap();
+    assert!(review.answer.get("lands").is_none());
+    assert_eq!(f.board.rail("p", &review.rail_id).unwrap().lands, None);
+    // LAND-002's refusals, with what to change; nothing is made.
+    let must = "lands must be main, to land each ticket on the default branch; leave it out for pull requests";
+    for (args, said) in [
+        (
+            json!({ "name": "A", "lands": "main" }),
+            "A rail that lands on main needs checks first: give it checks.commands, or leave lands out",
+        ),
+        (
+            json!({ "name": "B", "lands": "main", "checks": { "before": "npm ci" } }),
+            "A rail that lands on main needs checks first: give it checks.commands, or leave lands out",
+        ),
+        (
+            json!({ "name": "C", "lands": "main", "processor": "session", "checks": { "commands": ["cargo test"] } }),
+            "Only a rail with a fresh session per ticket lands on main: leave processor out, or leave lands out",
+        ),
+        (json!({ "name": "D", "lands": "release" }), must),
+        (json!({ "name": "E", "lands": true }), must),
+    ] {
+        assert_eq!(f.board.create_rail_from("p", A, &args).unwrap_err(), said);
+    }
+    assert_eq!(f.board.list_rails("p")["rails"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn land_022_its_rails_brain_hears_what_landed_conflicted_or_couldnt_land() {
+    let f = Fixture::new();
+    let rail = landing_rail(&f);
+    f.put(node(C, json!({ "rail": rail.id, "createdByApp": true })));
+    f.store.update(|s| {
+        let rail = s.board_mut("p").rails.get_mut(&rail.id).unwrap();
+        rail.mode = nodus_domain::RailMode::Brain;
+        rail.brain_id = Some(C.into());
+    });
+    let heard = || {
+        f.board
+            .rail("p", &rail.id)
+            .unwrap()
+            .pending
+            .last()
+            .unwrap()
+            .text
+            .clone()
+    };
+
+    let t = reported(&f, &rail.id, A);
+    let run = f.board.start_checking("p", &t.id).unwrap();
+    let landed = Landed {
+        commit: "a1b2c3d4e5f60718".into(),
+        branch: "main".into(),
+        commits: vec!["a1b2c3d4e5f60718".into()],
+        at: NOW,
+    };
+    let ended = f.board.end_landing("p", &t.id, run.at, &Landing::Landed(landed));
+    assert_eq!(ended, Some(RunEnded::Passed));
+    assert_eq!(heard(), "landed on main as a1b2c3d");
+
+    let u = reported(&f, &rail.id, B);
+    let run = f.board.start_checking("p", &u.id).unwrap();
+    let conflict = Landing::Conflict {
+        branch: "main".into(),
+        files: vec!["src/rail.rs".into()],
+    };
+    let ended = f.board.end_landing("p", &u.id, run.at, &conflict);
+    assert!(matches!(ended, Some(RunEnded::Conflict(_))), "{ended:?}");
+    assert_eq!(heard(), "conflicts with main, back to its session");
+
+    f.store.update(|s| {
+        let ticket = s.board_mut("p").tickets.get_mut(&u.id).unwrap();
+        ticket.report = t.report.clone();
+    });
+    let run = f.board.start_checking("p", &u.id).unwrap();
+    let why = "Main kept moving";
+    let ended = f
+        .board
+        .end_landing("p", &u.id, run.at, &Landing::CouldntLand(why.into()));
+    assert_eq!(ended, Some(RunEnded::CouldntLand(why.into())));
+    f.board.ticket_couldnt_land("p", &u.id, why);
+    let u = f.board.ticket("p", &u.id).unwrap();
+    assert_eq!((u.status, u.reason.as_deref()), (TicketStatus::NeedsYou, Some(why)));
+    assert_eq!(heard(), "couldn’t land: Main kept moving");
+}
+
+#[tokio::test]
+async fn land_024_a_rails_draft_never_sets_landing_nor_ends_it() {
+    let f = Fixture::new();
+    let rail = landing_rail(&f);
+    let drafted = |name: &str, processor| DraftedRail {
+        name: name.into(),
+        job: "Build it.".into(),
+        does: "builds it".into(),
+        processor,
+        pace: 1,
+        brain: false,
+        checks: None,
+    };
+    let draft = RailDraft {
+        rail: drafted("Building", RailProcessor::Session),
+        more: vec![drafted("Review", RailProcessor::Fresh)],
+        arrows: Vec::new(),
+    };
+    let set = f.board.apply_rail_draft("p", &rail.id, &rail, &draft).unwrap();
+    // The landing rail keeps its fresh sessions; the rest of the draft applies.
+    assert_eq!(
+        (set.rail.processor, set.rail.lands, set.rail.pace),
+        (RailProcessor::Fresh, Some(Lands::Main), 1)
+    );
+    assert!(set.rail.lands_on_main());
+    // The rails it makes end with pull requests.
+    assert_eq!(set.made.len(), 1);
+    assert!(set.made.iter().all(|r| r.lands.is_none()));
 }
 
 #[tokio::test]

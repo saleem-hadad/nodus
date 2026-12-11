@@ -351,6 +351,20 @@ pub(crate) fn finish_on(
     now: f64,
     effects: &mut Effects,
 ) -> Result<BoardTicket, BoardError> {
+    finish_heard(board, ticket_id, stop_working, asking, None, now, effects)
+}
+
+/// [`finish_on`], its rail's brain hearing `heard` in place of `is done:
+/// <summary>` (30 LAND-022).
+pub(crate) fn finish_heard(
+    board: &mut BoardState,
+    ticket_id: &str,
+    stop_working: bool,
+    asking: Option<&str>,
+    heard: Option<String>,
+    now: f64,
+    effects: &mut Effects,
+) -> Result<BoardTicket, BoardError> {
     let Some(mut ticket) = board.tickets.get(ticket_id).cloned() else {
         return Err(BoardError::Invalid(TICKET_GONE.into()));
     };
@@ -367,8 +381,11 @@ pub(crate) fn finish_on(
     let working = ticket.status == TicketStatus::Working;
     outputs::ticket_done(&mut ticket, &card_prs, now);
     // RAIL-124: and its rail's brain hears of it.
-    let summary = ticket.results.summary.clone().unwrap_or_default();
-    brain::heard(board, &ticket.rail, ticket_id, RailEventKind::Done, &summary, now);
+    let heard = heard.unwrap_or_else(|| {
+        let summary = ticket.results.summary.as_deref().unwrap_or_default();
+        brain::event_text(RailEventKind::Done, summary)
+    });
+    brain::heard_as(board, &ticket.rail, ticket_id, RailEventKind::Done, heard, now);
     // VIEW-178: and the brain of the view it was made in.
     held::heard_done(board, &ticket, now);
     release_session(board, &ticket, working && stop_working, asking, effects);

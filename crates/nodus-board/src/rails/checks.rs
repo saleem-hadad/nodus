@@ -725,6 +725,9 @@ pub enum RunEnded {
     /// 30 LAND-014: its commits conflict with main: back to its session
     /// with this, no try spent.
     Conflict(super::Retry),
+    /// 30 LAND-014: git wouldn't take the push: the user's, with why, and
+    /// its rail's brain hears it couldn't land (LAND-022).
+    CouldntLand(String),
 }
 
 /// What a step of the rails finds a checking ticket to need (CHECK-026).

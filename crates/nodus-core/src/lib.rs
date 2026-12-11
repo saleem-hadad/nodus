@@ -56,6 +56,7 @@ mod board;
 mod calls;
 mod capture;
 mod consultants;
+mod continuing;
 mod coordinator;
 #[cfg(test)]
 mod core_tests;

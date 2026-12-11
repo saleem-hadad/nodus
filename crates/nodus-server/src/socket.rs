@@ -383,7 +383,8 @@ impl<G: Gate> Forwarder<G> {
             Event::Status { session_id, .. }
             | Event::AgentStatus { session_id, .. }
             | Event::Usage { session_id, .. }
-            | Event::Queue { session_id, .. } => self.watches_session(session_id),
+            | Event::Queue { session_id, .. }
+            | Event::Continuing { session_id, .. } => self.watches_session(session_id),
             Event::SummarizeProgress(progress) => self.watches_session(&progress.session_id),
             Event::BoardChanged { project_id }
             | Event::BoardToolChange { project_id, .. }

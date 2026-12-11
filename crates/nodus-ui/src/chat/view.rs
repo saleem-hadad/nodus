@@ -336,8 +336,12 @@ pub struct ChatView {
     /// (CHAT-052).
     pub(crate) handed: Vec<Handed>,
     last_status: Option<SessionStatus>,
+    /// When the session is sent `Continue.`, as last drawn (CHAT-073).
+    last_continuing: Option<Instant>,
     focus: FocusHandle,
     _poll: Option<Task<()>>,
+    /// Redraws the countdown each second while it runs (CHAT-073).
+    _count: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -443,8 +447,10 @@ impl ChatView {
             last_queue: Vec::new(),
             handed: Vec::new(),
             last_status: None,
+            last_continuing: None,
             focus: cx.focus_handle(),
             _poll: None,
+            _count: None,
             _subscriptions: subscriptions,
         };
         this.follow_status(cx);
@@ -742,6 +748,67 @@ impl ChatView {
             self.list.splice(last..last + 1, 1);
         }
         self.last_status = status;
+        self.count_down(cx);
+    }
+
+    /// When the session is sent `Continue.`, while it waits to be after a
+    /// turn that failed on a dropped connection (QUEUE-015).
+    pub(crate) fn continuing_at(&self, cx: &App) -> Option<Instant> {
+        self.state.read(cx).continuing.get(&self.session_id).copied()
+    }
+
+    /// CHAT-073: the countdown on the last error row came or went, so the
+    /// row is measured again; while it runs, it's drawn again as each
+    /// second goes.
+    fn count_down(&mut self, cx: &mut Context<'_, Self>) {
+        let at = self.continuing_at(cx);
+        if at == self.last_continuing {
+            return;
+        }
+        self.last_continuing = at;
+        if !self.rows.is_empty() {
+            let last = self.rows.len() - 1;
+            self.list.splice(last..last + 1, 1);
+        }
+        self._count = at.map(|at| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    let left = at.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    let to_next = match left.subsec_millis() {
+                        0 => 1000,
+                        ms => ms,
+                    };
+                    cx.background_executor()
+                        .timer(Duration::from_millis(u64::from(to_next)))
+                        .await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+        });
+    }
+
+    /// CHAT-073: Cancel on the countdown. The row offers Continue as before.
+    pub(crate) fn cancel_continue(&mut self, cx: &mut Context<'_, Self>) {
+        let nodus = self.state.read(cx).nodus.clone();
+        let session = self.session_id.clone();
+        self.state.update(cx, |s, cx| {
+            s.continuing.remove(&session);
+            cx.notify();
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = nodus.sessions().cancel_continue(&session).await {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(err.message().to_owned());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn set_dock(&mut self, open: bool, cx: &mut Context<'_, Self>) {

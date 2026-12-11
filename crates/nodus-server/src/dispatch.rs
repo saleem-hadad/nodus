@@ -239,6 +239,10 @@ pub(crate) async fn answer(nodus: Nodus, member: Option<String>, request: Reques
             done(channel, nodus.sessions().set_queue(&session_id, items).await)
         }
         Request::SessionEnqueue { session_id, text } => done(channel, by.sessions().enqueue(&session_id, &text).await),
+        // 16 QUEUE-018: the wait for `Continue.` is this core's.
+        Request::SessionCancelContinue { session_id } => {
+            done(channel, nodus.sessions().cancel_continue(&session_id).await)
+        }
 
         Request::ViewsCreate { project_id, opts } => done(channel, by.views().create(&project_id, &opts).await),
         Request::ViewsSave { project_id, patch } => {

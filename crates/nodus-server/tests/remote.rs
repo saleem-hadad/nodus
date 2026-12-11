@@ -1354,6 +1354,79 @@ async fn hello_without_attachments(listener: tokio::net::TcpListener, upstream: 
     (url, asked)
 }
 
+/// A hook from a server session, as its Claude Code posts it with the
+/// session's own token (SRV-143), from the environment its stand-in logged.
+async fn session_hook(world: &World, session_id: &str, event: &str, payload: serde_json::Value) {
+    let env = logged(world, &format!("env.{session_id}"), "NODUS_TOKEN=").await;
+    let var = |name: &str| {
+        env.lines()
+            .find_map(|line| line.strip_prefix(&format!("{name}=")))
+            .unwrap_or_else(|| panic!("no {name} in {env}"))
+            .to_owned()
+    };
+    let answer = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!(
+            "http://127.0.0.1:{}/hook?evt={event}&sid={session_id}",
+            var("NODUS_PORT")
+        ))
+        .header("Content-Type", "application/json")
+        .header("Authorization", format!("Bearer {}", var("NODUS_TOKEN")))
+        .body(payload.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status().as_u16(), 204);
+}
+
+/// 16 QUEUE-018: a server card whose turn ended on a dropped connection is
+/// sent `Continue.` by the server's core. The app hears the wait as
+/// `continuing` events, and its Cancel goes to the server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_card_continues_by_itself_after_a_dropped_connection() {
+    let world = World::new();
+    let server = world.serve();
+    let bare = world.bare_repo("shop");
+    world.add_project(&bare).await;
+    let app = world.app().await;
+    let mut heard = Heard::new(app.subscribe());
+    let added = within(app.servers().add(&world.url(), TOKEN)).await.unwrap();
+    heard.server_went(&added.id, ServerState::Connected, WAIT).await;
+    let theirs = within(app.servers().projects(&added.id)).await.unwrap();
+    let project = within(app.servers().link(&added.id, &theirs[0].id)).await.unwrap();
+    within(app.board().load(&project.id)).await.unwrap();
+    let card = within(app.sessions().create(&project.id, &CreateSessionOptions::default()))
+        .await
+        .unwrap();
+    let id = card.node.session_id.clone();
+    let dropped =
+        json!({ "error": "server_error", "last_assistant_message": "API Error: Connection lost mid-response" });
+    let wait = |wait_ms: Option<u64>| Event::Continuing {
+        session_id: id.clone(),
+        wait_ms,
+    };
+
+    // QUEUE-017: cancelled from the app, nothing is sent.
+    session_hook(&world, &id, "StopFailure", dropped.clone()).await;
+    heard.until(WAIT, |e| *e == wait(Some(10_000))).await;
+    within(app.sessions().cancel_continue(&id)).await.unwrap();
+    heard.until(WAIT, |e| *e == wait(None)).await;
+
+    // Left to run, the server sends it after its first wait.
+    session_hook(&world, &id, "StopFailure", dropped).await;
+    heard.until(WAIT, |e| *e == wait(Some(10_000))).await;
+    let from = Instant::now();
+    heard.until(WAIT, |e| *e == wait(None)).await;
+    assert!(from.elapsed() >= Duration::from_secs(9), "{:?}", from.elapsed());
+    let input = logged(&world, &format!("input.{id}"), "Continue.").await;
+    assert_eq!(input.matches("Continue.").count(), 1, "{input}");
+
+    app.shutdown();
+    server.stop();
+}
+
 /// SRV-166, SRV-167: a server card's chat is read from its transcript on
 /// the server, through `session:chat`, and its queue is the server's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

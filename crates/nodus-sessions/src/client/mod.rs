@@ -361,6 +361,19 @@ impl HostClient {
         self.change_queue(session_id, |queue| queue.push(item))
     }
 
+    /// Types a live session's next queued prompt, as at a turn's end
+    /// (QUEUE-011), when it has one and nothing asks the user: in place of
+    /// the `Continue.` a failed turn waited for (16 QUEUE-015). False when
+    /// none went.
+    pub fn send_next_queued(&self, session_id: &str) -> bool {
+        let _order = self.inner.order();
+        if self.queue(session_id).is_empty() || self.inner.wiring.status.is_waiting(session_id) {
+            return false;
+        }
+        self.inner.type_next_queued(session_id);
+        true
+    }
+
     /// QUEUE-010: changes a live session's queue here and in a host that
     /// keeps queues, saying `Event::Queue` when it changed.
     fn change_queue(&self, session_id: &str, change: impl FnOnce(&mut Vec<QueuedPrompt>)) -> bool {

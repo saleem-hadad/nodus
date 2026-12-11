@@ -275,6 +275,8 @@ impl SessionsApi<'_> {
     /// the session's prompt, resuming it first when it isn't running.
     /// Rejects `That session is no longer on the board`, and `It’s waiting
     /// for your answer. Open it to reply.` while it waits on a question.
+    /// It takes the place of a `Continue.` the session waits for (16
+    /// QUEUE-017).
     pub async fn send(&self, project_id: &str, session_id: &str, text: &str) -> CommandResult<()> {
         if let Some(route) = self.nodus.route_project(project_id) {
             let (project_id, session_id, text) = (project_id.to_owned(), session_id.to_owned(), text.to_owned());
@@ -286,6 +288,7 @@ impl SessionsApi<'_> {
                 })
                 .await;
         }
+        self.nodus.inner.stop_continuing(session_id);
         self.wrote(session_id);
         self.nodus
             .on_core(async {
@@ -391,6 +394,20 @@ impl SessionsApi<'_> {
         }
         self.wrote(session_id);
         Ok(item)
+    }
+
+    /// `session:cancel-continue` (16 QUEUE-017): Cancel on a failed turn's
+    /// row. The `Continue.` the session waits to be sent isn't sent; its
+    /// error row offers Continue as before (CHAT-053). Nothing happens for
+    /// a session that doesn't wait. A server session's wait is its
+    /// server's (QUEUE-018).
+    pub async fn cancel_continue(&self, session_id: &str) -> CommandResult<()> {
+        if let Some(route) = self.nodus.route_session(session_id) {
+            let session_id = session_id.to_owned();
+            return route.call(Request::SessionCancelContinue { session_id }).await;
+        }
+        self.nodus.inner.stop_continuing(session_id);
+        Ok(())
     }
 
     /// SRV-142: on a server, the member writing is the session's last writer,

@@ -50,6 +50,11 @@ pub enum Event {
         session_id: String,
         items: Vec<QueuedPrompt>,
     },
+    /// `ev:continuing`: Nodus sends `Continue.` into a session whose turn
+    /// ended on an error another request can get past, once `waitMs` is up
+    /// (16 QUEUE-015); `null` when nothing waits any more: it went, it was
+    /// cancelled, or the session moved on. An app from before ignores it.
+    Continuing { session_id: String, wait_ms: Option<u64> },
     /// `ev:usage`: a session's model, context, running time or cost changed.
     Usage { session_id: String, usage: SessionUsage },
     /// `ev:board-changed`: transcripts or board state changed on disk.
@@ -358,6 +363,21 @@ mod tests {
             ),
             // MOB-069
             (Event::Needs { needs: Vec::new() }, r#"{"ev":"needs","p":{"needs":[]}}"#),
+            // 16 QUEUE-015
+            (
+                Event::Continuing {
+                    session_id: "s1".into(),
+                    wait_ms: Some(10_000),
+                },
+                r#"{"ev":"continuing","p":{"sessionId":"s1","waitMs":10000}}"#,
+            ),
+            (
+                Event::Continuing {
+                    session_id: "s1".into(),
+                    wait_ms: None,
+                },
+                r#"{"ev":"continuing","p":{"sessionId":"s1","waitMs":null}}"#,
+            ),
             // SRV-144
             (
                 Event::PtySize {

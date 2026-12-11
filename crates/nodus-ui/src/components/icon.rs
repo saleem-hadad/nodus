@@ -83,10 +83,12 @@ pub enum Icon {
     PhoneOff,
     /// Lucide `smartphone`: Settings → Phones (27 MOB-050).
     Smartphone,
+    /// Lucide `list-checks`: a rail's `Add checks` (28 CHECK-106).
+    ListChecks,
 }
 
 impl Icon {
-    const ALL: [Self; 64] = [
+    const ALL: [Self; 65] = [
         Self::ChevronLeft,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -151,6 +153,7 @@ impl Icon {
         Self::MicOff,
         Self::PhoneOff,
         Self::Smartphone,
+        Self::ListChecks,
     ];
 
     pub fn name(self) -> &'static str {
@@ -219,6 +222,7 @@ impl Icon {
             Self::MicOff => "mic-off",
             Self::PhoneOff => "phone-off",
             Self::Smartphone => "smartphone",
+            Self::ListChecks => "list-checks",
         }
     }
 
@@ -381,6 +385,9 @@ impl Icon {
                 r#"<path d="M10.1 13.9a14 14 0 0 0 3.732 2.668 1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2 18 18 0 0 1-12.728-5.272"/><path d="M22 2 2 22"/><path d="M4.76 13.582A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 .244.473"/>"#
             }
             Self::Smartphone => r#"<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>"#,
+            Self::ListChecks => {
+                r#"<path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/>"#
+            }
         }
     }
 

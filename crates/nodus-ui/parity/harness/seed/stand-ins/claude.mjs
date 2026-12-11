@@ -5,7 +5,9 @@
 // - `claude -p …` (section names, summaries, action drafts, capture guesses)
 //   prints the JSON the app expects, from <work>/responses.json (a ticket's
 //   draft from its `ticketDraft`, a new rail's guesses from `railGuesses` and
-//   its setup from `railDraft`; none there, and the draft fails).
+//   its setup from `railDraft`, a rail's checks from `checksDraft`, a check
+//   to add from `checkAdd` and a fix of its Before line from `setupFix`;
+//   none there, and the draft fails).
 // - Anything else is an interactive session: it draws a static, Claude-Code-like
 //   screen from the session's transcript (its last prompt, tool calls and reply),
 //   turns on bracketed paste like Claude does, and waits on its input. It redraws
@@ -40,6 +42,11 @@ function headless() {
   else if (schema && schema.includes('"doneWhen"')) out = { structured_output: r.ticketDraft }
   else if (schema && schema.includes('"guesses"')) out = { structured_output: r.railGuesses }
   else if (schema && schema.includes('"arrows"')) out = { structured_output: r.railDraft }
+  // A rail's checks (28 CHECK-084, CHECK-086), and one check to add (CHECK-085).
+  else if (schema && schema.includes('"ciOnly"') && schema.includes('"from"')) out = { structured_output: r.checksDraft }
+  else if (schema && schema.includes('"ciOnly"')) out = { structured_output: r.checkAdd }
+  // The setup's fix after a rail's commands didn't pass (CHECK-088).
+  else if (schema && schema.includes('"why"')) out = { structured_output: r.setupFix }
   else if (has('--fork-session')) out = { result: r.summary ?? 'Summary.' }
   else if (has('--system-prompt')) out = { result: r.sectionName ?? 'Untitled' }
   else out = { result: 'OK' }

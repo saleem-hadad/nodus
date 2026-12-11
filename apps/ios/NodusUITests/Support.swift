@@ -75,13 +75,18 @@ enum FakeMachine {
         _ = try request("POST", "\(machine)/fake/state" + (name.map { "?name=\($0)" } ?? ""))
     }
 
-    /// One request, waited for: its body.
+    /// One request, waited for: its body. On a connection of its own: the
+    /// fake machine closes each after one answer, and a POST sent down one
+    /// kept from the last call, before its close is seen, is lost ("The
+    /// network connection was lost"), not tried again.
     private static func request(_ method: String, _ url: String) throws -> String {
         var request = URLRequest(url: URL(string: url)!, timeoutInterval: 10)
         request.httpMethod = method
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
         let done = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var result: Result<String, any Error> = .failure(Failed(what: url, answer: "no answer"))
-        URLSession.shared.dataTask(with: request) { data, response, error in
+        session.dataTask(with: request) { data, response, error in
             if let error {
                 result = .failure(error)
             } else if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 {

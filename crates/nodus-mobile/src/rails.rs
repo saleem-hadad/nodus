@@ -26,7 +26,8 @@ pub enum RailsError {
 /// sessionId? }] }`. A ticket's `status` is the domain's, or `movedOn` for
 /// the place of one that went on to another rail (RAIL-048), which come
 /// after the rail's own. `now` (ms) says when a rail paused at the usage
-/// limit goes on (RAIL-091).
+/// limit goes on (RAIL-091), and how long a checking ticket's CI has run
+/// (28 CHECK-111).
 #[uniffi::export]
 pub fn rails_at_a_glance(board: &str, now: f64) -> Result<String, RailsError> {
     let board: BoardSnapshot = serde_json::from_str(board).map_err(|err| RailsError::Unreadable {
@@ -54,7 +55,7 @@ fn glance(board: &BoardSnapshot, now: f64) -> Vec<Value> {
                         ticket_json(line.ticket, "movedOn", &state::moved_on_line(line.ticket, &to), false)
                     }
                     None => {
-                        let (said, tone) = ticket_state(board, line.ticket, rail, &tickets, brain);
+                        let (said, tone) = ticket_state(board, line.ticket, rail, &tickets, brain, now);
                         let mut out =
                             ticket_json(line.ticket, line.ticket.status.as_str(), &said, tone == Tone::NeedsYou);
                         // RAIL-046: what it needs isn't all done.
@@ -100,6 +101,7 @@ fn ticket_state(
     rail: &BoardRail,
     tickets: &Tickets<'_>,
     brain_on_board: bool,
+    now: f64,
 ) -> (String, Tone) {
     let session = ticket
         .latest_session()
@@ -108,7 +110,7 @@ fn ticket_state(
         .and_then(|c| state::session_line(&c.node));
     match session {
         Some(line) => (line, Tone::Plain),
-        None => state::state_line(ticket, Some(rail), tickets, brain_on_board),
+        None => state::state_line(ticket, Some(rail), tickets, brain_on_board, now),
     }
 }
 

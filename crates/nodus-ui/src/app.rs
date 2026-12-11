@@ -70,7 +70,8 @@ pub fn run(user_data: PathBuf) -> anyhow::Result<()> {
         secrets,
         ..NodusConfig::new(user_data, runtime.handle().clone())
     })?;
-    // 27 MOB-030: the Mac answers its paired phones, in the core's runtime.
+    // 27 MOB-030: the Mac answers its paired phones, in the core's runtime,
+    // when this app has phones (MOB-050).
     #[cfg(target_os = "macos")]
     let phones = {
         let _runtime = runtime.enter();

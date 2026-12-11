@@ -6,7 +6,7 @@
 use nodus_domain::{BoardNode, BoardRail, BoardTicket, PauseWhy, RailMode, SetupState, TicketStatus, label};
 
 use super::order::{self, Tickets};
-use super::outputs;
+use super::{checks, outputs};
 
 /// How a ticket's state line is coloured (TICKET-020).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,13 +46,15 @@ pub fn in_view_line(view: &str) -> String {
 /// TICKET-020: what a ticket is doing: `Waiting for T-40` (`… and 2
 /// more`), `Waiting for the brain`, `Waiting for nodus-host to restart`
 /// (SRV-227), `Waiting for its turn`, `Working` (`Working · second try`),
-/// `Done`, `Needs you: <reason>`, or `Paused at the usage limit`; loose and
-/// waiting, [`NOT_ON_A_RAIL`] (TICKET-031).
+/// `Checking · …` (28 CHECK-111, at `now`), `Done`, `Needs you: <reason>`,
+/// or `Paused at the usage limit`; loose and waiting, [`NOT_ON_A_RAIL`]
+/// (TICKET-031).
 pub fn state_line(
     ticket: &BoardTicket,
     rail: Option<&BoardRail>,
     tickets: &Tickets<'_>,
     brain_on_board: bool,
+    now: f64,
 ) -> (String, Tone) {
     let limited = rail
         .and_then(|r| r.paused.as_ref())
@@ -66,8 +68,11 @@ pub fn state_line(
         TicketStatus::Working if limited => ("Paused at the usage limit".to_owned(), Tone::Plain),
         TicketStatus::Working if ticket.tries >= 2 => ("Working · second try".to_owned(), Tone::Plain),
         TicketStatus::Working => ("Working".to_owned(), Tone::Plain),
-        // 28 CHECK-034: its rail's checks run; part E says which.
-        TicketStatus::Checking => ("Checking".to_owned(), Tone::Plain),
+        // 28 CHECK-111: which of its rail's checks run.
+        TicketStatus::Checking => (
+            checks::checking_line(ticket, tickets.all().iter().copied(), now),
+            Tone::Plain,
+        ),
         TicketStatus::Waiting if ticket.is_loose() => (NOT_ON_A_RAIL.to_owned(), Tone::Plain),
         // SRV-227: ready, it waits only for the server's host to restart.
         TicketStatus::Waiting if rail.is_some_and(|r| r.holds_for_host(&ticket.id)) => {
@@ -168,23 +173,29 @@ mod tests {
         };
         let all = [a.clone(), b.clone(), c.clone(), d.clone()];
         let tickets = Tickets::new(&all);
-        assert_eq!(state_line(&d, None, &tickets, false).0, "Waiting for T-40 and 2 more");
+        assert_eq!(
+            state_line(&d, None, &tickets, false, 0.0).0,
+            "Waiting for T-40 and 2 more"
+        );
         let one = BoardTicket {
             needs: vec!["a".into()],
             ..d.clone()
         };
-        assert_eq!(state_line(&one, None, &tickets, false).0, "Waiting for T-40");
-        assert_eq!(state_line(&b, None, &tickets, false).0, "Waiting for its turn");
-        assert_eq!(state_line(&a, None, &tickets, false).0, "Working");
+        assert_eq!(state_line(&one, None, &tickets, false, 0.0).0, "Waiting for T-40");
+        assert_eq!(state_line(&b, None, &tickets, false, 0.0).0, "Waiting for its turn");
+        assert_eq!(state_line(&a, None, &tickets, false, 0.0).0, "Working");
         let second = BoardTicket { tries: 2, ..a.clone() };
-        assert_eq!(state_line(&second, None, &tickets, false).0, "Working · second try");
+        assert_eq!(
+            state_line(&second, None, &tickets, false, 0.0).0,
+            "Working · second try"
+        );
         let stuck = BoardTicket {
             status: TicketStatus::NeedsYou,
             reason: Some("Checks failed: the export test".into()),
             ..b.clone()
         };
         assert_eq!(
-            state_line(&stuck, None, &tickets, false),
+            state_line(&stuck, None, &tickets, false, 0.0),
             ("Needs you: Checks failed: the export test".to_owned(), Tone::NeedsYou)
         );
     }
@@ -203,19 +214,54 @@ mod tests {
         let all = [a.clone(), b.clone(), c.clone()];
         let tickets = Tickets::new(&all);
         let mut rail = BoardRail::new("code", "Code", 0.0, 0.0, 1.0);
-        assert_eq!(state_line(&a, Some(&rail), &tickets, false).0, "Waiting for its turn");
+        assert_eq!(
+            state_line(&a, Some(&rail), &tickets, false, 0.0).0,
+            "Waiting for its turn"
+        );
         rail.set_waits_for_host(&["a".into()]);
         assert_eq!(
-            state_line(&a, Some(&rail), &tickets, false),
+            state_line(&a, Some(&rail), &tickets, false, 0.0),
             ("Waiting for nodus-host to restart".to_owned(), Tone::Plain)
         );
-        assert_eq!(state_line(&b, Some(&rail), &tickets, false).0, "Waiting for T-40");
-        assert_eq!(state_line(&c, Some(&rail), &tickets, false).0, "Waiting for its turn");
+        assert_eq!(state_line(&b, Some(&rail), &tickets, false, 0.0).0, "Waiting for T-40");
+        assert_eq!(
+            state_line(&c, Some(&rail), &tickets, false, 0.0).0,
+            "Waiting for its turn"
+        );
         let working = BoardTicket {
             status: TicketStatus::Working,
             ..a.clone()
         };
-        assert_eq!(state_line(&working, Some(&rail), &tickets, false).0, "Working");
+        assert_eq!(state_line(&working, Some(&rail), &tickets, false, 0.0).0, "Working");
+    }
+
+    /// 28 CHECK-111: a checking ticket says which of its rail's checks runs.
+    #[test]
+    fn check_111_a_checking_ticket_says_which_check_runs() {
+        use nodus_domain::{CheckRun, CheckState, CheckStep, CheckStepKind};
+        let mut test = CheckStep::pending("0000000a", CheckStepKind::Command, "cargo test", "cargo test");
+        test.state = CheckState::Running;
+        let t = BoardTicket {
+            status: TicketStatus::Checking,
+            check_run: Some(CheckRun {
+                rail: "code".into(),
+                commit: None,
+                at: 0.0,
+                before: None,
+                steps: vec![test],
+                ci: None,
+                end: None,
+                ended_at: None,
+                fixing: false,
+            }),
+            ..ticket("t", 41, "code")
+        };
+        let all = [t.clone()];
+        let tickets = Tickets::new(&all);
+        assert_eq!(
+            state_line(&t, None, &tickets, false, 0.0),
+            ("Checking · cargo test · 1 of 1".to_owned(), Tone::Plain)
+        );
     }
 
     #[test]
@@ -228,14 +274,14 @@ mod tests {
         let all = [a.clone(), loose.clone()];
         let tickets = Tickets::new(&all);
         assert_eq!(
-            state_line(&loose, None, &tickets, false),
+            state_line(&loose, None, &tickets, false, 0.0),
             (NOT_ON_A_RAIL.to_owned(), Tone::Plain)
         );
         let done = BoardTicket {
             status: TicketStatus::Done,
             ..loose.clone()
         };
-        assert_eq!(state_line(&done, None, &tickets, false).0, "Done");
+        assert_eq!(state_line(&done, None, &tickets, false, 0.0).0, "Done");
         // RAIL-048: a place it left where it was done says where it went.
         let went = BoardTicket {
             passed: vec!["code".into()],

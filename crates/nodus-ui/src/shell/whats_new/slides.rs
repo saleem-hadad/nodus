@@ -24,6 +24,20 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
+        version: "1.0.60",
+        title: "Checks before done",
+        text: "Rails run your checks and CI before a ticket is done, and send failures back to Claude.",
+        light: shot!("1.0.60-checks-light"),
+        dark: shot!("1.0.60-checks-dark"),
+    },
+    Slide {
+        version: "1.0.60",
+        title: "Claude writes the checks",
+        text: "Add checks from a rail’s menu and Claude picks them from your repo. Change them in words.",
+        light: shot!("1.0.60-checks-draft-light"),
+        dark: shot!("1.0.60-checks-draft-dark"),
+    },
+    Slide {
         version: "1.0.59",
         title: "Capture to server projects",
         text: "Floating capture sends to server projects, and Claude’s guess and recents know them too.",

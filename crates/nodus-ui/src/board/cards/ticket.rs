@@ -1,9 +1,12 @@
 //! A ticket on a rail (spec 23): its chip in the diagram, with the stub,
-//! status mark and perforated edge (RAIL-044…RAIL-046), the place a ticket
-//! that moved on leaves (RAIL-048), the chip folding to its ID pill and
-//! back (RAIL-110), and what its card says when the pointer rests on it
-//! (TICKET-020). Lengths are board units ([`fu`]) inside a rail, and screen
-//! pixels on the card, which floats over the board.
+//! status mark and perforated edge (RAIL-044…RAIL-046), a checking one's
+//! ring and checks bar (28 CHECK-108, CHECK-109), the place a ticket that
+//! moved on leaves (RAIL-048), the chip folding to its ID pill and back
+//! (RAIL-110), and what its card says when the pointer rests on it
+//! (TICKET-020, CHECK-111). Lengths are board units ([`fu`]) inside a rail,
+//! and screen pixels on the card, which floats over the board.
+
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -11,16 +14,18 @@ use gpui::{
     PathStyle, Pixels, Rgba, StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
 };
 use lyon::tessellation::StrokeOptions;
+use nodus_board::rails::checks;
 use nodus_board::rails::diagram::{CHIP_H, CHIP_W, PLACE_H, PLACE_W};
 use nodus_board::rails::order::Tickets;
-use nodus_domain::{BoardTicket, CreatedBy, SessionStatus, TicketSourceKind, TicketStatus};
+use nodus_domain::{BoardTicket, CheckState, CreatedBy, SessionStatus, TicketSourceKind, TicketStatus};
 
 pub use nodus_board::rails::state::{NOT_ON_A_RAIL, Tone, in_view_line, place_text, session_line, state_line};
 
 use super::status_dot::status_dot;
-use super::{Shade, Shadow, Z, anim};
+use super::{Shade, Shadow, Z, anim, fade};
 use crate::board::units::fu;
 use crate::components::icon::{Icon, icon};
+use crate::components::status_dot::breathe_at;
 use crate::theme::fonts;
 use crate::theme::tokens::Tokens;
 
@@ -279,7 +284,8 @@ pub fn pr_label(url: &str) -> String {
 }
 
 /// RAIL-045: a ticket's status mark: a 7-unit dot, breathing while it
-/// works and pulsing while it needs the user, or a 10-unit check once done.
+/// works and pulsing while it needs the user, a hollow ring while it's
+/// checked (28 CHECK-108), or a 10-unit check once done.
 pub fn status_mark(
     id: &str,
     status: TicketStatus,
@@ -297,12 +303,106 @@ pub fn status_mark(
             .rounded_full()
             .bg(t.text_tertiary)
             .into_any_element(),
-        // 28 CHECK-034: drawn as working until the board draws checks.
-        TicketStatus::Working | TicketStatus::Checking => {
-            status_dot(key, SessionStatus::Working, true, Z(z), window, cx).into_any_element()
-        }
+        TicketStatus::Working => status_dot(key, SessionStatus::Working, true, Z(z), window, cx).into_any_element(),
+        TicketStatus::Checking => checking_ring(key, t.status_working, z, window, cx).into_any_element(),
         TicketStatus::NeedsYou => status_dot(key, SessionStatus::Waiting, true, Z(z), window, cx).into_any_element(),
     }
+}
+
+/// 28 CHECK-108: a checking ticket's mark: a hollow 7-unit ring with a
+/// 1.5-unit edge, breathing as a working dot does (CARD-012): its breath a
+/// fainter ring round it. The card's row for a check that runs has it too
+/// (CHECK-110).
+pub fn checking_ring(key: ElementId, color: Rgba, z: f32, window: &mut Window, cx: &mut App) -> Div {
+    let z = Z(z);
+    let (spread, share) = breathe_at(anim::cycle(window, cx, key, Duration::from_millis(1600)), true);
+    div()
+        .flex_none()
+        .relative()
+        .size(z.px(7.))
+        .when(spread > 0.0 && share > 0.0, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left(z.px(-spread))
+                    .top(z.px(-spread))
+                    .size(z.px(7.0 + 2.0 * spread))
+                    .rounded_full()
+                    .border(z.px(spread))
+                    .border_color(fade(color, share)),
+            )
+        })
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded_full()
+                .border(z.px(1.5))
+                .border_color(color),
+        )
+}
+
+/// 28 CHECK-109: the checks bar: 2 units tall, 3 above the chip's bottom
+/// edge, 8 in from either side, a segment each 2 apart.
+const BAR_H: f32 = 2.0;
+const BAR_ABOVE: f32 = 3.0;
+const BAR_IN: f32 = 8.0;
+const BAR_GAP: f32 = 2.0;
+
+/// CHECK-109: a segment's colour: `border_strong` pending, `status_working`
+/// while running (`breath` its share), as the ring is, `status_done` passed,
+/// `status_waiting` failed, each at 45% when it couldn't run or was skipped.
+pub fn segment_color(state: CheckState, breath: f32, t: &Tokens) -> Rgba {
+    match state {
+        CheckState::Pending => t.border_strong,
+        CheckState::Running => fade(t.status_working, breath),
+        CheckState::Passed => t.status_done,
+        CheckState::Failed => t.status_waiting,
+        CheckState::CouldntRun => fade(t.status_waiting, 0.45),
+        CheckState::Skipped => fade(t.status_done, 0.45),
+    }
+}
+
+/// CHECK-109: the checks bar along a checking chip's bottom, a segment a
+/// check of its run, while it's checked and while it needs the user after
+/// a run that didn't pass.
+fn checks_bar(ticket: &BoardTicket, t: &Tokens, window: &mut Window, cx: &mut App) -> Option<Div> {
+    if !checks::shows_bar(ticket) {
+        return None;
+    }
+    let states = checks::bar_states(ticket.check_run.as_ref()?);
+    if states.is_empty() {
+        return None;
+    }
+    // Breathing as the ring does: down to 55% and back.
+    let breath = if states.contains(&CheckState::Running) {
+        let key = ElementId::Name(format!("ticket-bar-{}", ticket.id).into());
+        let at = anim::cycle(window, cx, key, Duration::from_millis(1600));
+        1.0 - 0.45 * anim::half_way(at, crate::theme::motion::ease_in_out)
+    } else {
+        1.0
+    };
+    let n = states.len() as f32;
+    let width = CHIP_W as f32 - 2.0 * BAR_IN;
+    let each = (width - BAR_GAP * (n - 1.0)) / n;
+    Some(
+        div()
+            .absolute()
+            .left(fu(BAR_IN))
+            .top(fu(CHIP_H as f32 - BAR_ABOVE - BAR_H))
+            .w(fu(width))
+            .h(fu(BAR_H))
+            .flex()
+            .gap(fu(BAR_GAP))
+            .children(states.into_iter().map(|s| {
+                div()
+                    .flex_none()
+                    .w(fu(each))
+                    .h_full()
+                    .rounded_full()
+                    .bg(segment_color(s, breath, t))
+            })),
+    )
 }
 
 /// How a chip is drawn this frame.
@@ -330,6 +430,7 @@ pub fn chip(ticket: &BoardTicket, look: ChipLook, z: f32, t: &Tokens, window: &m
     let (cw, ch) = (CHIP_W as f32, CHIP_H as f32);
     let (w, h) = (lerp(cw, PILL_W), lerp(ch, PILL_H));
     let mark = status_mark(&ticket.id, ticket.status, z, t, window, cx);
+    let bar = checks_bar(ticket, t, window, cx);
     // The stub's middle, sliding to the pill's as it folds.
     let label_cx = lerp(STUB_W / 2.0, cw / 2.0);
     let label_top = lerp(22.0, (ch - 14.0) / 2.0);
@@ -398,6 +499,7 @@ pub fn chip(ticket: &BoardTicket, look: ChipLook, z: f32, t: &Tokens, window: &m
                     .child(mark),
             )
             .children(perforation.map(|p| p.opacity(rest)))
+            .children(bar.map(|b| b.opacity(rest)))
             .child(
                 div()
                     .absolute()
@@ -856,6 +958,23 @@ mod tests {
             source_line(&bobs, &tickets, &names, &|_| None, Some("bob"), 0.0),
             "From you · just now"
         );
+    }
+
+    /// 28 CHECK-109: a checking chip's bar colours.
+    #[test]
+    fn check_109_a_checking_tickets_bar() {
+        let tk = Tokens::LIGHT;
+        assert_eq!(segment_color(CheckState::Pending, 1.0, &tk), tk.border_strong);
+        // Running is the ring's colour, not `status_done`'s blue.
+        assert_eq!(segment_color(CheckState::Running, 1.0, &tk), tk.status_working);
+        assert_ne!(segment_color(CheckState::Running, 1.0, &tk), tk.status_done);
+        assert_eq!(segment_color(CheckState::Passed, 1.0, &tk), tk.status_done);
+        assert_eq!(segment_color(CheckState::Failed, 1.0, &tk), tk.status_waiting);
+        assert_eq!(
+            segment_color(CheckState::CouldntRun, 1.0, &tk).a,
+            tk.status_waiting.a * 0.45
+        );
+        assert_eq!(segment_color(CheckState::Skipped, 1.0, &tk).a, tk.status_done.a * 0.45);
     }
 
     #[test]

@@ -347,6 +347,9 @@ pub struct BoardCanvas {
     /// RAIL-193: the board is a server's whose hello says `rails` but not
     /// `rail-setup`, so a link from a rail's right port ends loose there.
     pub(crate) rail_setup_off: bool,
+    /// 28 CHECK-134: the board is a server's whose hello doesn't say
+    /// `checks`, so its rails show no checks and none can be changed.
+    pub(crate) checks_off: bool,
     /// SRV-241: the board is a server's whose hello doesn't say
     /// `coordinators`, so it can't start or change a coordinator from here.
     pub(crate) coordinators_off: bool,
@@ -398,6 +401,7 @@ impl BoardCanvas {
                 StateEvent::Fork(from) => this.fork_session(from, cx),
                 StateEvent::ToolChange { session_id, change } => this.tool_changed(session_id, change, cx),
                 StateEvent::TurnEnded(session_id) => this.history.end_turn(session_id),
+                StateEvent::RailSetupFixed(change) => this.rail_setup_fixed(change, cx),
             }),
         ];
         let mut canvas = Self {
@@ -483,6 +487,7 @@ impl BoardCanvas {
             last_drafting: HashSet::new(),
             rails_off: false,
             rail_setup_off: false,
+            checks_off: false,
             coordinators_off: false,
             last_focused: None,
             run_ids: HashSet::new(),
@@ -561,6 +566,7 @@ impl BoardCanvas {
             let lacks = |feature: &str| server.is_some_and(|server| !server.is_some_and(|server| server.has(feature)));
             self.rails_off = lacks(nodus_domain::FEATURE_RAILS);
             self.rail_setup_off = lacks(nodus_domain::FEATURE_RAIL_SETUP);
+            self.checks_off = lacks(nodus_domain::FEATURE_CHECKS);
             self.coordinators_off = lacks(nodus_domain::FEATURE_COORDINATORS);
             (
                 snapshot,

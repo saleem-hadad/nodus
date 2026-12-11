@@ -23,18 +23,22 @@ use gpui::{
 };
 use lyon::tessellation::{LineCap, LineJoin, StrokeOptions};
 use nodus_board::geometry::Point;
+use nodus_board::rails::checks;
 use nodus_board::rails::diagram::{self, CHIP_H, CHIP_W, FOOTER_GAP, FOOTER_H, INSET};
 use nodus_board::rails::order::{self, Tickets};
 use nodus_board::rails::outputs::{self, FooterCounts};
 use nodus_board::rails::state;
 use nodus_board::rails::text::{self, Bit, Part};
 use nodus_board::routes;
-use nodus_domain::{BoardRail, BoardSnapshot, InkColor, RailMode, TicketStatus, js};
+use nodus_domain::{
+    BoardRail, BoardSnapshot, BoardTicket, CheckState, CheckStep, CheckStepKind, InkColor, RailMode, TicketStatus, js,
+};
 
 use super::ticket::{self, ChipLook, Tone};
 use crate::board::canvas::BoardCanvas;
 use crate::board::moments::Leg;
 use crate::board::overlays::ink::{link_rgba, shape_tone};
+use crate::board::rail_checks;
 use crate::board::rail_lane::{self as lane, Guesses};
 use crate::board::rail_sentence as sentence;
 use crate::board::rails::Prep;
@@ -355,7 +359,7 @@ impl BoardCanvas {
 
         // RAIL-187: the rail's sentence, in its empty lane once it's set up,
         // or as the header's tooltip once it has tickets or places.
-        let bits = sentence::rail_sentence(board, rail);
+        let bits = sentence::rail_sentence(board, rail, !self.checks_off);
         let nothing_in_it = layout.slots.is_empty() && layout.preparing.is_empty();
         let tip = (!nothing_in_it).then(|| text::plain(&bits));
         let tipped = |el: gpui::Stateful<gpui::Div>| {
@@ -428,7 +432,7 @@ impl BoardCanvas {
             .items_center()
             .gap(fu(3.))
             .text_color(t.text_secondary)
-            .child(pace_text)
+            .child(pace_text.clone())
             .child(icon(Icon::ChevronDown, 10.0 * zoom, 2.0, t.text_secondary))
             .when(interactive, |d| {
                 let id = rid.clone();
@@ -439,8 +443,76 @@ impl BoardCanvas {
                         this.open_pace_menu(&id, point(at.x, at.y + px(10. * zoom)), cx);
                     }))
             });
+        // 28 CHECK-100, CHECK-113: the checks button after the pace button,
+        // `✓ <n>` where its line doesn't fit the lane; on a read-only board
+        // plain words, the checks its tooltip.
+        let checks_button: Option<AnyElement> = match rail.checks.as_ref() {
+            Some(checks) if !self.checks_off && rail_checks::shows_checks(rail) => {
+                let measure = ticket::measurer(window, 12.0, FontWeight::NORMAL, false);
+                let chevron = if interactive { 3.0 + 10.0 } else { 0.0 };
+                let mode_w = measure(match rail.mode {
+                    RailMode::Simple => "simple",
+                    RailMode::Brain => "✦ brain",
+                });
+                let dots = 2.0 * measure("\u{a0}·\u{a0}");
+                let pace_w = measure(&pace_text) + 13.0;
+                let full = rail_checks::button_label(checks);
+                let fits = mode_w + dots + pace_w + measure(&full) + chevron <= w - 2.0 * INSET - 1.0;
+                let words = if fits { full } else { rail_checks::short_label(checks) };
+                let hovered = window.use_keyed_state(
+                    ElementId::Name(format!("rail-checks-hover-{rid}").into()),
+                    cx,
+                    |_, _| false,
+                );
+                let lit = interactive && *hovered.read(cx);
+                let color = if lit { t.text_primary } else { t.text_secondary };
+                let (buttons, key) = (self.rails.checks.buttons.clone(), rid.clone());
+                let el = div()
+                    .id(ElementId::Name(format!("rail-checks-{rid}").into()))
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(fu(3.))
+                    .text_color(color)
+                    .child(words)
+                    .child(
+                        canvas(
+                            move |b, _, _| {
+                                buttons.borrow_mut().insert(key.clone(), b);
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    );
+                Some(if interactive {
+                    let id = rid.clone();
+                    el.child(icon(Icon::ChevronDown, 10.0 * zoom, 2.0, color))
+                        .cursor(CursorStyle::PointingHand)
+                        .on_hover(move |on, window, cx| {
+                            hovered.update(cx, |h, _| *h = *on);
+                            window.refresh();
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_checks_from_button(&id, cx)))
+                        .into_any_element()
+                } else {
+                    el.tooltip(native_tooltip_within(
+                        rail_checks::tooltip_lines(checks).into(),
+                        sentence::TOOLTIP_W,
+                    ))
+                    .into_any_element()
+                })
+            }
+            _ => {
+                self.rails.checks.buttons.borrow_mut().remove(&rail.id);
+                None
+            }
+        };
         // RAIL-187: the sentence is the tooltip of the name and of its line
-        // outside the mode chip and the pace button.
+        // outside the mode chip, the pace button and the checks button.
         let name_row = div()
             .id(ElementId::Name(format!("rail-name-{rid}").into()))
             .h(fu(20.))
@@ -476,6 +548,15 @@ impl BoardCanvas {
                             .child("\u{a0}·\u{a0}"),
                     ))
                     .child(pace)
+                    .when_some(checks_button, |d, button| {
+                        d.child(tipped(
+                            div()
+                                .id(ElementId::Name(format!("rail-dot2-{rid}").into()))
+                                .text_color(t.text_tertiary)
+                                .child("\u{a0}·\u{a0}"),
+                        ))
+                        .child(button)
+                    })
                     .child(tipped(
                         div()
                             .id(ElementId::Name(format!("rail-line-{rid}").into()))
@@ -509,6 +590,27 @@ impl BoardCanvas {
         let empty = (nothing_in_it && !asks)
             .then(|| self.render_sentence(rail, &bits, w, h, zoom, interactive, &t, window, cx));
 
+        // 28 CHECK-107: Claude's look while Claude works on its checks.
+        let claude = self.checks_work_words(board, &rail.id).map(|words| {
+            let moving = !crate::parity::frozen(cx) && !cx.reduce_motion();
+            let id = |part: &str| ElementId::Name(format!("rail-checks-{part}-{rid}").into());
+            let ms = |ms: f64| Duration::from_millis(ms as u64);
+            let (sweep, tw) = if moving {
+                let sweep = crate::components::ambient::cycle(window, cx, id("sweep"), ms(ai::SWEEP_MS));
+                let twinkle = crate::components::ambient::cycle(window, cx, id("twinkle"), ms(ai::TWINKLE_MS));
+                (Some(f64::from(sweep)), ai::twinkle(f64::from(twinkle)))
+            } else {
+                (None, 0.0)
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(fu(5.))
+                .text_color(t.text_secondary)
+                .child(ai::sparkle(12.0 * zoom, 2.0, ai::SPARKLE, tw))
+                .child(rail_checks::swept(words, sweep, t.text_primary))
+                .into_any_element()
+        });
         let measure = ticket::measurer(window, FOOTER_SIZE, FontWeight::NORMAL, true);
         let footer = footer(
             rail,
@@ -517,6 +619,7 @@ impl BoardCanvas {
             w - 2.0 * INSET,
             &measure,
             crate::parity::now_ms(cx),
+            claude,
             &t,
         );
 
@@ -1180,7 +1283,7 @@ impl BoardCanvas {
             // TICKET-056: a held ticket says where it is.
             (Some(v), _) => (ticket::in_view_line(&view_name(v).unwrap_or_default()), Tone::Plain),
             (None, Some(line)) => (line, Tone::Plain),
-            (None, None) => ticket::state_line(&tk, rail, &tickets, brain_on_board),
+            (None, None) => ticket::state_line(&tk, rail, &tickets, brain_on_board, now_ms),
         };
         // SRV-228: this person's login on a server's board.
         let me = {
@@ -1270,6 +1373,8 @@ impl BoardCanvas {
                     .into_any_element()
             })
             .collect();
+        // 28 CHECK-110: its run of its rail's checks.
+        let check_rows = check_rows(&tk, now_ms, &t, window, cx);
         let mut brain_reasons: Vec<String> = Vec::new();
         let needs: Vec<AnyElement> = tk
             .needs
@@ -1433,6 +1538,10 @@ impl BoardCanvas {
                 d.child(section("Done when"))
                     .child(div().mt(px(4.)).flex().flex_col().gap(px(3.)).children(checks))
             })
+            .when(!check_rows.is_empty(), |d| {
+                d.child(section("Checks"))
+                    .child(div().mt(px(4.)).flex().flex_col().gap(px(3.)).children(check_rows))
+            })
             .when(!needs.is_empty(), |d| {
                 d.child(section("Needs"))
                     .child(div().mt(px(4.)).flex().flex_wrap().gap(px(4.)).children(needs))
@@ -1480,7 +1589,9 @@ impl BoardCanvas {
 }
 
 /// RAIL-025: the progress bar and the line under it, said the longest way
-/// that fits the lane (`room` wide), so `need you` is the last to go.
+/// that fits the lane (`room` wide), so `need you` is the last to go. 28
+/// CHECK-107: `claude`, Claude's look while Claude works on the rail's
+/// checks, takes the line's place, the counts its tooltip.
 #[allow(clippy::too_many_arguments)]
 fn footer(
     rail: &BoardRail,
@@ -1489,6 +1600,7 @@ fn footer(
     room: f64,
     measure: &dyn Fn(&str) -> f64,
     now_ms: f64,
+    claude: Option<AnyElement>,
     t: &Tokens,
 ) -> AnyElement {
     let id = &rail.id;
@@ -1527,6 +1639,9 @@ fn footer(
             .child(text)
     };
     let line = match &rail.paused {
+        _ if claude.is_some() => line
+            .children(claude)
+            .tooltip(native_tooltip(outputs::footer_text(&counts, moves_on).into())),
         // RAIL-091: the counts are its tooltip.
         Some(pause) => {
             let counts_text = outputs::footer_text(&counts, moves_on);
@@ -1561,6 +1676,253 @@ fn footer(
         }
     };
     div().absolute().inset_0().child(bar).child(line).into_any_element()
+}
+
+/// 28 CHECK-110: how many of a pull request's jobs the card lists, and how
+/// many of a failed command's last lines it shows.
+const CARD_JOBS: usize = 6;
+const CARD_TAIL: usize = 8;
+
+/// CHECK-110: a row's mark: `○` pending, the ring (CHECK-108) while it
+/// runs, `✓` passed, `✗` failed, `⊘` when it couldn't run, `–` skipped.
+fn step_mark(key: String, state: CheckState, t: &Tokens, window: &mut Window, cx: &mut gpui::App) -> AnyElement {
+    let glyph = |sign: &'static str, color: Rgba| div().text_color(color).child(sign).into_any_element();
+    match state {
+        CheckState::Pending => glyph("○", t.text_tertiary),
+        CheckState::Running => {
+            ticket::checking_ring(ElementId::Name(key.into()), t.status_working, 1.0, window, cx).into_any_element()
+        }
+        CheckState::Passed => glyph("✓", t.status_done),
+        CheckState::Failed => glyph("✗", t.status_waiting),
+        CheckState::CouldntRun => glyph("⊘", t.status_waiting),
+        CheckState::Skipped => glyph("–", t.text_tertiary),
+    }
+}
+
+/// CHECK-110: a row: its mark, its label, and at its right its time or
+/// where it was reused from (11/14, tabular figures, `text_tertiary`).
+fn check_row(mark: AnyElement, label: AnyElement, right: Option<String>, t: &Tokens) -> gpui::Div {
+    div()
+        .flex()
+        .items_start()
+        .gap(px(6.))
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .child(
+            div()
+                .flex_none()
+                .w(px(10.))
+                .h(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(mark),
+        )
+        .child(div().flex_1().min_w_0().child(label))
+        .children(right.map(|r| {
+            div()
+                .flex_none()
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .font_features(fonts::tabular())
+                .text_color(t.text_tertiary)
+                .child(r)
+        }))
+}
+
+/// CHECK-110: a command's or a job's last 8 lines under its row (10/13
+/// mono on `bg_sunken`, each cut with `…`), the 40 kept as its tooltip.
+fn tail_block(id: String, tail: &str, t: &Tokens) -> AnyElement {
+    let lines: Vec<&str> = tail.lines().collect();
+    let shown = &lines[lines.len().saturating_sub(CARD_TAIL)..];
+    div()
+        .id(ElementId::Name(id.into()))
+        .ml(px(16.))
+        .mt(px(2.))
+        .p(px(6.))
+        .rounded(px(6.))
+        .bg(t.bg_sunken)
+        .font_family(fonts::mono())
+        .text_size(px(10.))
+        .line_height(px(13.))
+        .text_color(t.text_secondary)
+        .tooltip(native_tooltip_within(tail.to_owned().into(), CARD_W))
+        .children(shown.iter().map(|l| {
+            div()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(if l.is_empty() {
+                    "\u{a0}".to_owned()
+                } else {
+                    (*l).to_owned()
+                })
+        }))
+        .into_any_element()
+}
+
+/// CHECK-110: words under a row (an agent check's reason, CI's note).
+fn under_row(words: String, color: Rgba) -> AnyElement {
+    div()
+        .ml(px(16.))
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .text_color(color)
+        .child(words)
+        .into_any_element()
+}
+
+/// 28 CHECK-110: the ticket card's `Checks` rows, while the ticket has a
+/// run of its rail's checks: `Before`, a row a step, then `CI on #93` with
+/// its jobs; under a command that didn't pass its last lines, under an
+/// agent check that's done its reason; steps skipped together one line.
+fn check_rows(tk: &BoardTicket, now: f64, t: &Tokens, window: &mut Window, cx: &mut gpui::App) -> Vec<AnyElement> {
+    let Some(run) = tk.check_run.as_ref().filter(|r| r.rail == tk.rail) else {
+        return Vec::new();
+    };
+    let mut out: Vec<AnyElement> = Vec::new();
+    let mut skipped_said: Vec<String> = Vec::new();
+    let right = |step: &CheckStep| match (&step.from, step.ms, step.state) {
+        (Some(from), _, _) => Some(format!("on “{from}”")),
+        (None, Some(ms), _) => Some(text::took(ms)),
+        (None, None, CheckState::Running) => Some(text::took(0.0)),
+        _ => None,
+    };
+    for (i, step) in run.before.iter().chain(&run.steps).enumerate() {
+        // Skipped together: one line a reason.
+        if step.state == CheckState::Skipped
+            && let Some(reason) = step.reason.as_deref()
+        {
+            if !skipped_said.iter().any(|r| r == reason) {
+                skipped_said.push(reason.to_owned());
+                let words = div()
+                    .text_color(t.text_tertiary)
+                    .child(format!("Skipped: {reason}"))
+                    .into_any_element();
+                let mark = step_mark(String::new(), CheckState::Skipped, t, window, cx);
+                out.push(check_row(mark, words, None, t).into_any_element());
+            }
+            continue;
+        }
+        let key = format!("card-check-{}-{i}", tk.id);
+        let label: AnyElement = match step.kind {
+            CheckStepKind::Before => div()
+                .id(ElementId::Name(format!("{key}-label").into()))
+                .text_color(t.text_secondary)
+                .tooltip(native_tooltip_within(step.text.clone().into(), CARD_W))
+                .child("Before")
+                .into_any_element(),
+            CheckStepKind::Command => div()
+                .id(ElementId::Name(format!("{key}-label").into()))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .font_family(fonts::mono())
+                .text_color(t.text_secondary)
+                .tooltip(native_tooltip_within(step.text.clone().into(), CARD_W))
+                .child(step.text.clone())
+                .into_any_element(),
+            CheckStepKind::Agent => div()
+                .flex()
+                .items_start()
+                .gap(px(4.))
+                .child(div().flex_none().text_color(ai::SPARKLE).child("✦"))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_color(t.text_secondary)
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .child(step.text.clone()),
+                )
+                .into_any_element(),
+        };
+        let mark = step_mark(key.clone(), step.state, t, window, cx);
+        out.push(check_row(mark, label, right(step), t).into_any_element());
+        let didnt_pass = matches!(step.state, CheckState::Failed | CheckState::CouldntRun);
+        match step.kind {
+            CheckStepKind::Command | CheckStepKind::Before if didnt_pass => {
+                if let Some(tail) = step.tail.as_deref().filter(|t| !js::trim(t).is_empty()) {
+                    out.push(tail_block(format!("{key}-tail"), tail, t));
+                }
+            }
+            _ => {}
+        }
+        // An agent check's reason once it's done; why Claude changed the
+        // Before line (CHECK-088).
+        let done = !matches!(step.state, CheckState::Pending | CheckState::Running);
+        if let Some(reason) = step.reason.clone().filter(|r| !r.is_empty())
+            && (step.kind == CheckStepKind::Before || (step.kind == CheckStepKind::Agent && done))
+        {
+            out.push(under_row(reason, t.text_secondary));
+        }
+    }
+    let Some(ci) = run.ci.as_ref() else {
+        return out;
+    };
+    // CI: a row a pull request (`CI` with none), its time since the run
+    // began, or the rail whose pass it reused.
+    let since = match &ci.from {
+        Some(from) => format!("on “{from}”"),
+        None => text::took(run.ended_at.unwrap_or(now) - run.at),
+    };
+    if ci.prs.is_empty() {
+        let mark = step_mark(format!("card-ci-{}", tk.id), checks::ci_state(ci), t, window, cx);
+        let label = div()
+            .text_color(t.text_secondary)
+            .child(nodus_domain::ci_label(None))
+            .into_any_element();
+        out.push(check_row(mark, label, Some(since.clone()), t).into_any_element());
+    }
+    for pr in &ci.prs {
+        let key = format!("card-ci-{}-{}", tk.id, pr.number);
+        let mark = step_mark(key.clone(), checks::pr_state(ci, pr), t, window, cx);
+        let url = format!("{}/checks", pr.url.trim_end_matches('/'));
+        let label = div()
+            .id(ElementId::Name(format!("{key}-label").into()))
+            .text_color(t.accent)
+            .cursor(CursorStyle::PointingHand)
+            .tooltip(native_tooltip(url.clone().into()))
+            .on_click(move |_, _, cx| crate::servers::open_url(&url, cx))
+            .child(pr.label())
+            .into_any_element();
+        out.push(check_row(mark, label, Some(since.clone()), t).into_any_element());
+        let jobs = checks::jobs_in_order(pr);
+        for (j, job) in jobs.iter().take(CARD_JOBS).enumerate() {
+            let rerunning = job.reran && job.state == CheckState::Pending;
+            let mark = step_mark(format!("{key}-job-{j}"), job.state, t, window, cx);
+            let label = div()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(t.text_secondary)
+                .child(job.name.clone())
+                .into_any_element();
+            let right = if rerunning {
+                Some("rerunning".to_owned())
+            } else {
+                job.ms.map(text::took)
+            };
+            out.push(check_row(mark, label, right, t).ml(px(16.)).into_any_element());
+            if job.state == CheckState::Failed
+                && let Some(tail) = job.tail.as_deref().filter(|t| !js::trim(t).is_empty())
+            {
+                out.push(
+                    div()
+                        .ml(px(16.))
+                        .child(tail_block(format!("{key}-job-{j}-tail"), tail, t))
+                        .into_any_element(),
+                );
+            }
+        }
+        if jobs.len() > CARD_JOBS {
+            out.push(under_row(format!("+{} more", jobs.len() - CARD_JOBS), t.text_tertiary));
+        }
+    }
+    if let Some(note) = ci.note.clone().filter(|n| !n.is_empty()) {
+        out.push(under_row(note, t.text_tertiary));
+    }
+    out
 }
 
 /// RAIL-047: a need's arrow along `line` (the rail's units), its filled
@@ -1673,7 +2035,7 @@ mod tests {
     #[test]
     fn rail_042_reflows_as_its_width_changes() {
         let rail = BoardRail::new("r", "Code", 0.0, 0.0, 0.0);
-        let made: Vec<nodus_domain::BoardTicket> = (1..=12)
+        let made: Vec<BoardTicket> = (1..=12)
             .map(|n| {
                 serde_json::from_value(serde_json::json!({
                     "id": format!("t{n}"), "number": n, "title": "T", "brief": "B",

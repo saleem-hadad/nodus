@@ -205,6 +205,18 @@ impl BoardCanvas {
         }
     }
 
+    /// 28 CHECK-087, CHECK-104, CHECK-107: Claude's checks for a rail
+    /// landed (`rails:draft-checks`' or `rails:change-checks`' answer), or
+    /// Claude fixed its Before line (CHECK-088, `ev:rail-setup-fixed`): the
+    /// rail glows, and when the step is `mine` it goes into ⌘Z's history as
+    /// one of the user's.
+    pub(crate) fn checks_landed(&mut self, change: Change, mine: bool, cx: &mut Context<'_, Self>) {
+        self.light_up(change.touched(), cx);
+        if mine && !change.is_empty() {
+            self.history.commit(None, change);
+        }
+    }
+
     /// SRV-183: on a server board, a session's changes are its starter's
     /// to take back, not every member's; on this machine's, they're all the
     /// user's.

@@ -7,7 +7,8 @@
 //! session, or onto a sticky note.
 //!
 //! The modules here are pure: [`order`] says what runs when, [`diagram`]
-//! where each ticket is drawn, [`outputs`] what a finished ticket does,
+//! where each ticket is drawn ([`stations`] where it will be, once the
+//! rail's panel draws stations), [`outputs`] what a finished ticket does,
 //! [`text`] and [`brain`] what sessions are told. The [`Board`] methods
 //! below keep rails and tickets as the window and the core change them,
 //! [`loose`]'s a ticket made on the board and run where it is, and
@@ -26,6 +27,7 @@ pub mod order;
 pub mod outputs;
 pub mod setup;
 pub mod state;
+pub mod stations;
 pub mod text;
 mod tools;
 mod turns;

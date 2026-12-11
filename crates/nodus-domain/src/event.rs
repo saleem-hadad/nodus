@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    ActionRunResult, CallRoster, CaptureContext, CaptureShortcut, ClipboardOffer, MenuCommand, Need, OpenCardRequest,
+    ActionRunResult, CallRoster, CaptureContext, CaptureShortcut, ClipboardOffer, EdgeStatus, MenuCommand, Need,
+    OpenCardRequest,
     Presence, QueuedPrompt, ServerState, ServerUpdateStatus, SessionStatus, SessionUsage, SummarizeProgress,
     TabAttachment, UpdateStatus, ViewEvent,
 };
@@ -88,6 +89,9 @@ pub enum Event {
     Menu(MenuCommand),
     /// `ev:update-status`.
     UpdateStatus(UpdateStatus),
+    /// `ev:edge-status`: how edge builds are going (30 EDGE-011). The
+    /// app's own: a server never sends it.
+    EdgeStatus(EdgeStatus),
     /// `ev:view`: new data, saved state or a command's result for a view's page.
     View {
         project_id: String,

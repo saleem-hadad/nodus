@@ -24,6 +24,8 @@ pub struct FakeApp {
     pub version: String,
     pub user_data: PathBuf,
     pub auto_update: AtomicBool,
+    /// Edge builds are on (30 EDGE-003).
+    pub edge: AtomicBool,
     pub live: AtomicUsize,
     pub stop_fails: AtomicBool,
     pub user_data_override: Mutex<Option<String>>,
@@ -50,6 +52,9 @@ impl App for FakeApp {
     }
     fn auto_update(&self) -> bool {
         self.auto_update.load(Ordering::SeqCst)
+    }
+    fn edge_builds(&self) -> bool {
+        self.edge.load(Ordering::SeqCst)
     }
     fn live_session_count(&self) -> usize {
         self.live.load(Ordering::SeqCst)
@@ -264,6 +269,7 @@ impl World {
             version: version.into(),
             user_data,
             auto_update: AtomicBool::new(false),
+            edge: AtomicBool::new(false),
             live: AtomicUsize::new(0),
             stop_fails: AtomicBool::new(false),
             user_data_override: Mutex::new(None),
@@ -375,6 +381,7 @@ pub async fn prepared_within(updater: &Updater, limit: Duration) -> UpdateState 
 pub fn ready(version: &str) -> UpdateState {
     UpdateState::Ready {
         version: version.into(),
+        edge: None,
     }
 }
 

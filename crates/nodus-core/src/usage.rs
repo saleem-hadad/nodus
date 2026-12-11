@@ -465,6 +465,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        not(any(target_os = "macos", windows)),
+        ignore = "the app counts only on macOS and Windows (USAGE-013)"
+    )]
     async fn usage_012_records_once_a_minute_under_one_install_id() {
         let (_dir, nodus) = counting(&[]);
         assert!(nodus.usage().state().await.on);
@@ -480,6 +484,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        not(any(target_os = "macos", windows)),
+        ignore = "the app counts only on macOS and Windows (USAGE-013)"
+    )]
     async fn usage_009_turning_off_deletes_the_queue_and_the_install_id() {
         let (_dir, nodus) = counting(&[]);
         nodus.usage().state().await;
@@ -524,6 +532,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        not(any(target_os = "macos", windows)),
+        ignore = "the app counts only on macOS and Windows (USAGE-013)"
+    )]
     async fn usage_003_do_not_track_in_the_login_shell_turns_it_off_and_forgets() {
         let (_dir, nodus) = counting(&[("DO_NOT_TRACK", "1")]);
         nodus
@@ -549,6 +561,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        not(any(target_os = "macos", windows)),
+        ignore = "the app counts only on macOS and Windows (USAGE-013)"
+    )]
     async fn usage_030_app_daily_tells_of_the_day_before_once_a_day() {
         let (_dir, nodus) = counting(&[]);
         nodus.usage().state().await;

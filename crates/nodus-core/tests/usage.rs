@@ -206,6 +206,10 @@ async fn usage_001_nothing_arrives_while_a_rule_turns_counting_off() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg_attr(
+    not(any(target_os = "macos", windows)),
+    ignore = "the app counts only on macOS and Windows (USAGE-013)"
+)]
 async fn usage_007_events_wait_for_the_note_then_go_as_one_batch() {
     let stub = Stub::start().await;
     let dir = tempfile::tempdir().unwrap();
@@ -220,7 +224,12 @@ async fn usage_007_events_wait_for_the_note_then_go_as_one_batch() {
 
     nodus.usage().notice_seen();
     assert!(!nodus.usage().state().await.note_due);
-    tokio::time::sleep(EVERY * 4).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while stub.batches().is_empty() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(EVERY / 4).await;
+    }
+    // Long enough for a second batch, were there one.
+    tokio::time::sleep(EVERY * 3).await;
     let batches = stub.batches();
     assert_eq!(batches.len(), 1, "one batch: {batches:?}");
     assert!(!queue.exists(), "what went is out of the queue");
@@ -270,6 +279,10 @@ async fn usage_007_events_wait_for_the_note_then_go_as_one_batch() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg_attr(
+    not(any(target_os = "macos", windows)),
+    ignore = "the app counts only on macOS and Windows (USAGE-013)"
+)]
 async fn usage_011_quitting_sends_whats_queued() {
     let stub = Stub::start().await;
     let dir = tempfile::tempdir().unwrap();

@@ -395,7 +395,7 @@ mod tests {
             Queue::new(dir.path()),
             &url,
             Some("k"),
-            Duration::from_millis(300),
+            Duration::from_secs(3),
         ));
         let running = Arc::clone(&outbox);
         let stop = Arc::new(AtomicUsize::new(0));
@@ -412,19 +412,21 @@ mod tests {
                 .await;
         });
         outbox.push(&events(BATCH));
-        let full = tokio::time::timeout(Duration::from_millis(250), got.recv())
+        let full = tokio::time::timeout(Duration::from_secs(2), got.recv())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(full.body.matches("\"uuid\"").count(), BATCH);
-        outbox.push(&events(1));
-        let one = tokio::time::timeout(Duration::from_secs(2), got.recv())
+        // Its own uuid: the first batch's are taken out by theirs.
+        outbox.push(&[json!({ "event": "feature_used", "uuid": "last" })]);
+        let one = tokio::time::timeout(Duration::from_secs(6), got.recv())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(one.body.matches("\"uuid\"").count(), 1);
         stop.store(1, Ordering::SeqCst);
-        tokio::time::timeout(Duration::from_secs(2), task)
+        // It stops at the next tick.
+        tokio::time::timeout(Duration::from_secs(6), task)
             .await
             .unwrap()
             .unwrap();

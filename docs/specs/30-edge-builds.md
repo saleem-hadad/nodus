@@ -29,6 +29,7 @@ Sources:
   - It runs `packaging/macos/bundle.sh arm64` (`x64` on an Intel Mac) with:
     - `NODUS_SIGN_IDENTITY` set to EDGE-001's identity;
     - `NODUS_BUILD_COMMIT` set to the commit;
+    - `$CARGO_HOME/bin` (`~/.cargo/bin` without it) at the end of the PATH, since rustup puts `cargo` there and only the shell's startup files add it, which may not;
     - no `APPLE_*` variables, so there's no notarization.
   - It runs under `nice -n 10`, so the board stays smooth.
   - The output goes to `<userData>/edge/build.log`.

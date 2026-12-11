@@ -480,6 +480,7 @@ impl Edge {
             "CARGO_TARGET_DIR".into(),
             self.dir.join("target").to_string_lossy().into_owned(),
         );
+        cargo_on_path(&mut env);
         let arch = offer.copy.arch;
         let request = RunRequest::new("/bin/sh")
             .args(["-c", BUILD_SCRIPT, "nodus-edge", arch])
@@ -653,6 +654,23 @@ fn developer_id(listing: &str, team: &str) -> Option<String> {
         let (hash, name) = rest.split_once(' ')?;
         (name.starts_with("\"Developer ID Application:") && name.ends_with(&team)).then(|| hash.to_owned())
     })
+}
+
+/// EDGE-006: rustup's `cargo` lives in `$CARGO_HOME/bin` (`~/.cargo/bin`),
+/// which only the shell's startup files put on the PATH, and they may not.
+/// It goes at the end, after any `cargo` the PATH already has.
+fn cargo_on_path(env: &mut EnvMap) {
+    let set = |name: &str| env.get(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let Some(bin) = set("CARGO_HOME").or_else(|| set("HOME").map(|home| home.join(".cargo"))) else {
+        return;
+    };
+    let bin = bin.join("bin").to_string_lossy().into_owned();
+    let path = env.get("PATH").map_or("", String::as_str);
+    if path.split(':').any(|dir| dir == bin) {
+        return;
+    }
+    let path = if path.is_empty() { bin } else { format!("{path}:{bin}") };
+    env.insert("PATH".into(), path);
 }
 
 /// Adds a line to the log, as the build's own output goes there.
@@ -982,6 +1000,7 @@ mod tests {
         fn env(&self) -> BoxFuture<'_, EnvMap> {
             let env = EnvMap::from([
                 ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+                ("HOME".to_owned(), "/Users/someone".to_owned()),
                 ("APPLE_ID".to_owned(), "someone@example.com".to_owned()),
                 ("APPLE_TEAM_ID".to_owned(), TEAM.to_owned()),
             ]);
@@ -1148,6 +1167,29 @@ mod tests {
         assert_eq!(developer_id("     0 valid identities found\n", TEAM), None);
     }
 
+    #[test]
+    fn edge_006_puts_rustups_cargo_on_the_path() {
+        let path = |vars: &[(&str, &str)]| {
+            let mut env: EnvMap = vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+            cargo_on_path(&mut env);
+            env.get("PATH").cloned()
+        };
+        let home = ("HOME", "/Users/someone");
+        assert_eq!(
+            path(&[home, ("PATH", "/usr/bin:/bin")]).as_deref(),
+            Some("/usr/bin:/bin:/Users/someone/.cargo/bin")
+        );
+        assert_eq!(path(&[home]).as_deref(), Some("/Users/someone/.cargo/bin"));
+        let cargo_home = ("CARGO_HOME", "/opt/cargo");
+        assert_eq!(
+            path(&[home, cargo_home, ("PATH", "/bin")]).as_deref(),
+            Some("/bin:/opt/cargo/bin")
+        );
+        let already = ("PATH", "/Users/someone/.cargo/bin:/bin");
+        assert_eq!(path(&[home, already]).as_deref(), Some(already.1), "once");
+        assert_eq!(path(&[("PATH", "/bin")]).as_deref(), Some("/bin"), "no home, no change");
+    }
+
     #[tokio::test]
     async fn edge_001_offered_only_to_a_packaged_mac_with_a_checkout_and_the_identity() {
         let status = world(Setup::default()).edge.status().await;
@@ -1242,7 +1284,7 @@ mod tests {
         assert_eq!(env["NODUS_BUILD_COMMIT"], sha('a'));
         assert_eq!(env["CARGO_TARGET_DIR"], edge.join("target").to_string_lossy());
         assert!(!env.keys().any(|key| key.starts_with("APPLE_")), "no notarizing");
-        assert_eq!(env["PATH"], "/usr/bin:/bin");
+        assert_eq!(env["PATH"], "/usr/bin:/bin:/Users/someone/.cargo/bin");
 
         assert_eq!(world.staged(), [("a".to_owned(), 1, vec![change('a')])]);
         let (app, _) = lock(&world.host.staged)[0].clone();

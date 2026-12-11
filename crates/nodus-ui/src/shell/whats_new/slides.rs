@@ -24,6 +24,13 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
+        version: "1.0.63",
+        title: "Rails land on main",
+        text: "A rail can land each ticket on main after its checks, instead of opening a pull request.",
+        light: shot!("1.0.63-landing-light"),
+        dark: shot!("1.0.63-landing-dark"),
+    },
+    Slide {
         version: "1.0.60",
         title: "Checks before done",
         text: "Rails run your checks and CI before a ticket is done, and send failures back to Claude.",

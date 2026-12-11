@@ -31,7 +31,13 @@ struct BoardPainter {
             }
             if let selected, item.selectionId == selected, let rect = item.rect {
                 // MOB-221: the Mac's selection ring, 2 out from its edge.
-                let ring = Path(roundedRect: rect.cgRect.insetBy(dx: -3, dy: -3), cornerRadius: 16)
+                let corner: CGFloat =
+                    switch item {
+                    case .frame: 24
+                    case .note, .shape: 7
+                    default: 16
+                    }
+                let ring = Path(roundedRect: rect.cgRect.insetBy(dx: -3, dy: -3), cornerRadius: corner)
                 context.stroke(ring, with: .style(Theme.accent), lineWidth: 2)
             }
         }
@@ -484,14 +490,17 @@ extension RGBA {
 }
 
 extension BoardItem {
-    /// What a tap on it picks (MOB-207): its own id; none for what a tap
-    /// doesn't take.
+    /// What a tap on it picks (MOB-207, MOB-221): its own id; none for
+    /// what a tap doesn't take, a sticker riding on its card among them.
     var selectionId: String? {
         switch self {
         case .card(let card): card.id
         case .view(let view): view.id
         case .tile(let tile): tile.id
         case .ticket(let chip): chip.id
+        case .note(let note): note.sticker == true ? nil : note.id
+        case .shape(let shape): shape.id
+        case .frame(let frame): frame.id
         default: nil
         }
     }

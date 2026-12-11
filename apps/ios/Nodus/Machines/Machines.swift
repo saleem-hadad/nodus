@@ -169,6 +169,16 @@ final class MachineModel: Identifiable {
     /// The boards being read, each with whether it was asked for again
     /// meanwhile.
     @ObservationIgnored private var reading: [String: Bool] = [:]
+    /// The boards as their machine last answered `board:load`, or as the
+    /// iPad last changed them, by project: what a change is made on
+    /// (MOB-228).
+    @ObservationIgnored private var boardJSON: [String: String] = [:]
+    /// How many changes the iPad has made on each board: a read begun
+    /// before one doesn't put the board back as it was.
+    @ObservationIgnored private var changeCount: [String: Int] = [:]
+    /// The iPad's own changes to each board, newest last, each as the calls
+    /// that take it back (MOB-233).
+    private(set) var undos: [String: [[BoardCall]]] = [:]
     /// The boards' pictures fetched so far, by name (MOB-202): a name is
     /// never used for other bytes.
     @ObservationIgnored private var pictures: [String: Data] = [:]
@@ -377,16 +387,78 @@ final class MachineModel: Identifiable {
         }
         repeat {
             reading[project] = false
+            let changes = changeCount[project]
             if let loaded = try? await connection.board(project) {
-                boards[project] = loaded.board
-                rails[project] = loaded.rails
-                scenes[project] = loaded.scene
-                for card in loaded.board.cards where card.status != .working {
-                    turnStarted[card.sessionId] = nil
+                if changeCount[project] == changes {
+                    keep(loaded, for: project)
+                } else {
+                    // The iPad changed it meanwhile: what came may not
+                    // have it yet.
+                    reading[project] = true
                 }
             }
         } while reading[project] == true
         reading[project] = nil
+        keepSnapshot()
+    }
+
+    private func keep(_ loaded: LoadedBoard, for project: Project.ID) {
+        boards[project] = loaded.board
+        rails[project] = loaded.rails
+        scenes[project] = loaded.scene
+        boardJSON[project] = loaded.json
+        for card in loaded.board.cards where card.status != .working {
+            turnStarted[card.sessionId] = nil
+        }
+    }
+
+    // MARK: Changing a board (MOB-220…MOB-235)
+
+    /// Whether its board can be changed here: read, from a machine that's
+    /// there (MOB-235).
+    func canChange(_ project: Project.ID) -> Bool {
+        !readOnly && boardJSON[project] != nil
+    }
+
+    /// The board as it would show with `edit` made, without making it:
+    /// what a finger shows while it moves or resizes something.
+    func preview(_ edit: BoardEdit, on project: Project.ID) -> BoardScene? {
+        guard let json = boardJSON[project] else { return nil }
+        return try? ChangedBoard(edit, on: json).loaded.scene
+    }
+
+    /// Makes `edit` on a project's board (MOB-228): it shows at once, then
+    /// goes to its machine as the board's own calls, and Undo can take it
+    /// back (MOB-233). What it made, a new note's or shape's id. It throws,
+    /// in words to show, when it can't be made, or when the machine turns
+    /// it down, after which the board is read again.
+    @discardableResult
+    func change(_ edit: BoardEdit, on project: Project.ID) async throws -> String? {
+        guard canChange(project), let json = boardJSON[project] else { throw BoardChangeRefused() }
+        let changed = try ChangedBoard(edit, on: json)
+        guard !changed.calls.isEmpty else { return nil }
+        undos[project, default: []].append(changed.undo)
+        try await make(changed, on: project)
+        return changed.made
+    }
+
+    /// Takes back the iPad's own last change to a project's board (MOB-233),
+    /// with the calls that put things as they were.
+    func undo(on project: Project.ID) async throws {
+        guard canChange(project), let json = boardJSON[project], let calls = undos[project]?.popLast() else { return }
+        try await make(ChangedBoard(making: calls, on: json), on: project)
+    }
+
+    private func make(_ changed: ChangedBoard, on project: Project.ID) async throws {
+        changeCount[project, default: 0] += 1
+        keep(changed.loaded, for: project)
+        do {
+            try await connection.make(changed.calls)
+        } catch {
+            // What its machine kept is what shows.
+            await readBoard(project)
+            throw error
+        }
         keepSnapshot()
     }
 
@@ -615,10 +687,17 @@ final class MachineModel: Identifiable {
         switch error {
         case MachineError.Call(_, let message), MachineError.BadArguments(let message):
             message
+        case BoardError.Unreadable(let message):
+            message
         default:
             error.localizedDescription
         }
     }
+}
+
+/// A change on a board that can't be changed here (MOB-235).
+struct BoardChangeRefused: LocalizedError {
+    var errorDescription: String? { "This board can’t be changed while its machine is away." }
 }
 
 /// `needs:list` on a machine from before it (MOB-070).

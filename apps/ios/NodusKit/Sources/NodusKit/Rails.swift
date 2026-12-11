@@ -74,8 +74,10 @@ extension RailGlance {
 
 /// A project's board as `board:load` answers it, with its rails read for
 /// the Rails tab (MOB-180) and the board as the Board tab draws it
-/// (MOB-200): each nil when it can't be.
+/// (MOB-200): each nil when it can't be. Its answer as it came, `json`,
+/// is what an iPad changes (MOB-228).
 public struct LoadedBoard: Sendable {
+    public var json: String
     public var board: BoardSnapshot
     public var rails: [RailGlance]?
     public var scene: BoardScene?
@@ -87,6 +89,7 @@ extension MachineConnection {
     public func board(_ projectId: String) async throws -> LoadedBoard {
         let answer = try await machine.call(name: "board:load", args: Wire.encode(["projectId": projectId]))
         return LoadedBoard(
+            json: answer,
             board: try Wire.decode(BoardSnapshot.self, from: answer),
             rails: try? RailGlance.of(board: answer),
             scene: try? BoardScene.of(board: answer))

@@ -26,6 +26,7 @@ use nodus_board::geometry::Point;
 use nodus_board::rails::diagram::{self, CHIP_H, CHIP_W, FOOTER_GAP, FOOTER_H, INSET};
 use nodus_board::rails::order::{self, Tickets};
 use nodus_board::rails::outputs::{self, FooterCounts};
+use nodus_board::rails::state;
 use nodus_board::rails::text::{self, Bit, Part};
 use nodus_board::routes;
 use nodus_domain::{BoardRail, BoardSnapshot, InkColor, RailMode, TicketStatus, js};
@@ -1162,12 +1163,9 @@ impl BoardCanvas {
         let rail = board.rails.iter().find(|r| r.id == tk.rail);
         let rail_name = |id: &str| board.rails.iter().find(|r| r.id == id).map(|r| r.name.clone());
         let brain_on_board = rail.is_some_and(|r| {
-            r.mode == RailMode::Brain
-                && r.brain_id.as_deref().is_some_and(|b| {
-                    self.source
-                        .as_ref()
-                        .is_some_and(|s| s.cards.iter().any(|c| c.node.session_id == b && !c.node.archived))
-                })
+            self.source
+                .as_ref()
+                .is_some_and(|s| state::brain_on_board(r, s.cards.iter().map(|c| &c.node)))
         });
         let now_ms = crate::parity::now_ms(cx);
         let view_name = |id: &str| board.views.iter().find(|v| v.id == id).map(|v| v.title.clone());

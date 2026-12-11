@@ -392,6 +392,35 @@ pub fn footer_lines(counts: &FooterCounts, moves_on: bool) -> Vec<(String, Strin
     out
 }
 
+/// 27 MOB-180: a rail's counts as the phone heads it with them, each part
+/// only when there are some: `2 waiting`, `1 working`, `1 needs you` (`3
+/// need you`) and `4 done`, or `4 moved on` on a rail with an arrow to
+/// another rail, as the footer says it (RAIL-025, RAIL-108). A checking
+/// ticket counts as working. Each comes with whether it's the `need you`
+/// part, drawn in the waiting status colour. With no tickets, `No tickets
+/// yet`.
+pub fn count_parts(counts: &FooterCounts, moves_on: bool) -> Vec<(String, bool)> {
+    if counts.total == 0 {
+        return vec![("No tickets yet".to_owned(), false)];
+    }
+    let need = footer_need_you(counts.need_you);
+    let finished = if moves_on { "moved on" } else { "done" };
+    [
+        (counts.waiting, format!("{} waiting", counts.waiting), false),
+        (
+            counts.running + counts.checking,
+            format!("{} working", counts.running + counts.checking),
+            false,
+        ),
+        (counts.need_you, need.trim_start_matches(" · ").to_owned(), true),
+        (counts.finished, format!("{} {finished}", counts.finished), false),
+    ]
+    .into_iter()
+    .filter(|(n, ..)| *n > 0)
+    .map(|(_, text, need)| (text, need))
+    .collect()
+}
+
 /// RAIL-025: the footer's last part, ` · 1 needs you` or ` · 3 need you`.
 pub fn footer_need_you(n: usize) -> String {
     if n == 1 {
@@ -775,6 +804,43 @@ mod tests {
                 0.0
             ),
             "Paused"
+        );
+    }
+
+    /// 27 MOB-180: the phone heads a rail with its counts, those with none
+    /// left out, `need you` marked for the waiting colour.
+    #[test]
+    fn mob_180_a_rails_counts_as_the_phone_says_them() {
+        let counts = FooterCounts {
+            total: 10,
+            finished: 4,
+            running: 1,
+            checking: 1,
+            waiting: 2,
+            need_you: 2,
+        };
+        assert_eq!(
+            count_parts(&counts, false),
+            [
+                ("2 waiting".to_owned(), false),
+                ("2 working".to_owned(), false),
+                ("2 need you".to_owned(), true),
+                ("4 done".to_owned(), false),
+            ]
+        );
+        let one = FooterCounts {
+            total: 3,
+            finished: 2,
+            need_you: 1,
+            ..FooterCounts::default()
+        };
+        assert_eq!(
+            count_parts(&one, true),
+            [("1 needs you".to_owned(), true), ("2 moved on".to_owned(), false)]
+        );
+        assert_eq!(
+            count_parts(&FooterCounts::default(), true),
+            [("No tickets yet".to_owned(), false)]
         );
     }
 

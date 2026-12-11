@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use nodus_domain::{EdgeBuild, Event, EventSink, UpdateState, UpdateStatus};
+use nodus_domain::{Event, EventSink, UpdateState, UpdateStatus};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
@@ -67,9 +67,6 @@ pub const NO_CHECKSUM: &str = "GitHub had no checksum for the update, so it wasn
 pub const INSTALLER_FAILED: &str = "The installer didn’t start, so Nodus wasn’t updated. Try Check for Updates again.";
 pub const STOP_DETAIL: &str =
     "Windows can’t update Nodus while its sessions run. You can resume them from their cards afterwards.";
-/// 30: edge builds aren't made for Windows yet.
-pub const EDGE_MAC_ONLY: &str = "Edge builds are only made on a Mac.";
-pub const QUITTING: &str = "Nodus is quitting.";
 
 /// The new version waiting to go in: its app, copied out of its DMG, or on
 /// Windows its installer.
@@ -248,8 +245,7 @@ impl Updater {
         self.sink.emit(Event::UpdateStatus(status));
     }
 
-    /// The OS it runs on.
-    pub fn platform(&self) -> Platform {
+    fn platform(&self) -> Platform {
         self.system.platform()
     }
 
@@ -334,10 +330,6 @@ impl Updater {
     /// item), which also retries a version that failed to install before.
     pub async fn check(&self, asked: bool) {
         let _ = self.cleaned.subscribe().wait_for(|done| *done).await;
-        // 30 EDGE-003: edge builds take the place of releases while they're on.
-        if self.app.edge_builds() {
-            return;
-        }
         {
             let mut inner = self.lock();
             let off = matches!(inner.status.state, UpdateState::Off { .. });
@@ -519,99 +511,7 @@ impl Updater {
         });
         self.set_state(UpdateState::Ready {
             version: release.version.clone(),
-            edge: None,
         });
-    }
-
-    /// 30 EDGE-008: stages an edge build, the app `bundle.sh` made at
-    /// `app`, as the update to restart into. It's copied with ditto to
-    /// `updates/edge-<sha7>/Nodus.app`, since the swap moves it, and goes
-    /// through [`verify`](Self::verify)'s checks (the signature, the bundle
-    /// id, the team) against its own version, as there's no release to hold
-    /// it to. Then it's staged as a release is, the state `Ready` with
-    /// `edge`, and the swap is the same (UPD-057, UPD-061). Err says what
-    /// went wrong, and leaves the state and whatever was staged before as
-    /// they were (EDGE-010).
-    pub async fn stage_local(&self, app: &Path, edge: EdgeBuild) -> Result<(), String> {
-        let _ = self.cleaned.subscribe().wait_for(|done| *done).await;
-        if self.platform() != Platform::Mac {
-            return Err(EDGE_MAC_ONLY.into());
-        }
-        {
-            let inner = self.lock();
-            if let UpdateState::Off { reason } = &inner.status.state {
-                return Err(reason.clone());
-            }
-            if inner.swapping {
-                return Err(QUITTING.into());
-            }
-        }
-        let dir = self.updates_dir().join(format!("edge-{}", short_commit(&edge.commit)));
-        let target = dir.join("Nodus.app");
-        let copied = async {
-            self.remove(&dir).await.map_err(Failure::Other)?;
-            std::fs::create_dir_all(&dir).map_err(Failure::other)?;
-            let args = vec!["--noqtn".into(), path_arg(app), path_arg(&target)];
-            self.system.run("/usr/bin/ditto", args).await.map_err(Failure::Other)?;
-            // The bundle is held to its own version.
-            let version = self
-                .plist_value(&target, "CFBundleShortVersionString")
-                .await
-                .map_err(Failure::Other)?;
-            self.verify(&target, &version).await?;
-            Ok::<_, Failure>(version)
-        }
-        .await;
-        let version = match copied {
-            Ok(version) => version,
-            Err(failure) => {
-                tracing::error!("[updater] edge build not staged {}", failure.detail());
-                let _ = self.remove(&dir).await;
-                return Err(failure.detail().to_owned());
-            }
-        };
-        let before = self.lock().staged.replace(Staged {
-            version: version.clone(),
-            app: target,
-        });
-        self.set_state(UpdateState::Ready {
-            version,
-            edge: Some(edge),
-        });
-        // The build or release it takes the place of.
-        if let Some(old) = before.as_ref().and_then(|before| before.app.parent())
-            && old != dir
-            && old.parent() == Some(self.updates_dir().as_path())
-        {
-            let _ = self.remove(old).await;
-        }
-        Ok(())
-    }
-
-    /// 30 EDGE-007: the commit this copy was built from, as its bundle's
-    /// Info.plist says (`NodusBuildCommit`). None off a Mac, and for a copy
-    /// built without it (1.0.60 and before), which counts as its tag's.
-    pub async fn own_commit(&self) -> Option<String> {
-        if self.platform() != Platform::Mac {
-            return None;
-        }
-        let bundle = self.system.bundle_path();
-        let commit = self.plist_value(&bundle, "NodusBuildCommit").await.ok()?;
-        Some(commit).filter(|commit| !commit.is_empty())
-    }
-
-    /// The team that signed this copy (30 EDGE-001). None for an ad-hoc
-    /// signature, and off a Mac.
-    pub async fn own_team(&self) -> Option<String> {
-        if self.platform() != Platform::Mac {
-            return None;
-        }
-        self.team_id(&self.system.bundle_path()).await.ok().flatten()
-    }
-
-    /// Whether this machine takes the arm64 build (UPD-021).
-    pub fn arm64_machine(&self) -> bool {
-        self.system.arm64_machine()
     }
 
     /// UPD-040…UPD-043: copies the app out of the DMG, mounted where Finder
@@ -928,11 +828,6 @@ fn hex(bytes: &[u8]) -> String {
 
 fn path_arg(path: &Path) -> String {
     path.to_string_lossy().into_owned()
-}
-
-/// A commit's first 7 characters, as git shortens it.
-fn short_commit(commit: &str) -> &str {
-    commit.get(..7).unwrap_or(commit)
 }
 
 /// Whether `file` is the release's installer already, as an earlier run

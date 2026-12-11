@@ -38,7 +38,7 @@ pub fn title_bar(state: &Entity<AppState>, actions: Vec<AnyElement>, window: &mu
     let open_project = s.route.project_id().map(str::to_owned);
     let ready_version = match &s.update_status {
         Some(status) => match &status.state {
-            UpdateState::Ready { version, .. } => Some(version.clone()),
+            UpdateState::Ready { version } => Some(version.clone()),
             _ => None,
         },
         None => None,

@@ -40,11 +40,6 @@ pub trait App: Send + Sync + 'static {
     fn user_data(&self) -> PathBuf;
     /// `settings.autoUpdate`, read at each automatic check.
     fn auto_update(&self) -> bool;
-    /// Edge builds are on (30 EDGE-003): main is always ahead of the latest
-    /// release, so GitHub isn't asked about releases at all.
-    fn edge_builds(&self) -> bool {
-        false
-    }
     /// How many sessions are live (02 `liveSessionIds().length`).
     fn live_session_count(&self) -> usize;
     /// Stops every session and the session host (02 `stopAll()`).

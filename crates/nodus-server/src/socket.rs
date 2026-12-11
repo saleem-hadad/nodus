@@ -398,7 +398,6 @@ impl<G: Gate> Forwarder<G> {
             Event::ProjectsChanged | Event::AccountsChanged { .. } | Event::ServerUpdate { .. } => true,
             Event::Menu(_)
             | Event::UpdateStatus(_)
-            | Event::EdgeStatus(_)
             | Event::OpenCard(_)
             | Event::CaptureShown(_)
             | Event::CaptureContext(_)

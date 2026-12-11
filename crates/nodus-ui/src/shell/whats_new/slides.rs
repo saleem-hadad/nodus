@@ -24,6 +24,13 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
+        version: "1.0.62",
+        title: "Work carries on",
+        text: "After a dropped connection, sessions continue on their own. Rail tickets don’t lose a try.",
+        light: shot!("1.0.62-carries-on-light"),
+        dark: shot!("1.0.62-carries-on-dark"),
+    },
+    Slide {
         version: "1.0.60",
         title: "Checks before done",
         text: "Rails run your checks and CI before a ticket is done, and send failures back to Claude.",

@@ -14,8 +14,7 @@
 //! `checks.rs`, `agents.rs` and `ci.rs`; Claude chooses and changes them
 //! (`rails:draft-checks`, `rails:change-checks`, CHECK-084…CHECK-087), one
 //! run at a time a rail. A rail that lands its tickets on main (spec 30)
-//! rebases, checks and pushes each in `land.rs`, and follows CI on main
-//! after each landing in `main_ci.rs`.
+//! rebases, checks and pushes each in `land.rs`.
 //!
 //! On a Nodus server (18 SRV-220…SRV-234) its own core steps its boards'
 //! rails, whether or not anyone's app is open; a member's app sends a
@@ -30,7 +29,6 @@ mod engine;
 mod guesses;
 mod land;
 mod limits;
-mod main_ci;
 mod outputs;
 mod tools;
 mod worktrees;
@@ -164,8 +162,6 @@ pub(crate) struct Rails {
     checks: checks::Checks,
     /// 30 LAND-011: pull requests asked about for landing rails.
     merges: land::Merges,
-    /// 30 LAND-030: CI on main followed after tickets landed.
-    main_ci: main_ci::Following,
 }
 
 /// RAIL-177: a rail's draft under way, until dropped.
@@ -295,8 +291,6 @@ impl Inner {
         self.rails.closed.store(true, Ordering::SeqCst);
         // CHECK-026: they run again from the start next time.
         self.rails.checks.stop_all();
-        // LAND-030: CI on main is followed again next time.
-        self.rails.main_ci.stop_all();
     }
 
     /// Whether the app is quitting, so rails are stepped no more.

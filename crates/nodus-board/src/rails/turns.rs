@@ -47,17 +47,7 @@ pub(super) fn ticket_start(
         .as_ref()
         .map(|rail| rails_after(board, &rail.id).iter().map(|r| r.name.as_str()).collect())
         .unwrap_or_default();
-    // 30 LAND-033: one fixing CI on main forward is told what failed.
-    let fix = super::landing::fixing(board, &ticket);
-    let prompt = text::fixing_prompt(
-        &ticket,
-        rail.as_ref(),
-        earlier.as_deref(),
-        &needs,
-        &after,
-        checkout,
-        fix.as_deref(),
-    );
+    let prompt = text::first_prompt(&ticket, rail.as_ref(), earlier.as_deref(), &needs, &after, checkout);
     let at = match (&rail, diagram::loose_rect(&ticket)) {
         (Some(rail), _) => beside_rail(board, rail),
         (None, chip) => beside(board, chip?),

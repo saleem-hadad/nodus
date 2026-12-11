@@ -134,8 +134,6 @@ impl Nodus {
         self.follow_checks(project_id).await;
         // 30 LAND-011
         self.look_for_merges(project_id);
-        // 30 LAND-030
-        self.follow_main_ci(project_id);
         self.start_ready(project_id).await;
         // RAIL-124
         self.send_brain_reports(project_id).await;

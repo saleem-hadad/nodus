@@ -385,10 +385,10 @@ struct Want {
 
 /// A repository on GitHub, or on a GitHub Enterprise host.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct Repo {
-    pub(crate) host: String,
-    pub(crate) owner: String,
-    pub(crate) name: String,
+struct Repo {
+    host: String,
+    owner: String,
+    name: String,
 }
 
 impl Repo {
@@ -403,7 +403,7 @@ impl Repo {
     /// A remote's URL: `git@github.com:o/n.git`, `https://github.com/o/n`,
     /// `ssh://git@host/o/n.git`. An SSH alias for GitHub
     /// (`github.com-work`) is GitHub.
-    pub(crate) fn from_remote(url: &str) -> Option<Self> {
+    fn from_remote(url: &str) -> Option<Self> {
         let url = url.trim();
         let rest = if let Some(rest) = url.split_once("://").map(|(_, r)| r) {
             rest.to_owned()

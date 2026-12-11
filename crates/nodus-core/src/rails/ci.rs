@@ -37,12 +37,12 @@ pub(crate) const FAILING_FOR: Duration = Duration::from_secs(10 * 60);
 /// CHECK-046: the longest Nodus waits, from when the run began.
 pub(crate) const LIMIT: Duration = Duration::from_secs(60 * 60);
 /// How long one `gh` or `git` call may take.
-pub(super) const GH_TIMEOUT: Duration = Duration::from_secs(30);
+const GH_TIMEOUT: Duration = Duration::from_secs(30);
 /// gh's exit code when it isn't signed in.
-pub(super) const GH_SIGNED_OUT: i32 = 4;
+const GH_SIGNED_OUT: i32 = 4;
 /// CHECK-048: why CI can't be read.
-pub(super) const GH_MISSING: &str = "gh isn’t installed";
-pub(super) const SIGNED_OUT: &str = "gh isn’t signed in (gh auth login)";
+const GH_MISSING: &str = "gh isn’t installed";
+const SIGNED_OUT: &str = "gh isn’t signed in (gh auth login)";
 
 /// CHECK-042: what GitHub is asked about each pull request: its state, its
 /// head, and the checks on its last commit, check runs and statuses
@@ -111,7 +111,7 @@ impl Described {
 }
 
 /// Milliseconds since the epoch of one of GitHub's times.
-pub(super) fn ms_at(value: Option<&Value>) -> Option<f64> {
+fn ms_at(value: Option<&Value>) -> Option<f64> {
     let text = value?.as_str()?;
     let at = chrono::DateTime::parse_from_rfc3339(text).ok()?;
     Some(at.timestamp_millis() as f64)
@@ -233,7 +233,7 @@ pub(super) fn repo_arg(at: &PrRef) -> String {
 
 /// Why a `gh` call that ran failed: its last words on its errors, else
 /// what it printed.
-pub(super) fn gh_said(out: &Output) -> String {
+fn gh_said(out: &Output) -> String {
     if out.timed_out {
         return "GitHub didn’t answer in 30 s".to_owned();
     }
@@ -249,7 +249,7 @@ pub(super) fn gh_said(out: &Output) -> String {
 }
 
 /// Why `gh` couldn't start.
-pub(super) fn gh_missing(err: &SpawnError) -> String {
+fn gh_missing(err: &SpawnError) -> String {
     if err.code == "ENOENT" {
         GH_MISSING.to_owned()
     } else {

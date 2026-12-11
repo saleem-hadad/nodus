@@ -566,7 +566,6 @@ fn made(view_id: &str, view_title: &str, index: usize, item: &ViewItem, now: f64
         check_run: None,
         passes: Vec::new(),
         conflicts: 0,
-        main_ci: None,
         created_at: now,
         extra: Map::new(),
     }

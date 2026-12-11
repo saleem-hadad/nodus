@@ -101,30 +101,6 @@ pub fn couldnt_land_text(reason: &str) -> String {
     format!("couldn’t land: {}", trim(reason))
 }
 
-/// 30 LAND-022, LAND-033: what a brain hears of a ticket that goes back to
-/// fix CI on `branch` forward, which failed on its commit `head` (seven
-/// digits).
-pub fn main_ci_failed_after(branch: &str, head: &str) -> String {
-    format!("CI on {branch} failed after it landed as {head}, back to fix it forward")
-}
-
-/// LAND-022, LAND-033: CI on `branch` failed on its commit `head` while
-/// `fixer`, landed earlier since it was last green, is fixing it forward.
-pub fn main_ci_failed_while(branch: &str, head: &str, fixer: &str) -> String {
-    format!("CI on {branch} failed after it landed as {head}, while {fixer} fixes it forward")
-}
-
-/// LAND-022, LAND-033: CI on `branch` failed on `head`, a later commit no
-/// ticket landed (pushed from elsewhere), or, `moved`, on the ticket's own
-/// commit once it had left the rail: nothing goes back.
-pub fn main_ci_failed_on(branch: &str, head: &str, moved: bool) -> String {
-    if moved {
-        format!("CI on {branch} failed after it landed as {head}; it has left the rail, so nothing goes back")
-    } else {
-        format!("CI on {branch} failed on {head}, pushed from elsewhere")
-    }
-}
-
 /// RAIL-124: something that happened to a ticket on a rail, kept in the
 /// rail's `pending` for its brain's next report: only on a rail whose
 /// brain is on the board, at most 50, the oldest dropped first.

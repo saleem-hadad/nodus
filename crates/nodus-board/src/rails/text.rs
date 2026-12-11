@@ -655,9 +655,6 @@ pub enum Part {
     /// 28 CHECK-105: what makes each done (its commands, its agent checks,
     /// CI): the checks menu (CHECK-101).
     Checks,
-    /// 30 LAND-051: how each ends, with a pull request or landed on the
-    /// default branch: LAND-050's `A pull request` and `Landing on main`.
-    Ends,
 }
 
 /// What a link's other end is, for a rail's sentence (RAIL-188).
@@ -710,63 +707,13 @@ fn quoted(text: &str) -> String {
     format!("“{}”", crate::merge::truncate(line, TOLD_MAX))
 }
 
-/// 30 LAND-051: how a fresh rail's tickets end, after what its session
-/// does: `opens a pull request`, or `lands it on main` with the default
-/// branch's name.
-pub fn ending(rail: &BoardRail, branch: &str) -> String {
-    if rail.lands_on_main() {
-        format!("lands it on {branch}")
-    } else {
-        PR_ENDING.to_owned()
-    }
-}
-
-/// LAND-051: a pull-request rail's ending.
-pub const PR_ENDING: &str = "opens a pull request";
-
-/// LAND-051: whether what a session does is about pull requests already
-/// (`reviews each PR and approves it`): on a rail that doesn't land, its
-/// tickets come with one, so the sentence doesn't say it opens another.
-fn about_prs(does: &str) -> bool {
-    let lower = does.to_lowercase();
-    lower.contains("pull request")
-        || lower
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|word| word == "pr" || word == "prs")
-}
-
-/// LAND-051: what its session does, less a last clause that says it opens
-/// a pull request (`builds each ticket and opens a PR`), which a landing
-/// rail's ending contradicts.
-fn without_ending(does: &str) -> &str {
-    let lower = does.to_lowercase();
-    let says = [
-        "opens a pull request",
-        "opens a pr",
-        "opening a pull request",
-        "opening a pr",
-    ]
-    .iter()
-    .any(|end| lower.ends_with(end));
-    if !says {
-        return does;
-    }
-    let cut = [" and ", ", "]
-        .iter()
-        .filter_map(|joint| does.rfind(joint))
-        .max()
-        .filter(|&at| at > 0);
-    cut.map_or(does, |at| does[..at].trim_end())
-}
-
 /// RAIL-187, RAIL-188: the sentence a rail explains itself in, written
 /// from its settings and its links (`links`, the board's, in any order),
 /// in up to four sentences: where its tickets come from, who works them
 /// and how, where they go, and the cards and notes told. `end` says what
 /// a link's other end is: none for anything else, which the sentence
-/// leaves out. 30 LAND-051: on a fresh rail, how each ends follows what
-/// its session does, with `branch` the default branch's name.
-pub fn sentence(rail: &BoardRail, links: &[BoardLink], branch: &str, end: impl Fn(&str) -> Option<End>) -> Vec<Bit> {
+/// leaves out.
+pub fn sentence(rail: &BoardRail, links: &[BoardLink], end: impl Fn(&str) -> Option<End>) -> Vec<Bit> {
     let mut sorted: Vec<&BoardLink> = links.iter().collect();
     sorted.sort_by(|a, b| a.created_at.total_cmp(&b.created_at));
     let other = |id: Option<&str>| id.filter(|id| *id != rail.id).map(str::to_owned);
@@ -843,28 +790,18 @@ pub fn sentence(rail: &BoardRail, links: &[BoardLink], branch: &str, end: impl F
         (None, None) => "does each ticket as it’s written".to_owned(),
     };
     match rail.processor {
-        RailProcessor::Fresh => {
-            let lands = rail.lands_on_main();
-            let does = if lands { without_ending(&does) } else { &does };
-            out.extend([part("A fresh session", Part::Who), said(" "), part(does, Part::Does)]);
-            // 30 LAND-051: how each ends, unless it's about pull requests
-            // it came with.
-            if lands || !about_prs(does) {
-                out.extend([said(" and "), part(ending(rail, branch), Part::Ends)]);
-            }
+        RailProcessor::Fresh | RailProcessor::Session => {
+            let (who, pace) = if rail.processor == RailProcessor::Fresh {
+                ("A fresh session", format!("{} at a time", rail.pace))
+            } else {
+                ("One session", "one at a time".to_owned())
+            };
             out.extend([
-                said(", "),
-                part(format!("{} at a time", rail.pace), Part::Pace),
-                said(", "),
-            ]);
-        }
-        RailProcessor::Session => {
-            out.extend([
-                part("One session", Part::Who),
+                part(who, Part::Who),
                 said(" "),
                 part(does, Part::Does),
                 said(", "),
-                part("one at a time", Part::Pace),
+                part(pace, Part::Pace),
                 said(", "),
             ]);
         }
@@ -878,15 +815,6 @@ pub fn sentence(rail: &BoardRail, links: &[BoardLink], branch: &str, end: impl F
     out.extend([part(order, Part::Order), said(".")]);
     // 28 CHECK-105: what makes each done, while its checks run.
     out.extend(checks_sentence(&CheckPlan::of(rail)));
-    // 30 LAND-030: a landing rail follows CI on main once each lands.
-    let main_ci = rail.processor != RailProcessor::None && rail.checks.as_ref().is_some_and(|c| c.ci);
-    if rail.lands_on_main() && main_ci {
-        out.extend([
-            said(" "),
-            part(format!("CI on {branch}"), Part::Checks),
-            said(" is followed after each lands."),
-        ]);
-    }
     // Where they go.
     match after.as_slice() {
         [] => out.push(said(" Then they stay here, done.")),
@@ -1005,7 +933,7 @@ fn checks_sentence(plan: &CheckPlan<'_>) -> Vec<Bit> {
 mod tests {
     use super::*;
     use crate::rails::tests::{rail, ticket};
-    use nodus_domain::{CheckKind, Lands, RailCheck, RailChecks, TicketCheck, TicketWorktree};
+    use nodus_domain::{CheckKind, RailCheck, RailChecks, TicketCheck, TicketWorktree};
 
     fn t41() -> BoardTicket {
         BoardTicket {
@@ -1640,7 +1568,7 @@ mod tests {
     }
 
     fn said_for(rail: &BoardRail, links: &[BoardLink]) -> String {
-        plain(&sentence(rail, links, "main", ends))
+        plain(&sentence(rail, links, ends))
     }
 
     fn reviews() -> BoardRail {
@@ -1733,69 +1661,18 @@ mod tests {
             does: Some(" approves it. ".into()),
             ..reviews()
         };
-        assert!(
-            said_for(&dotted, &[]).starts_with("A fresh session approves it and opens a pull request, 1 at a time")
-        );
+        assert!(said_for(&dotted, &[]).starts_with("A fresh session approves it, 1 at a time"));
         let job = BoardRail {
             does: None,
             ..reviews()
         };
-        assert!(
-            said_for(&job, &[])
-                .starts_with("A fresh session works each ticket as its job says and opens a pull request, 1 at a time")
-        );
+        assert!(said_for(&job, &[]).starts_with("A fresh session works each ticket as its job says, 1 at a time"));
         let neither = BoardRail {
             does: None,
             job: None,
             ..reviews()
         };
-        assert!(
-            said_for(&neither, &[])
-                .starts_with("A fresh session does each ticket as it’s written and opens a pull request, 1 at a time")
-        );
-    }
-
-    #[test]
-    fn land_051_says_how_each_ends() {
-        // A rail that reviews the pull requests its tickets came with
-        // doesn't open another (the specs' examples above).
-        assert!(!said_for(&reviews(), &[]).contains("opens a pull request"));
-        let builds = BoardRail {
-            does: Some("builds each ticket".into()),
-            ..reviews()
-        };
-        let parts: Vec<(String, Part)> = sentence(&builds, &[], "main", ends)
-            .into_iter()
-            .filter_map(|b| b.part.map(|p| (b.text, p)))
-            .filter(|(_, p)| *p == Part::Ends)
-            .collect();
-        assert_eq!(parts, vec![("opens a pull request".into(), Part::Ends)]);
-        // A landing rail lands, by the default branch's name, even when its
-        // session's words said it opens a pull request.
-        let lands = BoardRail {
-            does: Some("builds each ticket and opens a PR".into()),
-            lands: Some(Lands::Main),
-            checks: Some(RailChecks {
-                list: vec![RailCheck::new("00000001", CheckKind::Command, "cargo test")],
-                ci: true,
-                ..RailChecks::default()
-            }),
-            ..reviews()
-        };
-        assert_eq!(
-            plain(&sentence(&lands, &[], "trunk", ends)),
-            "A fresh session builds each ticket and lands it on trunk, 1 at a time, oldest first. It’s done once cargo test passes in its worktree. CI on trunk is followed after each lands. Then they stay here, done."
-        );
-        // One session, or none, says nothing of how each ends.
-        for processor in [RailProcessor::Session, RailProcessor::None] {
-            let r = BoardRail {
-                processor,
-                ..lands.clone()
-            };
-            assert!(!said_for(&r, &[]).contains("lands it"), "{processor:?}");
-        }
-        assert_eq!(without_ending("builds it, opening a pull request"), "builds it");
-        assert_eq!(without_ending("builds it"), "builds it");
+        assert!(said_for(&neither, &[]).starts_with("A fresh session does each ticket as it’s written, 1 at a time"));
     }
 
     #[test]
@@ -1876,7 +1753,7 @@ mod tests {
             link("out", "review", "release", 2.0, None),
             link("tell", "review", "card", 3.0, None),
         ];
-        let parts: Vec<(String, Part)> = sentence(&reviews(), &links, "main", ends)
+        let parts: Vec<(String, Part)> = sentence(&reviews(), &links, ends)
             .into_iter()
             .filter_map(|b| b.part.map(|p| (b.text, p)))
             .collect();
@@ -1901,10 +1778,7 @@ mod tests {
             processor: RailProcessor::None,
             ..reviews()
         };
-        let kinds: Vec<Part> = sentence(&none, &[], "main", ends)
-            .into_iter()
-            .filter_map(|b| b.part)
-            .collect();
+        let kinds: Vec<Part> = sentence(&none, &[], ends).into_iter().filter_map(|b| b.part).collect();
         assert_eq!(kinds, vec![Part::Who, Part::Order]);
     }
 
@@ -1940,10 +1814,10 @@ mod tests {
         let links = [link("out", "building", "release", 1.0, None)];
         assert_eq!(
             said_for(&rail, &links),
-            "A fresh session builds each ticket and opens a pull request, 1 at a time, oldest first. It’s done once cargo fmt, clippy and test pass in its worktree and CI is green. Then they move to Release."
+            "A fresh session builds each ticket, 1 at a time, oldest first. It’s done once cargo fmt, clippy and test pass in its worktree and CI is green. Then they move to Release."
         );
         // Each of the sentence's checks parts opens the checks menu.
-        let parts: Vec<(String, Part)> = sentence(&rail, &links, "main", ends)
+        let parts: Vec<(String, Part)> = sentence(&rail, &links, ends)
             .into_iter()
             .filter_map(|b| b.part.map(|p| (b.text, p)))
             .filter(|(_, p)| *p == Part::Checks)

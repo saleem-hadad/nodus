@@ -620,8 +620,6 @@ impl BoardCanvas {
             self.rebuild(cx);
             self.settle_frames(cx);
             self.join_taken_over_runs(cx);
-            // 30 LAND-050: what the rails land on.
-            self.ask_origin(false, cx);
             self.keep_tiles_ticking(cx);
             if let Some((id, asked)) = self.show_when_there.take()
                 && asked.elapsed() < Duration::from_secs(10)

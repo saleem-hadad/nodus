@@ -3408,25 +3408,6 @@ async fn rails_a_push_refused_by_a_hook_couldnt_land() {
     world.stop(nodus).await;
 }
 
-/// 30 LAND-050, LAND-052: `rails:origin` names the default branch as
-/// `origin` has it, and the repository's GitHub page once `origin` is on
-/// GitHub, for the board's words and a landed commit's link.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn rails_origin_names_the_default_branch_and_the_github_page() {
-    let world = World::new().await;
-    let nodus = world.start().await;
-    let (project, _, repo, _) = landing_project(&world, &nodus, &["true"]).await;
-    let origin = nodus.rails().origin(&project.id).await.unwrap();
-    assert_eq!(origin.branch.as_deref(), Some("main"));
-    assert_eq!(origin.web, None, "a folder isn't on GitHub");
-    git(&repo, &["remote", "set-url", "origin", "git@github.com:acme/shop.git"]).await;
-    let origin = nodus.rails().origin(&project.id).await.unwrap();
-    assert_eq!(origin.branch.as_deref(), Some("main"));
-    assert_eq!(origin.web.as_deref(), Some("https://github.com/acme/shop"));
-
-    world.stop(nodus).await;
-}
-
 /// 30 LAND-030…LAND-033: after a ticket lands on a rail that waits for CI,
 /// CI on main is read through `gh` by the branch's push runs; the landed
 /// commit's run, red after its rerun, sends the ticket back to its session

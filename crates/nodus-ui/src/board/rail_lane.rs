@@ -19,16 +19,6 @@ use super::canvas::BoardCanvas;
 
 /// RAIL-174: what a rail is, the lane's first line.
 pub const EXPLANATION: &str = "A work queue: each ticket gets its own Claude session and ends in a pull request.";
-
-/// RAIL-174, 30 LAND-051: the lane's first line as the rail ends each
-/// ticket: in a pull request, or landed on the default branch (`branch`).
-pub fn explanation(rail: &BoardRail, branch: &str) -> String {
-    if rail.lands_on_main() {
-        format!("A work queue: each ticket gets its own Claude session and lands on {branch}.")
-    } else {
-        EXPLANATION.to_owned()
-    }
-}
 /// RAIL-175: the field's placeholder.
 pub const PLACEHOLDER: &str = "What does it do?";
 /// RAIL-175: the most the field holds, in UTF-16 units.

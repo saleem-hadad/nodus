@@ -746,9 +746,9 @@ pub fn stack_visual(look: &StackLook) -> (f32, f32, f32, f32, bool) {
 
 pub const NOTE_W: f32 = 216.0;
 pub const NOTE_H: f32 = 216.0;
-pub const NOTE_MIN: f32 = 120.0;
-pub const EXPANDED_MIN_W: f32 = 360.0;
-pub const EXPANDED_MIN_H: f32 = 240.0;
+pub const NOTE_MIN: f32 = nodus_board::geometry::NOTE_MIN as f32;
+pub const EXPANDED_MIN_W: f32 = nodus_board::geometry::EXPANDED_MIN_W as f32;
+pub const EXPANDED_MIN_H: f32 = nodus_board::geometry::EXPANDED_MIN_H as f32;
 /// NOTEUI-038
 pub const LANDING_MS: f64 = 4000.0;
 

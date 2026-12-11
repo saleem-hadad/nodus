@@ -520,6 +520,19 @@ pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// A new shape's size when it's placed with a click, in board units at
+/// zoom 1: the Mac's dock and the iPad's toolbar scale it by
+/// [`crate::ink_draw::size_at`] to keep its size on screen.
+pub fn default_size(kind: ShapeKind) -> (f64, f64) {
+    match kind {
+        ShapeKind::Rect | ShapeKind::Ellipse | ShapeKind::Parallelogram | ShapeKind::Hexagon => (180.0, 96.0),
+        ShapeKind::Diamond => (160.0, 112.0),
+        ShapeKind::Cylinder => (160.0, 104.0),
+        ShapeKind::Text => (240.0, 40.0),
+        ShapeKind::Image => (320.0, 240.0),
+    }
+}
+
 /// How big a shape a session draws with its board tools is when it doesn't
 /// say: room for a few words in a box, a line of words.
 pub fn drawn_size(kind: ShapeKind) -> Size {

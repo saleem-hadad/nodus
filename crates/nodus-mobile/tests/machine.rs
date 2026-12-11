@@ -866,3 +866,70 @@ async fn mob_183_a_ticket_that_needs_you_is_retried_or_marked_done() {
     assert_eq!(calls, ["rails:retry t-4", "rails:retry t-4", "rails:mark-done t-4"]);
     machine.close();
 }
+
+/// 27 S18 (MOB-228, MOB-197): an iPad's changes, made with `change_board`
+/// and sent as their calls, are kept as a machine keeps them: every socket
+/// hears the board changed, `board:load` answers with them, a note's links
+/// go with it, and the undo's calls put it all back.
+#[tokio::test]
+async fn mob_228_an_ipads_changes_are_kept_as_a_machine_keeps_them() {
+    let fake = fake_machine("127.0.0.1:0", None).await;
+    let (machine, mut hearing) = connect(&fake.url(), TOKEN);
+    until(&mut hearing, ConnectionState::Connected).await;
+    opening(&mut hearing).await;
+    let shop = json!({ "projectId": "p-shop" });
+    let load = async || call(&machine, "board:load", shop.clone()).await.unwrap();
+    let before = load().await;
+    let mut send = async |calls: &[nodus_mobile::BoardCall]| {
+        for c in calls {
+            let args: Value = serde_json::from_str(&c.args).unwrap();
+            assert_eq!(call(&machine, &c.name, args).await.unwrap(), Value::Null);
+            assert_eq!(
+                next_event(&mut hearing).await,
+                json!({ "ev": "board-changed", "p": { "projectId": "p-shop" } })
+            );
+        }
+    };
+
+    let moved = nodus_mobile::change_board(
+        &before.to_string(),
+        &json!({ "kind": "move", "ids": ["s-1"], "dx": 100, "dy": 0 }).to_string(),
+        0.0,
+    )
+    .unwrap();
+    send(&moved.calls).await;
+    let gone = nodus_mobile::change_board(
+        &load().await.to_string(),
+        &json!({ "kind": "remove", "id": "n-coupons" }).to_string(),
+        0.0,
+    )
+    .unwrap();
+    send(&gone.calls).await;
+    let now = load().await;
+    let s1 = now["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["sessionId"] == "s-1")
+        .unwrap();
+    assert_eq!(s1["x"], 100.0);
+    assert!(now["notes"].as_array().unwrap().iter().all(|n| n["id"] != "n-coupons"));
+    assert!(
+        now["links"].as_array().unwrap().iter().all(|l| l["id"] != "l-5"),
+        "the note's link went with it"
+    );
+    // What the iPad shows is what the machine kept.
+    let kept: Value = serde_json::from_str(&nodus_mobile::board_scene(&now.to_string(), 0.0).unwrap()).unwrap();
+    let shown: Value = serde_json::from_str(&gone.scene).unwrap();
+    assert_eq!(kept, shown);
+
+    // Undone, last first: the board is as it was.
+    send(&gone.undo).await;
+    send(&moved.undo).await;
+    let back = load().await;
+    let scene = |board: &Value| -> Value {
+        serde_json::from_str(&nodus_mobile::board_scene(&board.to_string(), 0.0).unwrap()).unwrap()
+    };
+    assert_eq!(scene(&back), scene(&before));
+    machine.close();
+}

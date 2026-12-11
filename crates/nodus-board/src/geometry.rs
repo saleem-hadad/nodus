@@ -37,6 +37,10 @@ pub const EXPANDED_W: f64 = 720.0;
 pub const EXPANDED_H: f64 = 480.0;
 /// A new card starts taller, with room for its chat or terminal.
 pub const NEW_CARD_H: f64 = 750.0;
+/// The smallest an expanded card is resized to on the board (the core's
+/// own floor is lower, `clamp_size`).
+pub const EXPANDED_MIN_W: f64 = 360.0;
+pub const EXPANDED_MIN_H: f64 = 240.0;
 
 /// Height of the archive header strip.
 pub const ARCHIVE_HEADER_H: f64 = 52.0;
@@ -50,6 +54,8 @@ pub const STACK_H: f64 = STACK_SEARCH_Y + STACK_SEARCH_H + 22.0;
 /// A note starts square, as tall as a card so the two line up in rows.
 pub const NOTE_W: f64 = CARD_H;
 pub const NOTE_H: f64 = CARD_H;
+/// The smallest a note is resized to (NOTEUI-001).
+pub const NOTE_MIN: f64 = 120.0;
 
 /// The pad sits under the archive stack, as wide as it, with a header like the archive's.
 pub const PAD_HEADER_H: f64 = ARCHIVE_HEADER_H;

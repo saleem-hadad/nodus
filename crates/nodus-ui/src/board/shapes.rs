@@ -109,17 +109,9 @@ pub fn box_between(a: Point, b: Point, square: bool) -> Rect {
     }
 }
 
-/// A new shape's size when it's placed with a click, in board units at
-/// zoom 1 (the dock's tools scale it to keep its size on screen).
-pub fn default_size(kind: ShapeKind) -> (f64, f64) {
-    match kind {
-        ShapeKind::Rect | ShapeKind::Ellipse | ShapeKind::Parallelogram | ShapeKind::Hexagon => (180.0, 96.0),
-        ShapeKind::Diamond => (160.0, 112.0),
-        ShapeKind::Cylinder => (160.0, 104.0),
-        ShapeKind::Text => (240.0, 40.0),
-        ShapeKind::Image => (320.0, 240.0),
-    }
-}
+/// A new shape's size when it's placed with a click (27 MOB-209: the
+/// iPad's toolbar places them at the same size).
+pub use nodus_board::shapes::default_size;
 
 impl BoardCanvas {
     // ---- what's on the board ---------------------------------------------------------

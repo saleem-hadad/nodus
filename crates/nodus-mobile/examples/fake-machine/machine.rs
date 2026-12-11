@@ -47,6 +47,21 @@
 //! board:save-note    null
 //! ```
 //!
+//! An iPad's changes to a board (27 S18) are kept as a machine keeps them,
+//! a patch per thing (SRV-184): `board:load` answers with them from then
+//! on, and every open socket hears `board-changed` after each (SRV-186).
+//!
+//! ```text
+//! board:save-nodes     each card's fields patched (`null` clears one); an archived card leaves its frame
+//! board:save-note      the note, put in or replaced by id; also board:save-shapes, board:save-links,
+//!                      board:save-section and board:add-ink, a list of each
+//! board:remove-notes   the notes gone, and the links they held; also board:remove-shapes, with its
+//!                      links, board:remove-links, board:remove-ink, and board:remove-section, whose
+//!                      cards leave it
+//! views:save           the view's x, y, w and h
+//! rails:change         the rail's x and y
+//! ```
+//!
 //! A ticket that needs you is settled from the phone (27 S16) as a machine
 //! settles it, and kept so from then on: `board:load` has it as it is now,
 //! `needs:list` no longer lists it, and every open socket hears
@@ -487,6 +502,9 @@ struct Sessions {
     /// The tickets the phone retried or marked done (27 S16), by id, as
     /// the board has them from then on, their times the fixtures'.
     tickets: HashMap<String, Value>,
+    /// The board changes the phone made (27 S18), oldest first: each one's
+    /// project, call and arguments.
+    changes: Vec<(String, String, Value)>,
 }
 
 /// A session the phone started (MOB-164).
@@ -660,7 +678,14 @@ impl State {
             "views:call" if text("method") == "submit" => Ok(Value::Null),
             "capture:guess" => Ok(guess(args)),
             "session:create" => self.start(args),
-            "board:save-note" => Ok(Value::Null),
+            name if BOARD_CHANGES.contains(&name) => {
+                let project = text("projectId");
+                self.lock_sessions()
+                    .changes
+                    .push((project.clone(), name.to_owned(), args.clone()));
+                let _ = self.events.send(Event::BoardChanged { project_id: project });
+                Ok(Value::Null)
+            }
             "session:chat"
                 if self
                     .lock_sessions()
@@ -695,6 +720,11 @@ impl State {
                             card["live"] = json!(live);
                         }
                     }
+                }
+                // After the times move: the phone's are its own.
+                let project = text("projectId");
+                for (_, call, args) in sessions.changes.iter().filter(|(p, _, _)| *p == project) {
+                    change(&mut board, call, args);
                 }
                 Ok(board)
             }
@@ -1052,6 +1082,119 @@ impl State {
             let _ = self.events.send(event);
         }
         Ok(())
+    }
+}
+
+/// The board changes the fake machine keeps (27 S18), with views' and
+/// rails' moves.
+const BOARD_CHANGES: [&str; 13] = [
+    "board:save-nodes",
+    "board:save-note",
+    "board:remove-notes",
+    "board:save-shapes",
+    "board:remove-shapes",
+    "board:save-links",
+    "board:remove-links",
+    "board:save-section",
+    "board:remove-section",
+    "board:add-ink",
+    "board:remove-ink",
+    "views:save",
+    "rails:change",
+];
+
+/// One of the phone's changes made on a `board:load` answer, as a machine
+/// keeps it: by id, a patch per thing (SRV-184).
+fn change(board: &mut Value, call: &str, args: &Value) {
+    let ids = |key: &str| -> Vec<Value> { args[key].as_array().cloned().unwrap_or_default() };
+    fn list<'a>(board: &'a mut Value, key: &str) -> &'a mut Vec<Value> {
+        if !board[key].is_array() {
+            board[key] = json!([]);
+        }
+        board[key].as_array_mut().expect("a list")
+    }
+    let put = |board: &mut Value, key: &str, item: &Value| {
+        let items = list(board, key);
+        match items.iter_mut().find(|i| i["id"] == item["id"]) {
+            Some(old) => *old = item.clone(),
+            None => items.push(item.clone()),
+        }
+    };
+    let drop = |board: &mut Value, key: &str, gone: &[Value], id: &str| {
+        list(board, key).retain(|i| !gone.contains(&i[id]));
+    };
+    let patch = |item: &mut Value, fields: &Value| {
+        for (key, value) in fields.as_object().into_iter().flatten() {
+            if value.is_null() {
+                item.as_object_mut().map(|o| o.shift_remove(key));
+            } else {
+                item[key] = value.clone();
+            }
+        }
+    };
+    match call {
+        "board:save-nodes" => {
+            for fields in ids("patches") {
+                let cards = list(board, "cards");
+                if let Some(card) = cards.iter_mut().find(|c| c["sessionId"] == fields["sessionId"]) {
+                    patch(card, &fields);
+                    if fields["archived"] == true {
+                        patch(card, &json!({ "sectionId": null, "expanded": null }));
+                    }
+                }
+            }
+        }
+        "board:save-note" => put(board, "notes", &args["note"]),
+        "board:save-section" => put(board, "sections", &args["section"]),
+        "board:save-shapes" | "board:save-links" | "board:add-ink" => {
+            let (key, items) = match call {
+                "board:save-shapes" => ("shapes", ids("shapes")),
+                "board:save-links" => ("links", ids("links")),
+                _ => ("ink", ids("strokes")),
+            };
+            for item in &items {
+                put(board, key, item);
+            }
+        }
+        "board:remove-notes" => drop(board, "notes", &ids("noteIds"), "id"),
+        "board:remove-shapes" => drop(board, "shapes", &ids("ids"), "id"),
+        "board:remove-links" => drop(board, "links", &ids("ids"), "id"),
+        "board:remove-ink" => drop(board, "ink", &ids("ids"), "id"),
+        "board:remove-section" => {
+            drop(board, "sections", &[args["sectionId"].clone()], "id");
+            for card in list(board, "cards") {
+                if card["sectionId"] == args["sectionId"] {
+                    patch(card, &json!({ "sectionId": null }));
+                }
+            }
+        }
+        "views:save" => {
+            let fields = &args["patch"];
+            if let Some(view) = list(board, "views").iter_mut().find(|v| v["id"] == fields["id"]) {
+                patch(view, fields);
+            }
+        }
+        "rails:change" => {
+            if let Some(rail) = list(board, "rails").iter_mut().find(|r| r["id"] == args["railId"]) {
+                patch(rail, &args["patch"]);
+            }
+        }
+        _ => {}
+    }
+    // The links whose ends nothing holds go, as the core prunes them.
+    if matches!(call, "board:remove-notes" | "board:remove-shapes") {
+        let held: HashSet<String> = ["cards", "notes", "views", "shapes", "rails", "docs"]
+            .iter()
+            .flat_map(|key| board[*key].as_array().cloned().unwrap_or_default())
+            .filter_map(|i| {
+                i.get("sessionId")
+                    .or_else(|| i.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect();
+        let end_held = |end: &Value| end["node"].as_str().is_none_or(|id| held.contains(id));
+        list(board, "links").retain(|l| end_held(&l["from"]) && end_held(&l["to"]));
     }
 }
 

@@ -85,7 +85,7 @@ fn p(point: Point) -> P {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Scene {
+pub(crate) struct Scene {
     fit: Option<Rect>,
     min_zoom: f64,
     max_zoom: f64,
@@ -322,7 +322,7 @@ struct Step {
     control: Option<P>,
 }
 
-fn scene(mut board: BoardSnapshot, now: f64) -> Scene {
+pub(crate) fn scene(mut board: BoardSnapshot, now: f64) -> Scene {
     // What rails' tickets say (their sessions are off the board), and the
     // views' brains' statuses, from every card.
     let glances: HashMap<String, Value> = crate::rails::glance(&board, now)

@@ -22,7 +22,8 @@
 //! [`Machine::download`] (MOB-142, MOB-194). A session's [`Screen`] reads
 //! the dialog Claude shows in its terminal, with the keys that answer it
 //! (MOB-144…MOB-149). A project's rails are read from its board by
-//! [`rails_at_a_glance`] (MOB-180).
+//! [`rails_at_a_glance`] (MOB-180), and its board drawn by [`board_scene`]
+//! (MOB-200) and changed on an iPad by [`change_board`] (MOB-220).
 //!
 //! `examples/fake-machine` is a stand-in machine for the app's tests (MOB-197).
 
@@ -32,6 +33,7 @@ use tokio::runtime::Runtime;
 
 mod board;
 mod chat;
+mod edits;
 mod machine;
 mod pairing;
 mod rails;
@@ -41,6 +43,7 @@ mod start;
 
 pub use board::{BoardError, BoardViewport, board_scene, fit_board};
 pub use chat::{ChatReader, queued_line};
+pub use edits::{BoardCall, BoardChange, change_board, make_board_calls};
 pub use machine::{ConnectionState, Machine, MachineError, MachineListener, MachineStatus, PageFile};
 pub use pairing::{ANOTHER_VERSION, DevicePlatform, PairError, PairTarget, Redeemed, read_pair_link, redeem};
 pub use rails::{RailsError, rails_at_a_glance};

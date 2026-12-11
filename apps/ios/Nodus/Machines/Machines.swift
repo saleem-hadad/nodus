@@ -146,6 +146,11 @@ final class MachineModel: Identifiable {
     /// Those boards' rails as the Rails tab shows them (MOB-180), by
     /// project; a board whose rails couldn't be read has none here.
     private(set) var rails: [String: [RailGlance]] = [:]
+    /// Those boards as the Board tab draws them (MOB-200), by project.
+    private(set) var scenes: [String: BoardScene] = [:]
+    /// Who else is on each of its boards, by project (MOB-205): a server
+    /// says, and only while the phone has a board of it open.
+    private(set) var peers: [String: [PresencePeer]] = [:]
     /// When each session's turn began, as the phone saw it start: the
     /// machine doesn't say (MOB-109).
     private(set) var turnStarted: [String: Date] = [:]
@@ -164,6 +169,9 @@ final class MachineModel: Identifiable {
     /// The boards being read, each with whether it was asked for again
     /// meanwhile.
     @ObservationIgnored private var reading: [String: Bool] = [:]
+    /// The boards' pictures fetched so far, by name (MOB-202): a name is
+    /// never used for other bytes.
+    @ObservationIgnored private var pictures: [String: Data] = [:]
     nonisolated private let connection: MachineConnection
     private let store: MachineStore
 
@@ -181,6 +189,7 @@ final class MachineModel: Identifiable {
             needs = snapshot.needs
             boards = snapshot.boards ?? [:]
             rails = snapshot.rails ?? [:]
+            scenes = snapshot.scenes ?? [:]
             chats = snapshot.chats ?? [:]
             hello = hello ?? snapshot.hello
             fromSnapshot = true
@@ -249,6 +258,34 @@ final class MachineModel: Identifiable {
     /// until its board has been read, or when they couldn't be.
     func rails(of project: Project.ID) -> [RailGlance]? {
         rails[project]
+    }
+
+    /// A project's board as the Board tab draws it (MOB-200), or nil
+    /// before it's read.
+    func scene(of project: Project.ID) -> BoardScene? {
+        scenes[project]
+    }
+
+    /// MOB-206: says this phone has `project`'s board open, looking at
+    /// `viewport`, or none; only a server's boards have presence.
+    func show(board project: Project.ID?, viewport: BoardViewport?) {
+        guard kind == .server else { return }
+        if project == nil {
+            peers = [:]
+        }
+        connection.presence(project: project, viewport: viewport)
+    }
+
+    /// A board's picture by the name its shape keeps (MOB-202), from the
+    /// machine (`GET /api/files/<name>`), kept once fetched; nil when it
+    /// can't be had.
+    func picture(_ name: String) async -> Data? {
+        if let kept = pictures[name] {
+            return kept
+        }
+        guard let file = try? await connection.download(name), file.status == 200 else { return nil }
+        pictures[name] = file.body
+        return file.body
     }
 
     /// It's a server from before rails (MOB-185).
@@ -343,6 +380,7 @@ final class MachineModel: Identifiable {
             if let loaded = try? await connection.board(project) {
                 boards[project] = loaded.board
                 rails[project] = loaded.rails
+                scenes[project] = loaded.scene
                 for card in loaded.board.cards where card.status != .working {
                     turnStarted[card.sessionId] = nil
                 }
@@ -521,6 +559,8 @@ final class MachineModel: Identifiable {
             if boards[project] != nil {
                 Task { await readBoard(project) }
             }
+        case .event(.presence(let project, let peers)):
+            self.peers[project] = peers
         case .event, .notice:
             break
         }
@@ -540,6 +580,7 @@ final class MachineModel: Identifiable {
             }
             boards[project]?.cards[at].status = status
             boards[project]?.cards[at].live = live
+            scenes[project]?.set(status: status, live: live, of: session)
         }
         if status != .working {
             turnStarted[session] = nil
@@ -560,7 +601,7 @@ final class MachineModel: Identifiable {
         store.keep(
             Snapshot(
                 hello: hello, projects: projects, stats: stats, needs: needs, boards: boards, chats: chats,
-                rails: rails, savedAt: .now),
+                rails: rails, scenes: scenes, savedAt: .now),
             for: id)
     }
 

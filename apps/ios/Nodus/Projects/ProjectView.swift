@@ -11,15 +11,18 @@ enum ProjectTab: String, CaseIterable, Identifiable {
 }
 
 /// A project (MOB-115): its name, with its machine under it, and its tabs.
-/// Sessions lists its Claude cards (MOB-116), Rails its rails (MOB-180);
-/// its board comes in S17. An away machine's opens from its snapshot, read-only
-/// (MOB-112).
+/// Sessions lists its Claude cards (MOB-116), Rails its rails (MOB-180),
+/// Board its board (MOB-200). On an iPad the board fills the detail
+/// column, and its sessions stay listed here (MOB-210). An away machine's
+/// opens from its snapshot, read-only (MOB-112).
 struct ProjectView: View {
     let project: Project
     let machine: MachineModel
     /// The session whose chat is open beside, or over, the project.
     @Binding var chat: ChatRef?
-    @State private var tab = ProjectTab.sessions
+    @Binding var tab: ProjectTab
+    /// The board is drawn in the detail column, beside this.
+    var boardBeside = false
 
     var body: some View {
         Group {
@@ -29,9 +32,11 @@ struct ProjectView: View {
             case .rails:
                 RailsList(project: project, machine: machine)
             case .board:
-                NotYet(
-                    systemImage: "square.on.square", title: "Board",
-                    text: "This project’s board shows here in a later version.", id: "board-not-yet")
+                if boardBeside {
+                    SessionsList(project: project, machine: machine, chat: $chat)
+                } else {
+                    BoardTab(project: project, machine: machine)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

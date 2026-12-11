@@ -86,6 +86,9 @@ enum Theme {
         ("inkOrange", inkOrange), ("inkGreen", inkGreen), ("inkBlue", inkBlue), ("inkPurple", inkPurple),
         ("link", link), ("sparkle", sparkle), ("purple", purple),
     ] + series.enumerated().map { ("series\($0)", $1) }
+        + shapeFills.enumerated().map { ("shapeFill\($0)", $1) }
+        + shapeEdges.enumerated().map { ("shapeEdge\($0)", $1) }
+        + shapeWords.enumerated().map { ("shapeWords\($0)", $1) }
 
     /// A project's colour, the same in both appearances: the front of its
     /// folder on the Mac (`folder_hues(…).front_bottom` in
@@ -105,6 +108,95 @@ enum Theme {
         .green: 0x5dcd6b,
         .graphite: 0x9a9aa0,
     ]
+
+    // The board (27 MOB-202), as the Mac draws it.
+
+    /// The top of a folder's front, which a note's paper is tinted with:
+    /// `folder_hues(…).front_top`.
+    static let folderTops: [FolderColor: RGBA] = [
+        .blue: 0x6dd0fc,
+        .purple: 0xc8a2f7,
+        .pink: 0xfba0c8,
+        .red: 0xff9189,
+        .orange: 0xffc374,
+        .yellow: 0xffe27a,
+        .green: 0x93e19c,
+        .graphite: 0xbdbdc2,
+    ]
+
+    /// A frame's colour, the same in both appearances: the back of its
+    /// folder (`folder_hues(…).back_bottom`, FRAME-001).
+    static let frameHues: [FolderColor: RGBA] = [
+        .blue: 0x1d8be0,
+        .purple: 0x8b5bd9,
+        .pink: 0xe0508f,
+        .red: 0xe0443e,
+        .orange: 0xee8420,
+        .yellow: 0xe6b020,
+        .green: 0x3db352,
+        .graphite: 0x76767b,
+    ]
+
+    static func frame(_ color: FolderColor) -> RGBA {
+        frameHues[color] ?? frameHues[.graphite]!
+    }
+
+    /// A note's paper (`paper()` in crates/nodus-ui/src/board/cards/paper.rs):
+    /// its folder's top, 72 % of it over the paper, in 8-bit channels.
+    static func paper(_ color: FolderColor) -> ThemeColor {
+        let top = folderTops[color] ?? folderTops[.graphite]!
+        func mixed(_ paper: RGBA) -> RGBA {
+            let mix = { (a: UInt8, b: UInt8) in UInt8((Double(a) * 0.72 + Double(b) * 0.28).rounded()) }
+            return RGBA(
+                red: mix(top.red, paper.red), green: mix(top.green, paper.green), blue: mix(top.blue, paper.blue),
+                alpha: 1)
+        }
+        return ThemeColor(.tokens("note_paper"), light: mixed(notePaper.light), dark: mixed(notePaper.dark))
+    }
+
+    /// A shape's soft fill, its edge, and a text shape's words, in
+    /// `InkColor.all`'s order (SHAPE-013): `shape_fill`, `shape_edge` and
+    /// `shape_words` in tokens.rs.
+    static let shapeFills: [ThemeColor] = shapes(
+        "shape_fill",
+        light: [0xffffff, 0xfde4e1, 0xfeecd6, 0xe1f4e4, 0xe1edfe, 0xefe4fb],
+        dark: [0x2c2c30, 0x432826, 0x43341f, 0x223a28, 0x213450, 0x382a48])
+    static let shapeEdges: [ThemeColor] = shapes(
+        "shape_edge",
+        light: [0xc4c4ca, 0xef7f75, 0xf2a94a, 0x62bd77, 0x5f99ef, 0xb383e4],
+        dark: [0x5c5c63, 0xc4625a, 0xc99447, 0x58a86a, 0x5389d6, 0x9c72c6])
+    static let shapeWords: [ThemeColor] = shapes(
+        "shape_words",
+        light: [.rgba(0, 0, 0, 0.88), 0xd0342a, 0xb86a0a, 0x25893b, 0x0a66d6, 0x9447c4],
+        dark: [.rgba(255, 255, 255, 0.9), 0xff7f75, 0xffb347, 0x5fd677, 0x5aa5ff, 0xcc84f2])
+
+    private static func shapes(_ field: String, light: [RGBA], dark: [RGBA]) -> [ThemeColor] {
+        zip(light, dark).enumerated().map { ThemeColor(.tokensList(field, $0), light: $1.0, dark: $1.1) }
+    }
+
+    /// Where `color` is in the shapes' lists; graphite for one this
+    /// version doesn't know.
+    static func shapeIndex(_ color: InkColor) -> Int {
+        InkColor.all.firstIndex(of: color) ?? 0
+    }
+
+    /// Ink in `color`.
+    static func ink(_ color: InkColor) -> ThemeColor {
+        switch color {
+        case .red: inkRed
+        case .orange: inkOrange
+        case .green: inkGreen
+        case .blue: inkBlue
+        case .purple: inkPurple
+        default: inkGraphite
+        }
+    }
+
+    /// A link in `color`: graphite is the link line, and the others their
+    /// shape edge (crates/nodus-ui/src/board/overlays/ink/mod.rs).
+    static func linkLine(_ color: InkColor) -> ThemeColor {
+        color == .graphite ? link : shapeEdges[shapeIndex(color)]
+    }
 }
 
 /// One of the theme's colours, in each appearance. It's a `ShapeStyle`, so
@@ -119,6 +211,8 @@ struct ThemeColor: Hashable, Sendable, ShapeStyle {
     enum Source: Hashable, Sendable {
         /// A field of `Tokens` in tokens.rs.
         case tokens(String)
+        /// One of a list field's colours in tokens.rs, by its place.
+        case tokensList(String, Int)
         /// A `--nodus-…` variable of theme.css, by the rest of its name.
         case css(String)
         /// A chart's series colour in `VisualTheme`'s palette, by its place

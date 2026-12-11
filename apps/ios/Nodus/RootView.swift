@@ -18,6 +18,9 @@ struct RootView: View {
     /// The column on top while they stack.
     @State private var compact = NavigationSplitViewColumn.sidebar
     @State private var settings = false
+    /// Each project's tab (MOB-115), Sessions at first; its Board fills the
+    /// detail on an iPad (MOB-210).
+    @State private var tabs: [ProjectRef: ProjectTab] = [:]
     /// The + sheet is up (MOB-160), and its words, kept while it's closed
     /// (MOB-166).
     @State private var starting = false
@@ -31,8 +34,10 @@ struct RootView: View {
             switch route {
             case .project(let ref):
                 if let machine = machines.machine(ref.machine), let project = machine.project(ref.project) {
-                    ProjectView(project: project, machine: machine, chat: $chat)
-                        .id(ref)
+                    ProjectView(
+                        project: project, machine: machine, chat: $chat, tab: tab(of: ref),
+                        boardBeside: width == .regular)
+                    .id(ref)
                 } else {
                     NothingPicked()
                 }
@@ -44,22 +49,26 @@ struct RootView: View {
                 }
             }
         } detail: {
-            Group {
-                if let chat, let machine = machines.machine(chat.machine) {
-                    ChatView(ref: chat, machine: machine)
-                        .id(chat)
-                } else if case .project(let ref) = route, let machine = machines.machine(ref.machine),
-                    let project = machine.project(ref.project)
-                {
-                    ProjectSummary(project: project, machine: machine)
-                } else {
-                    NothingPicked()
+            if width == .regular, case .project(let ref) = route, tabs[ref] == .board,
+                let machine = machines.machine(ref.machine), let project = machine.project(ref.project)
+            {
+                // MOB-210: the board fills the detail, and a chat opened
+                // from it, or from the list beside, comes over it.
+                NavigationStack {
+                    BoardTab(project: project, machine: machine)
+                        .navigationTitle(project.name)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { HomeButtons(settings: $settings, starting: $starting) }
+                        .navigationDestination(item: $chat) { chat in
+                            if let machine = machines.machine(chat.machine) {
+                                ChatView(ref: chat, machine: machine)
+                                    .id(chat)
+                            }
+                        }
                 }
-            }
-            .toolbar {
-                if width == .regular {
-                    HomeButtons(settings: $settings, starting: $starting)
-                }
+                .id(ref)
+            } else {
+                details
             }
         }
         .navigationSplitViewStyle(.balanced)
@@ -87,6 +96,32 @@ struct RootView: View {
         .background {
             Color.clear.sheet(isPresented: $starting) {
                 StartSheet(model: start) { chat in open(chat) }
+            }
+        }
+    }
+
+    private func tab(of project: ProjectRef) -> Binding<ProjectTab> {
+        Binding(get: { tabs[project] ?? .sessions }, set: { tabs[project] = $0 })
+    }
+
+    /// The detail column, but for a board that fills it: the chat, or the
+    /// project picked, or nothing yet.
+    private var details: some View {
+        Group {
+            if let chat, let machine = machines.machine(chat.machine) {
+                ChatView(ref: chat, machine: machine)
+                    .id(chat)
+            } else if case .project(let ref) = route, let machine = machines.machine(ref.machine),
+                let project = machine.project(ref.project)
+            {
+                ProjectSummary(project: project, machine: machine)
+            } else {
+                NothingPicked()
+            }
+        }
+        .toolbar {
+            if width == .regular {
+                HomeButtons(settings: $settings, starting: $starting)
             }
         }
     }

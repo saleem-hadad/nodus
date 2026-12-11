@@ -31,6 +31,9 @@ struct Snapshot: Codable, Hashable, Sendable {
     /// The rails of the boards read, by project; nil in a snapshot from
     /// before S16.
     var rails: [String: [RailGlance]]?
+    /// The boards read, as the Board tab draws them, by project; nil in a
+    /// snapshot from before S17.
+    var scenes: [String: BoardScene]?
     var savedAt: Date
 }
 

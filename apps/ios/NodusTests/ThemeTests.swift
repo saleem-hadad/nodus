@@ -49,6 +49,33 @@ func tokens() throws -> (light: [String: RGBA], dark: [String: RGBA]) {
     )
 }
 
+/// `Tokens::LIGHT` and `Tokens::DARK`'s lists of colours, such as
+/// `shape_fill: [hex(…), …]`, by field.
+func tokenLists() throws -> (light: [String: [RGBA]], dark: [String: [RGBA]]) {
+    let rust = try source("crates/nodus-ui/src/theme/tokens.rs")
+    func lists(between start: String, and end: String) -> [String: [RGBA]] {
+        guard let from = rust.range(of: start), let to = rust.range(of: end, range: from.upperBound..<rust.endIndex)
+        else { return [:] }
+        var found: [String: [RGBA]] = [:]
+        var field: String?
+        for line in rust[from.upperBound..<to.lowerBound].split(separator: "\n") {
+            if let opening = line.wholeMatch(of: /\s*(\w+): \[/) {
+                field = String(opening.1)
+                found[field!] = []
+            } else if line.wholeMatch(of: /\s*\],/) != nil {
+                field = nil
+            } else if let field, let value = colour(line.trimmingCharacters(in: .whitespaces).dropLast()[...]) {
+                found[field, default: []].append(value)
+            }
+        }
+        return found
+    }
+    return (
+        lists(between: "pub const LIGHT: Self = Self {", and: "pub const DARK"),
+        lists(between: "pub const DARK: Self = Self {", and: "\n    };")
+    )
+}
+
 /// theme.css's `--nodus-…` colours, by the rest of their names; dark ones
 /// fall back to light.
 func css() throws -> (light: [String: RGBA], dark: [String: RGBA]) {
@@ -87,14 +114,17 @@ struct ThemeTests {
     /// there that isn't made here fails.
     @Test func everyColourIsTheMacs() throws {
         let rust = try tokens()
+        let lists = try tokenLists()
         let sheet = try css()
         let chart = try palette()
         #expect(rust.light.count > 40 && rust.dark.count > 40)
+        #expect(lists.light["shape_fill"]?.count == 6 && lists.dark["shape_words"]?.count == 6)
         #expect(chart.light.count == 8 && chart.dark.count == 8)
         for (name, theme) in Theme.all {
             let (light, dark): (RGBA?, RGBA?) =
                 switch theme.source {
                 case .tokens(let field): (rust.light[field], rust.dark[field])
+                case .tokensList(let field, let i): (lists.light[field]?[safe: i], lists.dark[field]?[safe: i])
                 case .css(let variable): (sheet.light[variable], sheet.dark[variable])
                 case .chart(let i): (chart.light[safe: i], chart.dark[safe: i])
                 }
@@ -130,6 +160,33 @@ struct ThemeTests {
         #expect(found == 8)
         #expect(Theme.folders.count == 8)
         #expect(Theme.folder("teal") == Theme.folders[.graphite])
+    }
+
+    /// MOB-202: a frame is its folder's back, a note's paper its folder's
+    /// top over the paper, as the Mac mixes it (spec 10's list), and a
+    /// shape's colours follow `InkColor.all`.
+    @Test func theBoardsColoursAreTheMacs() throws {
+        let rust = try source("crates/nodus-ui/src/components/folder_icon.rs")
+        var found = 0
+        for hues in rust.matches(of: /FolderColor::(\w+) => hues\(0x\w{6}, 0x(\w{6}), 0x(\w{6}), 0x\w{6}, 0x\w{6}\)/) {
+            let name = FolderColor(rawValue: hues.1.lowercased())
+            #expect(Theme.frameHues[name] == RGBA(integerLiteral: UInt32(hues.2, radix: 16)!), "\(name.rawValue)")
+            #expect(Theme.folderTops[name] == RGBA(integerLiteral: UInt32(hues.3, radix: 16)!), "\(name.rawValue)")
+            found += 1
+        }
+        #expect(found == 8)
+        let papers = try source("crates/nodus-ui/src/board/cards/paper.rs")
+        var mixed = 0
+        for paper in papers.matches(of: /\(FolderColor::(\w+), 0x(\w{6}), 0x(\w{6})\)/) {
+            let name = FolderColor(rawValue: paper.1.lowercased())
+            #expect(Theme.paper(name).light == RGBA(integerLiteral: UInt32(paper.2, radix: 16)!), "\(name.rawValue)")
+            #expect(Theme.paper(name).dark == RGBA(integerLiteral: UInt32(paper.3, radix: 16)!), "\(name.rawValue)")
+            mixed += 1
+        }
+        #expect(mixed == 8)
+        #expect(Theme.linkLine(.graphite) == Theme.link)
+        #expect(Theme.linkLine(.blue) == Theme.shapeEdges[4])
+        #expect(Theme.ink("teal") == Theme.inkGraphite)
     }
 
     @Test func aColourFollowsTheAppearance() {

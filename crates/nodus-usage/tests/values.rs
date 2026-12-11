@@ -321,14 +321,21 @@ fn check(json: &Value, distinct_id: &str) {
 #[test]
 fn usage_014_no_event_holds_a_key_or_value_the_spec_doesnt_list() {
     let id = uuid::Uuid::new_v4().to_string();
+    // Both OSes wherever this runs, and this machine where the app counts.
     let machines = [
-        Machine::current("1.0.62"),
         Some(Machine {
-            app_version: "1.0.62",
+            app_version: "1.0.63",
+            os: Os::Macos,
+            os_version: 26,
+            arch: Arch::Arm64,
+        }),
+        Some(Machine {
+            app_version: "1.0.63",
             os: Os::Windows,
             os_version: 11,
             arch: Arch::X86_64,
         }),
+        Machine::current("1.0.63"),
     ];
     let mut checked = 0;
     for machine in machines.iter().flatten() {
@@ -397,5 +404,7 @@ fn usage_014_no_event_holds_a_key_or_value_the_spec_doesnt_list() {
             checked += 1;
         }
     }
-    assert!(checked > 1_000, "{checked}");
+    // Every feature, by each of you and Claude, on each board, on both OSes.
+    let floor = 2 * Feature::ALL.len() * By::ALL.len() * Board::ALL.len();
+    assert!(checked >= floor, "{checked} < {floor}");
 }

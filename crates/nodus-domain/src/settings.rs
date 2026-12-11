@@ -44,6 +44,10 @@ pub struct AppSettings {
     /// and written only when on.
     #[serde(default, skip_serializing_if = "is_off")]
     pub remote_control: bool,
+    /// Building main on this Mac and offering it as an update (30
+    /// EDGE-002). Added after 1.0.61 and written only once it's set.
+    #[serde(default, skip_serializing_if = "EdgeBuilds::is_unset")]
+    pub edge_builds: EdgeBuilds,
     /// Settings this version doesn't know, written back as they were read.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -63,6 +67,7 @@ impl Default for AppSettings {
             capture: true,
             wheel_zoom: true,
             remote_control: false,
+            edge_builds: EdgeBuilds::default(),
             extra: Map::new(),
         }
     }
@@ -98,6 +103,23 @@ impl AppSettings {
                 self.extra.insert(key.into(), Value::from(value.as_str()));
             }
         }
+    }
+}
+
+/// `edgeBuilds` (30 EDGE-002): off by default. `project` is the Nodus
+/// checkout's project id, set only once there are several to choose from.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EdgeBuilds {
+    pub on: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl EdgeBuilds {
+    /// Never set: off, with no project.
+    pub fn is_unset(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -144,6 +166,9 @@ pub struct SettingsPatch {
     pub wheel_zoom: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_control: Option<bool>,
+    /// Edge builds, whole (30 EDGE-002).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edge_builds: Option<EdgeBuilds>,
     /// The prompt bar's model for new sessions, a [`SessionModel`] alias;
     /// an empty string is Claude Code's default (MODEL-020).
     #[serde(skip_serializing_if = "Option::is_none")]

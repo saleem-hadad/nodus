@@ -949,6 +949,9 @@ pub fn merge_settings(settings: &mut AppSettings, patch: &SettingsPatch) {
     if let Some(v) = patch.remote_control {
         settings.remote_control = v;
     }
+    if let Some(v) = &patch.edge_builds {
+        settings.edge_builds = v.clone();
+    }
     settings.merge_session_choice(patch);
 }
 

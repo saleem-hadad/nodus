@@ -1582,7 +1582,7 @@ pub fn update_text(state: &UpdateState) -> Option<String> {
         UpdateState::Checking => Some("Checking for updates…".into()),
         UpdateState::Latest => Some("You’re up to date.".into()),
         UpdateState::Downloading { version, percent } => Some(format!("Downloading version {version}… {percent}%")),
-        UpdateState::Ready { version } => Some(format!("Version {version} is ready to install.")),
+        UpdateState::Ready { version, .. } => Some(format!("Version {version} is ready to install.")),
         UpdateState::Error { message } => Some(message.clone()),
     }
 }
@@ -1685,7 +1685,8 @@ mod tests {
         );
         assert_eq!(
             update_text(&UpdateState::Ready {
-                version: "0.9.5".into()
+                version: "0.9.5".into(),
+                edge: None
             })
             .as_deref(),
             Some("Version 0.9.5 is ready to install.")

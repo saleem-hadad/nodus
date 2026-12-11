@@ -22,7 +22,7 @@ pub const TICKET_SCHEMA: &str = r#"{"type":"object","properties":{"title":{"type
 
 /// TICKET-011: what the drafting session is told (`--append-system-prompt`,
 /// verbatim).
-pub const TICKET_SYSTEM_PROMPT: &str = "You write tickets for a rail on Nodus, a board of Claude Code sessions for one project. A fresh Claude Code session does each ticket in its own worktree and opens a pull request, or lands on main when its rail does. Nobody watches it while it works, so the ticket has to stand on its own.
+pub const TICKET_SYSTEM_PROMPT: &str = "You write tickets for a rail on Nodus, a board of Claude Code sessions for one project. A fresh Claude Code session does each ticket in its own worktree and opens a pull request. Nobody watches it while it works, so the ticket has to stand on its own.
 
 From the user's sentence, write:
 - title: 3 to 8 words that say what gets done.
@@ -201,7 +201,7 @@ mod tests {
     #[test]
     fn ticket_011_tells_claude_what_a_ticket_is() {
         assert!(TICKET_SYSTEM_PROMPT.starts_with(
-            "You write tickets for a rail on Nodus, a board of Claude Code sessions for one project. A fresh Claude Code session does each ticket in its own worktree and opens a pull request, or lands on main when its rail does. Nobody watches it while it works, so the ticket has to stand on its own.\n\nFrom the user's sentence, write:\n- title: 3 to 8 words that say what gets done.\n"
+            "You write tickets for a rail on Nodus, a board of Claude Code sessions for one project. A fresh Claude Code session does each ticket in its own worktree and opens a pull request. Nobody watches it while it works, so the ticket has to stand on its own.\n\nFrom the user's sentence, write:\n- title: 3 to 8 words that say what gets done.\n"
         ));
         assert!(TICKET_SYSTEM_PROMPT.contains(
             "\n- links: the spec IDs and file paths the brief names, if any.\n\nYou can read the repository to find the real files and test commands, but be quick about it."

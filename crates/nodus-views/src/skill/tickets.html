@@ -37,7 +37,7 @@
     try {
       await nodus.tickets.sync(issues.map((i) => ({
         key: i.id, title: i.title, brief: i.description || i.title, url: i.url,
-        doneWhen: ['Its tests pass'],
+        doneWhen: ['The pull request is open, with its tests passing'],
       })));
     } catch (err) { $('state').hidden = false; $('state').textContent = err.message; }
   }

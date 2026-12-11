@@ -507,9 +507,7 @@ fn apply(
             r.does = does;
         }
     }
-    // 30 LAND-024: a draft never sets landing, nor ends it: a rail that
-    // lands keeps its fresh sessions.
-    if r.processor == was.processor && r.lands.is_none() {
+    if r.processor == was.processor {
         r.processor = draft.rail.processor;
     }
     if r.pace == was.pace {

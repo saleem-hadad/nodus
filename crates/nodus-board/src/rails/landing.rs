@@ -3,21 +3,20 @@
 //! ticket on one waits to see merged (LAND-011), and how a landing run ends
 //! (LAND-013, LAND-014): done with what landed, back to its session with no
 //! try spent when its commits conflict with main, or the user's when git
-//! wouldn't take the push, its rail's brain hearing which (LAND-022). The
-//! core fetches, rebases, runs the checks and pushes (`nodus-core`
-//! `rails/land.rs`).
+//! wouldn't take the push. The core fetches, rebases, runs the checks and
+//! pushes (`nodus-core` `rails/land.rs`).
 
 use std::collections::HashSet;
 
 use nodus_domain::js::slice_utf16;
 use nodus_domain::{
     BoardNode, BoardRail, BoardTicket, CheckEnd, CheckRun, CheckState, CheckStep, CheckStepKind, Landed, Lands,
-    PrState, RailCheck, RailEventKind, RailProcessor, TicketStatus,
+    PrState, RailCheck, RailProcessor, TicketStatus,
 };
 use nodus_store::BoardState;
 
 use super::checks::{RunEnded, add_passes, checking, is_check};
-use super::{Retry, brain, finish_heard, finish_on, text};
+use super::{Retry, finish_on, text};
 use crate::Effects;
 use crate::board::Board;
 
@@ -180,8 +179,6 @@ impl Board {
     ///   or, the third time, or with its session gone, it needs the user.
     /// - Couldn't land, it needs the user.
     ///
-    /// Its rail's brain hears that it landed, or that it conflicts and is
-    /// back with its session; the core says it couldn't land (LAND-022).
     /// None when the ticket isn't on that run any more.
     pub fn end_landing(&self, project_id: &str, ticket_id: &str, at: f64, landing: &Landing) -> Option<RunEnded> {
         let now = self.now();
@@ -205,8 +202,7 @@ impl Board {
                     add_passes(ticket, &run);
                     ticket.results.landed = Some(landed.clone());
                     ticket.conflicts = 0;
-                    let heard = brain::landed_text(&landed.branch, &landed.commit);
-                    finish_heard(board, ticket_id, false, None, Some(heard), now, &mut effects).ok()?;
+                    finish_on(board, ticket_id, false, None, now, &mut effects).ok()?;
                     Some(RunEnded::Passed)
                 }
                 Landing::NothingToLand => {
@@ -221,7 +217,7 @@ impl Board {
                 }
                 Landing::CouldntLand(why) => {
                     run.end = Some(CheckEnd::CouldntLand);
-                    Some(RunEnded::CouldntLand(why.clone()))
+                    Some(RunEnded::NeedsYou(why.clone()))
                 }
                 Landing::Conflict { branch, files } => {
                     run.end = Some(CheckEnd::Conflict);
@@ -237,9 +233,6 @@ impl Board {
                     ticket.status = TicketStatus::Working;
                     ticket.report = None;
                     ticket.reason = None;
-                    let rail = ticket.rail.clone();
-                    let heard = brain::conflict_text(branch);
-                    brain::heard_as(board, &rail, ticket_id, RailEventKind::Failed, heard, now);
                     Some(RunEnded::Conflict(Retry {
                         ticket_id: ticket_id.to_owned(),
                         session_id,

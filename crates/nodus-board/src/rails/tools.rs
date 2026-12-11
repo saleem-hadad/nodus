@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use nodus_domain::js::{slice_utf16, trim};
 use nodus_domain::{
-    BoardNode, BoardRail, BoardTicket, CheckKind, Lands, PrRef, RailCheck, RailChecks, TicketCheck, TicketReport,
+    BoardNode, BoardRail, BoardTicket, CheckKind, PrRef, RailCheck, RailChecks, TicketCheck, TicketReport,
     TicketSource, TicketSourceKind, TicketStatus, label, parse_label,
 };
 use nodus_store::BoardState;
@@ -185,10 +185,6 @@ pub(super) fn rail_json(board: &BoardState, rail: &BoardRail, tickets: &Tickets<
     }
     if let Some(checks) = &rail.checks {
         out.insert("checks".into(), checks_json(checks));
-    }
-    // 30 LAND-020: a rail that lands its tickets on main, not by pull request.
-    if rail.lands_on_main() {
-        out.insert("lands".into(), json!(Lands::Main.as_str()));
     }
     out.insert("after".into(), Value::Array(after));
     out.insert("tickets".into(), Value::Array(listed));

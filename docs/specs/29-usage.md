@@ -1,0 +1,264 @@
+# 29 · Usage
+
+Not built yet (T-223 to T-229). Nodus counts which of its features get used, so we can see what people rely on and what hardly anyone touches, without sending anything anyone typed, said or made. Counts go to PostHog's EU cloud. A PostHog dashboard and a **Feature usage** view on the board read them, and a feature hardly anyone tries becomes an idea ticket.
+
+Counting is on by default. A note in the corner of the board says so the first time, with **Turn off** right there, and nothing leaves the machine before that note has been on screen. Settings › Privacy has the switch, `DO_NOT_TRACK` turns it off, and so does every build that isn't a release.
+
+Only two events are ever sent: `app_daily`, once a day, with a few counts in ranges, and `feature_used`, when someone (the user or Claude) uses a feature. Every value of every property comes from a fixed list in this spec. Nothing is built from a string.
+
+**Words.** **Counting** is recording events and sending them. An **event** is one `app_daily` or `feature_used`, as it's queued and sent. **You** is the person using the app; **Claude** is a session using a board tool. A **laptop board** is the board of a project on this Mac or PC; a **server board** is the board of a project on a Nodus server (18).
+
+The spec has five parts, one or more build tickets each, in this order: **(A)** the core: rules, the install id, the queue, the sender and `app_daily` (T-223); **(B)** `feature_used` (T-226 sessions, bar, voice and Claude's tools; T-227 the board, views, pages and docs; T-228 rails, longer work, card extras and the app); **(C)** the note and Settings › Privacy (T-225); **(D)** the docs (T-224, before the note, so no release shows the note while the README still says nothing leaves the machine). A What's new slide (T-229) says it shipped. Setting up PostHog itself (the EU project, "Discard client IP data", the billing limit, the repository variable, the dashboard and the board view) isn't code and isn't in this spec.
+
+Sources, as planned (new files marked so):
+- `crates/nodus-usage` (new, L4, no UI): the enums `Feature`, `Via`, `Kind`, `By` and `BoardKind`, and the `app_daily` ranges; an event's JSON; the once-a-minute rule; the queue; the sender. Its tests: every value (USAGE-014) and the docs (USAGE-212).
+- `crates/nodus-core`: `UsageApi` on `Nodus` (`record`, `notice_seen`, the state the UI reads, USAGE-020), the off rules, the install id, `app_daily`'s counts, and the day's open time and prompts.
+- `crates/nodus-domain/src/settings.rs`: `AppSettings.count_usage` and `SettingsPatch`'s. `crates/nodus-store/src/state.rs`: `State.usage`.
+- `crates/nodus-ui`: the helper that records with `by: you` and works out `board` (USAGE-051), every place in part B, `settings/mod.rs` (the Privacy section) and the note (new, part C).
+- `crates/nodus-tools/src/server.rs`: Claude's side, all in `McpServer::call_tool` (USAGE-170).
+- `.github/workflows/release.yml`: the key, for the app's build steps only (USAGE-004).
+- `docs/usage.md` (new), `README.md`, `docs/how-it-works.md` (part D).
+
+Paths in part B are relative to `crates/nodus-ui/src` unless they name a crate. They were checked against main on 2026-12-11.
+
+## Part A · The core
+
+### When nothing is counted
+
+- **USAGE-001** Counting is on only while every rule below allows it: the switch (USAGE-002), `DO_NOT_TRACK` (USAGE-003), the key (USAGE-004), automation and CI (USAGE-005), and the server (USAGE-006). While any rule turns it off, nothing is recorded, queued or sent, no install id is made, and the note (USAGE-190) doesn't show. Recording is a cheap call that returns at once when counting is off.
+- **USAGE-002** **The switch.** `AppSettings` gains `countUsage`, `true` by default. It's written only when `false`, as `wheelZoom` is written only when off, so a file that never turned it off is written back as it was read. `SettingsPatch` takes it. The note's **Turn off** (USAGE-192) and Settings › Privacy (USAGE-200) change it. Turning it off is USAGE-009; turning it on makes a new install id (USAGE-008).
+- **USAGE-003** **`DO_NOT_TRACK`.** Set means set to anything but `""` or `0` (trimmed), in the app's own environment or in the login shell's (01 PLAT-097…PLAT-105; on Windows only the app's own, PLAT-098).
+  - Until the login shell's environment has been read (PLAT-128's wait), events are held in memory, and nothing is written or sent. Once it's read they go to the queue, or are dropped when it's set.
+  - While it's set, counting is off as USAGE-009 turns it off: the queue and the install id are deleted. `countUsage` is left as it is, so unsetting it brings counting back as the switch says.
+  - Settings › Privacy shows why (USAGE-201).
+- **USAGE-004** **The key.** PostHog's project key is compiled in: `option_env!("NODUS_POSTHOG_KEY")`, as `NODUS_PACKAGED` is (`nodus-platform` `app.rs`). Only `release.yml`'s steps that build the app get it, from the repository's Actions variable `POSTHOG_PROJECT_KEY`; `nodus-server`'s build never does. A build with no key, or an empty one (every dev build, every fork, any release before the variable exists), never counts. The host is compiled in too: `https://eu.i.posthog.com`.
+- **USAGE-005** **Automation and CI.** With `NODUS_AUTOMATION` (decision D11's test driver) or `CI` set to anything but `""`, counting is off: the e2e harness, the release smoke test and CI never send. Tests turn it back on only with `NODUS_USAGE_URL`, a stub server's address: events then go to `<NODUS_USAGE_URL>/batch/` with `NODUS_USAGE_KEY` as the key (or the compiled one), and this rule and USAGE-004 don't apply. The switch, `DO_NOT_TRACK` and the note still do.
+- **USAGE-006** **Servers.** `nodus serve` (18) never counts. The app counts what its own user does on a server board, as `board: server` (USAGE-051). Claude's tool calls on a server board run on the server, so they aren't counted, and neither are schedules that run there.
+- **USAGE-007** **The note first.** Events recorded before the note has been on screen wait in the queue, and the sender sends nothing until `usage.noticeSeenAt` is set (USAGE-191). A note turned off deletes them (USAGE-009).
+
+### The install id
+
+- **USAGE-008** The install id is a random UUID v4 (lowercase, with hyphens), kept as `usage.installId` (USAGE-015). It's made the first time an event is recorded with none, and it's every event's `distinct_id`. It's made from nothing about the machine, the user or their accounts. There's no separate Reset: turning counting off deletes it, and turning it on again starts a new one.
+- **USAGE-009** **Turning off**, by the switch or the note's **Turn off**: `countUsage` becomes `false`; the queue file is deleted and the events held in memory are dropped; `usage.installId` and `usage.day` are deleted; the once-a-minute memory is cleared. `noticeSeenAt` and `lastDaily` stay, so the note doesn't come back. Nothing is sent to say it was turned off.
+
+### The queue and the sender
+
+- **USAGE-010** **The queue** is `<userData>/usage/queue.jsonl`: one event a line, as it will be sent (USAGE-013), appended as it's recorded, its folder made as needed. It holds at most 2,000 events, dropping the oldest first. It outlives a quit and a crash, so what was recorded offline or just before quitting is sent later. It holds nothing but events.
+- **USAGE-011** **The sender** POSTs `{ "api_key": <key>, "batch": [<events>] }` to `<host>/batch/`, written through `nodus_domain::json`, with the workspace's `reqwest` (as `nodus-feedback`'s `send.rs` does) and a 10 s timeout. No cookies, and no headers but `Content-Type: application/json`.
+  - A batch is the oldest 50 events at most. It goes every 60 s while there are events, or as soon as 50 are queued, and once more as the app quits, given at most 2 s.
+  - Any 2xx takes the batch's events out of the queue.
+  - No connection, a timeout, a 5xx or a 429 keeps them, and the sender backs off: the next try is after 1 minute, then 2, 4 and so on up to 60, and back to normal after a batch goes through.
+  - Any other 4xx drops the batch, which would never be taken, and logs `[usage] batch refused: <status>` to `app.log` (PLAT-142), with no event in it.
+  - It sends nothing while counting is off (USAGE-001) or before the note (USAGE-007).
+- **USAGE-012** **Once a minute.** A `feature_used` with the same `feature`, `via`, `kind`, `by` and `board` as one recorded less than 60 s before isn't recorded. That keeps ink strokes, undo and voice from flooding the queue. It's kept in memory, so it starts afresh each launch. `app_daily` isn't affected.
+
+### What an event holds
+
+- **USAGE-013** An event is `{ "event", "distinct_id", "timestamp", "uuid", "properties" }`: `event` is `app_daily` or `feature_used`, `distinct_id` the install id, `timestamp` when it was recorded (ISO 8601, UTC, milliseconds), `uuid` a random UUID v4 so a batch sent twice counts once. Every event's `properties` hold, besides its own:
+  - `app_version`: the app's version, as `1.0.52`;
+  - `os`: `macos` or `windows`;
+  - `os_version`: the major number only: macOS's (`15`, `26`), or `10` or `11` on Windows (11 from build 22000 on);
+  - `arch`: `arm64` or `x86_64`;
+  - `$geoip_disable`: `true`.
+  Nothing else: no `$ip`, no person properties, no device name, no locale, no screen size. PostHog's project discards the client's IP too ("Discard client IP data", set in PostHog).
+- **USAGE-014** **Fixed values only.** Every property's value is one listed in this spec, written from a Rust enum's own name (`snake_case`, as listed), or a number range from a fixed list, never from `Debug`, an error's words, or anything a person or Claude wrote. A test builds every value of every enum and every range and fails on any property key or value this spec doesn't list (T-223).
+
+### state.json
+
+- **USAGE-015** State gains a top-level `usage`, left out while it's empty: `{ installId?, noticeSeenAt?, lastDaily?, day? }`.
+  - `installId`: USAGE-008.
+  - `noticeSeenAt`: when the note was first on screen (ms), USAGE-191.
+  - `lastDaily`: the local date `app_daily` was last recorded for, `YYYY-MM-DD`.
+  - `day`: `{ date, openMs, prompts }`: the local date the app was last open, how long it's been open that day (ms) and how many prompts were sent that day (USAGE-031, USAGE-032). Saved at most once a minute and as the app quits.
+- **USAGE-016** **Both ways.** `settings.countUsage` and `usage` are both optional. Rust versions from 1.0.0 keep them, untouched, through `extra` (`AppSettings.extra`, `State.extra`). 0.9.4 drops both (PLAT-063 normalizes settings, and it drops top-level fields it doesn't know), so after a trip back to it, counting is on again with a new id and the note shows once more. A test loads a 0.9.4-shaped `state.json`, writes it back with no new keys, then sets both and reads them back.
+
+### The core's API
+
+- **USAGE-020** `UsageApi` on `Nodus` (`nodus.usage()`):
+  - `record(feature, via, kind?, by, board)`: one `feature_used` (part B), subject to USAGE-001, USAGE-007 and USAGE-012;
+  - `notice_seen()`: the note has been on screen (USAGE-191);
+  - a state the UI reads: on; off by `DO_NOT_TRACK`; off otherwise; and whether the note is due (USAGE-190).
+  Turning the switch goes through settings (USAGE-002), and the core does USAGE-008 or USAGE-009 as `countUsage` changes.
+
+## Part A · `app_daily`
+
+- **USAGE-030** `app_daily` is recorded once a day: at launch, at a wake, or while the app runs, the first time the local date isn't `lastDaily` (checked at launch, at each wake, and once a minute). `lastDaily` then becomes today. It tells of the last day the app was open (`usage.day`) and of the app as it is now. With no earlier day recorded (a new install, or the first day after counting was turned on), `hours_open` and `prompts` are left out.
+- **USAGE-031** `hours_open`: how long the app was open on the last day it was open, counted while it runs and the machine is awake: `<1` (under an hour), `1-4` (1 hour up to 4), `4-8` (4 up to 8), `8+`.
+- **USAGE-032** `prompts`: how many messages you sent into sessions that day, from a chat's composer (Return, ⌘Return, `Send now`, and a queued message when it's queued) and from the bar (into a session or a new one): `0`, `1-10`, `11-50`, `51-200`, `201+`. Keys typed into a terminal, captures and Claude's own messages aren't prompts. Prompts aren't counted one by one anywhere else.
+- **USAGE-033** `cards`: the session cards, Claude's and terminals, on every laptop board, archived ones left out: `0`, `1-5`, `6-20`, `21-50`, `51+`.
+- **USAGE-034** `projects`: laptop projects: `1` (one, or none yet on a new install), `2-5`, `6+`.
+- **USAGE-035** `server_projects`: projects on Nodus servers this app has: `0`, `1`, `2+`.
+- **USAGE-036** `rails`: rails on every laptop board: `0`, `1-3`, `4+`.
+- **USAGE-037** `views`: views on every laptop board, `show_page`'s pages among them: `0`, `1-3`, `4+`.
+
+## Part B · `feature_used`
+
+### Its properties
+
+- **USAGE-050** `feature_used` is recorded when you or Claude use a feature. Its properties, besides USAGE-013's: `feature` (one of the values below), `via` (USAGE-052), `by`, `board` and, for some features, `kind`. A feature without a `kind` leaves it out.
+- **USAGE-051** `by` is `you` for everything the app's UI does and for the user's own schedules (`via: schedule`), and `claude` for a session's tool call (USAGE-170). `board` is `server` when the action is on a server project's board (its project has a `server`, `Project::server`, so the core routes it there), and `laptop` otherwise, including actions on no board (Settings, the capture panel). In `nodus-ui` one helper records with `by: you` and works `board` out from the project.
+- **USAGE-052** `via` says where it was used from:
+  - `button`: a button on the board or in a window (`New session`, the call's `Join`);
+  - `shortcut`: a keyboard shortcut;
+  - `menu`: a context menu, a card's or rail's menu, or the app's menu bar;
+  - `ring`: the board ring (long press);
+  - `bar`: the prompt bar at the bottom of the board;
+  - `grid`: the board's New grid (BOARD-147, `board/mod.rs` `Make`);
+  - `tool`: a session's tool call;
+  - `chat`: a Claude card's chat;
+  - `window`: the session window;
+  - `doc`: a doc card or pane;
+  - `drag`: dragging onto the archive;
+  - `terminal`: a terminal;
+  - `capture`: the floating capture panel;
+  - `panel`: the capture panel's Send, or a Settings pane;
+  - `card`: a card's own controls (an expanded card's header, a ticket's chip or card, a tile, a session card's buttons);
+  - `field`: a rail's field (the add bar under a rail, or the empty lane's field);
+  - `selection`: the selection bar;
+  - `dock`: the board's dock tools;
+  - `edge`: a shape's edge dots;
+  - `paste`: pasting onto the board;
+  - `picker`: the file picker;
+  - `drop`: files dropped from the OS;
+  - `lane`: a guess picked in an empty rail's lane;
+  - `arrow`: a rail's right port (`Next after`);
+  - `note`: notes dropped on a rail;
+  - `session`: a session card dropped on a rail;
+  - `brain`: a rail's brain;
+  - `schedule`: a schedule that ran in the app's core (`nodus-core` `schedules.rs` `run_due_goals`, `run_due_schedules`);
+  - `auto`: the app by itself (What's new at launch, an update installed as the app quits);
+  - `title_bar`: the session window's title bar.
+- **USAGE-053** Never in `BoardApi::save_*` (`nodus-core` `board.rs`): drags, edits and undo call those too. Each event fires where the user's action is decided, as the entries below say, once per action. A feature that only succeeds later (a problem report sent, a server connected, a phone paired) is recorded once it has.
+
+### Sessions and chat
+
+- **USAGE-060** `session_new`, kind `claude` or `terminal`, via `button`, `shortcut`, `menu`, `ring`, `bar`, `grid` or `tool`. You: `board/commands.rs` `start_session`, which `create_session`, `create_session_centred` and `create_session_beside` all reach (each caller gives the via), the bar's new session (`board/bar.rs`), and the actions rail (`actions/mod.rs` `run`, via `button`). Claude: `create_session`, and a coordinator's `start_session`, as `claude`.
+- **USAGE-061** `session_fork`, via `chat`: `chat/view.rs` `fork_at`.
+- **USAGE-062** `model_switch`, via `chat` or `bar`: `model_menu.rs` `switch`, the via from its caller: `chat/view.rs` `switch_model` (`chat`) or the bar's chip (`board/overlays/bar/mod.rs`, `bar`).
+- **USAGE-063** `pane_split`, via `window`, `chat` or `doc`: `board/store.rs` `open_beside`, the via from its caller (`terminal/session_window.rs`, `chat/entries.rs`, `board/docs.rs`).
+- **USAGE-064** `card_expand`, via `shortcut`, `button` or `menu`: `board/commands.rs` `expand_cards`, when it expands.
+- **USAGE-065** `session_archive`, via `menu`, `shortcut`, `drag` or `tool`. You: `board/commands.rs` `archive_cards`, and `board/input.rs` `confirm_archive_drop` (`drag`). Claude: `archive_self`, `archive_sessions`.
+- **USAGE-066** `prompt_queued`, via `chat`: `chat/view.rs` `deliver`, when the core's `Delivery` is `Queued`.
+- **USAGE-067** `send_now`, via `chat`: `chat/view.rs` `send_queued_now` (`Send now`), and `deliver` with `now` while Claude works (⌘Return).
+- **USAGE-068** `attach`, via `chat`, `bar`, `terminal` or `capture`: `chat/attach.rs` `attach_dropped` and `paste_attachments`; the bar's `bar_attach_dropped` and `bar_paste_attachments` (`board/overlays/bar/mod.rs`); a terminal's drop (`terminal/host.rs`, its `on_drop` and `upload_dropped`); `capture/panel.rs` `attach`.
+- **USAGE-069** `search`, via `shortcut`: `board/bar.rs` `open_search`.
+- **USAGE-070** `agents_open`, via `menu`, `card` or `shortcut`: `board/store.rs` `open_agents`, the via from its caller (`board/menus.rs`, a session card's agents button and the agent deck, `terminal/agents.rs`).
+- **USAGE-071** `focus_mode`, via `menu` or `shortcut`: `state.rs` `toggle_focus_mode`.
+
+### Bar, capture and voice
+
+- **USAGE-080** `bar_send`, via `bar`, kind `new_session`, `into_session`, `view`, `note` or `merge`: `board/overlays/bar/mod.rs` `bar_submit` (by what it sent), and `board/bar.rs` `start_merge` (`merge`).
+- **USAGE-081** `capture_send`, via `panel`: `capture/panel.rs` `send`.
+- **USAGE-082** `voice`, via `bar`, `capture`, `chat`, `card`, `window`, `field` or `ring`: `voice/mod.rs` `Mic::record`, the via from its `MicVariant` (`Composer` is `chat`, `Card`, `Window`, and `Bar`, a rail's add bar, is `field`) or its caller (`board/overlays/bar/voice.rs` is `bar`, `board/overlays/spot` is `ring`); the capture panel records on its own, in `capture/panel.rs` `press_mic` (`capture`).
+- **USAGE-083** `speak_here`, via `ring`: `board/bar.rs` `submit_from_bubble`.
+
+### Board
+
+- **USAGE-090** `ring_pick`, via `ring`, kind `session`, `terminal`, `note`, `shape`, `text`, `frame` or `mic`: `board/overlays/ring.rs` `ring_pick`, by its `Make`.
+- **USAGE-091** `note_new`, via `menu`, `ring`, `bar`, `paste` or `tool`. You: `board/commands.rs` `add_note` (which `create_note_at` and `note_beside_pad` reach), `board/bar.rs` `put_note`, `board/clipboard.rs` `paste_notes`. Claude: `create_note`.
+- **USAGE-092** `shape_add`, via `dock`, `ring`, `edge` or `tool`. You: `board/shapes.rs` `add_shape` (its callers give the via: `board/overlays/ink/input.rs`'s shape gesture and text click are `dock`, `ring.rs` is `ring`; a picture is `picture_add`, not this), and `board/overlays/ink/edges.rs` `add_linked_shape` (`edge`). Claude: `draw_on_board` with a shape.
+- **USAGE-093** `link_add`, via `dock`, `edge` or `tool`. You: a link made in `board/overlays/ink/input.rs` `ink_mouse_up`'s link gesture, started by `link_press` (`dock`) or `ink_link_from_port` (`edge`). Claude: `draw_on_board` with a link.
+- **USAGE-094** `picture_add`, via `picker`, `drop`, `paste` or `tool`. You: `board/images.rs` `pick_images` (`picker`), `add_images` (`drop`), `paste_image` (`paste`). Claude: `draw_on_board` with a picture.
+- **USAGE-095** `ink_draw`, via `dock`, `shortcut` or `tool`. You: a pen stroke ending in `board/overlays/ink/input.rs` `ink_mouse_up` (its draw gesture), not `ink/ops.rs` `ink_commit`, which erasing, moving, recolouring and clearing call too. Claude: `draw_on_board` with a stroke.
+- **USAGE-096** `drawing_edit`, via `tool`: Claude's `update_drawing` and `erase_from_board`.
+- **USAGE-097** `frame_new`, via `menu`, `ring`, `selection`, `shortcut` or `tool`. You: `board/commands.rs` `create_section_at` and `frame_things`. Claude: `create_frame`.
+- **USAGE-098** `group`, via `shortcut`, `selection` or `tool`, kind `group` or `ungroup`. You: `board/frames.rs` `group_things`, `ungroup_things`. Claude: `change_board` when it groups or ungroups.
+- **USAGE-099** `board_change`, via `tool`: Claude's `change_board`, every call that changed something.
+- **USAGE-100** `undo`, via `shortcut` or `selection`, kind `undo` or `redo`: `board/history.rs` `undo`, `redo`, when they took a step back or forward (not a doc's own undo).
+- **USAGE-101** `selection_ask`, via `selection`, kind `answer`, `change`, `session` or `into`: `board/overlays/selection.rs` `ask_submit`, its kind from `board/bar.rs` `ask_outcome`.
+- **USAGE-102** `board_look`, via `tool`: Claude's `look_at_board`.
+
+### Views, pages and docs
+
+- **USAGE-110** `view_new`, via `menu`, `grid`, `bar` or `tool`. You: `board/commands.rs` `create_view`, `create_view_at`. Claude: `create_view`.
+- **USAGE-111** `page_show`, via `tool`: Claude's `show_page`.
+- **USAGE-112** `visual_show`, via `tool`: Claude's `show_visual`.
+- **USAGE-113** `form_ask`, via `tool`: Claude's `ask`.
+- **USAGE-114** `doc_new`, via `menu`, `drop` or `tool`. You: `board/docs.rs` `create_doc`, `add_docs` (`drop`). Claude: `create_doc`, `open_doc`.
+- **USAGE-115** `doc_comment`, via `doc` or `tool`. You: `doc_editor/comments.rs` `post_draft`, `post_reply`. Claude: `reply_to_comment`.
+
+### Rails and longer work
+
+- **USAGE-120** `rail_new`, via `menu`, `grid` or `tool`. You: `board/rails.rs` `new_rail`. Claude: `create_rail`.
+- **USAGE-121** `rail_draft`, via `lane`, `arrow` or `field`: `board/rail_lane.rs` `set_rail_up`, the via from its caller: `pick_guess` (`lane`), the lane's field (`field`), `board/rail_grow.rs`'s `Next after` menu, a guess or `Describe it…` (`arrow`).
+- **USAGE-122** `ticket_add`, via `field`, `card`, `note`, `session`, `tool` or `brain`. You: `board/rails.rs` `draft_ticket` (the add bar, `field`), `add_drafted_ticket` (a ticket card's `Add ticket`, after a draft that couldn't go on or from `New ticket here…`, `card`), `notes_to_rail` (`note`), `put_on_rail` (`session`). Claude: `add_tickets` and `create_ticket` (`tool`, or `brain` from a rail's brain), and the brain's `split_ticket` (`brain`).
+- **USAGE-123** `ticket_play`, via `card`: `board/rails.rs` `start_ticket_here`.
+- **USAGE-124** `ticket_retry`, via `card` or `tool`. You: `board/rails.rs` `retry_ticket`. Claude: a brain's `retry_ticket`.
+- **USAGE-125** `ticket_mark_done`, via `card` or `tool`. You: `board/rails.rs` `mark_ticket_done`. Claude: `mark_ticket_done`.
+- **USAGE-126** `rail_arrow`, via `dock` or `menu`, kind `move` or `copy`: an arrow drawn between rails with the dock's arrow tool, and `board/rails.rs` `switch_transfer` (`menu`).
+- **USAGE-127** `rail_setting`, via `menu`, kind `pace`, `mode`, `brain`, `pause`, `clear`, `delete` or `checks`: `board/rails.rs`'s menus (`pace_items`, `set_rail_mode`, `brain_items`, `pause_rail`, `clear_rail`, `delete_rail`), and `board/rail_checks.rs` (`checks`).
+- **USAGE-128** `coordinator_new`, via `grid`: `board/coordinator.rs` `create_coordinator`.
+- **USAGE-129** `coordinator_message`, via `tool`: a coordinator's `message_session`.
+- **USAGE-130** `consultant_new`, via `grid`: `board/consultants.rs` `create_consultant`.
+- **USAGE-131** `consultant_ask`, via `card`: `board/consultants.rs` `ask_consultant`.
+- **USAGE-132** `consultant_review`, via `card`: `board/consultants.rs` `review_consultant_line`.
+- **USAGE-133** `goal_new`, via `menu`, `grid` or `card`: `board/goals.rs` `create_goal`.
+- **USAGE-134** `goal_check_in`, via `card` or `schedule`: `board/goals.rs` `check_in_goal`, and `nodus-core` `schedules.rs` `run_due_goals`.
+- **USAGE-135** `automation_new`, via `menu` or `grid`: `board/tiles.rs` `new_automation`.
+- **USAGE-136** `automation_run`, via `card` or `schedule`: `board/commands.rs` `run_action`, and `nodus-core` `schedules.rs` `run_due_schedules`.
+
+### Card extras and the app
+
+- **USAGE-150** `drawer_open`, via `card`: a card's drawer pinned open with a click (`board/cards/drawer.rs`, DRAWER-037), not opened by the pointer passing over it.
+- **USAGE-151** `changes_open`, via `card` or `title_bar`: `board/cards/install.rs` `open_changes` (`card`) and `git/mod.rs` `open_diff` (`title_bar`).
+- **USAGE-152** `whats_new`, via `auto` or `menu`: `shell/whats_new/mod.rs` `show_whats_new`, `auto` from `ask_whats_new` at launch.
+- **USAGE-153** `problem_report`, via `menu`: `feedback/mod.rs` `post`, once the report has been sent.
+- **USAGE-154** `settings_change`, via `panel`, kind `appearance`, `board`, `capture_voice`, `notifications`, `updates`, `servers` or `privacy` (the Settings section it was changed in): `settings/mod.rs` → `state.rs` `update_settings`. Turning counting off sends nothing (USAGE-009), so `privacy` is only ever turning it on.
+- **USAGE-155** `project_add`, via `menu` or `tool`, kind `laptop`, `server` or `github`. You: `state.rs` `add_project` (`laptop`), and in `servers/mod.rs` `toggle` linking a project to a server (`server`) and `add_repo` (`github`). Claude: `create_project` (`laptop`).
+- **USAGE-156** `server_connect`, via `panel`: once a server has been added, in `servers/mod.rs` `connect`, or signed in to, in `servers/connect.rs` `signed_in`.
+- **USAGE-157** `call_join`, via `button`: `board/presence.rs` `join_call`.
+- **USAGE-158** `phone_pair`, via `panel`: the Mac's side, once a phone has paired: `settings/phones.rs` `refresh`, when a phone it didn't know shows up while its code is up.
+- **USAGE-159** `update_install`, via `button` or `auto`: `shell/core_shell.rs` `install_update` → `UpdatesApi::install`.
+
+### Claude's tool calls
+
+- **USAGE-170** Claude's side is all in one place: `nodus-tools` `McpServer::call_tool` (`server.rs`), with `by: claude` and `via: tool` (`brain` as USAGE-122 says), once per call that succeeded, for the tool's board (`laptop`, as a server's calls run there, USAGE-006). It's one exhaustive match on the tool's name, so a new tool fails the build or a test until someone decides.
+- **USAGE-171** The tools and their features: `create_session`, `start_session` → `session_new` (kind `claude`); `archive_self`, `archive_sessions` → `session_archive`; `create_note` → `note_new`; `draw_on_board` → `shape_add`, `link_add`, `picture_add` and `ink_draw`, one for each kind of thing it drew; `update_drawing`, `erase_from_board` → `drawing_edit`; `create_frame` → `frame_new`; `change_board` → `board_change`, and `group` (kind `group` or `ungroup`) when it grouped or ungrouped; `look_at_board` → `board_look`; `create_view` → `view_new`; `show_page` → `page_show`; `show_visual` → `visual_show`; `ask` → `form_ask`; `create_doc`, `open_doc` → `doc_new`; `reply_to_comment` → `doc_comment`; `create_rail` → `rail_new`; `add_tickets`, `create_ticket`, `split_ticket` → `ticket_add`; `retry_ticket` → `ticket_retry`; `mark_ticket_done` → `ticket_mark_done`; `message_session` → `coordinator_message`; `create_project` → `project_add` (kind `laptop`).
+- **USAGE-172** Not counted: the tools that only read (`list_board`, `list_notes`, `list_projects`, `list_rails`, `list_sessions`, `list_views`, `get_view`), and `update_note`, `update_view`, `delete_ticket`, `finish_ticket`, a goal's `goal_update` and `goal_finish`, and a brain's `set_needs`, `let_through` and `set_pace`.
+
+## Part C · What the user sees
+
+### The note
+
+- **USAGE-190** The note is due when counting is on (USAGE-001) and `usage.noticeSeenAt` isn't set: on a new install, and on the first launch of the update that brings counting. It waits for the What's new card (06 UPD-096) to close. It sits at the bottom right of the board window, clear of the bottom bar: a small card saying `Nodus counts which features get used, never what you type, your code or your files.`, with **What's counted**, **Turn off** and **OK**. It stays until **Turn off** or **OK**, across launches.
+- **USAGE-191** Once it has been drawn in a visible window, the UI calls `notice_seen()`: `noticeSeenAt` is set, and sending can start (USAGE-007).
+- **USAGE-192** **What's counted** opens `https://github.com/saleem-hadad/nodus/blob/main/docs/usage.md` and leaves the note up. **Turn off** turns counting off (USAGE-009) and closes it. **OK** closes it. Neither brings it back.
+
+### Settings › Privacy
+
+- **USAGE-200** Settings gains a section, **Privacy**, after Servers and before Phones (`Section::ALL`), so it's the seventh in the sidebar. It holds one switch row, **Count which features get used**, with the hint `Which features, the app version and OS. Never what you type, your code, files or names.` and a **What's counted** link that opens `docs/usage.md` as USAGE-192 does. The switch is `countUsage`.
+- **USAGE-201** With `DO_NOT_TRACK` set (USAGE-003), the switch shows off and greyed out, and the hint is `Off because DO_NOT_TRACK is set.` A build that can't count (USAGE-004, USAGE-005) shows the switch as it's set.
+
+## Part D · The docs
+
+- **USAGE-210** `README.md`'s "🔒 Private by design" says that your boards, chats and code stay on your machine; that Nodus counts which features get used (never what you type, your code or files) so we know what to improve; and that it turns off in Settings › Privacy or with `DO_NOT_TRACK=1`. It links `docs/usage.md`. The section's other facts (servers, xAI, capture, Remote Control) stay.
+- **USAGE-211** `docs/how-it-works.md`'s "Your data" gets a short paragraph: what's counted, where it goes (PostHog's EU cloud, the IP discarded), the random install id (deleted when counting is turned off), and how to turn it off.
+- **USAGE-212** `docs/usage.md`, **What Nodus counts**, is the page every **What's counted** opens. It lists both events with every property and every value, what's never sent (USAGE-213), when nothing is counted (part A's rules), and where it goes. A test in `nodus-usage` reads it (`include_str!`) and fails when a `Feature`, `Via` or `Kind` value or an `app_daily` range isn't on it.
+- **USAGE-213** **Never sent:** prompts, chats, transcripts, code, file names, paths, the titles of projects, cards, tickets, rails, views and frames, server names, branch names, error messages, anything typed or said, and the IP address.
+
+## What changes in other specs
+
+These entries change as the parts land, each in the commit that changes the code:
+- 01: `countUsage` in the settings, and `usage` at the top of `state.json` (both kept through `extra`, USAGE-016).
+- 06: `release.yml` passes `NODUS_POSTHOG_KEY` to the app's build steps only (USAGE-004).
+- 08: Settings has a Privacy section (USAGE-200).
+
+## Where this spec differs from the plan
+
+The plan's paths and names were checked against main on 2026-12-11. What moved or didn't match:
+- `ticket_add`'s via: the plan's `sentence` and `lane` aren't used, as on main no rail sentence or empty lane adds a ticket (the lane drafts the rail itself, which is `rail_draft`). Notes dropped on a rail are `note` and a session card dropped on one is `session`. `take_session` and `add_ticket` are the core's (`RailsApi`); the UI's are `put_on_rail`, `draft_ticket` and `add_drafted_ticket`.
+- `agents_open` also has `card` (a session card's agents button and the agent deck).
+- The chat's queue is in `chat/view.rs` (`deliver`, `send_queued_now`), not `chat/composer.rs`; `start_merge` and `ask_outcome` are in `board/bar.rs`; ink is under `board/overlays/ink/`; `paste_notes` is in `board/clipboard.rs`.
+- `ink_draw` fires where a pen stroke ends, not in `ink_commit`, which erasing, moving and recolouring call too. `link_add` fires where the link gesture ends.
+- The capture panel's voice is `capture/panel.rs` `press_mic`, not `Mic::record`.
+- Settings already has seven sections (Phones is the seventh, when shown), so Privacy goes after Servers and before Phones.
+- `app_daily`'s day counts need `usage.day`, besides the plan's `installId`, `noticeSeenAt` and `lastDaily`.
+
+## Not covered yet
+
+- Claude's tool calls on server boards, and schedules that run on servers: they run on the server, which sends nothing (USAGE-006).
+- Anyone who turns counting off or sets `DO_NOT_TRACK`, and every dev build. The numbers are lower bounds.
+- Crashes, errors and timings: none are sent.
+- The size of server boards in `app_daily`: `cards`, `rails` and `views` count laptop boards only.
+- Prompts one by one: they're only `app_daily`'s range.
+- Reading the numbers back in the app. PostHog's dashboard and the board's Feature usage view, with its idea tickets, are set up by hand through PostHog's tools, not by this spec.

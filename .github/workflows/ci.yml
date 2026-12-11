@@ -12,10 +12,11 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same branch makes an older run moot.
+# A newer push to a pull request's branch makes its older run moot. Pushes
+# to main each finish, so CI on main tells which push broke it.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:

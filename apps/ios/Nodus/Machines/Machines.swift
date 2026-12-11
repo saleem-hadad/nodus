@@ -143,6 +143,9 @@ final class MachineModel: Identifiable {
     /// The boards read so far, by project: of the projects where something
     /// works (MOB-109), and of the ones opened (MOB-116).
     private(set) var boards: [String: BoardSnapshot] = [:]
+    /// Those boards' rails as the Rails tab shows them (MOB-180), by
+    /// project; a board whose rails couldn't be read has none here.
+    private(set) var rails: [String: [RailGlance]] = [:]
     /// When each session's turn began, as the phone saw it start: the
     /// machine doesn't say (MOB-109).
     private(set) var turnStarted: [String: Date] = [:]
@@ -177,6 +180,7 @@ final class MachineModel: Identifiable {
             stats = snapshot.stats
             needs = snapshot.needs
             boards = snapshot.boards ?? [:]
+            rails = snapshot.rails ?? [:]
             chats = snapshot.chats ?? [:]
             hello = hello ?? snapshot.hello
             fromSnapshot = true
@@ -239,6 +243,28 @@ final class MachineModel: Identifiable {
     /// A session's card, from its project's board once that's been read.
     func card(_ session: String, in project: Project.ID) -> SessionCard? {
         boards[project]?.cards.first { $0.sessionId == session }
+    }
+
+    /// A project's rails as the Rails tab shows them (MOB-180), or nil
+    /// until its board has been read, or when they couldn't be.
+    func rails(of project: Project.ID) -> [RailGlance]? {
+        rails[project]
+    }
+
+    /// It's a server from before rails (MOB-185).
+    var noRails: Bool {
+        RailsTab.noRails(hello)
+    }
+
+    /// Settles a ticket that needs you (MOB-183): Retry, or Mark done, its
+    /// rail moving on. Its board is read again at once; `board-changed`
+    /// would read it too (MOB-184).
+    func settle(_ ticket: String, in project: Project.ID, by settling: Settling) async throws {
+        switch settling {
+        case .retry: try await connection.retry(ticket: ticket, in: project)
+        case .markDone: try await connection.markDone(ticket: ticket, in: project)
+        }
+        await readBoard(project)
     }
 
     /// A session's chat, read from this machine (MOB-120).
@@ -314,11 +340,10 @@ final class MachineModel: Identifiable {
         }
         repeat {
             reading[project] = false
-            if let board = try? await connection.call(
-                "board:load", ["projectId": project], as: BoardSnapshot.self)
-            {
-                boards[project] = board
-                for card in board.cards where card.status != .working {
+            if let loaded = try? await connection.board(project) {
+                boards[project] = loaded.board
+                rails[project] = loaded.rails
+                for card in loaded.board.cards where card.status != .working {
                     turnStarted[card.sessionId] = nil
                 }
             }
@@ -535,7 +560,7 @@ final class MachineModel: Identifiable {
         store.keep(
             Snapshot(
                 hello: hello, projects: projects, stats: stats, needs: needs, boards: boards, chats: chats,
-                savedAt: .now),
+                rails: rails, savedAt: .now),
             for: id)
     }
 

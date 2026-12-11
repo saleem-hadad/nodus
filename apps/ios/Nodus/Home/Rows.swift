@@ -27,6 +27,16 @@ struct NeedRow: Identifiable {
         need.sessionId.map { ChatRef(machine: machine.id, project: need.projectId, session: $0) }
     }
 
+    /// The ticket it's about, to settle from its row (MOB-107): named `T-41`
+    /// as its rail has it, else as its title starts.
+    var ticket: TicketSettler.Ticket? {
+        guard need.kind == .ticket, let id = need.ticketId else { return nil }
+        let onRail = machine.rails(of: need.projectId)?.lazy.flatMap(\.tickets).first { $0.id == id }
+        let first = need.title.split(separator: " ").first.map(String.init)
+        let label = onRail?.label ?? first.flatMap { $0.hasPrefix("T-") ? $0 : nil } ?? "it"
+        return .init(id: id, label: label, machine: machine, project: need.projectId)
+    }
+
     /// The test's name for it: its project and what it's about.
     var testID: String {
         "need-\(need.projectId)-\(need.sessionId ?? need.ticketId ?? need.viewId ?? need.title)"

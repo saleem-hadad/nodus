@@ -64,7 +64,7 @@ Then choose **Connect to Server…** in the app. [Running a server](docs/server.
 
 ## 🔒 Private by design
 
-Everything stays on your machine. With a server, its projects and sessions live on that server, which you run. Nodus reads transcripts where Claude Code keeps them and saves only the board layout. Spoken prompts use xAI's speech to text with your own key. Floating capture asks Claude where each capture goes when you send it, so what you send there reaches Anthropic. Answering from your phone uses Claude Code's own Remote Control, which stays off until you turn it on.
+Your boards, chats and code stay on your machine. With a server, its projects and sessions live on that server, which you run. Nodus reads transcripts where Claude Code keeps them and saves only the board layout. It counts which features get used (never what you type, your code or files) so we know what to improve. Turn it off in Settings › Privacy, or set `DO_NOT_TRACK=1`. [What Nodus counts](docs/usage.md) lists everything it sends. Spoken prompts use xAI's speech to text with your own key. Floating capture asks Claude where each capture goes when you send it, so what you send there reaches Anthropic. Answering from your phone uses Claude Code's own Remote Control, which stays off until you turn it on.
 
 ## 📖 Learn more
 

@@ -830,7 +830,8 @@ impl ChatView {
 
     /// CHAT-016, CHAT-053: the API error Claude's turn ended on, on a card in
     /// Claude's column. The chat's last one offers `Continue` once while
-    /// Claude is idle, when another request can get past it.
+    /// Claude is idle, when another request can get past it. CHAT-073:
+    /// while Nodus waits to send it by itself, it says when, with Cancel.
     fn render_error(
         &mut self,
         i: usize,
@@ -846,7 +847,40 @@ impl ChatView {
             && self.continued.as_deref() != Some(id)
             && !self.sending
             && !self.busy(cx);
+        let counting = self.continuing_at(cx).filter(|_| offer);
         let me = cx.entity().downgrade();
+        let countdown = counting.map(|at| {
+            let left = at.saturating_duration_since(Instant::now());
+            let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+            let when = if secs == 0 {
+                "Continuing…".to_owned()
+            } else {
+                format!("Continuing in {secs} s")
+            };
+            let me = me.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap(self.px(5.))
+                .text_size(self.px(12.))
+                .line_height(self.px(18.))
+                .whitespace_nowrap()
+                .text_color(t.text_tertiary)
+                .child(SharedString::from(when))
+                .child("·")
+                .child(
+                    div()
+                        .id("chat-error-cancel")
+                        .cursor_pointer()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text_secondary)
+                        .hover(|d| d.text_color(t.text_primary))
+                        .child("Cancel")
+                        .on_click(move |_, _, cx| {
+                            let _ = me.update(cx, ChatView::cancel_continue);
+                        }),
+                )
+        });
         let id = id.to_owned();
         let button = offer.then(|| {
             div()
@@ -864,7 +898,7 @@ impl ChatView {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.text_primary)
                 .whitespace_nowrap()
-                .child("Continue")
+                .child(if counting.is_some() { "Continue now" } else { "Continue" })
                 .on_click(move |_, _, cx| {
                     let _ = me.update(cx, |this, cx| {
                         this.continued = Some(id.clone());
@@ -892,10 +926,16 @@ impl ChatView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(self.px(13.))
-                    .line_height(self.px(20.))
-                    .text_color(t.text_secondary)
-                    .child(SharedString::from(words)),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(self.px(13.))
+                            .line_height(self.px(20.))
+                            .text_color(t.text_secondary)
+                            .child(SharedString::from(words)),
+                    )
+                    .children(countdown),
             )
             .children(button)
             .into_any_element()

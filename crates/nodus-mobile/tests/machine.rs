@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use nodus_board::geometry::{EXPANDED_W, NEW_CARD_H, Size};
+use nodus_board::spot::{DEFAULT_WINDOW, board_of, spot_on_board};
+use nodus_domain::BoardSnapshot;
 use nodus_mobile::{ConnectionState, Machine, MachineError, MachineListener, MachineStatus};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -588,6 +591,154 @@ async fn mob_143_a_pages_submit_reaches_its_machine() {
     assert!(
         calls.contains(&json!({ "call": "views:call", "args": args })),
         "{calls:?}"
+    );
+    machine.close();
+}
+
+/// 27 MOB-071, MOB-164, MOB-165: one line. The fake machine's stand-in
+/// for Claude guesses the project the line names. `Machine::start` reads
+/// the board and makes the card where floating capture would put it, as an
+/// expanded card in auto mode with the words as its first prompt, then
+/// sticks the words on it as a yellow note. The card is on the board from
+/// then on, Claude works, and its chat starts with the words. A line that
+/// can't start makes nothing, and says why in the machine's words.
+#[tokio::test]
+async fn mob_164_one_line_starts_a_session_where_capture_would() {
+    let fake = fake_machine("127.0.0.1:0", None).await;
+    let (machine, mut hearing) = connect(&fake.url(), TOKEN);
+    until(&mut hearing, ConnectionState::Connected).await;
+    opening(&mut hearing).await;
+    let projects = json!([
+        { "id": "p-shop", "name": "Shop", "machine": "Studio" },
+        { "id": "p-api", "name": "API", "machine": "Box" },
+        { "id": "p-site", "name": "Website", "machine": "Studio" },
+    ]);
+    let guessed = call(
+        &machine,
+        "capture:guess",
+        json!({ "text": "Fix the footer on the website", "projects": projects, "defaultProjectId": "p-shop" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(guessed, json!({ "projectId": "p-site", "why": "It names Website." }));
+    let unnamed = call(
+        &machine,
+        "capture:guess",
+        json!({ "text": "Tidy up", "projects": projects }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unnamed, json!({ "why": "Claude couldn’t say where it goes." }));
+
+    let board: BoardSnapshot = serde_json::from_value(fixture("answers/board/load/p-site.json")).unwrap();
+    let size = Size {
+        w: EXPANDED_W,
+        h: NEW_CARD_H,
+    };
+    let at = spot_on_board(&board_of(board), size, DEFAULT_WINDOW);
+    let words = "Fix the footer on the website";
+    let id = machine.start("p-site".into(), format!("  {words}\n")).await.unwrap();
+    assert_eq!(id, "fake-s-1");
+    let calls: Vec<Value> = calls_of(&fake.url())
+        .await
+        .into_iter()
+        .filter(|c| c["call"] != "capture:guess")
+        .collect();
+    assert_eq!(
+        calls[0],
+        json!({ "call": "board:load", "args": { "projectId": "p-site" } })
+    );
+    // Numbers as the wire writes them: 640, not 640.0.
+    let spot = |v: f64| json!(v as i64);
+    assert!(at.x.fract() == 0.0 && at.y.fract() == 0.0);
+    assert_eq!(
+        calls[1],
+        json!({ "call": "session:create", "args": {
+            "projectId": "p-site",
+            "opts": { "x": spot(at.x), "y": spot(at.y), "initialPrompt": words, "expanded": true, "autoMode": true },
+        } })
+    );
+    let note = &calls[2]["args"]["note"];
+    assert_eq!(calls[2]["call"], "board:save-note");
+    assert_eq!(calls[2]["args"]["projectId"], "p-site");
+    assert_eq!(
+        (
+            &note["text"],
+            &note["color"],
+            &note["sessionId"],
+            &note["x"],
+            &note["y"]
+        ),
+        (&json!(words), &json!("yellow"), &json!(id), &spot(at.x), &spot(at.y))
+    );
+    assert!(note["createdAt"].as_f64().unwrap() > 1e12);
+    assert_eq!(calls.len(), 3, "{calls:?}");
+
+    // Claude works on it, it's on the board, and its chat is the words.
+    assert_eq!(
+        next_event(&mut hearing).await,
+        json!({ "ev": "status", "p": { "sessionId": id, "status": "working", "live": true } })
+    );
+    let board = call(&machine, "board:load", json!({ "projectId": "p-site" }))
+        .await
+        .unwrap();
+    let card = board["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["sessionId"] == id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!((&card["x"], &card["y"]), (&spot(at.x), &spot(at.y)));
+    assert_eq!(card["meta"]["title"], words);
+    let shop = call(&machine, "board:load", json!({ "projectId": "p-shop" }))
+        .await
+        .unwrap();
+    assert!(
+        !shop["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["sessionId"] == id.as_str())
+    );
+    let chat = call(
+        &machine,
+        "session:chat",
+        json!({ "projectId": "p-site", "sessionId": id }),
+    )
+    .await
+    .unwrap();
+    let line: Value = serde_json::from_str(chat["text"].as_str().unwrap().trim_end()).unwrap();
+    assert_eq!(line["message"]["content"], words);
+
+    // MOB-165: nothing is made, and the machine says why.
+    let before = calls_of(&fake.url()).await.len();
+    let refused = machine
+        .start("p-site".into(), "CANT-START it".into())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        MachineError::Call {
+            channel: "session:create".into(),
+            message: "Claude Code isn’t installed on this machine. Install it and try again.".into(),
+        }
+    );
+    let after = calls_of(&fake.url()).await;
+    let tried: Vec<&str> = after[before..].iter().map(|c| c["call"].as_str().unwrap()).collect();
+    assert_eq!(tried, ["board:load", "session:create"]);
+    let empty = machine.start("p-site".into(), " \n ".into()).await.unwrap_err();
+    assert_eq!(
+        empty,
+        MachineError::Call {
+            channel: "session:create".into(),
+            message: nodus_mobile::NO_TEXT.into(),
+        }
+    );
+    assert_eq!(
+        calls_of(&fake.url()).await.len(),
+        after.len(),
+        "an empty line asked the machine"
     );
     machine.close();
 }

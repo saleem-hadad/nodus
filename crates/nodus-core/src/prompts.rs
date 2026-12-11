@@ -12,6 +12,7 @@ use nodus_domain::{CreatedBy, PromptBy, SessionStatus, TranscriptMessage, attrib
 use nodus_sessions::hooks::{SessionInput, StatusMachine};
 use serde_json::Value;
 
+use crate::continuing::Failed;
 use crate::nodus::Inner;
 
 /// The member whose client last wrote to each session, by session id.
@@ -49,6 +50,10 @@ impl SessionInput for PromptInput {
 
     fn process_exited(&self, session_id: &str) {
         self.status.process_exited(session_id);
+        // 16 QUEUE-017: nothing is sent into a session that's gone.
+        if let Some(core) = self.core.upgrade() {
+            core.continuing_over(session_id);
+        }
     }
 
     fn hook(&self, event: &str, session_id: &str, payload: &Value, at: Option<f64>) {
@@ -56,11 +61,22 @@ impl SessionInput for PromptInput {
             .get("agent_id")
             .and_then(Value::as_str)
             .is_some_and(|id| !id.is_empty());
+        // A live hook from the session itself: not one replayed from a
+        // welcome (`at`), nor an agent's.
+        let live = at.is_none() && !agent;
+        // 16 QUEUE-015: whether a turn that failed on a dropped connection
+        // goes on by itself is settled before the status machine ends it,
+        // so its rail doesn't judge it yet (RAIL-064).
+        let failed = self
+            .core
+            .upgrade()
+            .filter(|_| live && event == "StopFailure")
+            .map(|core| core.turn_failed(session_id, payload));
         // RAIL-085: how the session's own turn failed, kept before the
         // status machine ends the turn. RAIL-068: a prompt starts a turn,
         // whose ticket a rail's session works on before its status says so.
         if !agent && let Some(core) = self.core.upgrade() {
-            core.turn_hook(event, session_id, payload);
+            core.turn_hook(event, session_id, payload, failed.as_ref().is_some_and(Failed::goes_on));
             // SRV-244: a turn its account ended, which the pool goes on with.
             core.coordinator_hook(event, session_id, payload);
             if event == "UserPromptSubmit" {
@@ -70,14 +86,16 @@ impl SessionInput for PromptInput {
             }
         }
         self.status.receive_hook(event, session_id, payload, at);
-        // A live prompt to the session itself: not one replayed from a
-        // welcome (`at`), nor an agent's.
-        if event == "UserPromptSubmit"
-            && at.is_none()
-            && !agent
-            && let Some(core) = self.core.upgrade()
-        {
-            core.prompt_submitted(session_id);
+        if live && let Some(core) = self.core.upgrade() {
+            if event == "UserPromptSubmit" {
+                core.prompt_submitted(session_id);
+            }
+            // 16 QUEUE-015: a turn that failed on a dropped connection goes
+            // on by itself, after any queued prompt (QUEUE-014).
+            match failed {
+                Some(failed) => core.wait_to_continue(session_id, failed),
+                None => core.continue_hook(event, session_id),
+            }
         }
     }
 

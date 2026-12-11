@@ -6,14 +6,14 @@
 //! Each is named after the core's IPC channel, the one `CommandError`
 //! carries, and takes its arguments as an object named as `api.ts` names
 //! them (`{ "projectId", "sessionId" }`), in the serde forms the domain types
-//! already have. What stays on the app (settings, zoom, capture, voice,
-//! updates, menus, Report a Problem, revealing a folder) isn't here: the
-//! server answers it with [`NOT_AVAILABLE`].
+//! already have. What stays on the app (settings, zoom, the capture panel,
+//! voice, updates, menus, Report a Problem, revealing a folder) isn't here:
+//! the server answers it with [`NOT_AVAILABLE`].
 
 use nodus_domain::{
     BoardGroup, BoardLink, BoardNote, BoardSection, BoardShape, CreateSessionOptions, CreateViewOptions, FolderColor,
-    GitFileChange, GroupPatch, InkStroke, NodePatch, ProjectPatch, QueuedPrompt, Rect, Transfer, ViewPatch, ViewReport,
-    Viewport,
+    GitFileChange, GroupPatch, GuessProject, InkStroke, NodePatch, ProjectPatch, QueuedPrompt, Rect, Transfer,
+    ViewPatch, ViewReport, Viewport,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -184,8 +184,18 @@ calls! {
     SessionCreate = "session:create" { project_id: String, opts: CreateSessionOptions },
     /// `OpenSessionResult`. The session's `pty-data` comes to this
     /// connection from now on, after what `replay` holds, until
-    /// `session:close` (SRV-026).
-    SessionOpen = "session:open" { project_id: String, session_id: String, cols: f64, rows: f64 },
+    /// `session:close` (SRV-026). Without `cols` and `rows`, the terminal
+    /// keeps the size it has, this connection has no size of its own, so
+    /// its typing never resizes it, and a session that isn't running isn't
+    /// started (`live` is false; 27 MOB-075).
+    SessionOpen = "session:open" {
+        project_id: String,
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cols: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows: Option<f64>,
+    },
     /// `null`: no more of the session's `pty-data` to this connection (SRV-026).
     SessionClose = "session:close" { session_id: String },
     /// `null`: keys to the session's terminal, in the order they were sent.
@@ -234,6 +244,9 @@ calls! {
     SessionSetQueue = "session:set-queue" { session_id: String, items: Vec<QueuedPrompt> },
     /// `QueuedPrompt`: a prompt queued after the others (QUEUE-013).
     SessionEnqueue = "session:enqueue" { session_id: String, text: String },
+    /// `null`: the `Continue.` the session waits to be sent isn't sent
+    /// (16 QUEUE-017).
+    SessionCancelContinue = "session:cancel-continue" { session_id: String },
 
     // ---- views (VIEW-060…120)
 
@@ -464,6 +477,15 @@ calls! {
     /// `Need[]`, oldest first: what needs the asker on every project the
     /// machine answers for. `needs` events carry it again whenever it changes.
     NeedsList = "needs:list" {},
+    /// `ProjectGuess` (MOB-071…MOB-073): floating capture's guess, run on
+    /// this machine over the projects a phone sends from all its machines.
+    /// `defaultProjectId` is where the line goes unless it says otherwise.
+    CaptureGuess = "capture:guess" {
+        text: String,
+        projects: Vec<GuessProject>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_project_id: Option<String>,
+    },
 
     // ---- the connection
 
@@ -659,14 +681,30 @@ mod tests {
             Request::SessionOpen {
                 project_id: "p1".into(),
                 session_id: "s1".into(),
-                cols: 100.0,
-                rows: 30.5,
+                cols: Some(100.0),
+                rows: Some(30.5),
             }
         );
         assert_eq!(open.name(), "session:open");
         assert_eq!(
             nodus_domain::json::to_string(&open.args()).unwrap(),
             r#"{"projectId":"p1","sessionId":"s1","cols":100,"rows":30.5}"#
+        );
+
+        // 27 MOB-075: a phone opens it at the size it has.
+        let as_it_is = Request::from_call("session:open", json!({ "projectId": "p1", "sessionId": "s1" })).unwrap();
+        assert_eq!(
+            as_it_is,
+            Request::SessionOpen {
+                project_id: "p1".into(),
+                session_id: "s1".into(),
+                cols: None,
+                rows: None,
+            }
+        );
+        assert_eq!(
+            nodus_domain::json::to_string(&as_it_is.args()).unwrap(),
+            r#"{"projectId":"p1","sessionId":"s1"}"#
         );
     }
 
@@ -750,6 +788,15 @@ mod tests {
             }
             .is_server_call()
         );
+        // 16 QUEUE-018: the server's core cancels its own wait.
+        let cancel = Request::from_call("session:cancel-continue", json!({ "sessionId": "s1" })).unwrap();
+        assert_eq!(
+            cancel,
+            Request::SessionCancelContinue {
+                session_id: "s1".into()
+            }
+        );
+        assert!(!cancel.is_server_call());
     }
 
     /// SRV-221: every rail command but `rails:ticket-to-view` (SRV-233),
@@ -947,6 +994,40 @@ mod tests {
         }
         assert_eq!(Request::NeedsList {}.name(), "needs:list");
         assert!(!Request::NeedsList {}.is_server_call());
+    }
+
+    /// MOB-071: a guess over the projects a phone sends, any machine's,
+    /// with where it goes unless it says otherwise left out when there's
+    /// none. The panel's `capture:submit` stays the app's (SRV-025).
+    #[test]
+    fn a_phone_asks_for_a_guess_over_its_own_projects() {
+        let args = json!({
+            "text": "fix the checkout total",
+            "projects": [{ "id": "p1", "name": "Shop", "machine": "Box" }],
+        });
+        let request = Request::from_call("capture:guess", args.clone()).unwrap();
+        assert_eq!(
+            request,
+            Request::CaptureGuess {
+                text: "fix the checkout total".into(),
+                projects: vec![GuessProject {
+                    id: "p1".into(),
+                    name: "Shop".into(),
+                    machine: "Box".into(),
+                }],
+                default_project_id: None,
+            }
+        );
+        assert_eq!(request.args(), args);
+        assert!(CALLS.contains(&"capture:guess"));
+        assert!(!request.is_server_call());
+        let with_default = json!({ "text": "x", "projects": [], "defaultProjectId": "p1" });
+        let Request::CaptureGuess { default_project_id, .. } =
+            Request::from_call("capture:guess", with_default).unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(default_project_id.as_deref(), Some("p1"));
     }
 
     #[test]

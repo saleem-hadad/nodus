@@ -153,6 +153,11 @@ pub struct NodusConfig {
     pub call_audio: Option<Arc<dyn crate::CallAudio>>,
     /// Where `voice:transcribe` sends recordings instead of xAI: for tests.
     pub voice_url: Option<String>,
+    /// How long a session whose turn ended on an error another request can
+    /// get past waits before it's sent `Continue.`, each time in a row, as
+    /// many times as there are waits (16 QUEUE-015, QUEUE-016): 10 s, 30 s
+    /// and 90 s; shorter for tests.
+    pub continue_waits: Vec<std::time::Duration>,
 }
 
 impl NodusConfig {
@@ -178,6 +183,7 @@ impl NodusConfig {
             picture_dirs: Vec::new(),
             call_audio: None,
             voice_url: None,
+            continue_waits: crate::continuing::WAITS.to_vec(),
         }
     }
 }
@@ -288,6 +294,8 @@ pub(crate) struct Inner {
     pub(crate) views: Views,
     pub(crate) notify: Notify,
     pub(crate) updater: Arc<Updater>,
+    /// Edge builds (spec 30 part E).
+    pub(crate) edge: Arc<crate::edge::Edge>,
     /// The actions rail's buttons (05).
     pub(crate) actions: Actions,
     /// The xAI key and transcribing recordings (05).
@@ -326,6 +334,9 @@ pub(crate) struct Inner {
     /// The forms nobody has answered, and since when sessions wait, for
     /// what needs the user (27 MOB-060).
     pub(crate) needs: crate::needs::Needs,
+    /// Sessions whose turn ended on a dropped connection, waiting to be
+    /// sent `Continue.` (16 QUEUE-015…QUEUE-018).
+    pub(crate) continuing: crate::continuing::Continuing,
 }
 
 impl Nodus {
@@ -499,6 +510,11 @@ impl Nodus {
                     .unwrap_or_else(|| Arc::new(RealSystem::new(std::env::current_exe().unwrap_or_default()))),
                 sink,
             );
+            let edge = crate::edge::Edge::new(
+                Arc::new(crate::edge::CoreEdgeHost(core.clone())),
+                Arc::clone(&runner),
+                &config.user_data,
+            );
             Inner {
                 store: Arc::clone(&store),
                 board,
@@ -518,6 +534,7 @@ impl Nodus {
                 views,
                 notify,
                 updater,
+                edge,
                 actions: Actions::new(Arc::clone(&store)),
                 voice: match &config.voice_url {
                     Some(url) => Voice::new(Arc::clone(&store), Arc::clone(&secrets))
@@ -548,6 +565,7 @@ impl Nodus {
                 doc_claudes: crate::docs::DocClaudes::default(),
                 calls: crate::calls::Calls::new(config.call_audio.clone()),
                 needs: crate::needs::Needs::default(),
+                continuing: crate::continuing::Continuing::new(config.continue_waits.clone()),
             }
         });
         config
@@ -598,6 +616,11 @@ impl Nodus {
         ));
         // PLAT-010 step 7.
         nodus.inner.updater.start();
+        // 30 EDGE-004: and edge builds, while they're on.
+        nodus
+            .inner
+            .runtime
+            .spawn(crate::edge::follow(Arc::downgrade(&nodus.inner.edge)));
         Ok(nodus)
     }
 
@@ -681,6 +704,11 @@ impl Nodus {
     /// `window.api.settings`.
     pub fn settings(&self) -> SettingsApi<'_> {
         SettingsApi { nodus: self }
+    }
+
+    /// `window.api.edge`: edge builds (spec 30 part E).
+    pub fn edge(&self) -> crate::EdgeApi<'_> {
+        crate::EdgeApi { nodus: self }
     }
 
     /// `window.api.projects`.
@@ -870,6 +898,15 @@ impl Nodus {
         if truthy(patch.get("autoUpdate")) {
             let updater = Arc::clone(&self.inner.updater);
             self.inner.runtime.spawn(async move { updater.check(false).await });
+        }
+        if patch.get("edgeBuilds").is_some() {
+            self.inner.edge.settings_changed();
+            // 30 EDGE-003: turned off, releases are looked for again.
+            let settings = self.inner.store.read(|state| state.settings.clone());
+            if !settings.edge_builds.on && settings.auto_update {
+                let updater = Arc::clone(&self.inner.updater);
+                self.inner.runtime.spawn(async move { updater.check(false).await });
+            }
         }
     }
 

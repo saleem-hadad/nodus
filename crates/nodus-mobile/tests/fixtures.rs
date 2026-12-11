@@ -6,9 +6,11 @@
 //! The fixtures themselves are Studio, a Mac with a few things that need
 //! you. `states/` holds the fake machine's other states (S10): `none`, with
 //! nothing that needs you and nothing working; `many`, with more of both
-//! than a phone's screen holds; `box`, a server of its own; and `nokey`,
-//! whose Mac has no key to transcribe with (S12). Each board's cards make
-//! its project's counts and its waiting rows, so what the phone shows agrees
+//! than a phone's screen holds; `box`, a server of its own; `nokey`, whose
+//! Mac has no key to transcribe with (S12); and `dialog`, where s-1's
+//! Claude asks in its terminal to run a command (S14): `screens/s-1.ansi`
+//! is Claude Code's own output, recorded. Each board's cards make its
+//! project's counts and its waiting rows, so what the phone shows agrees
 //! with itself.
 //!
 //! Four sessions have transcripts, which `session:chat` reads: s-1, short;
@@ -1303,6 +1305,14 @@ fn hero_page() -> String {
     )
 }
 
+/// Claude Code 2.1.281 asking to run `python3 -c "print(6*7)"`, at 100 ×
+/// 30, as its terminal got it: nodus-terminal's recording (MOB-145).
+fn permission_prompt() -> Vec<u8> {
+    let recording =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../nodus-terminal/tests/fixtures/claude/permission.ansi");
+    fs::read(recording).unwrap()
+}
+
 /// One of each kind of chat entry (`nodus_domain::ChatEntry`), as the domain
 /// writes them, for NodusKit's models to read (MOB-120).
 fn every_entry() -> Vec<ChatEntry> {
@@ -1451,6 +1461,17 @@ impl Writer {
         }
     }
 
+    /// A file byte for byte, carriage returns and all: a terminal's output.
+    fn raw(&mut self, path: &str, bytes: &[u8]) {
+        self.written.insert(path.to_owned());
+        let file = self.dir.join(path);
+        if fs::read(&file).ok().as_deref() != Some(bytes) {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, bytes).unwrap();
+            self.changed.push(path.to_owned());
+        }
+    }
+
     /// Removes every file under the folder it didn't write.
     fn remove_the_rest(&mut self) {
         let mut found = Vec::new();
@@ -1509,6 +1530,9 @@ fn the_ios_fixtures_are_the_domains_own_values() {
     writer.file("chats/s-5.jsonl", &overloaded_transcript().text());
     writer.file("chats/s-2.jsonl", &landing_transcript().text());
     writer.file(&format!("files/{HERO_VIEW}.html"), &hero_page());
+    // `states/dialog`: s-1's Claude asks to run a command (S14), in Claude
+    // Code's own output, as nodus-terminal's tests read it.
+    writer.raw("states/dialog/screens/s-1.ansi", &permission_prompt());
     writer.json("chat-entries.json", &every_entry());
     writer.remove_the_rest();
     assert!(

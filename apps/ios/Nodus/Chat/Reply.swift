@@ -28,6 +28,10 @@ final class ReplyModel {
     /// The forms answered from here, with what they sent, which show as
     /// answered until the chat has the answers (CHAT-007).
     private(set) var answered: [String: FormState] = [:]
+    /// Claude shows a dialog in its terminal (CHAT-033, MOB-144): words
+    /// typed in now would answer it, so they wait in the field, and only
+    /// what would be queued goes.
+    var asking = false
 
     @ObservationIgnored private let machine: MachineModel
     /// How many sends are on their way.
@@ -120,7 +124,7 @@ final class ReplyModel {
     }
 
     var sendNow: SendNow {
-        if !live {
+        if !live || asking {
             .never
         } else if !busy {
             .first
@@ -164,7 +168,7 @@ final class ReplyModel {
     /// is in a turn.
     func submit() {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty, !readOnly else { return }
+        guard !words.isEmpty, !readOnly, holds() == false else { return }
         text = ""
         deliver(words, queued: busy)
     }
@@ -210,7 +214,7 @@ final class ReplyModel {
     /// one that's the chat's last, with Claude idle and nothing on its way,
     /// once.
     func offersContinue(_ error: ChatEntry.APIError, last: Bool) -> Bool {
-        error.passing && last && continued != error.id && !sending && !busy && !readOnly
+        error.passing && last && continued != error.id && !sending && !busy && !readOnly && !asking
     }
 
     /// `Continue`: `Continue.` goes as typed words do.
@@ -224,7 +228,7 @@ final class ReplyModel {
     /// (MOB-126). The form shows them answered at once, and opens again,
     /// as it was filled in, if they don't go.
     func answer(_ questions: ChatEntry.Questions, _ state: FormState) {
-        guard !readOnly, answered[questions.id] == nil else { return }
+        guard !readOnly, answered[questions.id] == nil, holds() == false else { return }
         let message: String
         do {
             message = try FormAnswers.message(to: questions.id, spec: questions.spec, state: state)
@@ -267,6 +271,14 @@ final class ReplyModel {
     /// The session stopped: what was handed goes (CHAT-052).
     func stopped() {
         handed.removeAll()
+    }
+
+    /// CHAT-033: what would be typed in waits while Claude asks something
+    /// in its terminal, and says why; what would be queued goes.
+    private func holds() -> Bool {
+        guard asking, !busy else { return false }
+        problem = "Claude is asking something. Answer it first."
+        return true
     }
 
     /// Words sent now or queued, as typed words go (MOB-126). If they

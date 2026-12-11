@@ -185,6 +185,17 @@ impl World {
 
     /// The app, with its git and background `claude -p` calls run by `runner`.
     async fn start_with(&self, runner: RunnerSource) -> Nodus {
+        let waits = NodusConfig::new(&self.user_data, tokio::runtime::Handle::current()).continue_waits;
+        self.start_full(runner, waits).await
+    }
+
+    /// The app, whose sessions wait `waits` before each `Continue.` after a
+    /// dropped connection (16 QUEUE-016).
+    async fn start_continuing(&self, waits: &[Duration]) -> Nodus {
+        self.start_full(RunnerSource::Local, waits.to_vec()).await
+    }
+
+    async fn start_full(&self, runner: RunnerSource, continue_waits: Vec<Duration>) -> Nodus {
         let env = nodus_platform::Env::with_vars(self.env.clone(), Some(&self.home)).await;
         let nodus = Nodus::start(NodusConfig {
             env: EnvSource::Given(env),
@@ -192,6 +203,7 @@ impl World {
             shell: Some(Arc::clone(&self.shell) as _),
             host_launcher: Some(Arc::clone(&self.host) as _),
             runner,
+            continue_waits,
             ..NodusConfig::new(&self.user_data, tokio::runtime::Handle::current())
         })
         .unwrap();
@@ -1961,6 +1973,339 @@ async fn turn(world: &World, events: &mut Events, session_id: &str, end: &str, p
     events.status(session_id, SessionStatus::Done, true).await;
 }
 
+// ---------------------------------------------------------------------------
+// 16 QUEUE-015…QUEUE-017: a session goes on by itself after a dropped
+// connection.
+
+/// How the fake API answers a turn.
+#[derive(Debug, Clone, Copy)]
+enum Reply {
+    Answer,
+    /// It answers once the test lets it ([`FakeApi::let_answer`]), as a
+    /// long turn does.
+    Late,
+    /// It drops the connection after a while, as a lost connection does
+    /// (`server_error`).
+    Drop(Duration),
+    /// 429: the usage limit (`rate_limit`).
+    Limit,
+}
+
+const DROP: Reply = Reply::Drop(Duration::ZERO);
+
+/// The API the API stand-in asks once a turn, answering each as it's told,
+/// in order, then answering.
+struct FakeApi {
+    url: String,
+    plan: Arc<Mutex<std::collections::VecDeque<Reply>>>,
+    asked: Arc<AtomicUsize>,
+    /// One permit for each late answer that can go.
+    late: Arc<tokio::sync::Semaphore>,
+    task: JoinHandle<()>,
+}
+
+impl FakeApi {
+    async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let plan: Arc<Mutex<std::collections::VecDeque<Reply>>> = Arc::default();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let late = Arc::new(tokio::sync::Semaphore::new(0));
+        let (replies, count, gate) = (Arc::clone(&plan), Arc::clone(&asked), Arc::clone(&late));
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
+                let reply = replies.lock().unwrap().pop_front().unwrap_or(Reply::Answer);
+                let gate = Arc::clone(&gate);
+                tokio::spawn(async move {
+                    let mut request = [0u8; 4096];
+                    let _ = stream.read(&mut request).await;
+                    let status = match reply {
+                        Reply::Answer => "200 OK",
+                        Reply::Late => {
+                            gate.acquire().await.unwrap().forget();
+                            "200 OK"
+                        }
+                        Reply::Limit => "429 Too Many Requests",
+                        Reply::Drop(after) => {
+                            tokio::time::sleep(after).await;
+                            return;
+                        }
+                    };
+                    let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
+                    let _ = stream.write_all(answer.as_bytes()).await;
+                });
+            }
+        });
+        Self {
+            url,
+            plan,
+            asked,
+            late,
+            task,
+        }
+    }
+
+    /// How the next turns are answered.
+    fn plan(&self, replies: &[Reply]) {
+        *self.plan.lock().unwrap() = replies.iter().copied().collect();
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+
+    /// The oldest late answer goes.
+    fn let_answer(&self) {
+        self.late.add_permits(1);
+    }
+}
+
+impl Drop for FakeApi {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// A world whose stand-in `claude` asks `api` once a turn and says how the
+/// turn went through its hooks, as Claude Code does: `UserPromptSubmit` for
+/// each line it reads, then `Stop` when the API answered, or `StopFailure`
+/// with `server_error` when the connection dropped and `rate_limit` at 429.
+async fn api_world(api: &FakeApi) -> World {
+    use std::os::unix::fs::PermissionsExt;
+    let mut world = World::new().await;
+    world.env.insert("FAKE_API".into(), api.url.clone());
+    let script = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "9.9.9 (Claude Code)"; exit 0; fi
+env > "LOG/tmp.env.$$" && mv "LOG/tmp.env.$$" "LOG/env.$NODUS_SESSION"
+hook() {
+  curl -s -o /dev/null -X POST -H "Authorization: Bearer $NODUS_TOKEN" -H "Content-Type: application/json" \
+    --data "$2" "http://127.0.0.1:$NODUS_PORT/hook?evt=$1&sid=$NODUS_SESSION"
+}
+printf '\033[?2004h'
+echo "stand-in ready"
+while IFS= read -r line; do
+  prompt=$(printf '%s' "$line" | tr -d '\033\r"\\' | sed 's/\[20[01]~//g')
+  echo "got: $prompt"
+  hook UserPromptSubmit "{\"prompt\":\"$prompt\"}"
+  code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 "$FAKE_API/v1/messages")
+  case "$code" in
+    200) hook Stop '{}' ;;
+    429) hook StopFailure '{"error":"rate_limit","last_assistant_message":"You hit your limit"}' ;;
+    *) hook StopFailure '{"error":"server_error","last_assistant_message":"API Error: Connection lost mid-response"}' ;;
+  esac
+done
+"#
+    .replace("LOG", &world.root().join("log").display().to_string());
+    let file = world.root().join("bin/claude");
+    std::fs::write(&file, script).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    world
+}
+
+/// The next `ev:continuing` for a session: how long until `Continue.` goes,
+/// or none once nothing waits.
+async fn continuing(events: &mut Events, session_id: &str) -> Option<u64> {
+    let event = events
+        .until(|e| matches!(e, Event::Continuing { session_id: s, .. } if s == session_id))
+        .await;
+    match event {
+        Event::Continuing { wait_ms, .. } => wait_ms,
+        _ => unreachable!(),
+    }
+}
+
+/// Whether any `ev:continuing` so far started a wait for a session.
+fn waited(events: &Events, session_id: &str) -> bool {
+    events
+        .seen
+        .iter()
+        .any(|e| matches!(e, Event::Continuing { session_id: s, wait_ms: Some(_) } if s == session_id))
+}
+
+/// How many times the API stand-in read `Continue.` for a session.
+fn continued(events: &Events, session_id: &str) -> usize {
+    events
+        .output
+        .get(session_id)
+        .map_or(0, |out| out.matches("got: Continue.").count())
+}
+
+/// A running Claude card in a new project, ready for prompts.
+async fn api_session(world: &World, nodus: &Nodus, events: &mut Events) -> (Project, String) {
+    let project = plain_project(world, nodus, "shop").await;
+    let card = nodus
+        .sessions()
+        .create(&project.id, &CreateSessionOptions::default())
+        .await
+        .unwrap();
+    let id = card.node.session_id.clone();
+    events.printed(&id, "stand-in ready").await;
+    (project, id)
+}
+
+/// QUEUE-015, QUEUE-016: a turn that ends on a dropped connection is sent
+/// `Continue.` after 10 s, 30 s, 90 s (shorter here), three times in a row
+/// at most; a turn that runs ends the streak.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_connection_continues_by_itself_three_times_at_most() {
+    let api = FakeApi::start().await;
+    let world = api_world(&api).await;
+    let waits = [200, 400, 800].map(Duration::from_millis);
+    let nodus = world.start_continuing(&waits).await;
+    let mut events = Events::new(&nodus);
+    let (project, id) = api_session(&world, &nodus, &mut events).await;
+    let sessions = nodus.sessions();
+
+    // Every turn drops: the user's, then three of Nodus's own.
+    api.plan(&[DROP; 4]);
+    sessions.send(&project.id, &id, "Fix the build").await.unwrap();
+    for wait in waits {
+        assert_eq!(continuing(&mut events, &id).await, Some(wait.as_millis() as u64));
+        let from = std::time::Instant::now();
+        assert_eq!(continuing(&mut events, &id).await, None);
+        assert!(
+            from.elapsed() >= wait - Duration::from_millis(20),
+            "{:?}",
+            from.elapsed()
+        );
+        events.status(&id, SessionStatus::Working, true).await;
+        events.status(&id, SessionStatus::Done, true).await;
+    }
+    // The fourth failure in a row is left to the user.
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert_eq!(api.asked(), 4);
+    assert_eq!(continued(&events, &id), 3);
+    let since_last_end = events.seen.iter().rev().take_while(|e| {
+        !matches!(
+            e,
+            Event::Status {
+                status: SessionStatus::Done,
+                ..
+            }
+        )
+    });
+    assert!(
+        !since_last_end
+            .into_iter()
+            .any(|e| matches!(e, Event::Continuing { .. })),
+        "{:#?}",
+        events.seen
+    );
+
+    // Continue by hand: the user's prompt starts a new streak, from the
+    // first wait. Nodus's Continue. then runs to the end.
+    api.plan(&[DROP, Reply::Answer]);
+    sessions.send(&project.id, &id, "Continue.").await.unwrap();
+    assert_eq!(continuing(&mut events, &id).await, Some(200));
+    assert_eq!(continuing(&mut events, &id).await, None);
+    events.status(&id, SessionStatus::Working, true).await;
+    events.status(&id, SessionStatus::Done, true).await;
+    assert_eq!(api.asked(), 6);
+
+    // A turn that ran ended the streak: the next failure waits the first
+    // wait again (a turn Claude started itself, by its hooks alone).
+    let (port, token) = hook_target(&world.env_of(&id));
+    let dropped =
+        json!({ "error": "server_error", "last_assistant_message": "API Error: Connection lost mid-response" });
+    hook(port, &token, &id, "StopFailure", &dropped).await;
+    assert_eq!(continuing(&mut events, &id).await, Some(200));
+    sessions.cancel_continue(&id).await.unwrap();
+    assert_eq!(continuing(&mut events, &id).await, None);
+
+    world.stop(nodus).await;
+}
+
+/// QUEUE-017: Cancel stops the wait, and so does anything sent meanwhile,
+/// which goes in its place, or the session stopping; Continue by hand
+/// still works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancel_or_a_message_stops_the_wait() {
+    let api = FakeApi::start().await;
+    let world = api_world(&api).await;
+    let wait = Duration::from_millis(500);
+    let nodus = world.start_continuing(&[wait; 3]).await;
+    let mut events = Events::new(&nodus);
+    let (project, id) = api_session(&world, &nodus, &mut events).await;
+    let sessions = nodus.sessions();
+
+    api.plan(&[DROP]);
+    sessions.send(&project.id, &id, "Fix the build").await.unwrap();
+    assert_eq!(continuing(&mut events, &id).await, Some(500));
+    sessions.cancel_continue(&id).await.unwrap();
+    assert_eq!(continuing(&mut events, &id).await, None);
+    tokio::time::sleep(wait * 3).await;
+    assert_eq!(api.asked(), 1);
+    assert_eq!(continued(&events, &id), 0);
+    // Nothing waits: cancelling again does nothing.
+    sessions.cancel_continue(&id).await.unwrap();
+
+    // Continue, pressed: it runs.
+    api.plan(&[Reply::Answer]);
+    sessions.send(&project.id, &id, "Continue.").await.unwrap();
+    events.status(&id, SessionStatus::Working, true).await;
+    events.status(&id, SessionStatus::Done, true).await;
+    assert_eq!(api.asked(), 2);
+
+    // A message sent while it waits goes instead of Continue.
+    api.plan(&[DROP, Reply::Answer]);
+    sessions.send(&project.id, &id, "Fix the tests").await.unwrap();
+    assert_eq!(continuing(&mut events, &id).await, Some(500));
+    sessions.send(&project.id, &id, "Try the other way").await.unwrap();
+    assert_eq!(continuing(&mut events, &id).await, None);
+    events.printed(&id, "got: Try the other way").await;
+    events.status(&id, SessionStatus::Done, true).await;
+    tokio::time::sleep(wait * 3).await;
+    assert_eq!(api.asked(), 4);
+    assert_eq!(continued(&events, &id), 1);
+
+    // A session that stops isn't sent anything.
+    api.plan(&[DROP]);
+    sessions.send(&project.id, &id, "Fix the docs").await.unwrap();
+    assert_eq!(continuing(&mut events, &id).await, Some(500));
+    sessions.kill(&id).await;
+    assert_eq!(continuing(&mut events, &id).await, None);
+    tokio::time::sleep(wait * 2).await;
+    assert_eq!(api.asked(), 5);
+
+    world.stop(nodus).await;
+}
+
+/// QUEUE-014, QUEUE-015: a prompt queued while the turn ran goes first, in
+/// place of Continue.; a usage limit never continues.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queued_prompt_goes_first_and_a_usage_limit_never_continues() {
+    let api = FakeApi::start().await;
+    let world = api_world(&api).await;
+    let wait = Duration::from_millis(200);
+    let nodus = world.start_continuing(&[wait; 3]).await;
+    let mut events = Events::new(&nodus);
+    let (project, id) = api_session(&world, &nodus, &mut events).await;
+    let sessions = nodus.sessions();
+
+    api.plan(&[Reply::Drop(Duration::from_millis(800)), Reply::Answer]);
+    sessions.send(&project.id, &id, "Fix the build").await.unwrap();
+    events.status(&id, SessionStatus::Working, true).await;
+    sessions.enqueue(&id, "and add a test").await.unwrap();
+    events.printed(&id, "got: and add a test").await;
+    events.status(&id, SessionStatus::Done, true).await;
+    tokio::time::sleep(wait * 3).await;
+    assert_eq!(api.asked(), 2);
+    assert!(!waited(&events, &id), "{:#?}", events.seen);
+    assert_eq!(continued(&events, &id), 0);
+
+    // The usage limit: the user has to wait for it, so nothing is sent.
+    api.plan(&[Reply::Limit]);
+    sessions.send(&project.id, &id, "Fix the docs").await.unwrap();
+    events.status(&id, SessionStatus::Working, true).await;
+    events.status(&id, SessionStatus::Done, true).await;
+    tokio::time::sleep(wait * 3).await;
+    assert_eq!(api.asked(), 3);
+    assert!(!waited(&events, &id), "{:#?}", events.seen);
+
+    world.stop(nodus).await;
+}
+
 /// A folder that isn't a git repository, as a project.
 /// DOC-062…DOC-064: New doc writes its file under docs/work and puts its
 /// card up where asked; the same name again steps past it. DOC-070,
@@ -2206,20 +2551,21 @@ async fn rails_start_tickets_in_order_and_give_a_failed_one_a_second_try() {
         (Some("Credit balance is too low"), 1)
     );
 
-    // RAIL-085: a failed turn that isn't the account's is a failed try, told
-    // what went wrong.
+    // RAIL-085: a failed turn that isn't the account's, and that the
+    // session doesn't go on from by itself (16 QUEUE-015), is a failed try,
+    // told what went wrong.
     turn(
         &world,
         &mut events,
         &session,
         "StopFailure",
-        json!({ "error": "server_error", "last_assistant_message": "API Error: 500 Internal server error" }),
+        json!({ "error": "invalid_request", "last_assistant_message": "API Error: 400 Prompt is too long" }),
     )
     .await;
     events
         .printed(
             &session,
-            "your turn ended on an error: API Error: 500 Internal server error. Have one more go",
+            "your turn ended on an error: API Error: 400 Prompt is too long. Have one more go",
         )
         .await;
 
@@ -4089,6 +4435,106 @@ async fn rails_pause_at_the_usage_limit_and_go_on_when_it_resets() {
     assert_eq!((working.status, working.tries), (TicketStatus::Working, 1));
 
     world.stop(nodus).await;
+}
+
+/// RAIL-064, RAIL-080, 16 QUEUE-015: a ticket's turn that a dropped
+/// connection ended isn't judged while its session goes on by itself: the
+/// turn after it is, so its report there makes it done on its first try.
+/// Only once going on gives up (three `Continue.`s that failed, or the
+/// user's Cancel) is it a failed try, with why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rails_let_a_ticket_go_on_after_a_dropped_connection() {
+    use nodus_core::domain::{RailProcessor, TicketStatus};
+    let api = FakeApi::start().await;
+    let world = api_world(&api).await;
+    let nodus = world.start_continuing(&[Duration::from_millis(300); 3]).await;
+    let mut events = Events::new(&nodus);
+    let project = plain_project(&world, &nodus, "shop").await;
+    let code = named_rail(&nodus, &project.id, "Code", 2.0, RailProcessor::Fresh).await;
+    let dropped =
+        json!({ "error": "server_error", "last_assistant_message": "API Error: Connection lost mid-response" });
+    let retried = |events: &Events, session_id: &str| events.output.get(session_id)?.find("isn’t finished");
+
+    // Its first turn drops: the ticket keeps working on its first try while
+    // the session is sent `Continue.`.
+    let (one, first) = started_ticket(&nodus, &project.id, &code.id, "Add a CSV export").await;
+    events.printed(&first, "stand-in ready").await;
+    api.plan(&[Reply::Late]);
+    turn(&world, &mut events, &first, "StopFailure", dropped.clone()).await;
+    assert_eq!(continuing(&mut events, &first).await, Some(300));
+    assert_eq!(continuing(&mut events, &first).await, None);
+    events.status(&first, SessionStatus::Working, true).await;
+    let going_on = ticket_now(&nodus, &project.id, &one).await.unwrap();
+    assert_eq!(
+        (going_on.status, going_on.tries, going_on.reason),
+        (TicketStatus::Working, 1, None)
+    );
+    // It finishes in the turn `Continue.` started, and reports: done, its
+    // first try the only one.
+    let (port, token) = hook_target(&world.env_of(&first));
+    let report = json!({
+        "done": true,
+        "summary": "Added the export.",
+        "checks": [{ "check": "it works", "passed": true }]
+    });
+    let finished = tool(port, &token, &first, "finish_ticket", report).await.unwrap();
+    assert_eq!(finished, json!({ "ok": true, "ticket": "T-1" }));
+    api.let_answer();
+    let done = ticket_until(&nodus, &project.id, &one, |t| t.status == TicketStatus::Done).await;
+    assert_eq!(done.results.summary.as_deref(), Some("Added the export."));
+    assert_eq!(done.sessions, vec![first.clone()]);
+    events.printed(&first, "got: Continue.").await;
+    assert_eq!(retried(&events, &first), None);
+    assert_eq!(continued(&events, &first), 1);
+
+    // RAIL-080, RAIL-081: three `Continue.`s that fail in a row give up,
+    // and only then is the try a failed one, told the last error.
+    let (two, second) = started_ticket(&nodus, &project.id, &code.id, "Link it").await;
+    events.printed(&second, "stand-in ready").await;
+    // Its second try's turn, and the next ticket's, answer late.
+    api.plan(&[DROP, DROP, DROP, Reply::Late, Reply::Late]);
+    turn(&world, &mut events, &second, "StopFailure", dropped.clone()).await;
+    events
+        .printed(
+            &second,
+            "got: [Nodus] T-2 isn’t finished: your turn ended on an error: API Error: Connection lost mid-response. Have one more go",
+        )
+        .await;
+    assert_eq!(continued(&events, &second), 3);
+    let output = &events.output[&second];
+    assert!(output.rfind("got: Continue.") < retried(&events, &second), "{output}");
+    let again = ticket_until(&nodus, &project.id, &two, |t| t.tries == 2).await;
+    assert_eq!((again.status, again.reason), (TicketStatus::Working, None));
+
+    // QUEUE-017: Cancel gives up at once.
+    let (three, third) = started_ticket(&nodus, &project.id, &code.id, "Fix the footer").await;
+    events.printed(&third, "stand-in ready").await;
+    turn(&world, &mut events, &third, "StopFailure", dropped).await;
+    assert_eq!(continuing(&mut events, &third).await, Some(300));
+    nodus.sessions().cancel_continue(&third).await.unwrap();
+    assert_eq!(continuing(&mut events, &third).await, None);
+    events
+        .printed(
+            &third,
+            "got: [Nodus] T-3 isn’t finished: your turn ended on an error: API Error: Connection lost mid-response. Have one more go",
+        )
+        .await;
+    ticket_until(&nodus, &project.id, &three, |t| t.tries == 2).await;
+    assert_eq!(continued(&events, &third), 0);
+
+    world.stop(nodus).await;
+}
+
+/// A ticket from the user on a rail, once its session has started: its id
+/// and its session's.
+async fn started_ticket(nodus: &Nodus, project_id: &str, rail_id: &str, title: &str) -> (String, String) {
+    let ticket = nodus
+        .rails()
+        .add_ticket(project_id, rail_id, &new_ticket(title, "Do it.", &["it works"], &[]))
+        .await
+        .unwrap();
+    let working = ticket_until(nodus, project_id, &ticket.id, |t| !t.sessions.is_empty()).await;
+    (ticket.id, working.sessions[0].clone())
 }
 
 /// The time now, as the board keeps it (ms).

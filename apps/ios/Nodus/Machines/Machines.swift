@@ -246,6 +246,12 @@ final class MachineModel: Identifiable {
         SessionChat(connection, projectId: project, sessionId: session)
     }
 
+    /// A session's screen on this machine, opened as it is, for Claude's
+    /// dialogs (MOB-145); close it when the chat closes (MOB-077).
+    func screen(_ project: Project.ID, _ session: String) -> SessionScreen {
+        SessionScreen(connection, projectId: project, sessionId: session)
+    }
+
     /// A chat as it last showed, while its machine is away (MOB-132).
     func savedChat(_ session: String) -> ChatPage? {
         chats[session]?.page
@@ -401,6 +407,20 @@ final class MachineModel: Identifiable {
         }
         return try await connection.call(
             "views:call", ViewCall(projectId: project, viewId: view, method: method, args: args), as: JSONValue.self)
+    }
+
+    /// Claude's guess, on this machine, at which of `projects` one line goes
+    /// to (MOB-071).
+    func guess(_ text: String, over projects: [GuessProject], defaultProjectId: String?) async throws
+        -> ProjectGuess
+    {
+        try await connection.guess(text, over: projects, defaultProjectId: defaultProjectId)
+    }
+
+    /// Starts a session here with one line as its first prompt (MOB-164),
+    /// and gives its id.
+    func start(_ text: String, in project: Project.ID) async throws -> String {
+        try await connection.start(text, in: project)
     }
 
     /// Keys to a session's terminal: Esc stops Claude (MOB-128).

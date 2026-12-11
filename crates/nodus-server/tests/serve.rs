@@ -14,7 +14,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nodus_domain::{BoardSnapshot, Event, Need, NeedKind, OpenSessionResult, Project, SessionCard, SessionStatus};
+use nodus_domain::{
+    BoardSnapshot, Event, GuessProject, Need, NeedKind, OpenSessionResult, Project, ProjectGuess, SessionCard,
+    SessionStatus,
+};
 use nodus_wire::client::{Client, ConnectError, Events, hello};
 use nodus_wire::{MAX_FRAME, NOT_AVAILABLE, PROTOCOL, Request};
 use serde_json::{Value, json};
@@ -202,7 +205,10 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 /// The stand-in `claude`: `--version` answers at once, and leaves
-/// `version-asked` in the log folder; otherwise it turns on bracketed
+/// `version-asked` in the log folder; `-p` is a capture's guess (07
+/// CAP-069), which leaves its question and its account's token in
+/// `guessed` and picks the project of the shop on Box when it's asked
+/// about it, or one that isn't there; otherwise it turns on bracketed
 /// paste, says it's ready and echoes every line it reads. A line with
 /// `ASK-ME` in it stops at a permission prompt, and one with `CARRY-ON`
 /// ends the turn, as Claude Code tells Nodus's hooks.
@@ -211,6 +217,16 @@ fn write_stand_in(file: &Path, log: &Path) {
     let script = format!(
         r#"#!/bin/sh
 if [ "$1" = "--version" ]; then touch "{log}/version-asked"; echo "9.9.9 (Claude Code)"; exit 0; fi
+if [ "$1" = "-p" ]; then
+  for a in "$@"; do last="$a"; done
+  printf '%s\n%s\n--\n' "$CLAUDE_CODE_OAUTH_TOKEN" "$last" >> "{log}/guessed"
+  case "$last" in
+    *"the shop on Box"*) project=p-box ;;
+    *) project=p-nowhere ;;
+  esac
+  echo '{{"type":"result","is_error":false,"structured_output":{{"kind":"session","project":"'$project'","session":"","reason":"It names the shop on Box."}}}}'
+  exit 0
+fi
 env > "{log}/env.$NODUS_SESSION"
 post() {{ # event
   printf '{{"hook_event_name":"%s"}}' "$1" | curl -s -m 5 -X POST -H 'Content-Type: application/json' --data-binary @- -K "$NODUS_HOOK_CONFIG" "http://127.0.0.1:$NODUS_PORT/hook?evt=$1&sid=$NODUS_SESSION" >/dev/null 2>&1
@@ -438,8 +454,8 @@ async fn with_a_host_of_its_own_the_server_runs_everything_there() {
         .call_as(&Request::SessionOpen {
             project_id: project.id.clone(),
             session_id: id.clone(),
-            cols: 100.0,
-            rows: 30.0,
+            cols: Some(100.0),
+            rows: Some(30.0),
         })
         .await
         .unwrap();
@@ -565,8 +581,8 @@ async fn a_session_runs_on_the_server_and_streams_to_the_app() {
         .call_as(&Request::SessionOpen {
             project_id: project.id.clone(),
             session_id: id.clone(),
-            cols: 100.0,
-            rows: 30.0,
+            cols: Some(100.0),
+            rows: Some(30.0),
         })
         .await
         .unwrap();
@@ -612,8 +628,8 @@ async fn a_session_runs_on_the_server_and_streams_to_the_app() {
         .call_as(&Request::SessionOpen {
             project_id: project.id.clone(),
             session_id: id.clone(),
-            cols: 100.0,
-            rows: 30.0,
+            cols: Some(100.0),
+            rows: Some(30.0),
         })
         .await
         .unwrap();
@@ -725,8 +741,8 @@ async fn a_waiting_session_needs_you_until_it_carries_on() {
         .call_as(&Request::SessionOpen {
             project_id: project.id.clone(),
             session_id: id.clone(),
-            cols: 100.0,
-            rows: 30.0,
+            cols: Some(100.0),
+            rows: Some(30.0),
         })
         .await
         .unwrap();
@@ -767,6 +783,77 @@ async fn a_waiting_session_needs_you_until_it_carries_on() {
     assert_eq!(heard_needs(&mut elsewhere).await, []);
     let listed: Vec<Need> = app.call_as(&Request::NeedsList {}).await.unwrap();
     assert!(listed.is_empty());
+    server.stop();
+}
+
+/// 27 MOB-071…MOB-073: `capture:guess` runs floating capture's guess on
+/// the server, through its host with an account from the pool, over the
+/// projects the phone sends from all its machines, each marked with its
+/// machine and nothing else read; with no answer it says why, and no
+/// project.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_gets_the_servers_guess_over_its_projects() {
+    let world = World::new();
+    let server = world.serve();
+    let (app, _events) = server.connect().await;
+    let projects = vec![
+        GuessProject {
+            id: "p-mac".into(),
+            name: "Shop".into(),
+            machine: "Studio".into(),
+        },
+        GuessProject {
+            id: "p-box".into(),
+            name: "Shop".into(),
+            machine: "Box".into(),
+        },
+    ];
+    let guessed: ProjectGuess = app
+        .call_as(&Request::CaptureGuess {
+            text: "fix the total in the shop on Box".into(),
+            projects: projects.clone(),
+            default_project_id: Some("p-mac".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        guessed,
+        ProjectGuess {
+            project_id: Some("p-box".into()),
+            why: "It names the shop on Box.".into(),
+        }
+    );
+    let asked = std::fs::read_to_string(world.root().join("log/guessed")).unwrap();
+    assert_eq!(
+        asked,
+        "test-token\n\
+         Projects (default: Shop, p-mac):\n\
+         - project p-mac: Shop (on the server Studio)\n  (no sessions)\n\
+         - project p-box: Shop (on the server Box)\n  (no sessions)\n\
+         \n\nThe capture:\n\"\"\"\nfix the total in the shop on Box\n\"\"\"\n--\n"
+    );
+
+    // A project Claude made up is no guess, with no default to fall to.
+    let made_up: ProjectGuess = app
+        .call_as(&Request::CaptureGuess {
+            text: "tidy up".into(),
+            projects,
+            default_project_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        made_up,
+        ProjectGuess {
+            project_id: None,
+            why: "Claude couldn’t say where it goes.".into(),
+        }
+    );
+    let raw = app
+        .call_named("capture:guess", json!({ "text": "", "projects": [] }))
+        .await
+        .unwrap();
+    assert_eq!(raw, json!({ "why": "Claude couldn’t say where it goes." }));
     server.stop();
 }
 

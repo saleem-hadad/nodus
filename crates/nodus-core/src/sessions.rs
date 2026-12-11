@@ -173,8 +173,8 @@ impl SessionsApi<'_> {
                 .call(Request::SessionOpen {
                     project_id,
                     session_id,
-                    cols,
-                    rows,
+                    cols: Some(cols),
+                    rows: Some(rows),
                 })
                 .await;
         }
@@ -217,6 +217,40 @@ impl SessionsApi<'_> {
             .await
     }
 
+    /// `session:open` with no size (27 MOB-075), for a phone: a live
+    /// session keeps its terminal's size and gives its buffered output to
+    /// replay, at once; one that isn't running isn't started, and gives
+    /// nothing (`live` false).
+    pub async fn open_as_it_is(&self, project_id: &str, session_id: &str) -> CommandResult<OpenSessionResult> {
+        if let Some(route) = self.nodus.route_project(project_id) {
+            let (project_id, session_id) = (project_id.to_owned(), session_id.to_owned());
+            return route
+                .call(Request::SessionOpen {
+                    project_id,
+                    session_id,
+                    cols: None,
+                    rows: None,
+                })
+                .await;
+        }
+        let host = &self.nodus.inner.host;
+        let live = host.is_live(session_id);
+        Ok(OpenSessionResult {
+            replay: if live { host.snapshot(session_id) } else { String::new() },
+            live,
+        })
+    }
+
+    /// The size a running session's terminal has here, as it was last
+    /// started or resized (27 MOB-075); none for one that isn't running.
+    pub fn size(&self, session_id: &str) -> Option<(f64, f64)> {
+        let host = &self.nodus.inner.host;
+        if !host.is_live(session_id) {
+            return None;
+        }
+        host.size(session_id)
+    }
+
     /// `session:write` (HOST-223, SESS-138), fire and forget: an action run
     /// the user steps into becomes theirs first (SESS-139), a view's brain
     /// they type into isn't idle (VIEW-098), then the keys go to the process
@@ -241,6 +275,8 @@ impl SessionsApi<'_> {
     /// the session's prompt, resuming it first when it isn't running.
     /// Rejects `That session is no longer on the board`, and `It’s waiting
     /// for your answer. Open it to reply.` while it waits on a question.
+    /// It takes the place of a `Continue.` the session waits for (16
+    /// QUEUE-017).
     pub async fn send(&self, project_id: &str, session_id: &str, text: &str) -> CommandResult<()> {
         if let Some(route) = self.nodus.route_project(project_id) {
             let (project_id, session_id, text) = (project_id.to_owned(), session_id.to_owned(), text.to_owned());
@@ -252,6 +288,7 @@ impl SessionsApi<'_> {
                 })
                 .await;
         }
+        self.nodus.inner.stop_continuing(session_id);
         self.wrote(session_id);
         self.nodus
             .on_core(async {
@@ -357,6 +394,22 @@ impl SessionsApi<'_> {
         }
         self.wrote(session_id);
         Ok(item)
+    }
+
+    /// `session:cancel-continue` (16 QUEUE-017): Cancel on a failed turn's
+    /// row. The `Continue.` the session waits to be sent isn't sent; its
+    /// error row offers Continue as before (CHAT-053). Nothing happens for
+    /// a session that doesn't wait. A server session's wait is its
+    /// server's (QUEUE-018). A rail ticket's turn that waited is judged
+    /// now, as it ended (23 RAIL-064).
+    pub async fn cancel_continue(&self, session_id: &str) -> CommandResult<()> {
+        if let Some(route) = self.nodus.route_session(session_id) {
+            let session_id = session_id.to_owned();
+            return route.call(Request::SessionCancelContinue { session_id }).await;
+        }
+        self.nodus.inner.stop_continuing(session_id);
+        self.nodus.inner.goes_on_no_more(session_id);
+        Ok(())
     }
 
     /// SRV-142: on a server, the member writing is the session's last writer,

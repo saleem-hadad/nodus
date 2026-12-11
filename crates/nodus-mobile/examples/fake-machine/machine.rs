@@ -9,6 +9,7 @@
 //! <fixtures>/answers/<group>/<name>/<projectId>.json  one project's answer, before the one for all: `board:load`
 //! <fixtures>/chats/<sessionId>.jsonl                  a session's transcript, which `session:chat` reads in chunks
 //! <fixtures>/files/<id>.html                         a view's page as a machine serves it, for GET /api/files/<id>
+//! <fixtures>/screens/<sessionId>.ansi                 a session's terminal output at 100 × 30, for session:open
 //! <fixtures>/states/<state>/…                         a state of its own: each file it has stands in for one above
 //! ```
 //!
@@ -27,9 +28,27 @@
 //! session:enqueue    → the prompt, queued after the others
 //! session:set-queue  the session's queue replaced
 //! session:send       null, and Claude works: `working`, running
-//! session:write      null; Esc in it ends a turn: `done`, still running
+//! session:write      null; Esc in it ends a turn: `done`, still running; into a dialog, answers it (below)
+//! session:open       the session's screen (MOB-145), as a machine sends it: its size first (`pty-size`),
+//!                    then the answer, its replay half the screen, then the rest as `pty-data`; running
 //! views:call        a page's `submit`: null, kept for the test (CHAT-031)
 //! ```
+//!
+//! One line from the phone (27 S15) starts a session as a Mac or a server
+//! would, and a stand-in for Claude guesses where it goes:
+//!
+//! ```text
+//! capture:guess      the first project the phone sent whose name the line has (any case), "It names <name>.";
+//!                    else no project and why, as a machine says it (MOB-073)
+//! session:create     → its card, at the spot asked, its title the prompt's first line, and Claude working; it's
+//!                    on its project's board:load from then on, and its chat is the prompt. A prompt with
+//!                    `CANT-START` in it fails, in the machine's words, and nothing is made (MOB-165)
+//! board:save-note    null
+//! ```
+//!
+//! Keys written into a session whose screen shows a dialog answer it: the
+//! screen clears to Claude's next lines, and Claude works (Esc: its turn
+//! ends). The answered screen is what the session replays from then on.
 //!
 //! It answers from one state at a time: the fixtures as they are, or one of
 //! `states/` (`--state`, a spare's `?state=`, or `POST /fake/state`). With
@@ -55,7 +74,7 @@
 //! Each code works once, for 10 minutes. A redeem is recorded as the call
 //! `pair:redeem`, with the phone's name and platform but not the code.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::net::SocketAddr;
@@ -105,6 +124,49 @@ const CODE_LIVES: Duration = Duration::from_secs(10 * 60);
 /// What a code that's unknown, used or expired gets, in a server's words
 /// (MOB-022).
 const CODE_GONE: &str = "That code has expired or was used. Show a new one on your Mac.";
+
+/// The size of every screen in the fixtures, as they were recorded.
+const SCREEN_SIZE: (f64, f64) = (100.0, 30.0);
+
+/// What a session's screen shows once its dialog is answered: Claude's
+/// next lines, on a cleared screen.
+/// What `session:create` says for a prompt with `CANT-START` in it.
+const CANT_START: &str = "Claude Code isn’t installed on this machine. Install it and try again.";
+
+/// What the stand-in for Claude's guess says when the line names none of
+/// the projects (MOB-073).
+const NO_GUESS: &str = "Claude couldn’t say where it goes.";
+
+/// `capture:guess` (MOB-071), as a stand-in for Claude: the first project
+/// the phone sent whose name the line has, in any case.
+fn guess(args: &Value) -> Value {
+    let text = args
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_lowercase();
+    let projects = args
+        .get("projects")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let named = projects.iter().find(|p| {
+        let name = p.get("name").and_then(Value::as_str).unwrap_or_default().to_lowercase();
+        !name.is_empty() && text.contains(&name)
+    });
+    match named {
+        Some(project) => json!({
+            "projectId": project["id"],
+            "why": format!("It names {}.", project["name"].as_str().unwrap_or_default()),
+        }),
+        None => json!({ "why": NO_GUESS }),
+    }
+}
+
+const ANSWERED: &str = "\x1b[2J\x1b[H\u{23fa} Bash(python3 -c \"print(6*7)\")\r\n  \u{23bf}  42\r\n";
+
+/// How much of a screen goes in each `pty-data` after the open's replay.
+const SCREEN_CHUNK: usize = 1024;
 
 /// The fake machine's routes for tests.
 const CALLS_PATH: &str = "/fake/calls";
@@ -230,6 +292,16 @@ impl Fixtures {
             return None;
         }
         fs::read_to_string(self.find(&format!("files/{id}.html"))?).ok()
+    }
+
+    /// A session's terminal output, `screens/<sessionId>.ansi` in this
+    /// state (MOB-145): none for a session with no screen.
+    fn screen(&self, session: &str) -> Option<String> {
+        if session.is_empty() || session.contains(['/', '\\', '.']) {
+            return None;
+        }
+        let bytes = fs::read(self.find(&format!("screens/{session}.ansi"))?).ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     /// The events each socket gets as it opens, in this state.
@@ -381,6 +453,19 @@ struct Sessions {
     /// Each session's status and whether it's running.
     turns: HashMap<String, (SessionStatus, bool)>,
     queued: u64,
+    /// The sessions whose dialog the phone answered (MOB-146).
+    answered: HashSet<String>,
+    /// The sessions the phone started (27 S15), oldest first: each one's
+    /// project, its card, its times as the fixtures have them, and its
+    /// first prompt.
+    started: Vec<Started>,
+}
+
+/// A session the phone started (MOB-164).
+struct Started {
+    project: String,
+    card: Value,
+    prompt: String,
 }
 
 impl State {
@@ -525,7 +610,18 @@ impl State {
                 Ok(Value::Null)
             }
             "session:write" => {
-                if text("data").contains('\u{1b}') {
+                let esc = text("data").contains('\u{1b}');
+                // MOB-146: keys into a dialog answer it, and Claude goes on.
+                if fixtures.screen(&session).is_some() && self.lock_sessions().answered.insert(session.clone()) {
+                    let _ = self.events.send(Event::PtyData {
+                        session_id: session.clone(),
+                        data: ANSWERED.to_owned(),
+                    });
+                    if !esc {
+                        self.set_turn(&session, SessionStatus::Working, true);
+                    }
+                }
+                if esc {
                     self.set_turn(&session, SessionStatus::Done, true);
                 }
                 Ok(Value::Null)
@@ -534,10 +630,28 @@ impl State {
             // the session that put the view up. The fake machine only keeps
             // the call, for the test to read.
             "views:call" if text("method") == "submit" => Ok(Value::Null),
+            "capture:guess" => Ok(guess(args)),
+            "session:create" => self.start(args),
+            "board:save-note" => Ok(Value::Null),
+            "session:chat"
+                if self
+                    .lock_sessions()
+                    .started
+                    .iter()
+                    .any(|s| s.card["sessionId"] == session) =>
+            {
+                Ok(self.started_chat(&session, args))
+            }
             "board:load" => {
                 let mut board = fixtures.answer(call)?;
                 let sessions = self.lock_sessions();
                 if let Some(cards) = board.get_mut("cards").and_then(Value::as_array_mut) {
+                    let project = text("projectId");
+                    for started in sessions.started.iter().filter(|s| s.project == project) {
+                        let mut card = started.card.clone();
+                        fixtures.move_times(&mut card);
+                        cards.push(card);
+                    }
                     for card in cards {
                         let id = card.get("sessionId").and_then(Value::as_str).unwrap_or_default();
                         if let Some(&(status, live)) = sessions.turns.get(id) {
@@ -550,6 +664,156 @@ impl State {
             }
             _ => fixtures.answer(call),
         }
+    }
+
+    /// `session:create` (MOB-164): a card where it was asked for, Claude
+    /// working on the prompt, as a machine starts one. A project it doesn't
+    /// have, or a prompt with `CANT-START`, fails and makes nothing.
+    fn start(&self, args: &Value) -> Result<Value, CallError> {
+        let name = "session:create";
+        let project = args
+            .get("projectId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let opts = args.get("opts").cloned().unwrap_or_default();
+        let prompt = opts
+            .get("initialPrompt")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let known = self
+            .fixtures
+            .answer(&CallFrame {
+                id: 0,
+                call: "projects:list".to_owned(),
+                args: json!({}),
+            })
+            .ok()
+            .and_then(|projects| projects.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .any(|p| p["id"] == project.as_str());
+        if !known {
+            return Err(CallError::new(name, format!("Unknown project {project}")));
+        }
+        if prompt.contains("CANT-START") {
+            return Err(CallError::new(name, CANT_START));
+        }
+        let at = self.fixtures.fixture_time(now_ms());
+        let mut sessions = self.lock_sessions();
+        let id = format!("fake-s-{}", sessions.started.len() + 1);
+        let title: String = prompt.lines().next().unwrap_or_default().chars().take(80).collect();
+        let card = json!({
+            "sessionId": id,
+            "x": opts.get("x").cloned().unwrap_or(json!(0)),
+            "y": opts.get("y").cloned().unwrap_or(json!(0)),
+            "archived": false,
+            "createdByApp": true,
+            "autoMode": opts.get("autoMode").cloned().unwrap_or(json!(false)),
+            "expanded": opts.get("expanded").cloned().unwrap_or(json!(false)),
+            "createdAt": at,
+            "meta": {
+                "sessionId": id,
+                "title": title,
+                "messageCount": 1,
+                "createdAt": at,
+                "updatedAt": at,
+                "transcriptPath": format!("/Users/example/.claude/projects/{id}.jsonl"),
+            },
+            "status": "working",
+            "live": true,
+        });
+        sessions.started.push(Started {
+            project,
+            card: card.clone(),
+            prompt,
+        });
+        drop(sessions);
+        self.set_turn(&id, SessionStatus::Working, true);
+        let mut card = card;
+        self.fixtures.move_times(&mut card);
+        Ok(card)
+    }
+
+    /// A started session's chat (SRV-166): its prompt, as Claude Code's
+    /// transcript has the user's first message, in one chunk.
+    fn started_chat(&self, session: &str, args: &Value) -> Value {
+        let sessions = self.lock_sessions();
+        let prompt = sessions
+            .started
+            .iter()
+            .find(|s| s.card["sessionId"] == session)
+            .map(|s| s.prompt.clone())
+            .unwrap_or_default();
+        let line = json!({
+            "type": "user",
+            "uuid": format!("{session}-u-1"),
+            "timestamp": "2025-12-09T09:00:00Z",
+            "message": { "role": "user", "content": prompt },
+        });
+        let text = format!("{line}\n");
+        let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
+        let all = text.len() as u64;
+        json!({
+            "file": format!("fake-{session}"),
+            "text": if offset == 0 { text } else { String::new() },
+            "offset": all,
+        })
+    }
+
+    /// `session:open` (MOB-145), as a machine sends it: the terminal's size,
+    /// the answer with half the screen as its replay, then the rest as the
+    /// session's output. A session with no screen opens with nothing to
+    /// replay, at the size it starts at.
+    fn open_session(&self, call: &CallFrame) -> Vec<Message> {
+        let session = call
+            .args
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let answered = self.lock_sessions().answered.contains(&session);
+        let Some(mut screen) = self.fixtures.screen(&session) else {
+            return vec![text(&Frame::Answer(Answer {
+                id: call.id,
+                result: Ok(json!({ "replay": "", "live": true })),
+            }))];
+        };
+        if answered {
+            screen.push_str(ANSWERED);
+        }
+        let (cols, rows) = SCREEN_SIZE;
+        let mut half = screen.len() / 2;
+        while !screen.is_char_boundary(half) {
+            half -= 1;
+        }
+        let (replay, rest) = screen.split_at(half);
+        let mut frames = vec![
+            self.fixtures.event_text(&Event::PtySize {
+                session_id: session.clone(),
+                cols,
+                rows,
+            }),
+            text(&Frame::Answer(Answer {
+                id: call.id,
+                result: Ok(json!({ "replay": replay, "live": true })),
+            })),
+        ];
+        let mut rest = rest;
+        while !rest.is_empty() {
+            let mut end = rest.len().min(SCREEN_CHUNK);
+            while !rest.is_char_boundary(end) {
+                end -= 1;
+            }
+            let (data, after) = rest.split_at(end);
+            frames.push(self.fixtures.event_text(&Event::PtyData {
+                session_id: session.clone(),
+                data: data.to_owned(),
+            }));
+            rest = after;
+        }
+        frames
     }
 
     fn lock_sessions(&self) -> std::sync::MutexGuard<'_, Sessions> {
@@ -832,6 +1096,15 @@ async fn talk(socket: WebSocketStream<TcpStream>, state: &State) {
         let sending = tokio::select! {
             message = stream.next() => match message {
                 Some(Ok(Message::Text(frame))) => match Frame::parse(frame.as_str()) {
+                    Ok(Frame::Call(call)) if call.call == "session:open" => {
+                        fixtures.record(&call.call, &call.args);
+                        for frame in state.open_session(&call) {
+                            if sink.send(frame).await.is_err() {
+                                return;
+                            }
+                        }
+                        continue;
+                    }
                     Ok(Frame::Call(call)) => {
                         fixtures.record(&call.call, &call.args);
                         text(&Frame::Answer(Answer {

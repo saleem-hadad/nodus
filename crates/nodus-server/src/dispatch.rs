@@ -163,7 +163,11 @@ pub(crate) async fn answer(nodus: Nodus, member: Option<String>, request: Reques
             rows,
         } => done(
             channel,
-            nodus.sessions().open(&project_id, &session_id, cols, rows).await,
+            match cols.zip(rows) {
+                Some((cols, rows)) => nodus.sessions().open(&project_id, &session_id, cols, rows).await,
+                // 27 MOB-075: at the size it has.
+                None => nodus.sessions().open_as_it_is(&project_id, &session_id).await,
+            },
         ),
         // SRV-142: the member writing is whom the next prompt is from.
         Request::SessionWrite { session_id, data } => {
@@ -235,6 +239,10 @@ pub(crate) async fn answer(nodus: Nodus, member: Option<String>, request: Reques
             done(channel, nodus.sessions().set_queue(&session_id, items).await)
         }
         Request::SessionEnqueue { session_id, text } => done(channel, by.sessions().enqueue(&session_id, &text).await),
+        // 16 QUEUE-018: the wait for `Continue.` is this core's.
+        Request::SessionCancelContinue { session_id } => {
+            done(channel, nodus.sessions().cancel_continue(&session_id).await)
+        }
 
         Request::ViewsCreate { project_id, opts } => done(channel, by.views().create(&project_id, &opts).await),
         Request::ViewsSave { project_id, patch } => {
@@ -535,6 +543,19 @@ pub(crate) async fn answer(nodus: Nodus, member: Option<String>, request: Reques
 
         // MOB-060, MOB-067: what needs the member, on every project here.
         Request::NeedsList {} => give(channel, by.needs()),
+        // MOB-071, MOB-072: Claude's guess here, over a phone's projects
+        // from every machine it has.
+        Request::CaptureGuess {
+            text,
+            projects,
+            default_project_id,
+        } => give(
+            channel,
+            nodus
+                .capture()
+                .guess_for_phone(&text, &projects, default_project_id.as_deref())
+                .await,
+        ),
 
         Request::Watch { .. } | Request::SessionClose { .. } => DONE,
 

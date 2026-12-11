@@ -73,6 +73,17 @@ pub(crate) struct TurnError {
     pub(crate) message: String,
 }
 
+/// RAIL-085: a session's last `StopFailure`, kept for its turn's end.
+#[derive(Debug)]
+struct KeptFailure {
+    error: TurnError,
+    /// 16 QUEUE-015: the session is to be sent `Continue.` after it, so a
+    /// ticket's turn isn't judged when it ends (RAIL-064).
+    goes_on: bool,
+    /// Its turn's `done` came while it went on, and was let by.
+    held: bool,
+}
+
 /// A status change of a session working on a ticket, for its board's next
 /// step, in the order they came, with the ticket its turn worked on then
 /// (RAIL-068).
@@ -110,7 +121,7 @@ pub(crate) struct Rails {
     fetched: Mutex<HashMap<String, Instant>>,
     /// RAIL-085: each session's last `StopFailure`, until its next `Stop`
     /// or prompt.
-    failures: Mutex<HashMap<String, TurnError>>,
+    failures: Mutex<HashMap<String, KeptFailure>>,
     /// RAIL-090…RAIL-093: the account's usage limit.
     limits: limits::Limits,
     /// Sessions whose process is on its way: waiting for their worktree's
@@ -321,6 +332,12 @@ impl Inner {
             }
             return;
         };
+        // 16 QUEUE-015: a turn a dropped connection ended, which its session
+        // goes on from by itself, isn't over for its ticket: the turn after
+        // it is judged (RAIL-064).
+        if status == SessionStatus::Done && live && self.lets_turn_by(session_id) {
+            return;
+        }
         let failure = if status == SessionStatus::Done {
             self.take_failure(session_id)
         } else {
@@ -367,20 +384,24 @@ impl Inner {
 
     /// RAIL-085: a hook from a session's own thread (not an agent's), before
     /// the status machine takes it: a `StopFailure` is kept for its turn's
-    /// end; a `Stop` or a prompt forgets the last one. RAIL-091: a status
-    /// line's usage limits are kept.
-    pub(crate) fn turn_hook(&self, event: &str, session_id: &str, payload: &Value) {
+    /// end, with whether the session goes on by itself after it (16
+    /// QUEUE-015); a `Stop` or a prompt forgets the last one. RAIL-091: a
+    /// status line's usage limits are kept.
+    pub(crate) fn turn_hook(&self, event: &str, session_id: &str, payload: &Value, goes_on: bool) {
         let text = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
         match event {
             nodus_sessions::hooks::STATUS_LINE_EVENT => self.keep_rate_limits(payload),
             "StopFailure" => {
-                lock(&self.rails.failures).insert(
-                    session_id.to_owned(),
-                    TurnError {
-                        error: text("error"),
-                        message: text("last_assistant_message"),
-                    },
-                );
+                let error = TurnError {
+                    error: text("error"),
+                    message: text("last_assistant_message"),
+                };
+                let kept = KeptFailure {
+                    error,
+                    goes_on,
+                    held: false,
+                };
+                lock(&self.rails.failures).insert(session_id.to_owned(), kept);
             }
             "Stop" | "UserPromptSubmit" => {
                 lock(&self.rails.failures).remove(session_id);
@@ -391,7 +412,34 @@ impl Inner {
 
     /// RAIL-085: how a session's last turn ended on an error, taken.
     fn take_failure(&self, session_id: &str) -> Option<TurnError> {
-        lock(&self.rails.failures).remove(session_id)
+        lock(&self.rails.failures).remove(session_id).map(|kept| kept.error)
+    }
+
+    /// 16 QUEUE-015, RAIL-064: whether a session's turn that just ended
+    /// failed and goes on by itself, so its `done` is let by: its ticket
+    /// keeps working, and its next turn starts (`Continue.`, or anything
+    /// sent in its place) with the try's report still to come.
+    fn lets_turn_by(&self, session_id: &str) -> bool {
+        let mut failures = lock(&self.rails.failures);
+        let Some(kept) = failures.get_mut(session_id).filter(|kept| kept.goes_on) else {
+            return false;
+        };
+        kept.held = true;
+        true
+    }
+
+    /// 16 QUEUE-017, RAIL-064: a session that was to go on by itself after
+    /// a dropped connection won't (the user's Cancel, or `Continue.`
+    /// couldn't be sent): its ticket's turn is judged as it ended, at once
+    /// when its `done` was let by, else when that comes.
+    pub(crate) fn goes_on_no_more(self: &Arc<Self>, session_id: &str) {
+        let held = lock(&self.rails.failures).get_mut(session_id).is_some_and(|kept| {
+            kept.goes_on = false;
+            std::mem::take(&mut kept.held)
+        });
+        if held {
+            self.rail_status(session_id, SessionStatus::Done, self.host.is_live(session_id));
+        }
     }
 
     /// Whether a session did something its board's next step is still to

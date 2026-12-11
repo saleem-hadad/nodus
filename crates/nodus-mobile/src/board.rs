@@ -858,8 +858,8 @@ fn ink_item(stroke: &nodus_domain::InkStroke) -> Ink {
         path,
         text: stroke.text.clone().filter(|_| label),
         at: at.filter(|_| label),
-        font: label.then(|| LABEL_FONT * stroke.size),
-        line_height: label.then(|| LABEL_LINE * stroke.size),
+        font: label.then_some(LABEL_FONT * stroke.size),
+        line_height: label.then_some(LABEL_LINE * stroke.size),
     }
 }
 
@@ -875,7 +875,8 @@ mod tests {
                 "messageCount": 2, "createdAt": 0, "updatedAt": 0, "transcriptPath": "/Users/example/t.jsonl" },
             "status": "working", "live": true,
         });
-        card.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let Value::Object(extra) = extra else { panic!("fields") };
+        card.as_object_mut().unwrap().extend(extra);
         card
     }
 
@@ -885,7 +886,8 @@ mod tests {
             "cards": [], "archive": { "x": -400, "y": 0, "w": 240, "h": 160 },
             "sections": [], "notes": [], "views": [], "ink": [],
         });
-        board.as_object_mut().unwrap().extend(parts.as_object().unwrap().clone());
+        let Value::Object(parts) = parts else { panic!("fields") };
+        board.as_object_mut().unwrap().extend(parts);
         board.to_string()
     }
 
@@ -898,7 +900,12 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .map(|i| (i["kind"].as_str().unwrap().to_owned(), i["id"].as_str().unwrap().to_owned()))
+            .map(|i| {
+                (
+                    i["kind"].as_str().unwrap().to_owned(),
+                    i["id"].as_str().unwrap().to_owned(),
+                )
+            })
             .collect()
     }
 
@@ -960,7 +967,12 @@ mod tests {
                 { "id": "lost", "from": { "node": "a" }, "to": { "node": "gone" }, "color": "graphite", "createdAt": 0 },
             ],
         }));
-        let links: Vec<&Value> = scene["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "link").collect();
+        let links: Vec<&Value> = scene["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] == "link")
+            .collect();
         assert_eq!(links.len(), 1, "a link to an archived card isn't drawn");
         let link = links[0];
         // From a's right side to b's left, at their middles.
@@ -1024,7 +1036,10 @@ mod tests {
         }));
         let items = scene["items"].as_array().unwrap();
         let rail = items.iter().find(|i| i["kind"] == "rail").unwrap();
-        assert_eq!(rail["chips"][0]["rect"], json!({ "x": 114.0, "y": 564.0, "w": 124.0, "h": 44.0 }));
+        assert_eq!(
+            rail["chips"][0]["rect"],
+            json!({ "x": 114.0, "y": 564.0, "w": 124.0, "h": 44.0 })
+        );
         assert_eq!(rail["chips"][1]["rect"]["y"], 648.0, "a row below what it needs");
         assert_eq!(rail["chips"][1]["state"], "Waiting for T-1");
         assert_eq!(rail["arrows"].as_array().unwrap().len(), 1);

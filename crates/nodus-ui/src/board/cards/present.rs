@@ -10,8 +10,7 @@
 use std::time::{Duration, Instant};
 
 use nodus_domain::{
-    AgentInfo, BoardNote, CardPr, CreatedBy, FolderColor, PrChecks, PrState, Project, SessionCard,
-    SessionStatus, js,
+    AgentInfo, BoardNote, CardPr, CreatedBy, FolderColor, PrChecks, PrState, Project, SessionCard, SessionStatus, js,
 };
 
 use crate::format::{agent_status_label, by_urgency, card_title, format_duration};

@@ -59,9 +59,10 @@ final class BoardUITests: XCTestCase {
             board.pinch(withScale: 4, velocity: 2)
         }
         XCTAssertGreaterThan(element("board-card-s-1", in: app).frame.width, fitted.width * 2.5)
-        // Fit shows everything again.
+        // Fit shows everything again, at whatever size the columns left it.
         fit(app)
-        XCTAssertEqual(element("board-card-s-1", in: app).frame.width, fitted.width, accuracy: 1)
+        XCTAssertTrue(board.frame.contains(element("board-card-s-1", in: app).frame), "s-1 isn't on the board")
+        XCTAssertTrue(board.frame.contains(element("board-tile-a-report", in: app).frame), "the tile isn't on it")
     }
 
     /// MOB-208: a board event loads the board again, and a card another

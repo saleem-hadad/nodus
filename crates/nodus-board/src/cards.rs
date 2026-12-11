@@ -255,7 +255,10 @@ mod tests {
     fn card(extra: serde_json::Value) -> SessionCard {
         let mut card = json!({ "sessionId": "s", "x": 0, "y": 0, "archived": false, "createdAt": 0,
             "status": "done", "live": false });
-        card.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let serde_json::Value::Object(extra) = extra else {
+            panic!("fields")
+        };
+        card.as_object_mut().unwrap().extend(extra);
         serde_json::from_value(card).unwrap()
     }
 
@@ -263,10 +266,12 @@ mod tests {
     /// and the phone's draw (27 MOB-209).
     #[test]
     fn cards_on_the_board() {
-        let tiles: Vec<BoardTile> = vec![serde_json::from_value(json!({
-            "id": "act", "x": 0, "y": 0, "handled": 0, "createdAt": 0,
-        }))
-        .unwrap()];
+        let tiles: Vec<BoardTile> = vec![
+            serde_json::from_value(json!({
+                "id": "act", "x": 0, "y": 0, "handled": 0, "createdAt": 0,
+            }))
+            .unwrap(),
+        ];
         assert!(on_board(&card(json!({})), &tiles));
         assert!(on_board(&card(json!({ "archived": true })), &tiles));
         assert!(on_board(&card(json!({ "runOf": "act" })), &tiles));

@@ -111,7 +111,11 @@ pub fn fit_ids(board: &BoardSnapshot) -> Vec<String> {
         .filter(|c| !c.node.archived)
         .map(|c| c.node.session_id.clone())
         .collect();
-    let notes = board.notes.iter().filter(|n| n.session_id.is_none()).map(|n| n.id.clone());
+    let notes = board
+        .notes
+        .iter()
+        .filter(|n| n.session_id.is_none())
+        .map(|n| n.id.clone());
     let others: Vec<String> = notes
         .chain(board.views.iter().map(|v| v.id.clone()))
         .chain(board.docs.iter().map(|d| d.id.clone()))

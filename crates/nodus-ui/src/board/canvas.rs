@@ -1079,7 +1079,13 @@ impl BoardCanvas {
         // The phone's board fits to the same (27 MOB-201).
         let ids = viewport::fit_ids(board);
         if !ids.is_empty() {
-            self.fit_nodes(Some(&ids), viewport::FIT_PADDING, viewport::FIT_MAX_ZOOM, duration_ms, cx);
+            self.fit_nodes(
+                Some(&ids),
+                viewport::FIT_PADDING,
+                viewport::FIT_MAX_ZOOM,
+                duration_ms,
+                cx,
+            );
             return;
         }
         let a = self.dock();

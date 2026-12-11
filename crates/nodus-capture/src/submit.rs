@@ -4,7 +4,7 @@
 
 use nodus_board::BoxFuture;
 use nodus_board::geometry::{EXPANDED_W, NEW_CARD_H, Point, Size, VIEW_H, VIEW_W};
-use nodus_board::notes::{fit_note, obstacles};
+use nodus_board::notes::fit_note;
 pub use nodus_board::spot::{DEFAULT_WINDOW, spot_on_board};
 use nodus_domain::js;
 use nodus_domain::json::number_to_string;

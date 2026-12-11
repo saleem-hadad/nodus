@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use nodus_board::geometry::{dock_rect, find_free_spot};
+use nodus_board::notes::obstacles;
 use nodus_domain::{RecordingSink, Rect};
 use serde_json::json;
 

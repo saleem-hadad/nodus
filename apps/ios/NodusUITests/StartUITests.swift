@@ -142,11 +142,12 @@ final class StartUITests: XCTestCase {
     }
 
     /// Types `text` at the end of the field. A loaded simulator's keyboard
-    /// drops keys, so it goes a word at a time, and what didn't come out as
-    /// typed is deleted and typed again.
+    /// drops keys, so what didn't come out as typed is deleted and typed
+    /// again, a word at a time.
     @MainActor
     private func type(_ text: String, into field: XCUIElement) {
         let wanted = typed(field) + text
+        field.typeText(text)
         for _ in 0..<40 {
             let now = settled(field)
             if now == wanted {

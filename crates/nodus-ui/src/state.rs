@@ -144,6 +144,9 @@ pub struct AppState {
     /// The prompts waiting for each session's turn to end, as the session
     /// host last said (CHAT-021).
     pub queues: std::collections::HashMap<String, Vec<nodus_domain::QueuedPrompt>>,
+    /// When each session whose turn ended on a dropped connection is sent
+    /// `Continue.`, as the core last said (QUEUE-015, CHAT-073).
+    pub continuing: std::collections::HashMap<String, std::time::Instant>,
 
     pub settings_open: bool,
     /// The Settings section on show; it stays for the next opening.
@@ -223,6 +226,7 @@ impl AppState {
             agent_view: None,
             selection: Vec::new(),
             queues: std::collections::HashMap::new(),
+            continuing: std::collections::HashMap::new(),
             settings_open: false,
             settings_section: SettingsSection::default(),
             report_open: false,
@@ -354,6 +358,19 @@ impl AppState {
             }
             Event::Queue { session_id, items } => {
                 self.queues.insert(session_id, items);
+                cx.notify();
+            }
+            // QUEUE-015: the countdown on a failed turn's row (CHAT-073).
+            Event::Continuing { session_id, wait_ms } => {
+                match wait_ms {
+                    Some(ms) => {
+                        let at = std::time::Instant::now() + Duration::from_millis(ms);
+                        self.continuing.insert(session_id, at);
+                    }
+                    None => {
+                        self.continuing.remove(&session_id);
+                    }
+                }
                 cx.notify();
             }
             _ => {}

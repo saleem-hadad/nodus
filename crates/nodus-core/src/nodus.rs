@@ -153,6 +153,11 @@ pub struct NodusConfig {
     pub call_audio: Option<Arc<dyn crate::CallAudio>>,
     /// Where `voice:transcribe` sends recordings instead of xAI: for tests.
     pub voice_url: Option<String>,
+    /// How long a session whose turn ended on an error another request can
+    /// get past waits before it's sent `Continue.`, each time in a row, as
+    /// many times as there are waits (16 QUEUE-015, QUEUE-016): 10 s, 30 s
+    /// and 90 s; shorter for tests.
+    pub continue_waits: Vec<std::time::Duration>,
 }
 
 impl NodusConfig {
@@ -178,6 +183,7 @@ impl NodusConfig {
             picture_dirs: Vec::new(),
             call_audio: None,
             voice_url: None,
+            continue_waits: crate::continuing::WAITS.to_vec(),
         }
     }
 }
@@ -326,6 +332,9 @@ pub(crate) struct Inner {
     /// The forms nobody has answered, and since when sessions wait, for
     /// what needs the user (27 MOB-060).
     pub(crate) needs: crate::needs::Needs,
+    /// Sessions whose turn ended on a dropped connection, waiting to be
+    /// sent `Continue.` (16 QUEUE-015…QUEUE-018).
+    pub(crate) continuing: crate::continuing::Continuing,
 }
 
 impl Nodus {
@@ -548,6 +557,7 @@ impl Nodus {
                 doc_claudes: crate::docs::DocClaudes::default(),
                 calls: crate::calls::Calls::new(config.call_audio.clone()),
                 needs: crate::needs::Needs::default(),
+                continuing: crate::continuing::Continuing::new(config.continue_waits.clone()),
             }
         });
         config

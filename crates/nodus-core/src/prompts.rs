@@ -49,6 +49,10 @@ impl SessionInput for PromptInput {
 
     fn process_exited(&self, session_id: &str) {
         self.status.process_exited(session_id);
+        // 16 QUEUE-017: nothing is sent into a session that's gone.
+        if let Some(core) = self.core.upgrade() {
+            core.continuing_over(session_id);
+        }
     }
 
     fn hook(&self, event: &str, session_id: &str, payload: &Value, at: Option<f64>) {
@@ -70,14 +74,18 @@ impl SessionInput for PromptInput {
             }
         }
         self.status.receive_hook(event, session_id, payload, at);
-        // A live prompt to the session itself: not one replayed from a
+        // A live hook from the session itself: not one replayed from a
         // welcome (`at`), nor an agent's.
-        if event == "UserPromptSubmit"
-            && at.is_none()
+        if at.is_none()
             && !agent
             && let Some(core) = self.core.upgrade()
         {
-            core.prompt_submitted(session_id);
+            if event == "UserPromptSubmit" {
+                core.prompt_submitted(session_id);
+            }
+            // 16 QUEUE-015: a turn that failed on a dropped connection goes
+            // on by itself, after any queued prompt (QUEUE-014).
+            core.continue_hook(event, session_id, payload);
         }
     }
 

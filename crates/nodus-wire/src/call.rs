@@ -244,6 +244,9 @@ calls! {
     SessionSetQueue = "session:set-queue" { session_id: String, items: Vec<QueuedPrompt> },
     /// `QueuedPrompt`: a prompt queued after the others (QUEUE-013).
     SessionEnqueue = "session:enqueue" { session_id: String, text: String },
+    /// `null`: the `Continue.` the session waits to be sent isn't sent
+    /// (16 QUEUE-017).
+    SessionCancelContinue = "session:cancel-continue" { session_id: String },
 
     // ---- views (VIEW-060…120)
 
@@ -785,6 +788,15 @@ mod tests {
             }
             .is_server_call()
         );
+        // 16 QUEUE-018: the server's core cancels its own wait.
+        let cancel = Request::from_call("session:cancel-continue", json!({ "sessionId": "s1" })).unwrap();
+        assert_eq!(
+            cancel,
+            Request::SessionCancelContinue {
+                session_id: "s1".into()
+            }
+        );
+        assert!(!cancel.is_server_call());
     }
 
     /// SRV-221: every rail command but `rails:ticket-to-view` (SRV-233),

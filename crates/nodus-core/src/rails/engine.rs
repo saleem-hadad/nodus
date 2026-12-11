@@ -132,10 +132,6 @@ impl Nodus {
         self.check_working(project_id).await;
         // 28 CHECK-011, CHECK-026
         self.follow_checks(project_id).await;
-        // 30 LAND-011
-        self.look_for_merges(project_id);
-        // 30 LAND-030
-        self.follow_main_ci(project_id);
         self.start_ready(project_id).await;
         // RAIL-124
         self.send_brain_reports(project_id).await;
@@ -349,9 +345,7 @@ impl Nodus {
             let drafting = self.inner.rails_drafting();
             let next = self.inner.store.read(|state| {
                 let b = state.board(project_id)?;
-                // 30 LAND-011: a landing rail's ticket waits for its needs'
-                // pull requests to merge.
-                let tickets = Tickets::new(b.tickets.values()).knowing_merged(self.known_merged(b));
+                let tickets = Tickets::new(b.tickets.values());
                 let mut rails: Vec<&BoardRail> = b.rails.values().filter(|r| !drafting.contains(&r.id)).collect();
                 rails.sort_by(|x, y| x.created_at.total_cmp(&y.created_at));
                 rails.into_iter().find_map(|rail| {
@@ -395,7 +389,7 @@ impl Nodus {
             let Some(b) = state.board(project_id) else {
                 return HashMap::new();
             };
-            let tickets = Tickets::new(b.tickets.values()).knowing_merged(self.known_merged(b));
+            let tickets = Tickets::new(b.tickets.values());
             b.rails
                 .values()
                 .filter(|rail| !drafting.contains(&rail.id))
@@ -491,21 +485,6 @@ impl Nodus {
             .map_err(|err| err.to_string())?;
         let session_id = uuid::Uuid::new_v4().to_string();
         let mut start = None;
-        // 30 LAND-010, LAND-012: one that came with a worktree of its own
-        // lands on main all the same, which it's told it starts from.
-        let lands = self.inner.store.read(|state| {
-            state
-                .board(project_id)
-                .and_then(|b| b.rails.get(&ticket.rail))
-                .is_some_and(BoardRail::lands_on_main)
-        });
-        if lands && ticket.worktree.is_some() {
-            start = self
-                .inner
-                .base_branch(&project)
-                .await
-                .map(|base| format!("origin/{base}"));
-        }
         if ticket.worktree.is_none() {
             match self.inner.ticket_worktree(&project, ticket, &session_id).await {
                 Ok(Some((worktree, from))) => {

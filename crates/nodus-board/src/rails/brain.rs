@@ -50,12 +50,12 @@ pub fn brain_name(rail: &str) -> String {
 pub fn playbook(rail: &str) -> String {
     [
         format!(
-            "You are the brain of the rail “{rail}” on this project's Nodus board. A rail is a work queue: a fresh Claude Code session does each ticket on it in its own worktree and opens a pull request, or lands on main when its rail does. You don't do the tickets. You plan them so the sessions don't collide."
+            "You are the brain of the rail “{rail}” on this project's Nodus board. A rail is a work queue: a fresh Claude Code session does each ticket on it in its own worktree and opens a pull request. You don't do the tickets. You plan them so the sessions don't collide."
         ),
-        "Nodus sends you messages that start with \"[Nodus] Rail report\", a line per ticket that arrived, is done or landed on main, failed a try, conflicts with main or needs the user. They are information from the board, not the user's words.".to_owned(),
-        "When tickets arrive, read them and the code they touch (list_rails lists every ticket). For each: if it would change the same code as a ticket that's waiting or working, make it wait for that one with set_needs and a one-line reason; if it's too big for one session and one pull request, split it with split_ticket into parts that each make one pull request (or land on main once), with needs between them; otherwise let it through with let_through. A ticket on this rail doesn't start until you've done one of these.".to_owned(),
+        "Nodus sends you messages that start with \"[Nodus] Rail report\", a line per ticket that arrived, is done, failed a try or needs the user. They are information from the board, not the user's words.".to_owned(),
+        "When tickets arrive, read them and the code they touch (list_rails lists every ticket). For each: if it would change the same code as a ticket that's waiting or working, make it wait for that one with set_needs and a one-line reason; if it's too big for one session and one pull request, split it with split_ticket into parts that each make one pull request, with needs between them; otherwise let it through with let_through. A ticket on this rail doesn't start until you've done one of these.".to_owned(),
         "Set how many tickets run at once with set_pace: fewer when they touch the same areas, more when they're far apart.".to_owned(),
-        "When a ticket fails a try, read why. If another go could work, call retry_ticket with a note that says what to do differently. If it needs the user, leave it: the board shows it as needing them. A ticket that conflicts with main goes back to its session by itself, with no try spent: leave it, and make waiting tickets that change the same code wait for it.".to_owned(),
+        "When a ticket fails a try, read why. If another go could work, call retry_ticket with a note that says what to do differently. If it needs the user, leave it: the board shows it as needing them.".to_owned(),
         "Keep your turns short. Never poll, sleep or watch. Never edit code, push or open pull requests yourself.".to_owned(),
     ]
     .join("\n\n")
@@ -83,57 +83,10 @@ pub fn event_text(kind: RailEventKind, words: &str) -> String {
     }
 }
 
-/// 30 LAND-022: what a brain hears of a ticket that landed on `branch` as
-/// `commit`, in place of [`event_text`]'s `is done`.
-pub fn landed_text(branch: &str, commit: &str) -> String {
-    format!("landed on {branch} as {}", slice_utf16(commit, 0, 7))
-}
-
-/// 30 LAND-022: what a brain hears of a ticket whose commits conflict with
-/// `branch`, on its way back to its session.
-pub fn conflict_text(branch: &str) -> String {
-    format!("conflicts with {branch}, back to its session")
-}
-
-/// 30 LAND-022: what a brain hears of a ticket git wouldn't land, in place
-/// of `needs the user`.
-pub fn couldnt_land_text(reason: &str) -> String {
-    format!("couldn’t land: {}", trim(reason))
-}
-
-/// 30 LAND-022, LAND-033: what a brain hears of a ticket that goes back to
-/// fix CI on `branch` forward, which failed on its commit `head` (seven
-/// digits).
-pub fn main_ci_failed_after(branch: &str, head: &str) -> String {
-    format!("CI on {branch} failed after it landed as {head}, back to fix it forward")
-}
-
-/// LAND-022, LAND-033: CI on `branch` failed on its commit `head` while
-/// `fixer`, landed earlier since it was last green, is fixing it forward.
-pub fn main_ci_failed_while(branch: &str, head: &str, fixer: &str) -> String {
-    format!("CI on {branch} failed after it landed as {head}, while {fixer} fixes it forward")
-}
-
-/// LAND-022, LAND-033: CI on `branch` failed on `head`, a later commit no
-/// ticket landed (pushed from elsewhere), or, `moved`, on the ticket's own
-/// commit once it had left the rail: nothing goes back.
-pub fn main_ci_failed_on(branch: &str, head: &str, moved: bool) -> String {
-    if moved {
-        format!("CI on {branch} failed after it landed as {head}; it has left the rail, so nothing goes back")
-    } else {
-        format!("CI on {branch} failed on {head}, pushed from elsewhere")
-    }
-}
-
 /// RAIL-124: something that happened to a ticket on a rail, kept in the
 /// rail's `pending` for its brain's next report: only on a rail whose
 /// brain is on the board, at most 50, the oldest dropped first.
 pub fn heard(board: &mut BoardState, rail_id: &str, ticket_id: &str, kind: RailEventKind, words: &str, now: f64) {
-    heard_as(board, rail_id, ticket_id, kind, event_text(kind, words), now);
-}
-
-/// [`heard`], with its own words in place of [`event_text`]'s (30 LAND-022).
-pub fn heard_as(board: &mut BoardState, rail_id: &str, ticket_id: &str, kind: RailEventKind, text: String, now: f64) {
     if !board.rails.get(rail_id).is_some_and(|r| brain_on_board(board, r)) {
         return;
     }
@@ -144,7 +97,7 @@ pub fn heard_as(board: &mut BoardState, rail_id: &str, ticket_id: &str, kind: Ra
         at: now,
         ticket_id: ticket_id.to_owned(),
         kind,
-        text,
+        text: event_text(kind, words),
     });
     let over = rail.pending.len().saturating_sub(BoardRail::MAX_PENDING);
     rail.pending.drain(..over);
@@ -677,20 +630,5 @@ mod tests {
             event_text(RailEventKind::NeedsYou, "Its session stopped"),
             "needs the user: Its session stopped"
         );
-    }
-
-    #[test]
-    fn land_022_says_what_landed_conflicted_or_couldnt_land() {
-        assert_eq!(landed_text("main", "a1b2c3d4e5f6"), "landed on main as a1b2c3d");
-        assert_eq!(conflict_text("trunk"), "conflicts with trunk, back to its session");
-        assert_eq!(
-            couldnt_land_text(" Main kept moving "),
-            "couldn’t land: Main kept moving"
-        );
-        let p = playbook("Building");
-        assert!(p.contains(
-            "a fresh Claude Code session does each ticket on it in its own worktree and opens a pull request, or lands on main when its rail does."
-        ));
-        assert!(p.contains("A ticket that conflicts with main goes back to its session by itself"));
     }
 }

@@ -23,27 +23,26 @@ use gpui::{
 };
 use lyon::tessellation::{LineCap, LineJoin, StrokeOptions};
 use nodus_board::geometry::Point;
+use nodus_board::rails::checks;
 use nodus_board::rails::diagram::{self, CHIP_H, CHIP_W, FOOTER_GAP, FOOTER_H, INSET};
 use nodus_board::rails::order::{self, Tickets};
 use nodus_board::rails::outputs::{self, FooterCounts};
 use nodus_board::rails::state;
 use nodus_board::rails::text::{self, Bit, Part};
-use nodus_board::rails::{checks, landing};
 use nodus_board::routes;
 use nodus_domain::{
-    BoardRail, BoardSnapshot, BoardTicket, CheckState, CheckStep, CheckStepKind, CiState, InkColor, MainCi, RailMode,
-    TicketStatus, js,
+    BoardRail, BoardSnapshot, BoardTicket, CheckState, CheckStep, CheckStepKind, InkColor, RailMode, TicketStatus, js,
 };
 
 use super::ticket::{self, ChipLook, Tone};
 use crate::board::canvas::BoardCanvas;
 use crate::board::moments::Leg;
 use crate::board::overlays::ink::{link_rgba, shape_tone};
+use crate::board::rail_checks;
 use crate::board::rail_lane::{self as lane, Guesses};
 use crate::board::rail_sentence as sentence;
 use crate::board::rails::Prep;
 use crate::board::units::fu;
-use crate::board::{rail_checks, rail_landing};
 use crate::components::icon::{Icon, icon};
 use crate::components::tooltip::{native_tooltip, native_tooltip_within};
 use crate::theme::{self, ai, fonts, motion, tokens::Tokens};
@@ -360,7 +359,7 @@ impl BoardCanvas {
 
         // RAIL-187: the rail's sentence, in its empty lane once it's set up,
         // or as the header's tooltip once it has tickets or places.
-        let bits = sentence::rail_sentence(board, rail, !self.checks_off, &self.default_branch());
+        let bits = sentence::rail_sentence(board, rail, !self.checks_off);
         let nothing_in_it = layout.slots.is_empty() && layout.preparing.is_empty();
         let tip = (!nothing_in_it).then(|| text::plain(&bits));
         let tipped = |el: gpui::Stateful<gpui::Div>| {
@@ -501,7 +500,7 @@ impl BoardCanvas {
                         .into_any_element()
                 } else {
                     el.tooltip(native_tooltip_within(
-                        rail_checks::tooltip_lines(checks, &rail_checks::ci_row(rail, &self.default_branch())).into(),
+                        rail_checks::tooltip_lines(checks).into(),
                         sentence::TOOLTIP_W,
                     ))
                     .into_any_element()
@@ -612,17 +611,6 @@ impl BoardCanvas {
                 .child(rail_checks::swept(words, sweep, t.text_primary))
                 .into_any_element()
         });
-        let landing = self.landing_footer(
-            rail,
-            &tickets,
-            outputs::footer_text(&counts, moves_on),
-            w - 2.0 * INSET,
-            zoom,
-            interactive,
-            &t,
-            window,
-            cx,
-        );
         let measure = ticket::measurer(window, FOOTER_SIZE, FontWeight::NORMAL, true);
         let footer = footer(
             rail,
@@ -632,7 +620,6 @@ impl BoardCanvas {
             &measure,
             crate::parity::now_ms(cx),
             claude,
-            landing,
             &t,
         );
 
@@ -707,101 +694,6 @@ impl BoardCanvas {
             .into_any_element()
     }
 
-    /// 30 LAND-053, LAND-014: what a rail's footer says of landing, and
-    /// whether it goes before a pause: `Landing T-41…` with the checking
-    /// ring while a push is under way; `CI on main is failing` in the
-    /// waiting colour, which opens the failed run; `Couldn’t land T-41 ·
-    /// End with a pull request instead`, whose second part ends the rail's
-    /// tickets with pull requests again, one step for ⌘Z (only that part
-    /// where both don't fit the lane, `room` wide). The counts, `counts`,
-    /// are in each one's tooltip.
-    #[allow(clippy::too_many_arguments)]
-    fn landing_footer(
-        &mut self,
-        rail: &BoardRail,
-        tickets: &Tickets<'_>,
-        counts: String,
-        room: f64,
-        zoom: f32,
-        interactive: bool,
-        t: &Tokens,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Option<(AnyElement, bool)> {
-        let branch = self.default_branch();
-        let (words, warn) = rail_landing::landing_footer(rail, tickets, &branch)?;
-        let key = |part: &str| ElementId::Name(format!("rail-landing-{part}-{}", rail.id).into());
-        if !warn {
-            let ring = ticket::checking_ring(key("ring"), t.status_working, zoom, window, cx);
-            let el = div()
-                .id(key("now"))
-                .flex()
-                .items_center()
-                .gap(fu(5.))
-                .text_color(t.text_secondary)
-                .child(ring)
-                .child(words)
-                .tooltip(native_tooltip(counts.into()));
-            return Some((el.into_any_element(), true));
-        }
-        if let Some(failing) = &rail.main_ci_failing {
-            let run = failing.run.clone();
-            let tip = match &run {
-                Some(run) => format!("{words} on {}: {run}\n{counts}", rail_landing::short(&failing.commit)),
-                None => format!("{words} on {}\n{counts}", rail_landing::short(&failing.commit)),
-            };
-            let el = div()
-                .id(key("failing"))
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .text_color(t.status_waiting)
-                .child(words)
-                .tooltip(native_tooltip_within(tip.into(), HOST_TIP_W))
-                .when_some(run, |d, run| {
-                    d.cursor(CursorStyle::PointingHand)
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| crate::servers::open_url(&run, cx))
-                });
-            return Some((el.into_any_element(), false));
-        }
-        let reason = landing::couldnt_land_on(rail, tickets.all().iter().copied())
-            .and_then(|tk| tk.reason.clone())
-            .unwrap_or_default();
-        let tip = format!("{words}: {reason}\n{counts}");
-        let measure = ticket::measurer(window, FOOTER_SIZE, FontWeight::NORMAL, true);
-        let both = measure(&format!("{words} · {}", landing::END_WITH_A_PR)) <= room - 1.0;
-        let id = rail.id.clone();
-        let action = div()
-            .id(key("pr"))
-            .flex_none()
-            .text_color(t.accent)
-            .child(landing::END_WITH_A_PR)
-            .when(interactive, |d| {
-                d.cursor(CursorStyle::PointingHand)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_lands(&id, None, cx)))
-            });
-        let el = div()
-            .id(key("couldnt"))
-            .flex()
-            .min_w_0()
-            .tooltip(native_tooltip_within(tip.into(), HOST_TIP_W))
-            .when(both || !interactive, |d| {
-                d.child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .text_color(t.status_waiting)
-                        .child(words),
-                )
-            })
-            .when(both && interactive, |d| d.child(div().flex_none().child(" · ")))
-            .when(interactive, |d| d.child(action));
-        Some((el.into_any_element(), false))
-    }
-
     /// RAIL-174…RAIL-178: an empty lane that asks what its rail does, at
     /// the board's zoom: what a rail is, the field `What does it do?`, and
     /// Claude's guesses, or Claude's look while they come or a draft runs.
@@ -822,7 +714,7 @@ impl BoardCanvas {
         let rid = rail.id.clone();
         let room_w = (w - 2.0 * INSET).max(0.0);
         let measure = ticket::measurer(window, 12.0, FontWeight::NORMAL, false);
-        let explain = ticket::title_lines(&lane::explanation(rail, &self.default_branch()), room_w, 8, &measure);
+        let explain = ticket::title_lines(lane::EXPLANATION, room_w, 8, &measure);
         let explain_h = explain.len() as f64 * lane::LINE_H;
         let lines = |text: Vec<String>, color: Rgba| {
             div()
@@ -1542,31 +1434,6 @@ impl BoardCanvas {
             })
             .collect();
         let summary = tk.results.summary.clone().filter(|s| !s.trim().is_empty());
-        // 30 LAND-052: a landed ticket's commit where a pull request's chip
-        // goes, opening it on GitHub, then CI on main beside it.
-        let landed: Vec<AnyElement> = tk
-            .results
-            .landed
-            .as_ref()
-            .map(|l| {
-                let url = self.repo_web().map(|web| landing::commit_url(&web, &l.commit));
-                let chip = small_chip(rail_landing::short(&l.commit).to_owned(), t.accent).font_family(fonts::mono());
-                let commit = div()
-                    .id("card-commit")
-                    .tooltip(native_tooltip(url.clone().unwrap_or_else(|| l.commit.clone()).into()))
-                    .child(chip)
-                    .when_some(url, |d, url| {
-                        d.cursor(CursorStyle::PointingHand)
-                            .on_click(move |_, _, cx| crate::servers::open_url(&url, cx))
-                    })
-                    .into_any_element();
-                let ci = tk
-                    .main_ci
-                    .as_ref()
-                    .map(|ci| main_ci_mark(&tk.id, ci, &l.branch, &t, window, cx));
-                std::iter::once(commit).chain(ci).collect()
-            })
-            .unwrap_or_default();
 
         let card = div()
             .id("rail-ticket-card")
@@ -1691,7 +1558,7 @@ impl BoardCanvas {
                 d.child(section("Links"))
                     .child(div().mt(px(4.)).flex().flex_wrap().gap(px(4.)).children(links))
             })
-            .when(summary.is_some() || !prs.is_empty() || !landed.is_empty(), |d| {
+            .when(summary.is_some() || !prs.is_empty(), |d| {
                 d.child(section("Result"))
                     .children(summary.map(|s| {
                         div()
@@ -1703,17 +1570,8 @@ impl BoardCanvas {
                             .text_ellipsis()
                             .child(s)
                     }))
-                    .when(!prs.is_empty() || !landed.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .mt(px(4.))
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(4.))
-                                .children(landed)
-                                .children(prs),
-                        )
+                    .when(!prs.is_empty(), |d| {
+                        d.child(div().mt(px(4.)).flex().flex_wrap().gap(px(4.)).children(prs))
                     })
             })
             .when_some(been, |d, been| {
@@ -1733,9 +1591,7 @@ impl BoardCanvas {
 /// RAIL-025: the progress bar and the line under it, said the longest way
 /// that fits the lane (`room` wide), so `need you` is the last to go. 28
 /// CHECK-107: `claude`, Claude's look while Claude works on the rail's
-/// checks, takes the line's place, the counts its tooltip. 30 LAND-053:
-/// so does `landing`, what it says of landing, before a pause when its
-/// bool says so (a push under way) and after the restart wait otherwise.
+/// checks, takes the line's place, the counts its tooltip.
 #[allow(clippy::too_many_arguments)]
 fn footer(
     rail: &BoardRail,
@@ -1745,7 +1601,6 @@ fn footer(
     measure: &dyn Fn(&str) -> f64,
     now_ms: f64,
     claude: Option<AnyElement>,
-    landing: Option<(AnyElement, bool)>,
     t: &Tokens,
 ) -> AnyElement {
     let id = &rail.id;
@@ -1787,8 +1642,6 @@ fn footer(
         _ if claude.is_some() => line
             .children(claude)
             .tooltip(native_tooltip(outputs::footer_text(&counts, moves_on).into())),
-        // 30 LAND-053: a push under way, before a pause.
-        _ if landing.as_ref().is_some_and(|l| l.1) => line.children(landing.map(|l| l.0)),
         // RAIL-091: the counts are its tooltip.
         Some(pause) => {
             let counts_text = outputs::footer_text(&counts, moves_on);
@@ -1807,8 +1660,6 @@ fn footer(
                 .child(cut((*text).to_owned()))
                 .tooltip(native_tooltip_within(tip.into(), HOST_TIP_W))
         }
-        // LAND-053, LAND-014: CI on main failing, a ticket that couldn't land.
-        None if landing.is_some() => line.children(landing.map(|l| l.0)),
         None => {
             let said = outputs::footer_lines(&counts, moves_on);
             let pick = said
@@ -1910,65 +1761,6 @@ fn tail_block(id: String, tail: &str, t: &Tokens) -> AnyElement {
         .into_any_element()
 }
 
-/// 30 LAND-052: CI on main beside a landed ticket's commit: its mark (the
-/// ring while it's followed, `✓`, `✗`, `–` skipped, `⊘` unread) and `CI on
-/// main`, a link to the run once it failed; how it stands, CI's note and
-/// the run its tooltip.
-fn main_ci_mark(
-    id: &str,
-    ci: &MainCi,
-    branch: &str,
-    t: &Tokens,
-    window: &mut Window,
-    cx: &mut gpui::App,
-) -> AnyElement {
-    let state = match ci.state {
-        CiState::Pending => CheckState::Running,
-        CiState::Passed => CheckState::Passed,
-        CiState::Failed | CiState::TooLong => CheckState::Failed,
-        CiState::Skipped => CheckState::Skipped,
-        CiState::CouldntRun => CheckState::CouldntRun,
-    };
-    let mark = step_mark(format!("card-main-ci-{id}"), state, t, window, cx);
-    let run = ci
-        .run
-        .clone()
-        .filter(|_| matches!(ci.state, CiState::Failed | CiState::TooLong));
-    let mut tip = rail_landing::main_ci_words(ci.state, branch);
-    if let Some(note) = ci.note.as_deref().filter(|n| !n.is_empty()) {
-        tip.push_str(&format!(": {note}"));
-    }
-    if let Some(run) = &run {
-        tip.push_str(&format!("\n{run}"));
-    }
-    div()
-        .id(ElementId::Name(format!("card-main-ci-{id}").into()))
-        .h(px(20.))
-        .px(px(4.))
-        .flex()
-        .items_center()
-        .gap(px(5.))
-        .text_size(px(12.))
-        .line_height(px(16.))
-        .text_color(if run.is_some() { t.accent } else { t.text_secondary })
-        .tooltip(native_tooltip_within(tip.into(), CARD_W))
-        .child(
-            div()
-                .flex_none()
-                .size(px(10.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(mark),
-        )
-        .child(format!("CI on {branch}"))
-        .when_some(run, |d, run| {
-            d.cursor(CursorStyle::PointingHand)
-                .on_click(move |_, _, cx| crate::servers::open_url(&run, cx))
-        })
-        .into_any_element()
-}
-
 /// CHECK-110: words under a row (an agent check's reason, CI's note).
 fn under_row(words: String, color: Rgba) -> AnyElement {
     div()
@@ -2020,14 +1812,6 @@ fn check_rows(tk: &BoardTicket, now: f64, t: &Tokens, window: &mut Window, cx: &
                 .tooltip(native_tooltip_within(step.text.clone().into(), CARD_W))
                 .child("Before")
                 .into_any_element(),
-            // 30 LAND-052: a landing run's own steps, `Up to date with main`
-            // first and `Land on main` last, their commands the tooltip.
-            CheckStepKind::Rebase | CheckStepKind::Land => div()
-                .id(ElementId::Name(format!("{key}-label").into()))
-                .text_color(t.text_secondary)
-                .tooltip(native_tooltip_within(step.text.clone().into(), CARD_W))
-                .child(step.label.clone())
-                .into_any_element(),
             CheckStepKind::Command => div()
                 .id(ElementId::Name(format!("{key}-label").into()))
                 .overflow_hidden()
@@ -2058,17 +1842,6 @@ fn check_rows(tk: &BoardTicket, now: f64, t: &Tokens, window: &mut Window, cx: &
         let didnt_pass = matches!(step.state, CheckState::Failed | CheckState::CouldntRun);
         match step.kind {
             CheckStepKind::Command | CheckStepKind::Before if didnt_pass => {
-                if let Some(tail) = step.tail.as_deref().filter(|t| !js::trim(t).is_empty()) {
-                    out.push(tail_block(format!("{key}-tail"), tail, t));
-                }
-            }
-            // LAND-004, LAND-014: why it didn't, in its words (uncommitted
-            // changes, the push refused), then the files that conflict or
-            // the last lines it said.
-            CheckStepKind::Rebase | CheckStepKind::Land if didnt_pass => {
-                if let Some(reason) = step.reason.clone().filter(|r| !js::trim(r).is_empty()) {
-                    out.push(under_row(reason, t.text_secondary));
-                }
                 if let Some(tail) = step.tail.as_deref().filter(|t| !js::trim(t).is_empty()) {
                     out.push(tail_block(format!("{key}-tail"), tail, t));
                 }

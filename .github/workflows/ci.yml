@@ -13,8 +13,7 @@ permissions:
   contents: read
 
 # A newer push to a pull request's branch makes its older run moot. Pushes
-# to main each finish, so CI on main tells which landing broke it (spec 30,
-# LAND-034).
+# to main each finish, so CI on main tells which push broke it.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

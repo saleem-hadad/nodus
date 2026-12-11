@@ -62,7 +62,6 @@ mod coordinator;
 mod core_tests;
 mod docs;
 mod drawer;
-mod edge;
 mod error;
 mod feedback;
 mod git;
@@ -101,7 +100,6 @@ pub use capture::{CaptureApi, CaptureSystem, WindowSize};
 pub use consultants::{ConsultantsApi, NewConsultant};
 pub use coordinator::CoordinatorApi;
 pub use docs::{DocAsked, DocSave, DocsApi};
-pub use edge::{EdgeApi, FETCH_EVERY as EDGE_FETCH_EVERY, STILL_ON as EDGE_STILL_ON};
 pub use error::{CommandError, CommandResult};
 pub use feedback::{AreaShot, FeedbackApi};
 pub use git::GitApi;
@@ -132,7 +130,7 @@ pub use nodus_voice::controller::{VoiceBackend, VoiceController};
 pub use notifications::Notifications;
 pub use pool::{AccountSession, CONTINUE, PoolAccount, TOKEN_VAR as CLAUDE_TOKEN_VAR};
 pub use projects::{OnServer, ProjectsApi};
-pub use rails::{RailGuess, RailGuesses, RailsApi, RepoOrigin, TicketDraft, from_value as rail_args};
+pub use rails::{RailGuess, RailGuesses, RailsApi, TicketDraft, from_value as rail_args};
 pub use servers::{ServerPairing, ServersApi, SetupSession, SignIn};
 /// What a Nodus server says of itself and its people, as `nodus.servers()`
 /// hands it out (SRV-040…063, SRV-210): setting it up, signing in, its

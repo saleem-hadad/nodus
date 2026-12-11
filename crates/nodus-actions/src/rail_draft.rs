@@ -30,14 +30,12 @@ For each rail, write:
 - name: one or two words, such as Review or Release.
 - job: what its session does with each ticket, as instructions to that session, in one to three sentences. Empty when no session works its tickets.
 - does: the job in a few words that read after \"A fresh session\", such as \"reviews each PR and approves it\". Empty when the job is.
-- processor: fresh (a fresh session for each ticket, in its own worktree, opening a pull request, or landing on main when its rail does; the usual), session (one session takes the tickets in turn, for work that needs to remember the last one) or none (no session: tickets pass straight on, such as a rail where shipped work rests).
+- processor: fresh (a fresh session for each ticket, in its own worktree, opening a pull request; the usual), session (one session takes the tickets in turn, for work that needs to remember the last one) or none (no session: tickets pass straight on, such as a rail where shipped work rests).
 - pace: how many tickets run at once, 1 to 8: 1 when they must go one by one, such as merging; 2 or 3 otherwise.
 - brain: true when the line asks for planning, or its tickets are big and could change the same code; otherwise false.
 - checks: what Nodus runs before a ticket on this rail counts as done. For a rail whose tickets change code (building, fixing): before, one shell line that sets a fresh worktree up on this machine, such as installing packages or starting a database, empty when nothing's needed and never what only CI's machines need, such as installing a toolchain; checks, each a command (a shell line run in the ticket's worktree, such as the project's format, lint, build and test commands as it really runs them, never a watch mode or anything that waits for input) or an agent (a sentence a fresh Claude judges by reading the changes and the pull request, for what no command can check; never whether the work does what the ticket asked, which its session reports itself), with name a short name for a command, such as cargo clippy, ciOnly for a command that only runs in CI, and careful for an agent check that needs a closer look; ci, true when the repository runs CI on pull requests; from, the files you read them from, in a few words. For a rail that reviews, triages, releases or writes notes: before and from empty, no checks, ci false.
 
 Put the rail the user is setting up in rail. Put the other rails the line asks for in more, in the order the work goes through them, and leave more empty when it asks for one. Never put the board's rails in more: name them in arrows. In arrows, join the rails in the order the work goes, each with from and to (rail names) and transfer: move (the ticket goes on) or copy (a copy goes on and the original stays done). Join one of the board's rails only when the line names it.
-
-A rail can land each ticket on main instead of opening a pull request, but only the user turns that on, never a draft: when the line asks for it, set the rail up as usual, with commands that run here among its checks, and never write a job that pushes to main itself.
 
 You can read the repository to see how the project builds, tests, reviews and ships (CLAUDE.md, AGENTS.md, the CI workflows and the package scripts say how it checks its work), but be quick about it.";
 
@@ -326,17 +324,10 @@ mod tests {
         assert!(RAIL_SYSTEM_PROMPT.contains(
             "; from, the files you read them from, in a few words. For a rail that reviews, triages, releases or writes notes: before and from empty, no checks, ci false.\n\nPut the rail"
         ));
-        // 30 LAND-024: landing on main is never the draft's to set.
-        assert!(RAIL_SYSTEM_PROMPT.contains(
-            "\n- processor: fresh (a fresh session for each ticket, in its own worktree, opening a pull request, or landing on main when its rail does; the usual),"
-        ));
-        assert!(RAIL_SYSTEM_PROMPT.contains(
-            "Join one of the board's rails only when the line names it.\n\nA rail can land each ticket on main instead of opening a pull request, but only the user turns that on, never a draft:"
-        ));
         assert!(RAIL_SYSTEM_PROMPT.ends_with(
-            "and never write a job that pushes to main itself.\n\nYou can read the repository to see how the project builds, tests, reviews and ships (CLAUDE.md, AGENTS.md, the CI workflows and the package scripts say how it checks its work), but be quick about it."
+            "Join one of the board's rails only when the line names it.\n\nYou can read the repository to see how the project builds, tests, reviews and ships (CLAUDE.md, AGENTS.md, the CI workflows and the package scripts say how it checks its work), but be quick about it."
         ));
-        assert_eq!(RAIL_SYSTEM_PROMPT.matches("\n\n").count(), 4);
+        assert_eq!(RAIL_SYSTEM_PROMPT.matches("\n\n").count(), 3);
         assert_eq!(RAIL_SYSTEM_PROMPT.matches("\n- ").count(), 7);
     }
 

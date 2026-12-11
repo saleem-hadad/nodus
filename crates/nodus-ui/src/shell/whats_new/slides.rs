@@ -24,13 +24,6 @@ macro_rules! shot {
 
 pub const SLIDES: &[Slide] = &[
     Slide {
-        version: "1.0.63",
-        title: "Run main early",
-        text: "Working on Nodus? Edge builds in Settings › Updates build main, then offer a restart.",
-        light: shot!("1.0.63-edge-light"),
-        dark: shot!("1.0.63-edge-dark"),
-    },
-    Slide {
         version: "1.0.62",
         title: "Work carries on",
         text: "After a dropped connection, sessions continue on their own. Rail tickets don’t lose a try.",

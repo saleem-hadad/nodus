@@ -294,10 +294,6 @@ pub fn settle_step(change: &Change, board: &BoardSnapshot) -> Change {
         if now.checks != from.checks {
             to.checks.clone_from(&now.checks);
         }
-        // 30 LAND-002: and so does landing.
-        if now.lands != from.lands {
-            to.lands = now.lands;
-        }
     }
     let mut settled = change.onto(board);
     keep_rails_at_work(&mut settled, board);
@@ -305,10 +301,9 @@ pub fn settle_step(change: &Change, board: &BoardSnapshot) -> Change {
 }
 
 /// BOARD-194, RAIL-186: a rail from how it is to how a step leaves it, as
-/// one `rails:change`: its name, box, pace, processor, job, `does`, mode,
-/// checks (28 CHECK-007) and landing (30 LAND-002), each only when it
-/// differs. A job or `does` taken away is `""`, and checks or landing
-/// taken away `null`.
+/// one `rails:change`: its name, box, pace, processor, job, `does`, mode
+/// and checks (28 CHECK-007), each only when it differs. A job or `does`
+/// taken away is `""`, and checks taken away `null`.
 pub fn rail_patch(now: &BoardRail, next: &BoardRail) -> RailPatch {
     fn differs<T: PartialEq + Clone>(now: &T, next: &T) -> Option<T> {
         (now != next).then(|| next.clone())
@@ -326,7 +321,6 @@ pub fn rail_patch(now: &BoardRail, next: &BoardRail) -> RailPatch {
         mode: differs(&now.mode, &next.mode),
         paused: None,
         checks: differs(&now.checks, &next.checks),
-        lands: differs(&now.lands, &next.lands),
     }
 }
 
@@ -507,9 +501,7 @@ fn apply(
             r.does = does;
         }
     }
-    // 30 LAND-024: a draft never sets landing, nor ends it: a rail that
-    // lands keeps its fresh sessions.
-    if r.processor == was.processor && r.lands.is_none() {
+    if r.processor == was.processor {
         r.processor = draft.rail.processor;
     }
     if r.pace == was.pace {

@@ -3,8 +3,8 @@
 use indexmap::IndexMap;
 use nodus_domain::{
     AppSettings, BoardConsultant, BoardCoordinator, BoardDoc, BoardGoal, BoardGroup, BoardLink, BoardNode, BoardNote,
-    BoardRail, BoardSection, BoardShape, BoardTicket, BoardTile, BoardView, CaptureKind, EdgeBuilds, InkStroke,
-    Project, ProjectAction, ProjectGroup, Rect, ThemePreference, Viewport,
+    BoardRail, BoardSection, BoardShape, BoardTicket, BoardTile, BoardView, CaptureKind, InkStroke, Project,
+    ProjectAction, ProjectGroup, Rect, ThemePreference, Viewport,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -402,7 +402,7 @@ impl State {
 /// off unless they're `true`. Settings it doesn't know are kept, where the
 /// TypeScript drops them, so a newer version's survive.
 pub fn normalize_settings(raw: &Value) -> AppSettings {
-    const KNOWN: [&str; 11] = [
+    const KNOWN: [&str; 10] = [
         "theme",
         "autoUpdate",
         "notify",
@@ -413,7 +413,6 @@ pub fn normalize_settings(raw: &Value) -> AppSettings {
         "capture",
         "wheelZoom",
         "remoteControl",
-        "edgeBuilds",
     ];
     let empty = Map::new();
     let raw = raw.as_object().unwrap_or(&empty);
@@ -434,28 +433,11 @@ pub fn normalize_settings(raw: &Value) -> AppSettings {
         capture: unless_false("capture"),
         wheel_zoom: unless_false("wheelZoom"),
         remote_control: only_if_true("remoteControl"),
-        edge_builds: normalize_edge_builds(raw.get("edgeBuilds")),
         extra: raw
             .iter()
             .filter(|(key, _)| !KNOWN.contains(&key.as_str()))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
-    }
-}
-
-/// 30 EDGE-002: `edgeBuilds` is on only when its `on` is `true`, and has a
-/// project only when that's a non-empty string.
-fn normalize_edge_builds(raw: Option<&Value>) -> EdgeBuilds {
-    let Some(raw) = raw.and_then(Value::as_object) else {
-        return EdgeBuilds::default();
-    };
-    EdgeBuilds {
-        on: raw.get("on") == Some(&Value::Bool(true)),
-        project: raw
-            .get("project")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned),
     }
 }
 
@@ -515,32 +497,6 @@ mod tests {
         for value in [json!(0), json!(1), json!("false"), json!("true"), Value::Null] {
             assert_eq!(normalize_settings(&all(&value)), AppSettings::default(), "{value}");
         }
-    }
-
-    /// 30 EDGE-002: off unless `on` is `true`, and written back only once set.
-    #[test]
-    fn reads_edge_builds_and_writes_them_only_once_set() {
-        let read = |raw: Value| normalize_settings(&json!({ "edgeBuilds": raw })).edge_builds;
-        assert_eq!(
-            read(json!({ "on": true, "project": "p1" })),
-            EdgeBuilds {
-                on: true,
-                project: Some("p1".into())
-            }
-        );
-        for raw in [
-            json!(true),
-            json!({ "on": 1, "project": "" }),
-            json!({ "project": 5 }),
-            Value::Null,
-        ] {
-            assert_eq!(read(raw.clone()), EdgeBuilds::default(), "{raw}");
-        }
-        let fresh = serde_json::to_value(AppSettings::default()).unwrap();
-        assert!(fresh.get("edgeBuilds").is_none());
-        let on = normalize_settings(&json!({ "edgeBuilds": { "on": true } }));
-        assert_eq!(serde_json::to_value(&on).unwrap()["edgeBuilds"], json!({ "on": true }));
-        assert!(on.extra.is_empty());
     }
 
     #[test]

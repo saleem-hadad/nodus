@@ -13,9 +13,7 @@
 //! wait while it runs (RAIL-177). A rail's checks (spec 28) run in
 //! `checks.rs`, `agents.rs` and `ci.rs`; Claude chooses and changes them
 //! (`rails:draft-checks`, `rails:change-checks`, CHECK-084…CHECK-087), one
-//! run at a time a rail. A rail that lands its tickets on main (spec 30)
-//! rebases, checks and pushes each in `land.rs`, and follows CI on main
-//! after each landing in `main_ci.rs`.
+//! run at a time a rail.
 //!
 //! On a Nodus server (18 SRV-220…SRV-234) its own core steps its boards'
 //! rails, whether or not anyone's app is open; a member's app sends a
@@ -28,9 +26,7 @@ mod checks;
 mod ci;
 mod engine;
 mod guesses;
-mod land;
 mod limits;
-mod main_ci;
 mod outputs;
 mod tools;
 mod worktrees;
@@ -43,7 +39,6 @@ use std::time::{Duration, Instant};
 
 use nodus_board::geometry::Point;
 use nodus_board::rails::checks::{BEING_CHANGED, HAS_IT, RailChecksSet, SAY_WHAT, none_found};
-use nodus_board::rails::landing;
 use nodus_board::rails::setup::{BEING_SET_UP, UPDATE_FOR_SETUP};
 use nodus_board::rails::{NOT_ON_SERVERS, NewTicket, RAIL_GONE, RailPatch, RailSetUp, TicketPatch, UPDATE_THE_SERVER};
 use nodus_domain::{BoardRail, BoardTicket, Event, SessionCard, SessionStatus, Transfer, ViewEvent};
@@ -69,9 +64,6 @@ pub use nodus_actions::TicketDraft;
 /// RAIL-179: Claude's guesses at what a rail could do, as `rails:suggest`
 /// answers them.
 pub use nodus_actions::{RailGuess, RailGuesses};
-
-/// 30 LAND-050, LAND-052: what `rails:origin` answers.
-pub use land::RepoOrigin;
 
 /// How a session's turn ended on an API error (RAIL-085): its
 /// `StopFailure`'s `error` and `last_assistant_message`.
@@ -165,10 +157,6 @@ pub(crate) struct Rails {
     changing_checks: Mutex<HashSet<String>>,
     /// 28 CHECK-012…CHECK-014: tickets' runs of their rails' checks.
     checks: checks::Checks,
-    /// 30 LAND-011: pull requests asked about for landing rails.
-    merges: land::Merges,
-    /// 30 LAND-030: CI on main followed after tickets landed.
-    main_ci: main_ci::Following,
 }
 
 /// RAIL-177: a rail's draft under way, until dropped.
@@ -298,8 +286,6 @@ impl Inner {
         self.rails.closed.store(true, Ordering::SeqCst);
         // CHECK-026: they run again from the start next time.
         self.rails.checks.stop_all();
-        // LAND-030: CI on main is followed again next time.
-        self.rails.main_ci.stop_all();
     }
 
     /// Whether the app is quitting, so rails are stepped no more.
@@ -679,15 +665,9 @@ impl RailsApi<'_> {
     /// `mode: brain` starts its brain, and `mode: simple` archives it
     /// (RAIL-120, RAIL-129). `paused: false` also goes on from the usage
     /// limit (RAIL-093). It waits for the step under way, and no step runs
-    /// while a brain starts, so no ticket slips past it. 30 LAND-002: a
-    /// server's board doesn't land on main yet: refused here, without
-    /// asking the server, and by a server itself.
+    /// while a brain starts, so no ticket slips past it.
     pub async fn change(&self, project_id: &str, rail_id: &str, patch: &RailPatch) -> CommandResult<BoardRail> {
         const CHANNEL: &str = "rails:change";
-        let lands = patch.lands.is_some_and(|l| l.is_some());
-        if lands && (self.nodus.route_project(project_id).is_some() || self.nodus.inner.hosted().is_some()) {
-            return Err(CommandError::new(CHANNEL, landing::NOT_ON_SERVERS));
-        }
         if let Some(route) = self.server(CHANNEL, project_id)? {
             let (project_id, rail_id, patch) = (project_id.to_owned(), rail_id.to_owned(), as_value(patch));
             return route
@@ -1101,7 +1081,6 @@ impl RailsApi<'_> {
                     line: &asked.line,
                     from: &asked.from,
                     to: &asked.to,
-                    lands: asked.rail.lands_on_main(),
                 };
                 let checks = nodus_actions::choose_checks(&*inner.runner, &env, &repo, &ask)
                     .await
@@ -1162,12 +1141,12 @@ impl RailsApi<'_> {
                     .ok_or_else(|| CommandError::new(CHANNEL, RAIL_GONE))?;
                 let repo = self.repo(CHANNEL, project_id)?;
                 let env = self.nodus.env().await;
-                let (name, was, lands) = (asked.name.as_str(), asked.checks.as_ref(), asked.lands_on_main());
+                let (name, was) = (asked.name.as_str(), asked.checks.as_ref());
                 let failed = |err: nodus_actions::ChecksError| {
                     CommandError::new(CHANNEL, err.message(nodus_actions::ChecksRun::Change))
                 };
                 let checks = if add {
-                    let added = nodus_actions::add_check(&*inner.runner, &env, &repo, name, &words, was, lands)
+                    let added = nodus_actions::add_check(&*inner.runner, &env, &repo, name, &words, was)
                         .await
                         .map_err(failed)?;
                     let mut checks = was.cloned().unwrap_or_default();
@@ -1182,7 +1161,7 @@ impl RailsApi<'_> {
                     }
                     checks
                 } else {
-                    nodus_actions::change_checks(&*inner.runner, &env, &repo, name, &words, was, lands)
+                    nodus_actions::change_checks(&*inner.runner, &env, &repo, name, &words, was)
                         .await
                         .map_err(failed)?
                 };
@@ -1363,19 +1342,6 @@ impl RailsApi<'_> {
             .on(CHANNEL)?;
         self.changed(project_id);
         Ok(ticket)
-    }
-
-    /// `rails:origin` (30 LAND-050, LAND-052): the default branch's name
-    /// and the repository's web page, as the project's folder has them,
-    /// for the board's words and a landed ticket's commit. A server's
-    /// board has neither: its rails don't land (LAND-002).
-    pub async fn origin(&self, project_id: &str) -> CommandResult<RepoOrigin> {
-        const CHANNEL: &str = "rails:origin";
-        if self.nodus.route_project(project_id).is_some() {
-            return Ok(RepoOrigin::default());
-        }
-        let dir = self.repo(CHANNEL, project_id)?;
-        Ok(self.nodus.on_core(self.nodus.repo_origin(&dir)).await)
     }
 
     /// `rails:check-again` (28 CHECK-025): a ticket that needs the user

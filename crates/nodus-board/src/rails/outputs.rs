@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use chrono::{DateTime, Datelike, Local, TimeZone, Timelike};
 use nodus_domain::js::{slice_utf16, trim, utf16_len};
 use nodus_domain::{
-    BoardLink, BoardRail, BoardTicket, CreatedBy, PauseWhy, PrRef, RailPause, TicketResults, TicketSource,
-    TicketSourceKind, TicketStatus, Transfer,
+    BoardLink, BoardRail, BoardTicket, CreatedBy, PauseWhy, PrRef, RailPause, TicketSource, TicketSourceKind,
+    TicketStatus, Transfer,
 };
 use nodus_store::BoardState;
 use serde_json::Map;
@@ -177,8 +177,8 @@ pub fn move_ticket(board: &mut BoardState, ticket_id: &str, to_rail: &str, now: 
 /// as an arrow or a drag moves it. Its work and what it has come to stay
 /// (title, brief, done-when lines, needs, results, sessions, worktree,
 /// `passed`, `passes`); its tries, report, reason, `looked`, a dropped
-/// session's step, `startCommit`, check run and conflicts go, since they
-/// were the last rail's (CHECK-006, LAND-014).
+/// session's step, `startCommit` and check run go, since they were the
+/// last rail's (CHECK-006).
 pub fn moved_on(ticket: &mut BoardTicket, to_rail: &str, now: f64) {
     ticket.rail = to_rail.to_owned();
     ticket.x = None;
@@ -192,7 +192,6 @@ pub fn moved_on(ticket: &mut BoardTicket, to_rail: &str, now: f64) {
     ticket.step = None;
     ticket.start_commit = None;
     ticket.check_run = None;
-    ticket.conflicts = 0;
 }
 
 /// TICKET-030: a ticket off its rail, loose on the board with its chip's
@@ -241,11 +240,7 @@ pub fn copy_ticket(board: &mut BoardState, ticket_id: &str, to_rail: &str, now: 
         tries: 0,
         reason: None,
         report: None,
-        // LAND-003: a copy starts without its original's landing.
-        results: TicketResults {
-            landed: None,
-            ..original.results.clone()
-        },
+        results: original.results.clone(),
         sessions: Vec::new(),
         worktree: None,
         copied_from: Some(original.id.clone()),
@@ -256,8 +251,6 @@ pub fn copy_ticket(board: &mut BoardState, ticket_id: &str, to_rail: &str, now: 
         start_commit: None,
         check_run: None,
         passes: original.passes.clone(),
-        conflicts: 0,
-        main_ci: None,
         created_at: now,
         extra: Map::new(),
     };

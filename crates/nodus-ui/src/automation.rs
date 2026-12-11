@@ -8,8 +8,6 @@
 //! {"cmd":"core","method":"settings.update","args":[{"theme":"dark"}]}
 //! {"cmd":"core","method":"sessions.deliver","args":["<project>","<session>","text"]}   Queued | Sent
 //! {"cmd":"core","method":"sessions.write","args":["<session>","\r"]}   keys into its terminal
-//! {"cmd":"core","method":"edge.status"}              edge builds as the core has them (30); "edge.size"
-//!                                                  the edge folder's bytes
 //! {"cmd":"menu","command":"settings"}               a menu command, as the menu sends it
 //! {"cmd":"action","name":"nodus::ZoomIn"}            a GPUI action by name (a menu item's)
 //! {"cmd":"key","keystroke":"cmd-o"}                 a keystroke through GPUI
@@ -24,7 +22,6 @@
 //! {"cmd":"pinch","x":720,"y":400,"delta":0.02}     a trackpad pinch step (+ zooms in)
 //! {"cmd":"files","kind":"entered","x":700,"y":400,"paths":["/…"]}   entered | pending | submit | exited
 //! {"cmd":"emit","event":"updateStatus","payload":{"state":"ready","version":"0.9.5","current":"0.9.4"}}
-//! {"cmd":"emit","event":"edgeStatus","payload":{"offered":true,"projects":["…"],"state":{"state":"upToDate","commit":"…"}}}
 //! {"cmd":"connect","url":"http://127.0.0.1:7420","token":"…","link":["shop"]}
 //!                                                  adds a server (SRV-060) and links its projects by
 //!                                                  name or id ("link":"all" for every one); gives
@@ -85,8 +82,7 @@
 //!                                                  (RAIL-190's menu), sentences: [{rail, name,
 //!                                                  text, shows: lane | tooltip | none, hovered,
 //!                                                  parts: [{part: who | pace | does | order |
-//!                                                  rail | told | ends, bit, text, link, x, y, w,
-//!                                                  h}]}]
+//!                                                  rail | told, bit, text, link, x, y, w, h}]}]
 //!                                                  (RAIL-187's, parts as drawn in the lane; checks
 //!                                                  28 CHECK-105's), job: the rail whose What it
 //!                                                  does… is up | null, checks: {buttons: [{rail,
@@ -95,10 +91,7 @@
 //!                                                  {rail, hot, asking: add | change | null, field:
 //!                                                  {text, focused} | null, box: {x, y, w, h}, rows:
 //!                                                  [{part: before | line:<id> | ci | add | change |
-//!                                                  none | field, x, y, w, h}]} | null (CHECK-101)},
-//!                                                  landing: {branch, web, rails: [{rail, lands,
-//!                                                  footer}], tickets: [{ticket, label, chip, line,
-//!                                                  commit, commitUrl, mainCi}]} (30 LAND-050…053)}
+//!                                                  none | field, x, y, w, h}]} | null (CHECK-101)}}
 //! {"cmd":"bar"}                                   the board's prompt bar as last drawn (points):
 //!                                                  {text, target, into, open, focused, sending,
 //!                                                  takes, attached: [chips, BAR-046], pill: {x, y,
@@ -589,8 +582,6 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
             let payload = command.get("payload").cloned().unwrap_or(Value::Null);
             let event = match what {
                 "updateStatus" => Event::UpdateStatus(serde_json::from_value(payload).map_err(|e| e.to_string())?),
-                // Edge builds' status (30 EDGE-011), as the edge builder sends it.
-                "edgeStatus" => Event::EdgeStatus(serde_json::from_value(payload).map_err(|e| e.to_string())?),
                 "projectsChanged" => Event::ProjectsChanged,
                 // A session's status, as the session host reports it.
                 "status" => Event::Status {
@@ -1312,8 +1303,6 @@ async fn core(nodus: &nodus_core::Nodus, command: &Value) -> Result<Value, Strin
             Ok(Value::Null)
         }
         "updates.status" => serde_json::to_value(nodus.updates().status().await).map_err(|e| e.to_string()),
-        "edge.status" => serde_json::to_value(nodus.edge().status().await).map_err(|e| e.to_string()),
-        "edge.size" => Ok(Value::from(nodus.edge().size().await)),
         "voice.keySource" => serde_json::to_value(nodus.voice().key_source().await).map_err(|e| e.to_string()),
         "servers.list" => serde_json::to_value(nodus.servers().list().await).map_err(|e| e.to_string()),
         "servers.projects" => {

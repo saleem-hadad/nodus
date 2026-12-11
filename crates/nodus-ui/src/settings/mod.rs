@@ -7,7 +7,6 @@
 //! capture shortcut state (07) comes with the capture panel track, and until
 //! then its rows render as 0.9.4 renders them before the answer arrives.
 
-pub mod edge;
 #[cfg(target_os = "macos")]
 pub mod phones;
 pub mod preview;
@@ -166,15 +165,6 @@ pub struct SettingsDialog {
     /// Phones, while it's on show: leaving it takes the QR down (MOB-032).
     #[cfg(target_os = "macos")]
     phones: Option<Entity<phones::PhonesPane>>,
-    /// The edge folder's size, once read (30 EDGE-011), and what it was
-    /// read for: whether edge builds were on, and their state.
-    edge_size: Option<u64>,
-    edge_size_for: Option<(bool, std::mem::Discriminant<nodus_domain::EdgeState>)>,
-    /// Remove build files is under way, or what stopped it.
-    edge_removing: bool,
-    edge_error: Option<String>,
-    /// A build's clock, ticking while Updates shows it.
-    edge_tick: Option<gpui::Task<()>>,
     serial: usize,
 }
 
@@ -195,12 +185,6 @@ struct Stops {
     remove: FocusHandle,
     check: FocusHandle,
     auto_update: FocusHandle,
-    /// Edge builds (30 EDGE-011): the switch, the checkout picked, Build
-    /// now and Remove build files.
-    edge_on: FocusHandle,
-    edge_project: FocusHandle,
-    edge_build: FocusHandle,
-    edge_remove: FocusHandle,
     /// Servers: Connect to Server…, then each server's Show Projects… and
     /// Disconnect, by its id.
     connect: FocusHandle,
@@ -238,22 +222,10 @@ impl SettingsDialog {
         .detach();
         // UPD-080: the update status as it is now; changes arrive as events.
         let status_state = state.clone();
-        let updates = nodus.clone();
         cx.spawn(async move |_, cx| {
-            let status = updates.updates().status().await;
+            let status = nodus.updates().status().await;
             status_state.update(cx, |s, cx| {
                 s.update_status = Some(status);
-                cx.notify();
-            });
-        })
-        .detach();
-        // 30 EDGE-001: whether edge builds are offered, looked at afresh;
-        // changes arrive as events.
-        let edge_state = state.clone();
-        cx.spawn(async move |_, cx| {
-            let status = nodus.edge().status().await;
-            edge_state.update(cx, |s, cx| {
-                s.edge_status = Some(status);
                 cx.notify();
             });
         })
@@ -273,10 +245,6 @@ impl SettingsDialog {
             remove: cx.focus_handle(),
             check: cx.focus_handle(),
             auto_update: cx.focus_handle(),
-            edge_on: cx.focus_handle(),
-            edge_project: cx.focus_handle(),
-            edge_build: cx.focus_handle(),
-            edge_remove: cx.focus_handle(),
             connect: cx.focus_handle(),
             servers: Vec::new(),
         };
@@ -296,11 +264,6 @@ impl SettingsDialog {
             managers: Vec::new(),
             #[cfg(target_os = "macos")]
             phones: None,
-            edge_size: None,
-            edge_size_for: None,
-            edge_removing: false,
-            edge_error: None,
-            edge_tick: None,
             serial: 0,
         }
     }
@@ -413,12 +376,7 @@ impl SettingsDialog {
             }
             Section::Updates => {
                 let state = update.map(|u| &u.state);
-                let s = self.state.read(cx);
-                let held = s
-                    .settings
-                    .as_ref()
-                    .is_some_and(|settings| edge::holds_releases(settings, s.edge_status.as_ref()));
-                let busy = held || matches!(state, Some(UpdateState::Checking | UpdateState::Downloading { .. }));
+                let busy = matches!(state, Some(UpdateState::Checking | UpdateState::Downloading { .. }));
                 match state {
                     Some(UpdateState::Off { .. }) => {}
                     Some(UpdateState::Ready { .. }) => stops.push(self.stops.check.clone()),
@@ -428,7 +386,6 @@ impl SettingsDialog {
                 if loaded && !matches!(state, Some(UpdateState::Off { .. })) {
                     stops.push(self.stops.auto_update.clone());
                 }
-                stops.extend(self.edge_stops(cx));
             }
             Section::Servers => {
                 for (_, show, disconnect) in &self.stops.servers {
@@ -500,7 +457,6 @@ impl Render for SettingsDialog {
         }
         #[cfg(target_os = "macos")]
         self.sync_phones(section, cx);
-        self.sync_edge(section, cx);
         let key_value = self.key_field.read(cx).value().to_string();
         let key_blank = key_value.trim().is_empty();
         let stops = self.tab_stops(section, loaded, self.key_source, update_status.as_ref(), key_blank, cx);
@@ -515,7 +471,7 @@ impl Render for SettingsDialog {
             Section::Board => self.board(&s, &ctx),
             Section::CaptureVoice => self.capture_voice(&s, &ctx, &key_value, key_blank, window, cx),
             Section::Notifications => self.notifications(&s, &ctx),
-            Section::Updates => self.updates(&s, &ctx, update_status.as_ref(), window, cx),
+            Section::Updates => self.updates(&s, &ctx, update_status.as_ref(), cx),
             Section::Servers => self.servers(&ctx, cx),
             Section::Phones => self.phones(&ctx),
         };
@@ -1131,43 +1087,31 @@ impl SettingsDialog {
         ]
     }
 
-    /// Updates (UI-147…UI-151), and Edge builds when they're offered (30
-    /// EDGE-001).
+    /// Updates (UI-147…UI-151).
     fn updates(
         &self,
         s: &AppSettings,
         ctx: &Ctx,
         update_status: Option<&UpdateStatus>,
-        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Vec<AnyElement> {
         let t = ctx.t;
         let nodus = self.state.read(cx).nodus.clone();
-        let edge_status = self.state.read(cx).edge_status.clone();
         let status_state = update_status.map(|u| &u.state);
-        // EDGE-003: releases wait while edge builds are on.
-        let held = edge::holds_releases(s, edge_status.as_ref());
-        let busy = held
-            || matches!(
-                status_state,
-                Some(UpdateState::Checking | UpdateState::Downloading { .. })
-            );
-        // EDGE-012: `1.0.60 · edge a1b2c3d` on a copy built from main.
+        let busy = matches!(
+            status_state,
+            Some(UpdateState::Checking | UpdateState::Downloading { .. })
+        );
         let title = match update_status {
-            Some(u) => edge::version_line(&u.current, edge_status.as_ref().and_then(|e| e.edge_commit.as_deref())),
+            Some(u) => format!("Nodus {}", u.current),
             None => "Nodus ".into(),
         };
-        let text = match status_state {
-            Some(UpdateState::Idle | UpdateState::Latest | UpdateState::Error { .. }) if held => {
-                Some("Releases wait while edge builds are on.".into())
-            }
-            _ => update_status.and_then(|u| update_text(&u.state)),
-        };
+        let text = update_status.and_then(|u| update_text(&u.state));
         let update_button: Option<AnyElement> = match status_state {
-            Some(UpdateState::Ready { edge: ready, .. }) => Some(
+            Some(UpdateState::Ready { .. }) => Some(
                 button("update-install")
                     .primary()
-                    .label(edge::restart_label(ready.as_ref()))
+                    .label("Restart to Update")
                     .focus(&self.stops.check)
                     .on_click({
                         let nodus = nodus.clone();
@@ -1217,8 +1161,7 @@ impl SettingsDialog {
             );
         }
         let mut body = vec![group(None, rows, true, t).into_any_element()];
-        body.extend(self.edge_builds(s, ctx, update_status, window, cx));
-        if matches!(status_state, Some(UpdateState::Error { .. })) && !held {
+        if matches!(status_state, Some(UpdateState::Error { .. })) {
             body.push(
                 hint_el(
                     div()
@@ -1517,14 +1460,13 @@ fn switch_row(
     hint: Option<String>,
     checked: bool,
     focus: &FocusHandle,
-    patch: impl Fn(bool) -> SettingsPatch + Clone + 'static,
+    patch: fn(bool) -> SettingsPatch,
     ctx: &Ctx,
 ) -> gpui::Stateful<gpui::Div> {
     let loaded = ctx.loaded;
     let checked = checked && loaded;
     let toggle = ctx.update.clone();
     let update = ctx.update.clone();
-    let toggle_patch = patch.clone();
     div()
         .id(SharedString::from(format!("{id}-row")))
         .flex()
@@ -1533,9 +1475,7 @@ fn switch_row(
         .gap(px(16.))
         .px(px(14.))
         .py(px(11.))
-        .when(loaded, |d| {
-            d.on_click(move |_, _, cx| toggle(toggle_patch(!checked), cx))
-        })
+        .when(loaded, |d| d.on_click(move |_, _, cx| toggle(patch(!checked), cx)))
         .child(row_text(title.to_owned(), hint, ctx.t))
         .child(
             switch(id, checked)
@@ -1642,11 +1582,7 @@ pub fn update_text(state: &UpdateState) -> Option<String> {
         UpdateState::Checking => Some("Checking for updates…".into()),
         UpdateState::Latest => Some("You’re up to date.".into()),
         UpdateState::Downloading { version, percent } => Some(format!("Downloading version {version}… {percent}%")),
-        // 30 EDGE-009: an edge build is main at a commit, not a version.
-        UpdateState::Ready { edge: Some(edge), .. } => {
-            Some(format!("Main at {} is ready to install.", edge::short(&edge.commit)))
-        }
-        UpdateState::Ready { version, .. } => Some(format!("Version {version} is ready to install.")),
+        UpdateState::Ready { version } => Some(format!("Version {version} is ready to install.")),
         UpdateState::Error { message } => Some(message.clone()),
     }
 }
@@ -1749,24 +1685,10 @@ mod tests {
         );
         assert_eq!(
             update_text(&UpdateState::Ready {
-                version: "0.9.5".into(),
-                edge: None
+                version: "0.9.5".into()
             })
             .as_deref(),
             Some("Version 0.9.5 is ready to install.")
-        );
-        // 30 EDGE-009
-        assert_eq!(
-            update_text(&UpdateState::Ready {
-                version: "1.0.61".into(),
-                edge: Some(nodus_domain::EdgeBuild {
-                    commit: "a1b2c3d4e5f6".into(),
-                    count: 3,
-                    subjects: vec![]
-                })
-            })
-            .as_deref(),
-            Some("Main at a1b2c3d is ready to install.")
         );
     }
 }

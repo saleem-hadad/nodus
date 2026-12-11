@@ -126,8 +126,6 @@ jobs:
             echo "::error::A release is notarized: APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID must be set"
             exit 1
           fi
-          # Spec 30 EDGE-007: each app knows the commit it's built from, the one v<version> is tagged on.
-          export NODUS_BUILD_COMMIT="$GITHUB_SHA"
           packaging/macos/bundle.sh arm64
           packaging/macos/bundle.sh x64
           packaging/macos/dmg.sh arm64

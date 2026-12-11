@@ -10,8 +10,8 @@ use indexmap::IndexMap;
 use nodus_core::Nodus;
 use nodus_domain::focus::is_focusing;
 use nodus_domain::{
-    AppSettings, BoardSnapshot, Event, GroupPatch, MenuCommand, OpenCardRequest, Project, ProjectAction, ProjectGroup,
-    ProjectPatch, ProjectStats, ServerInfo, ServerState, ServerUpdateStatus, SettingsPatch, UpdateStatus,
+    AppSettings, BoardSnapshot, EdgeStatus, Event, GroupPatch, MenuCommand, OpenCardRequest, Project, ProjectAction,
+    ProjectGroup, ProjectPatch, ProjectStats, ServerInfo, ServerState, ServerUpdateStatus, SettingsPatch, UpdateStatus,
 };
 
 use crate::settings::Section as SettingsSection;
@@ -158,6 +158,9 @@ pub struct AppState {
     pub open_request: Option<OpenCardRequest>,
     /// How updating is going; None until the updater answers (spec 06).
     pub update_status: Option<UpdateStatus>,
+    /// How edge builds are going; None until Settings first asks (30
+    /// EDGE-011).
+    pub edge_status: Option<EdgeStatus>,
 
     /// The grid's selected folder, kept across navigation (UI-204).
     pub selected_id: Option<String>,
@@ -233,6 +236,7 @@ impl AppState {
             settings: None,
             open_request: None,
             update_status: None,
+            edge_status: None,
             selected_id: None,
             toast: None,
             toast_seq: 0,
@@ -354,6 +358,10 @@ impl AppState {
             Event::RunFinished(run) => cx.emit(StateEvent::RunFinished(run)),
             Event::UpdateStatus(status) => {
                 self.update_status = Some(status);
+                cx.notify();
+            }
+            Event::EdgeStatus(status) => {
+                self.edge_status = Some(status);
                 cx.notify();
             }
             Event::Queue { session_id, items } => {
@@ -948,6 +956,9 @@ pub fn merge_settings(settings: &mut AppSettings, patch: &SettingsPatch) {
     }
     if let Some(v) = patch.remote_control {
         settings.remote_control = v;
+    }
+    if let Some(v) = &patch.edge_builds {
+        settings.edge_builds = v.clone();
     }
     settings.merge_session_choice(patch);
 }

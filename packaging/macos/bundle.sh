@@ -20,6 +20,11 @@
 # electron-builder did): APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID.
 # Their values are never printed.
 #
+# NODUS_BUILD_COMMIT  the commit it's built from, written to Info.plist as
+#                     NodusBuildCommit, so the app knows it (spec 30
+#                     EDGE-007). The release workflow passes $GITHUB_SHA; an
+#                     edge build, the commit of main it builds.
+#
 # --no-build packages the binary already in target/<triple>/release.
 set -euo pipefail
 
@@ -62,6 +67,9 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary" "$app/Contents/MacOS/Nodus"
 sed -e "s/@VERSION@/$version/g" -e "s/@YEAR@/$year/g" "$here/Info.plist" >"$app/Contents/Info.plist"
+if [ -n "${NODUS_BUILD_COMMIT:-}" ]; then
+  /usr/bin/plutil -insert NodusBuildCommit -string "$NODUS_BUILD_COMMIT" "$app/Contents/Info.plist"
+fi
 /usr/bin/plutil -lint "$app/Contents/Info.plist" >/dev/null
 printf 'APPL????' >"$app/Contents/PkgInfo"
 cp "$root/build/icon.icns" "$app/Contents/Resources/icon.icns"

@@ -379,6 +379,10 @@ impl nodus_updater::App for CoreUpdaterApp {
             .is_some_and(|core| core.store.read(|state| state.settings.auto_update))
     }
 
+    fn edge_builds(&self) -> bool {
+        self.0.upgrade().is_some_and(|core| core.edge.holds_releases())
+    }
+
     fn live_session_count(&self) -> usize {
         self.0.upgrade().map_or(0, |core| core.host.live_session_ids().len())
     }

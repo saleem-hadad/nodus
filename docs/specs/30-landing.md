@@ -1,6 +1,6 @@
 # 30 · Landing on main
 
-Not built yet. A rail can now **land** its tickets on main instead of ending each one with a pull request. When a ticket's session reports it done, Nodus brings the ticket's branch up to date with main, runs the rail's checks on that, and pushes it to main itself. One rail then does both building and shipping: a ticket is done once it's on main. Alongside it, **edge builds** let the person building Nodus try main a few minutes after a change lands, without waiting for a release.
+Parts A (T-239) and E (T-244) are built; B, C and D aren't yet. A rail can now **land** its tickets on main instead of ending each one with a pull request. When a ticket's session reports it done, Nodus brings the ticket's branch up to date with main, runs the rail's checks on that, and pushes it to main itself. One rail then does both building and shipping: a ticket is done once it's on main. Alongside it, **edge builds** let the person building Nodus try main a few minutes after a change lands, without waiting for a release.
 
 Why: on Nodus's own board, every ticket went through a pull request that a second rail (Release) merged after about 25 minutes of CI, and every `update-branch` after a peer's merge started that wait again. Nobody reviewed those pull requests, and the second rail resolved conflicts in code it hadn't written. That's how one block got merged in twice and two identical count bumps broke main. Landing gives conflicts back to the session that wrote the code, tests each ticket on top of the one before it, and needs no pull request at all. Users stay protected by the release, which runs CI before it builds anything.
 
@@ -15,12 +15,12 @@ Decided with the user (2026-12-11):
 
 The spec has five parts, one build ticket each: **(A)** the core comes first. **(B)** Claude's words and tools, **(C)** CI on main and fixing forward, and **(D)** the board's UI each build on (A). **(E)** edge builds stands on its own and needs none of the others.
 
-Sources, as planned (new files marked so):
-- `crates/nodus-domain/src/rail.rs`: `BoardRail.lands` (`Lands`), `TicketResults.landed` (`Landed`), `CheckStep.kind` gains `rebase` and `land`, `CheckEnd` gains `conflict` and `couldntLand`, `BoardTicket.main_ci`; `DraftedRail.lands`.
-- `crates/nodus-board/src/rails/`: `mod.rs` (`RailPatch.lands`, `change_rail`, `finish_on`), `checks.rs` (`CheckPlan::of` runs on a landing rail, `new_run` adds the rebase and land steps, `end_check_run` for `conflict` and `couldntLand`), `text.rs` (`first_prompt` and `FINISH_RULES` on a landing rail, the conflict, push and CI-on-main blocks), `order.rs` (`is_ready` waits for a need's pull requests to merge), `outputs.rs` (`ticket_done` keeps `landed`), `brain.rs`, `tools.rs`.
-- `crates/nodus-core/src/rails/`: `checks.rs` (`run_checks` on a landing rail: rebase, commands, agent checks, push, all in the project's turn), `land.rs` (new: fetching, rebasing, pushing, closing pull requests), `main_ci.rs` (new, part C: following CI on main), `worktrees.rs` (`ticket_worktree` starts from main on a landing rail), `mod.rs` (`rails:change`).
+Sources (new files marked so; part A as built in T-239, the rest as planned):
+- `crates/nodus-domain/src/rail.rs`: `BoardRail.lands` (`Lands`, read leniently, and `lands_on_main`), `TicketResults.landed` (`Landed`), `BoardTicket.conflicts`, `CheckStep.kind` gains `rebase` and `land` (`CheckRun::lands`), `CheckEnd` gains `conflict` and `couldntLand`; part C's `BoardTicket.main_ci`; part B's `DraftedRail.lands`.
+- `crates/nodus-board/src/rails/`: `landing.rs` (new: LAND-002's `refusal`, the steps' and the user's words, `merged_prs`, `check_anew` when main moved, and `end_landing` with `Landing`: landed, nothing to land, a conflict's retry, couldn't land), `mod.rs` (`RailPatch.lands`, `change_rail` checks the rail as the whole patch leaves it), `setup.rs` (`rail_patch`, `settle_step`), `checks.rs` (`CheckPlan.lands`, `new_run` adds the rebase and land steps, `mark_commit` skips nothing for want of commits on a landing run, `RunEnded::Conflict`, `set_rail_checks` refuses as LAND-002 says), `text.rs` (`first_prompt` and `FINISH_RULES_LANDING` on a landing rail, `conflict_prompt`, a failed landing step's block; part C's CI-on-main blocks), `order.rs` (`Tickets::knowing_merged`, `unmerged`, `is_ready`), `outputs.rs` (a copy starts without `landed`, moving on forgets `conflicts`), `brain.rs`, `tools.rs`.
+- `crates/nodus-core/src/rails/`: `checks.rs` (`run_checks` hands a landing run to `land.rs`; `run_commands` in a turn the run holds; `check_run_ended`), `land.rs` (new: fetching, rebasing, pushing, the landing run in the project's turn, closing pull requests, and LAND-011's `gh pr view`s, `Merges`), `agents.rs` (`run_agents` on a landing run), `engine.rs` (`start_ready` knows merged pull requests; `work_fresh` tells a moved-in worktree where it lands), `main_ci.rs` (new, part C: following CI on main), `worktrees.rs` (`ticket_worktree` starts from main on a landing rail), `mod.rs` (`rails:change`).
 - `crates/nodus-tools/src/schema.rs`: `create_rail`'s `lands`, the descriptions that say a ticket "opens a pull request".
-- `crates/nodus-actions/src/`: `rail_draft.rs`, `checks_draft.rs`, `check_agent.rs`, `ticket_draft.rs` (their words about pull requests).
+- `crates/nodus-actions/src/`: `check_agent.rs` (part A: `AgentAsk.report` and `AGENT_LANDING_SYSTEM_PROMPT`); `rail_draft.rs`, `checks_draft.rs`, `ticket_draft.rs` (part B: their words about pull requests).
 - `crates/nodus-ui/src/board/`: `rails.rs` (`Ends with` in the rail's menu), `rail_sentence.rs`, `cards/rail.rs` (steps, the commit chip, CI on main), `cards/ticket.rs` (state lines), `rail_lane.rs`.
 - Part E: `crates/nodus-updater/src/updater.rs` (`stage_local`, `verify` for a local copy), `crates/nodus-core/src/edge.rs` (new: the edge builder), `crates/nodus-domain/src/update.rs` (`UpdateState::Ready` with `edge`), `crates/nodus-store` settings (`edgeBuilds`), `crates/nodus-ui/src/settings/mod.rs` and `shell/title_bar.rs`, `packaging/macos/bundle.sh` and `Info.plist` (`NodusBuildCommit`), `.github/workflows/release.yml` (sets it).
 - `.github/workflows/ci.yml`: pushes to main stop cancelling each other (LAND-034).
@@ -29,44 +29,45 @@ Sources, as planned (new files marked so):
 
 ### Data
 
-- **LAND-001** `BoardRail` (RAIL-001) gains `lands`, written after `checks`. It's `"main"` when the rail lands its tickets, and left out when its tickets end with a pull request, as before. A copy of Nodus from before keeps the field it doesn't know (`extra`) and treats the rail as a pull-request rail.
+- **LAND-001** `BoardRail` (RAIL-001) gains `lands`, written after `checks`. It's `"main"` when the rail lands its tickets, and left out when its tickets end with a pull request, as before. A copy of Nodus from before keeps the field it doesn't know (`extra`) and treats the rail as a pull-request rail. A value this version can't read is taken as none, as SHAPE-022's style keys are, so the rail stays readable. Only a `fresh` rail lands (`lands_on_main`): a `session` or `none` rail that a copy from before left with `lands` ends with pull requests.
 - **LAND-002** `rails:change`'s patch takes `lands`: `"main"` or `null`. Turning landing on fails, leaving the rail as it was, when:
   - the rail has no command that runs here (CHECK-004: not `off`, not `ciOnly`): `A rail that lands on main needs checks first`;
   - its processor isn't `fresh` (RAIL-069): `Only a rail with a fresh session per ticket lands on main`;
   - it's on a server's board (CHECK-134): `Rails on a server don't land on main yet`.
   
-  On a landing rail, a checks change that would leave no command that runs here also fails with `A rail that lands on main needs checks first`. ⌘Z's patch (RAIL-186) carries `lands` like any other field.
-- **LAND-003** `TicketResults` (TICKET-001) gains `landed`: `Landed { commit, branch, commits, at }`. `commit` is the main commit the push left, `branch` is the default branch's name, `commits` are the ticket's commits that went on, oldest first (at most 50), and `at` is when (ms). It's kept wherever the ticket goes. A copy (RAIL-104) starts without it.
-- **LAND-004** `CheckStep.kind` (CHECK-006) gains `rebase` (label `Up to date with main`) and `land` (label `Land on main`). `CheckEnd` gains:
-  - `conflict`: the ticket's commits conflict with main. It goes back to its session without spending a try (LAND-012).
+  On a landing rail, a checks change that would leave no command that runs here also fails with `A rail that lands on main needs checks first`, and so does Claude's checks (CHECK-087); a processor change away from `fresh` fails with `Only a rail with a fresh session per ticket lands on main`. The refusals are checked on the rail as the whole patch leaves it, so ⌘Z's patch (RAIL-186), which carries `lands` like any other field (`rail_patch`, `settle_step`), can put checks and landing back together. A patch that fails changes nothing, the other fields it had included (changed in T-239: before, a checks change past 20 lines kept the fields applied ahead of it). The app refuses a server's board without asking the server, and a server refuses it too.
+- **LAND-003** `TicketResults` (TICKET-001) gains `landed`: `Landed { commit, branch, commits, at }`. `commit` is the main commit the push left, `branch` is the default branch's name, `commits` are the ticket's commits that went on, oldest first (the first 50), and `at` is when (ms). It's kept wherever the ticket goes. A copy (RAIL-104) starts without it. One this version can't read is taken as none. `BoardTicket` gains `conflicts` (left out at 0): how often its commits conflicted with main on this rail (LAND-014). It goes back to 0 as the ticket lands, moves on (RAIL-103) or is retried by the user (RAIL-084), and a copy starts at 0.
+- **LAND-004** `CheckStep.kind` (CHECK-006) gains `rebase` (id `rebase`, label `Up to date with main`, text `git rebase origin/main`) and `land` (id `land`, label `Land on main`, text `git push origin HEAD:refs/heads/main`), first and last among a run's `steps`. A run is begun with `main` in them, and the core names the default branch by its real name as it learns it. A failed `rebase` keeps its words in `reason` (uncommitted changes) or the conflicting files in `tail`; a failed `land` keeps its words in `reason` and git's last lines in `tail`. `CheckEnd` gains:
+  - `conflict`: the ticket's commits conflict with main. It goes back to its session without spending a try (LAND-014).
   - `couldntLand`: git refused the push for a reason that isn't main moving. The ticket needs the user (LAND-014).
   
   A copy of Nodus from before reads an unknown kind or end as SHAPE-030's lenient records do.
 
 ### A ticket on a landing rail
 
-- **LAND-010** **Where it starts.** A ticket's worktree on a landing rail starts from `origin/<default>` after a fetch. RAIL-072's stacking doesn't apply, because a need on a landing rail is done only once it's on main. A ticket that comes in with a worktree of its own (moved from another rail, RAIL-103) keeps it, and landing rebases it.
-- **LAND-011** **Waiting for needs from elsewhere.** A ticket on a landing rail whose need is done on a pull-request rail, but whose pull requests aren't all merged, isn't ready (`order.rs` `is_ready`). Its state line reads `Waiting for #212 to merge`. Merged is what the drawer already knows (`drawer.rs` `refresh_prs`), or a `gh pr view` at most every 2 minutes.
+- **LAND-010** **Where it starts.** A ticket's worktree on a landing rail starts from `origin/<default>` after a fetch (`git fetch origin <default>`, each time, not RAIL-073's once a minute). RAIL-072's stacking doesn't apply, because a need on a landing rail is done only once it's on main. A ticket that comes in with a worktree of its own (moved from another rail, RAIL-103) keeps it, and landing rebases it.
+- **LAND-011** **Waiting for needs from elsewhere.** A ticket on a landing rail whose need is done on a pull-request rail, but whose pull requests aren't all merged, isn't ready (`order.rs` `is_ready`). What it waits for (`unmerged`) is its needs' `results.prs`, a need's copies' among them, unless the need or a copy of it landed; a need with none holds nothing up. Its state line reads `Waiting for #212 to merge` (part D). Merged is what the board's cards already know (`drawer.rs` `refresh_prs`, DRAWER-012), or a `gh pr view <url> --json state` in the project's folder at most every 2 minutes for each, asked at a step of the rails but apart from it, the rails stepped again when one was merged.
 - **LAND-012** **What its session is told.** On a landing rail, RAIL-061's worktree sentence becomes:
   
   > You're in a worktree of your own, on the branch {branch}, which starts from origin/{default}. Work only on this ticket. When it's done, commit your work on this branch, with the ticket's number at the end of each commit's subject, like `Show the rail's pace (T-41)`. Don't push and don't open a pull request: once you call finish_ticket, Nodus runs the rail's checks and lands your commits on {default} itself.
   
-  `FINISH_RULES` leaves out the pull request's URL on a landing rail, and CHECK-032's checks section doesn't mention CI on a pull request.
+  `{default}` is the start's name without `origin/`. A ticket that came with a worktree of its own is told it starts from `origin/<default>` too, since landing rebases it there, and RAIL-061's `This ticket already has …: push to that branch` is left out. `FINISH_RULES` leaves out the pull request's URL on a landing rail (`FINISH_RULES_LANDING`), and CHECK-032's checks section doesn't mention CI on a pull request, nor `ciOnly` commands, which count for CI only.
 - **LAND-013** **The landing run.** When its session reports it done, a ticket on a landing rail becomes `checking` (CHECK-005). LAND-002 makes sure there's always a command to run. Its run is, in order:
   1. **Up to date with main** (`rebase`):
-     - `git fetch origin <default>`.
+     - A rebase a run left mid-way (the app quit) is aborted first.
+     - `git fetch origin <default>`. Without an `origin` to land on (`origin/HEAD`, or the worktree's base on `origin`), or when the fetch fails, the step couldn't run: the ticket needs the user with `Checks couldn't run: Up to date with main` (CHECK-021, no try spent; `Check again` runs it anew).
      - The worktree must have no changes to tracked files (`git status --porcelain --untracked-files=no`). If it has some, the step fails as a failed try, with `Uncommitted changes in: <files>. Commit them or undo them.` Untracked files are ignored, since they're never pushed.
      - Then `git rebase origin/<default>`.
-     - With no commits ahead of `origin/<default>` after the rebase, the rest is skipped and the ticket is done with `Nothing to land`, as CHECK-017's "no commits on this rail" is.
-     - A conflict: `git rebase --abort`, and the run ends `conflict` (LAND-012's retry), with the conflicting files in the step's `tail`.
+     - With no commits ahead of `origin/<default>` after the rebase, the rest is skipped, with `nothing to land` as each step's `reason`, and the ticket is done, as CHECK-016's "no commits on this rail" is. That CHECK-016 skip doesn't apply on a landing run: what goes on main is checked, even when it was all committed on an earlier rail.
+     - A conflict: `git rebase --abort`, and the run ends `conflict` (LAND-014's retry), with the conflicting files in the step's `tail`. A rebase that fails otherwise is aborted too, and the step couldn't run.
   2. **The Before line and the commands** (CHECK-010…), on the rebased commit.
-  3. **The agent checks** (part C of spec 28), on the rebased commit. On a landing rail they read the diff `origin/<default>..HEAD` and the ticket's report instead of a pull request.
+  3. **The agent checks** (part C of spec 28), on the rebased commit. On a landing rail they read the diff `origin/<default>..HEAD` and the ticket's report instead of a pull request: CHECK-063's system prompt says `A Claude Code session did a ticket in this worktree, and Nodus lands its commits on the default branch once its checks pass.` and judges from `the changes against the default branch (git diff), the files, and the session's report`; CHECK-064's base is `origin/<default>`, and its last section is `It lands on the default branch without a pull request. Its session reported:` and the report's summary (cut to 8000 units), or that first sentence alone with no summary.
   4. **Land on main** (`land`):
-     - `git fetch origin <default>`.
-     - If main moved since step 1, rebase again. If that brought in commits, steps 2 and 3 run again on the new commit.
+     - `git fetch origin <default>`. A fetch that fails here makes `Land on main` couldn't run.
+     - If main moved since step 1, rebase again. If that brought in commits, steps 2 and 3 run again on the new commit (`check_anew`: the Before line, commands and agent checks pending again). A conflict now ends the run `conflict`, with the files in this step's `tail`.
      - Then `git push origin HEAD:refs/heads/<default>`, never forced.
      - A push refused as not a fast-forward goes back to the fetch.
-     - After three rounds without a push, the run ends `couldntLand` with `Main kept moving`.
+     - After three rounds without a push, the run ends `couldntLand` with `Main kept moving` (the default branch's name, capitalized).
   
   The whole run holds the project's checks turn (spec 28's per-project mutex, `Checks.turns`), so two tickets of one project never land at the same time, and each is checked on top of the one before. The rails step lock (`Rails.step`) is never held while git or a command runs. A ticket waiting for the turn reads `Waiting to land · after T-42`. CI on a pull request (part B of spec 28) never runs on a landing rail. There, `ci` means CI on main after landing (part C).
 - **LAND-014** **How the run ends.**
@@ -74,12 +75,12 @@ Sources, as planned (new files marked so):
   - `failed`: a command or an agent check failed, or there were uncommitted changes. It's a failed try, as in CHECK-020.
   - `conflict`: back to its session, with no try spent. The retry reads:
     
-    > Main moved since you started, and your commits conflict with it in: {files}. Run git rebase origin/{default}, resolve each conflict keeping both what main changed and what this ticket does, run the checks, and call finish_ticket again.
+    > [Nodus] T-41 isn't finished: main moved since you started, and your commits conflict with it in: {files}. Run git rebase origin/{default}, resolve each conflict keeping both what main changed and what this ticket does, run the checks, and call finish_ticket again.
     
-    The third conflict on one ticket makes it need the user instead: `Kept conflicting with main`.
-  - `couldntLand`: the ticket needs the user, with git's last lines. For example, branch protection that only takes pull requests: `Couldn't push to main: <git's words>`. The rail's footer suggests `End with a pull request instead`.
+    It opens as RAIL-081's retry does, so RAIL-068 knows the turn is the ticket's; `main` is the default branch's name throughout. It's delivered into its latest session, resumed when it isn't running, and the ticket is `working` again with its `tries` as they were. The third conflict on one ticket (`conflicts`) makes it need the user instead: `Kept conflicting with main`. With its session gone from the board, it needs the user with `Conflicts with main in: {files}`. Its rail's brain hears of a conflict only with part B (LAND-022).
+  - `couldntLand`: the ticket needs the user, with git's last lines on its `land` step. For example, branch protection that only takes pull requests: `Couldn't push to main: <git's words>`, git's words being what the remote said (its `remote:` lines) and the reason it gave the ref (`pre-receive hook declined`), up to 300 units. The rail's footer suggests `End with a pull request instead` (part D).
   - `couldntRun` (a command that isn't there): as in CHECK-021.
-- **LAND-015** **Pull requests left open.** A ticket that still has open pull requests from its branch (it came from a pull-request rail, say) gets them closed once it lands, through `gh pr close <n> --comment "Landed on main as <sha7> by Nodus (T-41)."`. Then its remote branch is deleted, unless an open pull request is based on it. Neither failing changes the ticket: a line goes in the app log (PLAT-142).
+- **LAND-015** **Pull requests left open.** A ticket that still has open pull requests from its branch (it came from a pull-request rail, say) gets them closed once it lands, through `gh pr close <url> --comment "Landed on main as <sha7> by Nodus (T-41)."`. Its pull requests are those CHECK-040 gathers (its report's, its results', its sessions' cards'), each read with `gh pr view <url> --json state,headRefName`; those whose head is its branch are its branch's. When one was, its remote branch is deleted (`git push origin --delete <branch>`), unless an open pull request is based on it (`gh pr list --base <branch> --state open`). All of it happens after the run's end, outside the rails' step. Neither failing changes the ticket: a line goes in the app log (PLAT-142).
 - **LAND-016** **Afterwards.** The ticket's local branch has nothing that isn't on main, so RAIL-075/076 retire it with its worktree as before. A landing rail never pushes a ticket's branch, so there's nothing on the remote to clean up.
 
 ## Part B · Claude's words and tools
@@ -182,7 +183,7 @@ Not app behavior: how Nodus's own board switches over once parts A–D ship and 
 
 ## Not covered yet
 
-- Rails on a server's board: checks don't run there yet (CHECK-134).
+- Rails on a server's board: checks don't run there yet (CHECK-134), so they don't land either (LAND-002).
 - A `session` rail (one session for every ticket) landing.
 - Agent checks that judge pictures: on a landing rail they see the diff and the report, not a pull request's pictures.
 - Landing on a branch other than the default.

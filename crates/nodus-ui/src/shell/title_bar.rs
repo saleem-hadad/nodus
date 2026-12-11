@@ -36,9 +36,9 @@ pub fn title_bar(state: &Entity<AppState>, actions: Vec<AnyElement>, window: &mu
         })
         .collect();
     let open_project = s.route.project_id().map(str::to_owned);
-    let ready = match &s.update_status {
+    let ready_version = match &s.update_status {
         Some(status) => match &status.state {
-            UpdateState::Ready { version, edge } => Some((version.clone(), edge.clone())),
+            UpdateState::Ready { version, .. } => Some(version.clone()),
             _ => None,
         },
         None => None,
@@ -288,23 +288,17 @@ pub fn title_bar(state: &Entity<AppState>, actions: Vec<AnyElement>, window: &mu
             .child(switch("titlebar-focus-switch", focus_mode).on_change(move |checked, _, cx| toggle(checked, cx)))
     });
 
-    let update_button = ready.map(|(version, edge)| {
+    let update_button = ready_version.map(|version| {
         let state = state.clone();
-        // 30 EDGE-009: an edge build is main at a commit.
-        let what = match &edge {
-            Some(edge) => format!("Main at {}", crate::settings::edge::short(&edge.commit)),
-            None => format!("Nodus {version}"),
-        };
         let tip = if platform.is_mac() {
-            format!("{what} is ready. Sessions keep running while Nodus restarts.")
+            format!("Nodus {version} is ready. Sessions keep running while Nodus restarts.")
         } else {
-            format!("{what} is ready. Restarting stops the sessions; you can resume them after.")
+            format!("Nodus {version} is ready. Restarting stops the sessions; you can resume them after.")
         };
         button("titlebar-update")
             .primary()
             .icon(Icon::RotateCw, 14., 2.2)
-            // EDGE-009: `Restart · 3 changes` for an edge build.
-            .label(crate::settings::edge::restart_label(edge.as_ref()))
+            .label("Restart to Update")
             .tooltip(tip)
             // UI-108
             .on_click(move |_, _, cx| {

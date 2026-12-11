@@ -48,6 +48,10 @@ pub struct AppSettings {
     /// EDGE-002). Added after 1.0.61 and written only once it's set.
     #[serde(default, skip_serializing_if = "EdgeBuilds::is_unset")]
     pub edge_builds: EdgeBuilds,
+    /// Count which features get used (29 USAGE-002). Added after 1.0.63
+    /// and written only when off, as `wheelZoom` is.
+    #[serde(default = "on", skip_serializing_if = "is_on")]
+    pub count_usage: bool,
     /// Settings this version doesn't know, written back as they were read.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -68,6 +72,7 @@ impl Default for AppSettings {
             wheel_zoom: true,
             remote_control: false,
             edge_builds: EdgeBuilds::default(),
+            count_usage: true,
             extra: Map::new(),
         }
     }
@@ -169,6 +174,10 @@ pub struct SettingsPatch {
     /// Edge builds, whole (30 EDGE-002).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edge_builds: Option<EdgeBuilds>,
+    /// USAGE-002: turning it off deletes the queue and the install id
+    /// (USAGE-009).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count_usage: Option<bool>,
     /// The prompt bar's model for new sessions, a [`SessionModel`] alias;
     /// an empty string is Claude Code's default (MODEL-020).
     #[serde(skip_serializing_if = "Option::is_none")]

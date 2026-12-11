@@ -276,8 +276,17 @@ impl SessionsApi<'_> {
     /// Rejects `That session is no longer on the board`, and `It’s waiting
     /// for your answer. Open it to reply.` while it waits on a question.
     /// It takes the place of a `Continue.` the session waits for (16
-    /// QUEUE-017).
+    /// QUEUE-017). Counted in the day's prompts (29 USAGE-032).
     pub async fn send(&self, project_id: &str, session_id: &str, text: &str) -> CommandResult<()> {
+        self.send_from_app(project_id, session_id, text).await?;
+        self.nodus.usage().prompted();
+        Ok(())
+    }
+
+    /// [`SessionsApi::send`] for the app's own message (`Continue.`, a
+    /// rail's or coordinator's prompt), which isn't the user's prompt
+    /// (USAGE-032).
+    pub(crate) async fn send_from_app(&self, project_id: &str, session_id: &str, text: &str) -> CommandResult<()> {
         if let Some(route) = self.nodus.route_project(project_id) {
             let (project_id, session_id, text) = (project_id.to_owned(), session_id.to_owned(), text.to_owned());
             return route
@@ -633,13 +642,27 @@ impl SessionsApi<'_> {
     /// so it goes when the turn ends (QUEUE-005); otherwise sent as
     /// [`SessionsApi::send`] does: typed in, or resuming the session with it.
     /// A server session is busy as its card last was (QUEUE-013), and its
-    /// server queues the text.
+    /// server queues the text. Counted in the day's prompts, as it's queued
+    /// or sent (29 USAGE-032).
     pub async fn deliver(&self, project_id: &str, session_id: &str, text: &str) -> CommandResult<Delivery> {
+        let delivery = self.deliver_from_app(project_id, session_id, text).await?;
+        self.nodus.usage().prompted();
+        Ok(delivery)
+    }
+
+    /// [`SessionsApi::deliver`] for the app's own message, which isn't the
+    /// user's prompt (USAGE-032).
+    pub(crate) async fn deliver_from_app(
+        &self,
+        project_id: &str,
+        session_id: &str,
+        text: &str,
+    ) -> CommandResult<Delivery> {
         if self.busy(session_id) {
             self.enqueue(session_id, text).await?;
             return Ok(Delivery::Queued);
         }
-        self.send(project_id, session_id, text).await?;
+        self.send_from_app(project_id, session_id, text).await?;
         Ok(Delivery::Sent)
     }
 

@@ -26,6 +26,7 @@ nodus-store.workspace = true
 nodus-tools.workspace = true
 nodus-transcripts.workspace = true
 nodus-updater.workspace = true
+nodus-usage.workspace = true
 nodus-views.workspace = true
 nodus-visual.workspace = true
 nodus-voice.workspace = true

@@ -470,6 +470,14 @@ fn settings() {
     ));
     assert!(phone.remote_control && !AppSettings::default().remote_control);
     round_trip::<SettingsPatch>(r#"{"remoteControl":true}"#);
+    // Counting (USAGE-002) is written only when it's turned off.
+    let off: AppSettings = round_trip(concat!(
+        r#"{"theme":"system","autoUpdate":true,"notify":true,"dockBadge":true,"pinProjectRail":false,"#,
+        r#""focusFeature":false,"focusMode":false,"capture":true,"countUsage":false}"#
+    ));
+    assert!(!off.count_usage && AppSettings::default().count_usage);
+    assert!(json::from_str::<AppSettings>(&written).unwrap().count_usage);
+    round_trip::<SettingsPatch>(r#"{"countUsage":false}"#);
     round_trip::<SettingsPatch>(r#"{"theme":"light","autoUpdate":false}"#);
 }
 

@@ -1,6 +1,6 @@
 # 29 · Usage
 
-Not built yet (T-223 to T-229). Nodus counts which of its features get used, so we can see what people rely on and what hardly anyone touches, without sending anything anyone typed, said or made. Counts go to PostHog's EU cloud. A PostHog dashboard and a **Feature usage** view on the board read them, and a feature hardly anyone tries becomes an idea ticket.
+Part A is built (T-223); parts B to D aren't yet (T-224 to T-229), so nothing is recorded but `app_daily` and nothing is sent, since the note never shows. Nodus counts which of its features get used, so we can see what people rely on and what hardly anyone touches, without sending anything anyone typed, said or made. Counts go to PostHog's EU cloud. A PostHog dashboard and a **Feature usage** view on the board read them, and a feature hardly anyone tries becomes an idea ticket.
 
 Counting is on by default. A note in the corner of the board says so the first time, with **Turn off** right there, and nothing leaves the machine before that note has been on screen. Settings › Privacy has the switch, `DO_NOT_TRACK` turns it off, and so does every build that isn't a release.
 
@@ -11,8 +11,9 @@ Only two events are ever sent: `app_daily`, once a day, with a few counts in ran
 The spec has five parts, one or more build tickets each, in this order: **(A)** the core: rules, the install id, the queue, the sender and `app_daily` (T-223); **(B)** `feature_used` (T-226 sessions, bar, voice and Claude's tools; T-227 the board, views, pages and docs; T-228 rails, longer work, card extras and the app); **(C)** the note and Settings › Privacy (T-225); **(D)** the docs (T-224, before the note, so no release shows the note while the README still says nothing leaves the machine). A What's new slide (T-229) says it shipped. Setting up PostHog itself (the EU project, "Discard client IP data", the billing limit, the repository variable, the dashboard and the board view) isn't code and isn't in this spec.
 
 Sources, as planned (new files marked so):
-- `crates/nodus-usage` (new, L4, no UI): the enums `Feature`, `Via`, `Kind`, `By` and `BoardKind`, and the `app_daily` ranges; an event's JSON; the once-a-minute rule; the queue; the sender. Its tests: every value (USAGE-014) and the docs (USAGE-212).
-- `crates/nodus-core`: `UsageApi` on `Nodus` (`record`, `notice_seen`, the state the UI reads, USAGE-020), the off rules, the install id, `app_daily`'s counts, and the day's open time and prompts.
+- `crates/nodus-usage` (L4, no UI): the enums `Feature`, `Via`, `Kind`, `By` and `Board`, which `via` and `kind` each feature takes, and the `app_daily` ranges (`values.rs`, `daily.rs`); an event's JSON and the `Machine` it names (`event.rs`); the once-a-minute rule (`minute.rs`); the queue (`queue.rs`); the sender (`send.rs`, `Outbox`); the key, the host and the process's rules (`setup.rs`, `Setup`). Its tests: every value against this spec (`tests/values.rs`, USAGE-014), and later the docs (USAGE-212).
+- `crates/nodus-core` `usage.rs`: `UsageApi` on `Nodus` (`record`, `notice_seen`, `prompted`, `state`, USAGE-020), the off rules, the install id, `app_daily`'s counts, and the day's open time and prompts. `tests/usage.rs` runs a core against a stub of `/batch/`.
+- `crates/nodus-platform` `app.rs`: `os_major_version` (USAGE-013).
 - `crates/nodus-domain/src/settings.rs`: `AppSettings.count_usage` and `SettingsPatch`'s. `crates/nodus-store/src/state.rs`: `State.usage`.
 - `crates/nodus-ui`: the helper that records with `by: you` and works out `board` (USAGE-051), every place in part B, `settings/mod.rs` (the Privacy section) and the note (new, part C).
 - `crates/nodus-tools/src/server.rs`: Claude's side, all in `McpServer::call_tool` (USAGE-170).
@@ -33,7 +34,7 @@ Paths in part B are relative to `crates/nodus-ui/src` unless they name a crate. 
   - Settings › Privacy shows why (USAGE-201).
 - **USAGE-004** **The key.** PostHog's project key is compiled in: `option_env!("NODUS_POSTHOG_KEY")`, as `NODUS_PACKAGED` is (`nodus-platform` `app.rs`). Only `release.yml`'s steps that build the app get it, from the repository's Actions variable `POSTHOG_PROJECT_KEY`; `nodus-server`'s build never does. A build with no key, or an empty one (every dev build, every fork, any release before the variable exists), never counts. The host is compiled in too: `https://eu.i.posthog.com`.
 - **USAGE-005** **Automation and CI.** With `NODUS_AUTOMATION` (decision D11's test driver) or `CI` set to anything but `""`, counting is off: the e2e harness, the release smoke test and CI never send. Tests turn it back on only with `NODUS_USAGE_URL`, a stub server's address: events then go to `<NODUS_USAGE_URL>/batch/` with `NODUS_USAGE_KEY` as the key (or the compiled one), and this rule and USAGE-004 don't apply. The switch, `DO_NOT_TRACK` and the note still do.
-- **USAGE-006** **Servers.** `nodus serve` (18) never counts. The app counts what its own user does on a server board, as `board: server` (USAGE-051). Claude's tool calls on a server board run on the server, so they aren't counted, and neither are schedules that run there.
+- **USAGE-006** **Servers.** A core counts only when it's given a `Setup` (`NodusConfig::usage`): the app gives its own process's (`Setup::from_process`, in `nodus-ui` `app.rs`), and a core with none counts nothing, as `nodus serve`'s and tests' don't give one. A server's core never counts even with one (`hosting` set). So `nodus serve` (18) never counts. The app counts what its own user does on a server board, as `board: server` (USAGE-051). Claude's tool calls on a server board run on the server, so they aren't counted, and neither are schedules that run there.
 - **USAGE-007** **The note first.** Events recorded before the note has been on screen wait in the queue, and the sender sends nothing until `usage.noticeSeenAt` is set (USAGE-191). A note turned off deletes them (USAGE-009).
 
 ### The install id
@@ -43,7 +44,7 @@ Paths in part B are relative to `crates/nodus-ui/src` unless they name a crate. 
 
 ### The queue and the sender
 
-- **USAGE-010** **The queue** is `<userData>/usage/queue.jsonl`: one event a line, as it will be sent (USAGE-013), appended as it's recorded, its folder made as needed. It holds at most 2,000 events, dropping the oldest first. It outlives a quit and a crash, so what was recorded offline or just before quitting is sent later. It holds nothing but events.
+- **USAGE-010** **The queue** is `<userData>/usage/queue.jsonl`: one event a line, as it will be sent (USAGE-013), appended as it's recorded, its folder made as needed. It holds at most 2,000 events, dropping the oldest first: past 2,000 it's cut to the newest 1,950, so it isn't written again whole for every event after. Sent events are taken out by their `uuid`, and a line that isn't an event (cut short by a crash) is skipped and dropped. It outlives a quit and a crash, so what was recorded offline or just before quitting is sent later. It holds nothing but events.
 - **USAGE-011** **The sender** POSTs `{ "api_key": <key>, "batch": [<events>] }` to `<host>/batch/`, written through `nodus_domain::json`, with the workspace's `reqwest` (as `nodus-feedback`'s `send.rs` does) and a 10 s timeout. No cookies, and no headers but `Content-Type: application/json`.
   - A batch is the oldest 50 events at most. It goes every 60 s while there are events, or as soon as 50 are queued, and once more as the app quits, given at most 2 s.
   - Any 2xx takes the batch's events out of the queue.
@@ -57,10 +58,10 @@ Paths in part B are relative to `crates/nodus-ui/src` unless they name a crate. 
 - **USAGE-013** An event is `{ "event", "distinct_id", "timestamp", "uuid", "properties" }`: `event` is `app_daily` or `feature_used`, `distinct_id` the install id, `timestamp` when it was recorded (ISO 8601, UTC, milliseconds), `uuid` a random UUID v4 so a batch sent twice counts once. Every event's `properties` hold, besides its own:
   - `app_version`: the app's version, as `1.0.52`;
   - `os`: `macos` or `windows`;
-  - `os_version`: the major number only: macOS's (`15`, `26`), or `10` or `11` on Windows (11 from build 22000 on);
+  - `os_version`: the major number only, as a string: macOS's (`15`, `26`), or `10` or `11` on Windows (11 from build 22000 on);
   - `arch`: `arm64` or `x86_64`;
   - `$geoip_disable`: `true`.
-  Nothing else: no `$ip`, no person properties, no device name, no locale, no screen size. PostHog's project discards the client's IP too ("Discard client IP data", set in PostHog).
+  Nothing else: no `$ip`, no person properties, no device name, no locale, no screen size. Off macOS and Windows, or on another chip, nothing is counted. PostHog's project discards the client's IP too ("Discard client IP data", set in PostHog).
 - **USAGE-014** **Fixed values only.** Every property's value is one listed in this spec, written from a Rust enum's own name (`snake_case`, as listed), or a number range from a fixed list, never from `Debug`, an error's words, or anything a person or Claude wrote. A test builds every value of every enum and every range and fails on any property key or value this spec doesn't list (T-223).
 
 ### state.json
@@ -75,9 +76,10 @@ Paths in part B are relative to `crates/nodus-ui/src` unless they name a crate. 
 ### The core's API
 
 - **USAGE-020** `UsageApi` on `Nodus` (`nodus.usage()`):
-  - `record(feature, via, kind?, by, board)`: one `feature_used` (part B), subject to USAGE-001, USAGE-007 and USAGE-012;
+  - `record(feature, via, kind?, by, board)`: one `feature_used` (part B), subject to USAGE-001, USAGE-007 and USAGE-012. A `via` or `kind` part B doesn't list for the feature isn't recorded (and fails a debug build);
   - `notice_seen()`: the note has been on screen (USAGE-191);
-  - a state the UI reads: on; off by `DO_NOT_TRACK`; off otherwise; and whether the note is due (USAGE-190).
+  - `prompted()`: a prompt the core doesn't send itself, for USAGE-032;
+  - `state()`, what the UI reads (`UsageState`): `on`; `do_not_track`; and `note_due` (USAGE-190). It waits for the login shell's environment.
   Turning the switch goes through settings (USAGE-002), and the core does USAGE-008 or USAGE-009 as `countUsage` changes.
 
 ## Part A · `app_daily`
@@ -85,6 +87,8 @@ Paths in part B are relative to `crates/nodus-ui/src` unless they name a crate. 
 - **USAGE-030** `app_daily` is recorded once a day: at launch, at a wake, or while the app runs, the first time the local date isn't `lastDaily` (checked at launch, at each wake, and once a minute). `lastDaily` then becomes today. It tells of the last day the app was open (`usage.day`) and of the app as it is now. With no earlier day recorded (a new install, or the first day after counting was turned on), `hours_open` and `prompts` are left out.
 - **USAGE-031** `hours_open`: how long the app was open on the last day it was open, counted while it runs and the machine is awake: `<1` (under an hour), `1-4` (1 hour up to 4), `4-8` (4 up to 8), `8+`.
 - **USAGE-032** `prompts`: how many messages you sent into sessions that day, from a chat's composer (Return, ⌘Return, `Send now`, and a queued message when it's queued) and from the bar (into a session or a new one): `0`, `1-10`, `11-50`, `51-200`, `201+`. Keys typed into a terminal, captures and Claude's own messages aren't prompts. Prompts aren't counted one by one anywhere else.
+  - The core counts every message `SessionsApi::send` and `SessionsApi::deliver` take (the chat, the bar into a session, a selection's answer bubble), once each, when it's sent or queued. The app's own messages (`Continue.`, a rail's and a coordinator's prompts) go through `send_from_app` and `deliver_from_app`, which don't count.
+  - A new session the bar starts with a prompt goes through `SessionsApi::create`, which other callers share, so the bar calls `UsageApi::prompted` for it (T-226).
 - **USAGE-033** `cards`: the session cards, Claude's and terminals, on every laptop board, archived ones left out: `0`, `1-5`, `6-20`, `21-50`, `51+`.
 - **USAGE-034** `projects`: laptop projects: `1` (one, or none yet on a new install), `2-5`, `6+`.
 - **USAGE-035** `server_projects`: projects on Nodus servers this app has: `0`, `1`, `2+`.

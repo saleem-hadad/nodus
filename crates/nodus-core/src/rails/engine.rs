@@ -549,7 +549,7 @@ impl Nodus {
             _ => return board.ticket_needs_you(project_id, &ticket.id, SESSION_REMOVED),
         };
         let prompt = text::step_prompt(ticket, &rail, step);
-        if let Err(err) = self.sessions().deliver(project_id, &session_id, &prompt).await {
+        if let Err(err) = self.sessions().deliver_from_app(project_id, &session_id, &prompt).await {
             let why = format!("Couldn’t start its session: {}", err.message());
             board.ticket_needs_you(project_id, &ticket.id, &why);
         }

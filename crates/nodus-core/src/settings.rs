@@ -28,7 +28,8 @@ impl SettingsApi<'_> {
     /// this version doesn't understand (`theme: 'blue'`, `autoUpdate: 0`) is
     /// read as normalizeSettings reads it, and keys it doesn't know are kept.
     pub async fn update_json(&self, patch: Value) -> AppSettings {
-        let settings = self.nodus.inner.store.update(|state| {
+        let (counted, settings) = self.nodus.inner.store.update(|state| {
+            let counted = state.settings.count_usage;
             let mut merged = match serde_json::to_value(&state.settings) {
                 Ok(Value::Object(current)) => current,
                 _ => serde_json::Map::new(),
@@ -39,8 +40,12 @@ impl SettingsApi<'_> {
                 }
             }
             state.settings = normalize_settings(&Value::Object(merged));
-            state.settings.clone()
+            (counted, state.settings.clone())
         });
+        // USAGE-009: turned off, the queue and the install id go.
+        if counted && !settings.count_usage {
+            self.nodus.inner.usage.forget(&self.nodus.inner.store);
+        }
         self.nodus.apply_settings(&settings);
         // PLAT-065 step 4, UPD-013: turning automatic updates on checks now.
         self.nodus.settings_updated(&patch);

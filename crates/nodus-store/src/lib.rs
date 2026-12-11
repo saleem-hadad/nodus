@@ -20,6 +20,7 @@ mod store;
 pub use paths::user_data_dir;
 pub use records::Records;
 pub use state::{
-    BoardState, CaptureRecord, DEFAULT_ARCHIVE_W, NotFound, ServerBoardState, ServerRecord, State, normalize_settings,
+    BoardState, CaptureRecord, DEFAULT_ARCHIVE_W, NotFound, ServerBoardState, ServerRecord, State, UsageDay,
+    UsageRecord, normalize_settings,
 };
 pub use store::{SAVE_DELAY, Store};

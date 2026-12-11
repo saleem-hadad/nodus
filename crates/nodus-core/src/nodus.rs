@@ -158,6 +158,10 @@ pub struct NodusConfig {
     /// many times as there are waits (16 QUEUE-015, QUEUE-016): 10 s, 30 s
     /// and 90 s; shorter for tests.
     pub continue_waits: Vec<std::time::Duration>,
+    /// Counting which features get used (spec 29): the app gives its own
+    /// process's ([`crate::usage::Setup::from_process`]), tests a stub's.
+    /// None counts nothing, and a server never does (USAGE-006).
+    pub usage: Option<crate::usage::Setup>,
 }
 
 impl NodusConfig {
@@ -184,6 +188,7 @@ impl NodusConfig {
             call_audio: None,
             voice_url: None,
             continue_waits: crate::continuing::WAITS.to_vec(),
+            usage: None,
         }
     }
 }
@@ -337,6 +342,8 @@ pub(crate) struct Inner {
     /// Sessions whose turn ended on a dropped connection, waiting to be
     /// sent `Continue.` (16 QUEUE-015…QUEUE-018).
     pub(crate) continuing: crate::continuing::Continuing,
+    /// Counting which features get used (spec 29).
+    pub(crate) usage: crate::usage::Usage,
 }
 
 impl Nodus {
@@ -566,6 +573,7 @@ impl Nodus {
                 calls: crate::calls::Calls::new(config.call_audio.clone()),
                 needs: crate::needs::Needs::default(),
                 continuing: crate::continuing::Continuing::new(config.continue_waits.clone()),
+                usage: crate::usage::Usage::new(config.usage.clone(), &config.user_data, config.hosting.is_some()),
             }
         });
         config
@@ -608,6 +616,12 @@ impl Nodus {
             .inner
             .runtime
             .spawn(crate::rails::follow_rails(Arc::downgrade(&nodus.inner)));
+        // USAGE-003, USAGE-011, USAGE-030: and counting, once the login
+        // shell's environment is known.
+        nodus
+            .inner
+            .runtime
+            .spawn(crate::usage::follow_usage(Arc::downgrade(&nodus.inner)));
         // MOB-069: and what needs the user, from how it is now.
         nodus.inner.runtime.spawn(crate::needs::follow_needs(
             Arc::downgrade(&nodus.inner),
@@ -687,6 +701,8 @@ impl Nodus {
         self.inner.board.watcher().unwatch_all();
         self.inner.docs.forget_all();
         self.inner.views.flush();
+        // USAGE-011, USAGE-015: the day's open time, and the last batch.
+        self.inner.usage.quit(&self.inner);
         self.inner.store.flush();
         self.inner.updater.on_will_quit();
     }

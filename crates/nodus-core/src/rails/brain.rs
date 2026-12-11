@@ -63,7 +63,7 @@ impl Nodus {
     pub(crate) async fn send_brain_reports(&self, project_id: &str) {
         let now = self.inner.board.now();
         for (brain, text) in self.inner.board.due_brain_reports(project_id, now) {
-            if let Err(err) = self.sessions().deliver(project_id, &brain, &text).await {
+            if let Err(err) = self.sessions().deliver_from_app(project_id, &brain, &text).await {
                 tracing::warn!("[rails] couldn't send a report to its brain {brain}: {err}");
             }
         }

@@ -206,10 +206,10 @@ It owns the native application menu on macOS, and the same menu as a popup from 
 
 - **PLAT-063** Normalizing settings fills in defaults and drops unknown keys. The input is any value, and non-objects count as `{}`.
   - `theme`: kept if it is one of `system`, `light`, `dark`, else `system`.
-  - `autoUpdate`, `notify`, `dockBadge`, `capture`, `wheelZoom`: `true` unless the value is exactly `false`.
+  - `autoUpdate`, `notify`, `dockBadge`, `capture`, `wheelZoom`, `countUsage`: `true` unless the value is exactly `false`.
   - `pinProjectRail`, `focusFeature`, `focusMode`, `remoteControl`: `true` only if the value is exactly `true`.
 
-  Output key order: `theme, autoUpdate, notify, dockBadge, pinProjectRail, focusFeature, focusMode, capture, wheelZoom`. `wheelZoom` (added after 1.0.7) is written only when `false`, so a file that never turned it off is written back as it was read. `remoteControl` (added after 1.0.22) comes last and is written only when `true`.
+  Output key order: `theme, autoUpdate, notify, dockBadge, pinProjectRail, focusFeature, focusMode, capture, wheelZoom`. `wheelZoom` (added after 1.0.7) is written only when `false`, so a file that never turned it off is written back as it was read. `remoteControl` (added after 1.0.22) comes next and is written only when `true`. `countUsage` (added after 1.0.63, 29 USAGE-002) comes last, after `edgeBuilds` (30 EDGE-002), and is written only when `false`.
 - **PLAT-064** `settings:get` returns the current settings object.
 - **PLAT-065** `settings:update(patch)`:
   1. settings = normalize({…current, …patch}).
@@ -413,6 +413,7 @@ It owns the native application menu on macOS, and the same menu as a popup from 
 | `server-files/<serverId>/<id>` | a server's files kept here once fetched or uploaded: its boards' pictures (SRV-163); added after 1.0.12 | 01, 14 |
 | `updates/` | downloaded updates | 06 |
 | `app.log`, `app.old.log` | the app's log, and the one before it (PLAT-142); added after 1.0.51 | 01 |
+| `usage/queue.jsonl` | counted events waiting to be sent, one a line (29 USAGE-010); added after 1.0.63 | 29 |
 | `Local State` | Chromium JSON; Windows: `os_crypt.encrypted_key` | 01 (read only) |
 | `Preferences` | Chromium JSON; page zoom, spellcheck dictionaries | 01 (read only) |
 | `Local Storage/leveldb/` | Chromium localStorage for `file://` | 01 (read only) |
@@ -441,6 +442,7 @@ Top level (`State`):
 | `captures` | `CaptureRecord[]` | absent | newest first, at most 20 (07) |
 | `servers` | `ServerRecord[]` | absent | the Nodus servers this app connects to, add order (SRV-161); added after 1.0.12, absent while empty |
 | `serverBoards` | `{ [projectId]: ServerBoardState }` | absent | what's this person's own on server boards (SRV-164); added after 1.0.12, absent while empty |
+| `usage` | `{ installId?, noticeSeenAt?, lastDaily?, day? }` | absent | what counting keeps (29 USAGE-015); added after 1.0.63, absent while empty, and forgotten if it can't be read |
 
 `AppSettings`:
 
@@ -456,6 +458,7 @@ Top level (`State`):
 | `capture` | bool | `true` | double-tap Shift opens floating capture (07) |
 | `wheelZoom` | bool | `true` | a mouse's wheel zooms the board (09, BOARD-179); added after 1.0.7 |
 | `remoteControl` | bool | `false` | start the app's Claude sessions with Claude Code's Remote Control, to answer them from the Claude app (03, SESS-216); added after 1.0.22 |
+| `countUsage` | bool | `true` | count which features get used (29 USAGE-002); added after 1.0.63, written only when `false` |
 
 `Project`:
 

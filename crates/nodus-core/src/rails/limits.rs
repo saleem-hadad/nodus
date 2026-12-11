@@ -150,7 +150,11 @@ impl Nodus {
                 continue;
             }
             inner.not_stopped_at_limit(&ticket_id);
-            if let Err(err) = self.sessions().deliver(project_id, &session_id, CONTINUE).await {
+            if let Err(err) = self
+                .sessions()
+                .deliver_from_app(project_id, &session_id, CONTINUE)
+                .await
+            {
                 let why = format!("Couldn’t start its session: {}", err.message());
                 inner.board.ticket_needs_you(project_id, &ticket_id, &why);
             }

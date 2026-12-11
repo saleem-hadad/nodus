@@ -68,6 +68,9 @@ pub fn run(user_data: PathBuf) -> anyhow::Result<()> {
         shell: Some(Arc::new(shell)),
         notifications: Notifications::System,
         secrets,
+        // 29 USAGE-003…USAGE-005: the key compiled in, and this process's
+        // DO_NOT_TRACK, NODUS_AUTOMATION and CI.
+        usage: Some(nodus_core::usage::Setup::from_process()),
         ..NodusConfig::new(user_data, runtime.handle().clone())
     })?;
     // 27 MOB-030: the Mac answers its paired phones, in the core's runtime,

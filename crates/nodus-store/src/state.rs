@@ -48,6 +48,61 @@ pub struct State {
     /// own, kept here for server projects too. Added after 1.0.21.
     #[serde(skip_serializing_if = "IndexMap::is_empty")]
     pub panes: IndexMap<String, Vec<Vec<String>>>,
+    /// What counting keeps (29 USAGE-015). Added after 1.0.63; left out
+    /// while it's empty.
+    #[serde(skip_serializing_if = "UsageRecord::is_empty")]
+    pub usage: UsageRecord,
+    /// Fields this version doesn't know, written back as they were read.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What counting keeps between launches (29 USAGE-015): nothing anyone
+/// typed or made, only its own bookkeeping.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageRecord {
+    /// The random install id every event is sent as (USAGE-008). Deleted
+    /// when counting is turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_id: Option<String>,
+    /// When the note was first on screen, in ms (USAGE-191). Sending waits
+    /// for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice_seen_at: Option<f64>,
+    /// The local date `app_daily` was last recorded for, `YYYY-MM-DD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_daily: Option<String>,
+    /// The last day the app was open (USAGE-031, USAGE-032).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<UsageDay>,
+    /// Fields this version doesn't know, written back as they were read.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl UsageRecord {
+    pub fn is_empty(&self) -> bool {
+        self.install_id.is_none()
+            && self.notice_seen_at.is_none()
+            && self.last_daily.is_none()
+            && self.day.is_none()
+            && self.extra.is_empty()
+    }
+}
+
+/// A day the app was open (USAGE-015).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDay {
+    /// The local date, `YYYY-MM-DD`.
+    pub date: String,
+    /// How long the app was open that day while the machine was awake.
+    #[serde(default)]
+    pub open_ms: f64,
+    /// How many prompts were sent that day.
+    #[serde(default)]
+    pub prompts: f64,
     /// Fields this version doesn't know, written back as they were read.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -210,6 +265,7 @@ impl Default for State {
             servers: Vec::new(),
             server_boards: IndexMap::new(),
             panes: IndexMap::new(),
+            usage: UsageRecord::default(),
             extra: Map::new(),
         }
     }
@@ -282,6 +338,12 @@ impl State {
             Some(panes @ Value::Object(_)) => serde_json::from_value(panes).unwrap_or_default(),
             _ => IndexMap::new(),
         };
+        // USAGE-015: and what counting kept, which starts afresh if it
+        // can't be read.
+        let usage = match raw.shift_remove("usage") {
+            Some(usage @ Value::Object(_)) => serde_json::from_value(usage).unwrap_or_default(),
+            _ => UsageRecord::default(),
+        };
         Ok(Self {
             projects,
             groups,
@@ -293,6 +355,7 @@ impl State {
             servers,
             server_boards,
             panes,
+            usage,
             extra: raw,
         })
     }
@@ -402,7 +465,7 @@ impl State {
 /// off unless they're `true`. Settings it doesn't know are kept, where the
 /// TypeScript drops them, so a newer version's survive.
 pub fn normalize_settings(raw: &Value) -> AppSettings {
-    const KNOWN: [&str; 11] = [
+    const KNOWN: [&str; 12] = [
         "theme",
         "autoUpdate",
         "notify",
@@ -414,6 +477,7 @@ pub fn normalize_settings(raw: &Value) -> AppSettings {
         "wheelZoom",
         "remoteControl",
         "edgeBuilds",
+        "countUsage",
     ];
     let empty = Map::new();
     let raw = raw.as_object().unwrap_or(&empty);
@@ -435,6 +499,7 @@ pub fn normalize_settings(raw: &Value) -> AppSettings {
         wheel_zoom: unless_false("wheelZoom"),
         remote_control: only_if_true("remoteControl"),
         edge_builds: normalize_edge_builds(raw.get("edgeBuilds")),
+        count_usage: unless_false("countUsage"),
         extra: raw
             .iter()
             .filter(|(key, _)| !KNOWN.contains(&key.as_str()))
@@ -505,11 +570,13 @@ mod tests {
         let all = |value: &Value| {
             json!({
                 "autoUpdate": value, "notify": value, "dockBadge": value, "capture": value, "wheelZoom": value,
-                "pinProjectRail": value, "focusFeature": value, "focusMode": value, "remoteControl": value
+                "pinProjectRail": value, "focusFeature": value, "focusMode": value, "remoteControl": value,
+                "countUsage": value
             })
         };
         let off = normalize_settings(&all(&json!(false)));
         assert!(!off.auto_update && !off.notify && !off.dock_badge && !off.capture && !off.wheel_zoom);
+        assert!(!off.count_usage);
         let on = normalize_settings(&all(&json!(true)));
         assert!(on.pin_project_rail && on.focus_feature && on.focus_mode && on.remote_control);
         for value in [json!(0), json!(1), json!("false"), json!("true"), Value::Null] {
@@ -732,6 +799,42 @@ mod tests {
         let back: BoardState = serde_json::from_value(serde_json::to_value(&older).unwrap()).unwrap();
         assert_eq!(back.consultants.get("c1").map(|c| c.name.as_str()), Some("ux"));
         assert_eq!(back, current);
+    }
+
+    #[test]
+    fn usage_015_keeps_what_counting_keeps_and_leaves_it_out_while_empty() {
+        let empty = serde_json::to_value(State::default()).unwrap();
+        assert!(empty.get("usage").is_none());
+        let raw = json!({
+            "panes": { "p1": [["c1"]] },
+            "usage": {
+                "installId": "0b7f3c1e-8f1a-4d2b-9c3e-5a6b7c8d9e0f",
+                "noticeSeenAt": 1796981400250.5,
+                "lastDaily": "2026-12-11",
+                "day": { "date": "2026-12-11", "openMs": 3600000, "prompts": 12, "later": 1 },
+                "later": true
+            }
+        });
+        let state = State::from_json(raw.clone()).unwrap();
+        assert_eq!(
+            state.usage.install_id.as_deref(),
+            Some("0b7f3c1e-8f1a-4d2b-9c3e-5a6b7c8d9e0f")
+        );
+        assert_eq!(state.usage.day.as_ref().map(|d| d.prompts), Some(12.0));
+        let text = |value: &Value| nodus_domain::json::to_string(value).unwrap();
+        let written = serde_json::to_value(&state).unwrap();
+        assert_eq!(
+            text(&written["usage"]),
+            text(&raw["usage"]),
+            "written back as it was read"
+        );
+        let keys: Vec<&String> = written.as_object().unwrap().keys().collect();
+        assert_eq!(keys.last().map(|k| k.as_str()), Some("usage"), "after panes");
+        // What can't be read starts afresh, and the rest still loads.
+        for odd in [json!("x"), json!({ "installId": 7 }), json!({ "day": { "openMs": 1 } })] {
+            let state = State::from_json(json!({ "usage": odd, "groups": [] })).unwrap();
+            assert!(state.usage.is_empty(), "{odd}");
+        }
     }
 
     #[test]

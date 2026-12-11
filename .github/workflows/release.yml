@@ -13,6 +13,10 @@
 # step; APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID only the
 # signing step, and APPLE_TEAM_ID the gate, which compares it and never prints it.
 #
+# PostHog's project key (29 USAGE-004) is the Actions variable
+# POSTHOG_PROJECT_KEY, compiled in as NODUS_POSTHOG_KEY by the app's two build
+# steps only, never the server's. Without it a build counts nothing.
+#
 # The Linux server (SRV-201) goes alongside, and never holds the app up:
 # `server` builds it for x64 and arm64, `server-sign` signs it and
 # install-server.sh with NODUS_SERVER_SIGNING_KEY (the only step that sees
@@ -118,6 +122,7 @@ jobs:
       - name: Build, sign and notarize
         env:
           NODUS_SIGN_IDENTITY: Developer ID Application
+          NODUS_POSTHOG_KEY: ${{ vars.POSTHOG_PROJECT_KEY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -185,6 +190,8 @@ jobs:
 
       # REL-012, REL-027: both installers, unsigned as 0.9.4's.
       - name: Installers
+        env:
+          NODUS_POSTHOG_KEY: ${{ vars.POSTHOG_PROJECT_KEY }}
         run: packaging/windows/installer.sh x64 && packaging/windows/installer.sh arm64
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

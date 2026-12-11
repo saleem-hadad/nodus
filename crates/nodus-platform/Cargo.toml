@@ -42,6 +42,7 @@ objc2-foundation = { workspace = true, features = [
     "NSObjCRuntime",
     "NSObject",
     "NSPathUtilities",
+    "NSProcessInfo",
     "NSRange",
     "NSString",
     "NSURL",
@@ -62,6 +63,7 @@ security-framework.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Globalization", "Win32_System_Com"] }
 windows-sys = { workspace = true, features = [
+    "Wdk_System_SystemServices",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Security",

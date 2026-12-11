@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nodus_domain::{AppSettings, ProjectGroup, ThemePreference};
-use nodus_store::{BoardState, DEFAULT_ARCHIVE_W, State, Store};
+use nodus_store::{BoardState, DEFAULT_ARCHIVE_W, State, Store, UsageDay, UsageRecord};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -318,4 +318,67 @@ fn finds_projects_groups_sessions_and_views() {
         Some(P1)
     );
     assert_eq!(state.project_id_for_view("nope"), None);
+}
+
+#[test]
+fn usage_016_a_0_9_4_state_keeps_countings_keys_both_ways() {
+    // 0.9.4 wrote this file (JSON.stringify): it has neither key.
+    let original = fixture("current.json");
+    let dir = data_folder(&original);
+    let store = Store::open(dir.path()).unwrap();
+    store.read(|state| {
+        assert!(state.settings.count_usage, "on unless it was turned off");
+        assert!(state.usage.is_empty());
+    });
+    store.update(|_| {});
+    store.flush();
+    assert_eq!(saved(&dir), original, "written back with no new keys");
+
+    // Both set, saved and read back by the next launch.
+    let usage = UsageRecord {
+        install_id: Some("0b7f3c1e-8f1a-4d2b-9c3e-5a6b7c8d9e0f".into()),
+        notice_seen_at: Some(1_796_981_400_250.0),
+        last_daily: Some("2026-12-11".into()),
+        day: Some(UsageDay {
+            date: "2026-12-11".into(),
+            open_ms: 5_400_000.0,
+            prompts: 7.0,
+            extra: Default::default(),
+        }),
+        extra: Default::default(),
+    };
+    store.update(|state| {
+        state.settings.count_usage = false;
+        state.usage = usage.clone();
+    });
+    store.flush();
+    drop(store);
+    let mut raw: Value = serde_json::from_str(&saved(&dir)).unwrap();
+    assert_eq!(raw["settings"]["countUsage"], false);
+    assert_eq!(
+        raw["usage"],
+        json!({
+            "installId": "0b7f3c1e-8f1a-4d2b-9c3e-5a6b7c8d9e0f",
+            "noticeSeenAt": 1_796_981_400_250_u64,
+            "lastDaily": "2026-12-11",
+            "day": { "date": "2026-12-11", "openMs": 5_400_000, "prompts": 7 }
+        })
+    );
+    let store = Store::open(dir.path()).unwrap();
+    store.read(|state| {
+        assert!(!state.settings.count_usage);
+        assert_eq!(state.usage, usage);
+    });
+    // Nothing else changed: without the two keys it's 0.9.4's file.
+    raw["settings"].as_object_mut().unwrap().shift_remove("countUsage");
+    raw.as_object_mut().unwrap().shift_remove("usage");
+    assert_eq!(raw, serde_json::from_str::<Value>(&original).unwrap());
+
+    // Turned back on with nothing kept, it's 0.9.4's file byte for byte.
+    store.update(|state| {
+        state.settings.count_usage = true;
+        state.usage = UsageRecord::default();
+    });
+    store.flush();
+    assert_eq!(saved(&dir), original);
 }

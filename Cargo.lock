@@ -4422,6 +4422,7 @@ dependencies = [
  "nodus-tools",
  "nodus-transcripts",
  "nodus-updater",
+ "nodus-usage",
  "nodus-views",
  "nodus-visual",
  "nodus-voice",
@@ -4749,6 +4750,21 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "nodus-usage"
+version = "1.0.63"
+dependencies = [
+ "chrono",
+ "nodus-domain",
+ "nodus-platform",
+ "reqwest",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",

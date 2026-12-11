@@ -208,7 +208,7 @@ impl Inner {
             .read(|state| state.project_id_for_session(&session_id).map(str::to_owned));
         let Some(project_id) = project_id else { return };
         let nodus = Nodus { inner: self };
-        if let Err(err) = nodus.sessions().send(&project_id, &session_id, CONTINUE).await {
+        if let Err(err) = nodus.sessions().send_from_app(&project_id, &session_id, CONTINUE).await {
             tracing::warn!("[sessions] couldn’t continue {session_id}: {}", err.message());
             nodus.inner.goes_on_no_more(&session_id);
         }

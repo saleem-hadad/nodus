@@ -187,6 +187,7 @@ The migration has a hard handoff constraint. Every installed Electron copy (macO
 - **REL-045** The Rust app ignores an unknown `--updated` argument, which the installer passes when it starts the app after an update.
 - **REL-046** The Rust app is signed so that its designated requirement equals 0.9.4's (`identifier "dev.saleem.nodus"` + Developer ID + the same team OU). That keeps the TCC grants (Microphone, Accessibility, Screen Recording, Automation) and the Keychain item `Nodus Safe Storage` working for it.
 - **REL-047** From then on, Rust releases ship the same assets under the same contract, and the Rust app's updater implements UPD-001…UPD-085 unchanged, so Rust-to-Rust updates work the way Electron-to-Electron ones did.
+- **REL-049** **PostHog's key (29 USAGE-004).** The app's two build steps (macOS `Build, sign and notarize`, Windows `Installers`) get `NODUS_POSTHOG_KEY` from the Actions variable `POSTHOG_PROJECT_KEY`, which `option_env!` compiles into the app. No other step and no other job gets it, the server's least of all. An unset or empty variable is no key, and that build counts nothing.
 - **REL-048** **The server's signing key (SRV-201).** `scripts/server-signing-key.sh` writes the release's ed25519 public key into both `packaging/server/signing-key.pub.pem` (UPD-094) and `install-server.sh`'s `SIGNING KEY` block, so the binary and the script always trust the same key. A unit test in `nodus-server` (`the_install_script_and_the_binary_trust_the_same_key`) fails when they differ, the placeholder included (`SIGNING_KEY=''` beside the comment). The release's `server-sign` job runs `packaging/server/sign.sh`, which refuses when `NODUS_SERVER_SIGNING_KEY`'s public key isn't the one in `install-server.sh` or in `signing-key.pub.pem`, or when the key file is still the placeholder, so a release never ships a server that would refuse its own updates. Signatures are 64 raw bytes over the whole file (`openssl pkeyutl -sign -rawin`).
 
 ### Updating a server (SRV-200, SRV-201)
@@ -870,3 +871,4 @@ No macOS test exists in TypeScript. Recommended Rust additions, marked as such s
 - [x] UPD-100 300px card in the bottom-right corner, screenshot on top with ×, title and one sentence
 - [x] UPD-101 Over the board/grid, under the session window, dialogs and menus; rises in, fades between slides, sinks out
 - [x] REL-048 One key for the binary and the install script, checked by a test and by sign.sh
+- [x] REL-049 `NODUS_POSTHOG_KEY` from `vars.POSTHOG_PROJECT_KEY` in the app's build steps only

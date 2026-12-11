@@ -220,7 +220,7 @@ impl Nodus {
         // report till it goes on, so the pool's restart can't lose it.
         let held = |coordinator: &str| inner.held(coordinator);
         for (project_id, coordinator, text) in inner.board.due_reports_but(now, &held) {
-            if let Err(err) = self.sessions().deliver(&project_id, &coordinator, &text).await {
+            if let Err(err) = self.sessions().deliver_from_app(&project_id, &coordinator, &text).await {
                 tracing::warn!(%err, "[coordinator] couldn't send a report");
             }
         }
@@ -446,7 +446,12 @@ impl CoordinatorApi<'_> {
             .session_title(&project_id, coordinator)
             .unwrap_or_else(|_| "Coordinator".into());
         let message = coordinator_message(&title, text);
-        match self.nodus.sessions().deliver(&project_id, session_id, &message).await {
+        match self
+            .nodus
+            .sessions()
+            .deliver_from_app(&project_id, session_id, &message)
+            .await
+        {
             Ok(Delivery::Queued) => Ok(true),
             Ok(Delivery::Sent) => Ok(false),
             Err(err) => Err(err.message().to_owned()),

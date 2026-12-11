@@ -66,6 +66,32 @@ pub fn running_under_arm64_translation() -> bool {
     }
 }
 
+/// The OS's major version: macOS's (`15`, `26`), or `10` or `11` on Windows,
+/// 11 from build 22000 on (29 USAGE-013). None elsewhere.
+pub fn os_major_version() -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        let version = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+        u32::try_from(version.majorVersion).ok().filter(|major| *major > 0)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+        use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+        // SAFETY: OSVERSIONINFOW is plain data, for which all zeros is valid.
+        let mut info: OSVERSIONINFOW = unsafe { std::mem::zeroed() };
+        info.dwOSVersionInfoSize = size_of::<OSVERSIONINFOW>() as u32;
+        // SAFETY: `info` is valid for writes and its size field is set.
+        // RtlGetVersion tells the truth whatever the app's manifest says.
+        let status = unsafe { RtlGetVersion(&mut info) };
+        (status == 0).then_some(if info.dwBuildNumber >= 22000 { 11 } else { 10 })
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        None
+    }
+}
+
 /// Whether this machine takes the arm64 build: an arm64 build, or an x64 one
 /// running translated (UPD-021).
 pub fn arm64_machine() -> bool {
@@ -155,6 +181,13 @@ mod tests {
         if cfg!(target_arch = "aarch64") {
             assert!(arm64_machine());
             assert!(!running_under_arm64_translation());
+        }
+        let major = os_major_version();
+        if cfg!(windows) {
+            assert!(matches!(major, Some(10 | 11)), "{major:?}");
+        } else if cfg!(target_os = "macos") {
+            // macOS 13 is the oldest the app runs on (decision D10).
+            assert!(major.is_some_and(|major| major >= 13), "{major:?}");
         }
     }
 }

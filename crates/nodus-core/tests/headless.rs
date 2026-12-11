@@ -3277,10 +3277,110 @@ async fn rails_a_push_refused_by_a_hook_couldnt_land() {
     world.stop(nodus).await;
 }
 
+/// 30 LAND-030…LAND-033: after a ticket lands on a rail that waits for CI,
+/// CI on main is read through `gh` by the branch's push runs; the landed
+/// commit's run, red after its rerun, sends the ticket back to its session
+/// with what failed, to fix it forward.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rails_red_ci_on_main_sends_a_landed_ticket_back_to_fix_it_forward() {
+    use nodus_core::domain::{CheckState, CiState, TicketStatus};
+    let world = World::new().await;
+    let log = write_stand_in_gh(&world);
+    let nodus = world.start().await;
+    let (project, rail_id, _repo, origin) = landing_project(&world, &nodus, &["true"]).await;
+    let patch: nodus_core::RailPatch = serde_json::from_value(json!({
+        "checks": { "list": [{ "id": "", "kind": "command", "text": "true" }], "ci": true }
+    }))
+    .unwrap();
+    nodus.rails().change(&project.id, &rail_id, &patch).await.unwrap();
+    let ticket = nodus
+        .rails()
+        .add_ticket(
+            &project.id,
+            &rail_id,
+            &new_ticket("Export", "Export the board.", &[], &[]),
+        )
+        .await
+        .unwrap();
+    let (session, worktree) = working_in(&nodus, &project.id, &ticket.id).await;
+    let mine = commit_in(&worktree, "export.txt", "export\n", "Export (T-1)").await;
+    // Its run on main already had its rerun, and failed again.
+    let listed = json!([
+        { "databaseId": 11, "headSha": mine, "status": "completed", "conclusion": "failure", "attempt": 2,
+          "url": "https://github.com/o/shop/actions/runs/11", "workflowDatabaseId": 7, "workflowName": "CI",
+          "createdAt": "2026-12-11T10:01:00Z" },
+        { "databaseId": 9, "headSha": "0ld", "status": "completed", "conclusion": "success", "attempt": 1,
+          "url": "https://github.com/o/shop/actions/runs/9", "workflowDatabaseId": 7, "workflowName": "CI",
+          "createdAt": "2026-12-11T09:00:00Z" }
+    ]);
+    std::fs::write(log.join("runs.json"), listed.to_string()).unwrap();
+    let jobs = json!({ "attempt": 2, "jobs": [
+        { "databaseId": 102, "name": "test", "status": "completed", "conclusion": "failure",
+          "startedAt": "2026-12-11T10:01:10Z", "completedAt": "2026-12-11T10:02:10Z",
+          "url": "https://github.com/o/shop/actions/runs/11/job/102", "steps": [{ "name": "Run tests" }] }
+    ] });
+    std::fs::write(log.join("jobs.json"), jobs.to_string()).unwrap();
+    std::fs::write(
+        log.join("failed.log"),
+        "test\tRun tests\t2026-12-11T10:02:00.1Z test export ... FAILED\n",
+    )
+    .unwrap();
+    report_done(&world, &nodus, &project.id, &ticket.id, None).await;
+
+    // It lands, then goes back to work to fix CI on main forward.
+    let back = ticket_until(&nodus, &project.id, &ticket.id, |t| {
+        t.main_ci.as_ref().is_some_and(|c| c.state == CiState::Failed)
+    })
+    .await;
+    assert_eq!(git(&origin, &["rev-parse", "main"]).await.trim(), mine, "it landed");
+    assert_eq!(back.results.landed.as_ref().unwrap().commit, mine);
+    assert_eq!((back.status, back.tries), (TicketStatus::Working, 1));
+    let ci = back.main_ci.unwrap();
+    assert_eq!(
+        (ci.commit.as_str(), ci.run.as_deref(), ci.fixes),
+        (mine.as_str(), Some("https://github.com/o/shop/actions/runs/11"), 1)
+    );
+    assert_eq!(
+        (ci.jobs[0].name.as_str(), ci.jobs[0].state, ci.jobs[0].tail.as_deref()),
+        ("test", CheckState::Failed, Some("test export ... FAILED"))
+    );
+    let retry = runs(&world, &session, 2)
+        .await
+        .iter()
+        .map(|r| r[r.len() - 1].clone())
+        .find(|p| p.starts_with("[Nodus] T-1 isn’t finished:"))
+        .expect("its retry");
+    let short = &mine[..7];
+    assert_eq!(
+        retry,
+        format!(
+            "[Nodus] T-1 isn’t finished: CI on main failed after this ticket landed as {short}:\n\n\
+             test failed (https://github.com/o/shop/actions/runs/11/job/102). Its last lines:\n\
+             ```\ntest export ... FAILED\n```\n\n\
+             Landed since main was last green: T-1 Export ({short}). \
+             Fix it forward: commit a fix starting from origin/main and call finish_ticket. Nodus lands it as before."
+        )
+    );
+    // The branch's runs, never by head_sha, and no rerun after the one it had.
+    let asked = std::fs::read_to_string(log.join("gh.log")).unwrap();
+    assert!(
+        asked
+            .lines()
+            .any(|l| l.starts_with("run list --branch main --event push")),
+        "{asked}"
+    );
+    assert!(!asked.contains("head_sha") && !asked.contains("run rerun"), "{asked}");
+
+    world.stop(nodus).await;
+}
+
 /// A stand-in `gh` beside the stand-in `claude`: it logs each call's
 /// arguments to `<log>/gh.log`, answers `gh api graphql` with
 /// `<log>/gh.json` and `gh pr view` with `<log>/pr.json` when that's
-/// there, and refuses anything else.
+/// there; for CI on main (30 LAND-031), `gh run list` with
+/// `<log>/runs.json`, `gh run view --json` with `<log>/jobs.json` and
+/// `gh run view --log-failed` with `<log>/failed.log`; and refuses
+/// anything else.
 fn write_stand_in_gh(world: &World) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let log = world.root().join("log");
@@ -3290,6 +3390,11 @@ fn write_stand_in_gh(world: &World) -> PathBuf {
 echo "$*" >> "{log}/gh.log"
 if [ "$1 $2" = "api graphql" ]; then cat "{log}/gh.json"; exit 0; fi
 if [ "$1 $2" = "pr view" ] && [ -f "{log}/pr.json" ]; then cat "{log}/pr.json"; exit 0; fi
+if [ "$1 $2" = "run list" ] && [ -f "{log}/runs.json" ]; then cat "{log}/runs.json"; exit 0; fi
+case "$*" in
+  "run view "*--log-failed*) cat "{log}/failed.log"; exit 0 ;;
+  "run view "*--json*) [ -f "{log}/jobs.json" ] && cat "{log}/jobs.json" && exit 0 ;;
+esac
 echo "the stand-in doesn't know gh $1 $2" >&2; exit 1
 "#,
         log = log.display()

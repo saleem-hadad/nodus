@@ -571,6 +571,7 @@ fn make(board: &mut BoardState, rail_id: &str, new: &[NewTicket], now: f64) -> R
             check_run: None,
             passes: Vec::new(),
             conflicts: 0,
+            main_ci: None,
             created_at: now,
             extra: Map::new(),
         });
@@ -1320,6 +1321,7 @@ pub(crate) mod tests {
             check_run: None,
             passes: Vec::new(),
             conflicts: 0,
+            main_ci: None,
             created_at: f64::from(number) * 10.0,
             extra: Map::new(),
         }

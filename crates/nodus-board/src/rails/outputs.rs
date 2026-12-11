@@ -257,6 +257,7 @@ pub fn copy_ticket(board: &mut BoardState, ticket_id: &str, to_rail: &str, now: 
         check_run: None,
         passes: original.passes.clone(),
         conflicts: 0,
+        main_ci: None,
         created_at: now,
         extra: Map::new(),
     };

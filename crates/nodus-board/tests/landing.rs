@@ -4,6 +4,8 @@
 //! between `Up to date with main` and `Land on main`, and the run ends done
 //! with what landed, back in its session after a conflict with no try
 //! spent, or the user's, its rail's brain hearing which (part B).
+//! Part C: CI on main is followed after a landing, and red sends the
+//! ticket whose commit it was back to fix it forward.
 
 #![allow(clippy::needless_pass_by_value)]
 
@@ -12,13 +14,14 @@ mod common;
 use common::*;
 use nodus_board::geometry::Point;
 use nodus_board::rails::checks::{CheckPlan, RunEnded};
-use nodus_board::rails::landing::{FRESH_ONLY, Landing, NEEDS_CHECKS, NOTHING_TO_LAND};
+use nodus_board::rails::landing::{FRESH_ONLY, FixForward, Landing, NEEDS_CHECKS, NOTHING_TO_LAND};
+use nodus_board::rails::order;
 use nodus_board::rails::setup::{rail_patch, settle_step};
 use nodus_board::rails::text::{self, Checkout, FINISH_RULES, FINISH_RULES_LANDING};
 use nodus_board::rails::{NewTicket, RailPatch};
 use nodus_domain::{
-    BoardRail, BoardTicket, CheckEnd, CheckState, CheckStepKind, DraftedRail, Landed, Lands, RailDraft, RailProcessor,
-    TicketStatus, TicketWorktree,
+    BoardRail, BoardTicket, CheckEnd, CheckState, CheckStepKind, CiJob, CiState, DraftedRail, Landed, Lands, MainCi,
+    MainCiFailing, RailDraft, RailProcessor, TicketStatus, TicketWorktree,
 };
 use serde_json::json;
 
@@ -565,4 +568,288 @@ async fn land_012_its_session_commits_and_nodus_lands_it() {
     assert!(prompt.contains("open a pull request with gh pr create --base main"));
     assert!(prompt.contains("- CI on your pull request passes, so push every commit."));
     assert!(prompt.ends_with(FINISH_RULES));
+}
+
+/// `t` landed as `commit` at `at` through a landing run, as the core ends it.
+fn land(f: &Fixture, t: &BoardTicket, commit: &str, at: f64) -> BoardTicket {
+    let run = f.board.start_checking("p", &t.id).unwrap();
+    let landed = Landed {
+        commit: commit.into(),
+        branch: "main".into(),
+        commits: vec![commit.into()],
+        at,
+    };
+    let ended = f.board.end_landing("p", &t.id, run.at, &Landing::Landed(landed));
+    assert_eq!(ended, Some(RunEnded::Passed));
+    f.board.ticket("p", &t.id).unwrap()
+}
+
+/// CI on main for `t`, over as `state` on `commit`, with a failed job.
+fn ci_over(t: &BoardTicket, state: CiState, commit: &str) -> MainCi {
+    let mut ci = t.main_ci.clone().expect("followed");
+    ci.state = state;
+    ci.commit = commit.into();
+    ci.run = Some("https://github.com/o/shop/actions/runs/11".into());
+    ci.jobs = vec![CiJob {
+        name: "test".into(),
+        state: if state == CiState::Failed {
+            CheckState::Failed
+        } else {
+            CheckState::Passed
+        },
+        ms: Some(1000.0),
+        url: Some("https://github.com/o/shop/actions/runs/11/job/101".into()),
+        run: Some(11),
+        job: Some(101),
+        reran: true,
+        tail: (state == CiState::Failed).then(|| "test export ... FAILED".into()),
+    }];
+    ci
+}
+
+/// Back on its rail after its fix landed, `t` is working on it.
+fn report_again(f: &Fixture, t: &BoardTicket) {
+    f.store.update(|s| {
+        let ticket = s.board_mut("p").tickets.get_mut(&t.id).unwrap();
+        ticket.status = TicketStatus::Working;
+        ticket.report = t.report.clone();
+    });
+}
+
+#[tokio::test]
+async fn land_030_a_landing_on_a_rail_that_waits_for_ci_follows_ci_on_main() {
+    let f = Fixture::new();
+    let rail = landing_rail(&f);
+    let t = reported(&f, &rail.id, A);
+    let done = land(&f, &t, "a1b2c3d4e5f60718", NOW);
+    let ci = done.main_ci.clone().unwrap();
+    assert_eq!(ci, MainCi::pending("a1b2c3d4e5f60718", NOW, &rail.id, 0));
+    assert_eq!(f.board.main_ci_of("p"), [(t.id.clone(), ci.clone(), "main".to_owned())]);
+    // What the follow sees is kept while it's the ticket's.
+    let mut seen = ci.clone();
+    seen.jobs = ci_over(&done, CiState::Pending, &ci.commit).jobs;
+    assert!(f.board.main_ci("p", &t.id, &seen));
+    assert_eq!(f.board.ticket("p", &t.id).unwrap().main_ci, Some(seen.clone()));
+    let older = MainCi {
+        since: NOW - 1.0,
+        ..seen.clone()
+    };
+    assert!(!f.board.main_ci("p", &t.id, &older), "landed again since");
+    // Over, it's kept, and not followed any more.
+    let passed = ci_over(&done, CiState::Passed, &ci.commit);
+    assert!(f.board.main_ci("p", &t.id, &passed));
+    assert!(!f.board.main_ci("p", &t.id, &passed));
+    // A rail that doesn't wait for CI doesn't follow it.
+    let mut checks = rail.checks.clone().unwrap();
+    checks.ci = false;
+    let patch = RailPatch {
+        checks: Some(Some(checks)),
+        ..RailPatch::default()
+    };
+    f.board.change_rail("p", &rail.id, &patch).unwrap();
+    let u = reported(&f, &rail.id, B);
+    assert_eq!(land(&f, &u, "b2c3d4e5", NOW).main_ci, None);
+}
+
+#[tokio::test]
+async fn land_033_red_ci_on_main_sends_the_ticket_back_to_its_session_to_fix_it_forward() {
+    let f = Fixture::new();
+    let rail = landing_rail(&f);
+    f.put(node(C, json!({ "rail": rail.id, "createdByApp": true })));
+    f.store.update(|s| {
+        let rail = s.board_mut("p").rails.get_mut(&rail.id).unwrap();
+        rail.mode = nodus_domain::RailMode::Brain;
+        rail.brain_id = Some(C.into());
+    });
+    // T-1 was green; T-2 landed after it, then T-3, whose CI fails.
+    let green = reported(&f, &rail.id, "s-1");
+    let green = land(&f, &green, "1111111aaaa", NOW - 3000.0);
+    f.board
+        .main_ci("p", &green.id, &ci_over(&green, CiState::Passed, "1111111aaaa"));
+    let between = reported(&f, &rail.id, B);
+    land(&f, &between, "2222222bbbb", NOW - 2000.0);
+    let t = reported(&f, &rail.id, A);
+    let t = land(&f, &t, "3333333cccc", NOW - 1000.0);
+
+    let red = ci_over(&t, CiState::Failed, "3333333cccc");
+    let Some(FixForward::Retry(retry)) = f.board.main_ci_failed("p", &t.id, &red, NOW - 900.0) else {
+        panic!("back to its session");
+    };
+    assert_eq!(retry.session_id, A);
+    assert_eq!(
+        retry.prompt,
+        "[Nodus] T-3 isn’t finished: CI on main failed after this ticket landed as 3333333:\n\n\
+         test failed (https://github.com/o/shop/actions/runs/11/job/101). Its last lines:\n\
+         ```\ntest export ... FAILED\n```\n\n\
+         Landed since main was last green: T-2 Show the rail's pace (2222222), T-3 Show the rail's pace (3333333). \
+         Fix it forward: commit a fix starting from origin/main and call finish_ticket. Nodus lands it as before."
+    );
+    // RAIL-068 knows the prompt is the ticket's.
+    assert_eq!(text::prompt_ticket(&retry.prompt), Some(3));
+    let back = f.board.ticket("p", &t.id).unwrap();
+    assert_eq!(
+        (back.status, back.tries, back.report.is_none()),
+        (TicketStatus::Working, 1, true),
+        "a try"
+    );
+    let ci = back.main_ci.clone().unwrap();
+    assert_eq!((ci.state, ci.fixes), (CiState::Failed, 1));
+    assert!(back.fixing_forward());
+    let heard = f.board.rail("p", &rail.id).unwrap().pending.last().unwrap().clone();
+    assert_eq!(
+        (heard.ticket_id.as_str(), heard.text.as_str()),
+        (
+            t.id.as_str(),
+            "CI on main failed after it landed as 3333333, back to fix it forward"
+        )
+    );
+    // Asked again, nothing more happens.
+    assert_eq!(f.board.main_ci_failed("p", &t.id, &red, NOW), None);
+
+    // Its fix lands; CI on main follows it, counting the fix.
+    report_again(&f, &back);
+    let fixed = land(&f, &back, "4444444dddd", NOW);
+    let ci = fixed.main_ci.clone().unwrap();
+    assert_eq!(
+        (ci.state, ci.commit.as_str(), ci.fixes),
+        (CiState::Pending, "4444444dddd", 1)
+    );
+    assert!(!fixed.fixing_forward());
+    // Red again: its second fix is its second try.
+    let red = ci_over(&fixed, CiState::Failed, "4444444dddd");
+    let Some(FixForward::Retry(_)) = f.board.main_ci_failed("p", &t.id, &red, NOW) else {
+        panic!("back again");
+    };
+    let back = f.board.ticket("p", &t.id).unwrap();
+    assert_eq!((back.tries, back.main_ci.unwrap().fixes), (2, 2));
+    // The third time, it needs the user.
+    report_again(&f, &t);
+    let fixed = land(&f, &t, "5555555eeee", NOW);
+    let red = ci_over(&fixed, CiState::Failed, "5555555eeee");
+    assert_eq!(
+        f.board.main_ci_failed("p", &t.id, &red, NOW),
+        Some(FixForward::NeedsYou)
+    );
+    let stuck = f.board.ticket("p", &t.id).unwrap();
+    assert_eq!(
+        (stuck.status, stuck.reason.as_deref()),
+        (TicketStatus::NeedsYou, Some("CI on main kept failing after it landed"))
+    );
+}
+
+#[tokio::test]
+async fn land_033_with_its_session_gone_it_waits_first_in_line_for_a_fresh_one() {
+    let f = Fixture::new();
+    let rail = landing_rail(&f);
+    let t = reported(&f, &rail.id, A);
+    let t = land(&f, &t, "a1b2c3d4e5f6", NOW);
+    // A ticket waiting on the rail since before.
+    let waiting = f
+        .board
+        .add_ticket("p", &rail.id, &NewTicket::from_you("Export the board"))
+        .unwrap();
+    f.store.update(|s| {
+        s.board_mut("p").tickets.get_mut(&waiting.id).unwrap().since = NOW - 10_000.0;
+        s.board_mut("p").nodes.get_mut(A).unwrap().archived = true;
+    });
+
+    let red = ci_over(&t, CiState::Failed, "a1b2c3d4e5f6");
+    assert_eq!(f.board.main_ci_failed("p", &t.id, &red, NOW), Some(FixForward::Fresh));
+    let back = f.board.ticket("p", &t.id).unwrap();
+    assert_eq!(
+        (back.status, back.tries, back.worktree.is_none()),
+        (TicketStatus::Waiting, 0, true),
+        "a worktree of its own again, from origin/main"
+    );
+    // Ahead of the rail's other ready tickets, taking a place by pace.
+    let first = f.store.read(|s| {
+        let board = s.board("p").unwrap();
+        let tickets = order::Tickets::new(board.tickets.values());
+        let rail = board.rails.get(&rail.id).unwrap();
+        order::to_start(&tickets, rail, false)
+            .iter()
+            .map(|t| t.id.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(first, [t.id.clone(), waiting.id.clone()]);
+    // Its fresh session is told what failed after its brief.
+    let claimed = f.board.claim_ticket("p", &t.id).unwrap();
+    assert_eq!(claimed.tries, 1, "a try");
+    let launcher = FakeLauncher::new(&f.store, None);
+    f.board.start_ticket("p", &t.id, D, None, &launcher).await.unwrap();
+    let prompt = launcher.starts.lock().unwrap()[0].initial_prompt.clone().unwrap();
+    assert!(
+        prompt.contains(
+            "Show the rail's pace\n\nCI on main failed after this ticket landed as a1b2c3d:\n\ntest failed (https://github.com/o/shop/actions/runs/11/job/101)."
+        ),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Fix it forward: commit a fix starting from origin/main and call finish_ticket."));
+}
+
+#[tokio::test]
+async fn land_033_ci_failing_on_a_commit_no_ticket_landed_is_the_rails_footer() {
+    let f = Fixture::new();
+    let rail = landing_rail(&f);
+    let t = reported(&f, &rail.id, A);
+    let t = land(&f, &t, "a1b2c3d4e5f6", NOW - 5000.0);
+    // Its run was superseded by a push from elsewhere, whose CI fails.
+    let red = ci_over(&t, CiState::Failed, "f0f0f0f0f0f0");
+    assert_eq!(
+        f.board.main_ci_failed("p", &t.id, &red, NOW - 4000.0),
+        Some(FixForward::Failing)
+    );
+    let done = f.board.ticket("p", &t.id).unwrap();
+    assert_eq!(done.status, TicketStatus::Done, "nothing goes back");
+    assert_eq!(done.main_ci.unwrap().state, CiState::Failed);
+    let failing = f.board.rail("p", &rail.id).unwrap().main_ci_failing.unwrap();
+    assert_eq!(
+        failing,
+        MainCiFailing {
+            commit: "f0f0f0f0f0f0".into(),
+            run: Some("https://github.com/o/shop/actions/runs/11".into()),
+            at: NOW - 4000.0,
+        }
+    );
+    // Another ticket whose own commit it is: its own follow sends it back.
+    let u = reported(&f, &rail.id, B);
+    let u = land(&f, &u, "b0b0b0b0b0b0", NOW);
+    let other = ci_over(&t, CiState::Failed, "b0b0b0b0b0b0");
+    f.store.update(|s| {
+        s.board_mut("p").tickets.get_mut(&t.id).unwrap().main_ci = t.main_ci.clone();
+    });
+    assert_eq!(
+        f.board.main_ci_failed("p", &t.id, &other, NOW),
+        Some(FixForward::Elsewhere)
+    );
+    // A ticket that landed after the failed run began passing clears it.
+    assert!(
+        f.board
+            .main_ci("p", &u.id, &ci_over(&u, CiState::Passed, "b0b0b0b0b0b0"))
+    );
+    assert_eq!(f.board.rail("p", &rail.id).unwrap().main_ci_failing, None);
+}
+
+#[tokio::test]
+async fn land_033_a_ticket_landed_on_a_red_main_leaves_it_to_the_one_fixing_it() {
+    let f = Fixture::new();
+    let rail = landing_rail(&f);
+    let first = reported(&f, &rail.id, A);
+    let first = land(&f, &first, "1111111aaaa", NOW - 2000.0);
+    let second = reported(&f, &rail.id, B);
+    let second = land(&f, &second, "2222222bbbb", NOW - 1000.0);
+    let red = ci_over(&first, CiState::Failed, "1111111aaaa");
+    assert!(matches!(
+        f.board.main_ci_failed("p", &first.id, &red, NOW),
+        Some(FixForward::Retry(_))
+    ));
+    // T-2's CI fails too, on top of T-1's break: T-1 is fixing it.
+    let red = ci_over(&second, CiState::Failed, "2222222bbbb");
+    assert_eq!(
+        f.board.main_ci_failed("p", &second.id, &red, NOW),
+        Some(FixForward::Elsewhere)
+    );
+    let second = f.board.ticket("p", &second.id).unwrap();
+    assert_eq!(second.status, TicketStatus::Done);
+    assert_eq!(second.main_ci.unwrap().state, CiState::Failed);
 }

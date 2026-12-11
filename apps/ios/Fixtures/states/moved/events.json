@@ -1,0 +1,8 @@
+[
+  {
+    "ev": "board-changed",
+    "p": {
+      "projectId": "p-shop"
+    }
+  }
+]

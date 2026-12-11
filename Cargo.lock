@@ -4507,6 +4507,7 @@ name = "nodus-mobile"
 version = "1.0.63"
 dependencies = [
  "futures-util",
+ "image",
  "nodus-board",
  "nodus-domain",
  "nodus-remote",

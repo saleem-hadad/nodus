@@ -30,5 +30,30 @@
         }
       ]
     }
+  },
+  {
+    "ev": "presence",
+    "p": {
+      "project": "p-api",
+      "peers": [
+        {
+          "login": "sam",
+          "device": "d-sam",
+          "color": "#3e63dd",
+          "cursor": {
+            "x": 420,
+            "y": 150
+          },
+          "viewport": null
+        },
+        {
+          "login": "ana",
+          "device": "d-ana",
+          "color": "#f76b15",
+          "cursor": null,
+          "viewport": null
+        }
+      ]
+    }
   }
 ]

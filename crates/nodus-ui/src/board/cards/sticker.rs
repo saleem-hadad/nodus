@@ -20,8 +20,9 @@ use crate::components::tween::transition;
 use crate::theme::tokens::rgba;
 use crate::theme::{self, motion};
 
-pub const STICKER_W: f32 = 84.0;
-pub const STICKER_H: f32 = 54.0;
+/// NOTEUI-033: a sticker's size, shared with the phone's board (27 MOB-209).
+pub const STICKER_W: f32 = nodus_board::notes::STICKER_W as f32;
+pub const STICKER_H: f32 = nodus_board::notes::STICKER_H as f32;
 
 /// Sticker `index` on a card node `width` wide. `landing` plays it sticking
 /// on (NOTEUI-038).
@@ -44,8 +45,8 @@ pub fn sticker(
     let hovered = *hover_state.read(cx);
 
     // NOTEUI-033: right edge 18 + 30i in, bottom edge 6px below the card's top.
-    let left = width - (18.0 + 30.0 * index as f32) - STICKER_W;
-    let top = 6.0 - STICKER_H;
+    let (left, top) = nodus_board::notes::sticker_at(f64::from(width), index);
+    let (left, top) = (left as f32, top as f32);
 
     // NOTEUI-034, NOTEUI-035: 3° at rest, 1° and 2px up pointed at, the
     // lifted shadow.

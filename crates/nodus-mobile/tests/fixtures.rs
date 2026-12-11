@@ -32,9 +32,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use nodus_domain::{
-    Answers, BoardLink, BoardNode, BoardRail, BoardSnapshot, BoardTicket, ChatEntry, Consult, ConsultRound, Event,
-    FolderColor, LineChanges, Need, NeedKind, PauseWhy, Project, ProjectStats, QueuedPrompt, RailPause, Rect,
-    SessionCard, SessionKind, SessionMeta, SessionStatus, TicketStatus, TranscribeResult, Transfer,
+    Answers, BoardLink, BoardNode, BoardPoint, BoardRail, BoardShape, BoardSnapshot, BoardTicket, ChatEntry, Consult,
+    ConsultRound, Event, FolderColor, LineChanges, Need, NeedKind, PauseWhy, Presence, PresencePeer, Project,
+    ProjectStats, QueuedPrompt, RailPause, Rect, SessionCard, SessionKind, SessionMeta, SessionStatus, TicketStatus,
+    TranscribeResult, Transfer, presence_color,
 };
 use nodus_views::{ViewBoot, build_view_page};
 use nodus_wire::{FEATURES, Hello, MachineKind, PROTOCOL};
@@ -495,6 +496,168 @@ impl Machine {
     }
 }
 
+/// Shop's view (S17), with a page of its own: a lowercase UUID, as the board
+/// names a view, so `GET /api/files/<id>` serves its page (MOB-194).
+const BASKETS_VIEW: &str = "9b0c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e";
+/// Shop's picture on the board (S17), as a server names an upload.
+const PICTURE: &str = "3f1b6a2c-0d4e-4a51-9c7e-8b2f5d1e6a90.png";
+
+/// A value of the domain's from its JSON, as a machine keeps it.
+fn kept<T: serde::de::DeserializeOwned>(value: Value) -> T {
+    serde_json::from_value(value).expect("the domain's JSON")
+}
+
+/// Everything else on Shop's board (27 S17), one of each kind the phone
+/// draws (MOB-202, MOB-203) round the cards and rails: the Checkout frame
+/// round s-1 and s-3, a note linked to s-3, a sticker on s-5, the Basket
+/// sizes view, a small flow of shapes with links and a label, a picture,
+/// ink round the flow, a doc, a goal, a scheduled action's tile and a loose
+/// ticket. Below the rails, so a phone held upright fits it.
+fn shop_things(board: &mut BoardSnapshot) {
+    let at = DAY - 2.0 * 24.0 * HOUR * MINUTE;
+    board.sections = vec![kept(json!({
+        "id": "f-checkout", "name": "Checkout", "color": "orange",
+        "x": -24, "y": -44, "w": 656, "h": 284, "createdAt": at,
+    }))];
+    board.notes = vec![
+        kept(json!({
+            "id": "n-coupons", "text": "Ask Sam about the coupon rules before Friday.",
+            "color": "yellow", "x": 680, "y": 0, "createdAt": at,
+        })),
+        // NOTEUI-033: a sticker on the card it started.
+        kept(json!({
+            "id": "n-today", "text": "Ship today", "color": "pink",
+            "x": 0, "y": 0, "sessionId": "s-5", "createdAt": at,
+        })),
+    ];
+    board.views = vec![kept(json!({
+        "id": BASKETS_VIEW, "title": "Basket sizes", "description": "How big baskets are this week",
+        "x": 680, "y": 248, "w": 300, "h": 200, "version": 1, "createdAt": at, "updatedAt": at,
+    }))];
+    let shape = |id: &str, kind: &str, rect: [f64; 4], color: &str, text: &str| -> BoardShape {
+        kept(json!({
+            "id": id, "kind": kind, "x": rect[0], "y": rect[1], "w": rect[2], "h": rect[3],
+            "color": color, "text": text, "createdAt": at,
+        }))
+    };
+    board.shapes = vec![
+        shape("sh-basket", "rect", [0.0, 1080.0, 180.0, 84.0], "graphite", "Basket"),
+        shape("sh-paid", "diamond", [250.0, 1062.0, 150.0, 120.0], "blue", "Paid?"),
+        shape(
+            "sh-orders",
+            "cylinder",
+            [470.0, 1072.0, 160.0, 100.0],
+            "green",
+            "Orders",
+        ),
+        BoardShape {
+            image: Some(PICTURE.into()),
+            ..shape("sh-hero", "image", [700.0, 1040.0, 240.0, 160.0], "graphite", "")
+        },
+    ];
+    let link = |id: &str, from: Value, to: Value, rest: Value| -> BoardLink {
+        let mut link = json!({ "id": id, "from": from, "to": to, "color": "graphite", "createdAt": at });
+        link.as_object_mut().unwrap().extend(rest.as_object().unwrap().clone());
+        kept(link)
+    };
+    board.links.extend([
+        link(
+            "l-3",
+            json!({ "node": "sh-basket" }),
+            json!({ "node": "sh-paid" }),
+            json!({}),
+        ),
+        link(
+            "l-4",
+            json!({ "node": "sh-paid" }),
+            json!({ "node": "sh-orders" }),
+            json!({ "label": "yes", "route": "straight", "color": "green" }),
+        ),
+        link(
+            "l-5",
+            json!({ "node": "n-coupons" }),
+            json!({ "node": "s-3" }),
+            json!({ "dashed": true, "endHead": "dot" }),
+        ),
+    ]);
+    // A ring round Paid?, an arrow at the picture and a word by it.
+    let ring: Vec<f64> = (0..=24)
+        .flat_map(|i| {
+            let a = f64::from(i) / 24.0 * std::f64::consts::TAU;
+            [(325.0 + 100.0 * a.cos()).round(), (1122.0 + 78.0 * a.sin()).round()]
+        })
+        .collect();
+    board.ink = vec![
+        kept(json!({ "id": "i-ring", "kind": "pen", "color": "red", "points": ring, "size": 1 })),
+        kept(json!({ "id": "i-arrow", "kind": "arrow", "color": "blue", "points": [990, 1262, 920, 1196], "size": 1 })),
+        kept(
+            json!({ "id": "i-new", "kind": "text", "color": "purple", "points": [960, 1266], "size": 1.2, "text": "new!" }),
+        ),
+    ];
+    board.docs = vec![kept(json!({
+        "id": "d-pricing", "path": "/Users/example/Code/shop/docs/pricing.md", "x": 0, "y": 1290, "createdAt": at,
+    }))];
+    board.goals = vec![kept(json!({
+        "id": "g-fast", "title": "Checkout under 2 s", "mission": "Get the checkout page under two seconds",
+        "sessionId": "s-3", "x": 250, "y": 1290, "status": "active", "progress": 64,
+        "every": 86_400_000, "maxCheckIns": 30, "createdAt": at,
+    }))];
+    board.tiles = vec![kept(json!({
+        "id": "a-report", "x": 610, "y": 1290, "handled": at, "createdAt": at,
+    }))];
+    board.tickets.push(kept(json!({
+        "id": "t-8", "number": 8, "title": "Try Apple Pay at checkout", "brief": "Try Apple Pay at checkout",
+        "source": { "kind": "you" }, "rail": "", "x": 610, "y": 1450, "status": "waiting",
+        "since": at, "createdAt": at,
+    })));
+}
+
+/// Shop's board once s-1 has moved left out of its frame, as another
+/// device would move it (S17's `moved` state).
+fn moved(mut board: BoardSnapshot) -> BoardSnapshot {
+    let card = board.cards.iter_mut().find(|c| c.node.session_id == "s-1").unwrap();
+    card.node.x = -380.0;
+    board
+}
+
+/// The Basket sizes view's page as a machine serves it (VIEW-022).
+fn baskets_page() -> String {
+    build_view_page(
+        r#"<!doctype html><html><head><title>Basket sizes</title></head><body>
+<main style="padding:24px;font:15px -apple-system,system-ui,sans-serif">
+<h1 style="font-size:20px;margin:0 0 12px">Basket sizes</h1>
+<p>1 item: 42%</p><p>2–3 items: 38%</p><p>4 or more: 20%</p>
+</main></body></html>
+"#,
+        &ViewBoot {
+            view_id: BASKETS_VIEW.into(),
+            title: "Basket sizes".into(),
+            ..ViewBoot::default()
+        },
+    )
+}
+
+/// Shop's picture: a hero image's sky, a sun and the ground, 240 × 160,
+/// as a PNG.
+fn picture() -> Vec<u8> {
+    let image = image::RgbImage::from_fn(240, 160, |x, y| {
+        let (fx, fy) = (f64::from(x), f64::from(y));
+        if fy > 112.0 {
+            image::Rgb([86, 160, 92])
+        } else if (fx - 168.0).hypot(fy - 52.0) < 22.0 {
+            image::Rgb([255, 196, 61])
+        } else {
+            let t = fy / 112.0;
+            image::Rgb([(120.0 + 90.0 * t) as u8, (178.0 + 50.0 * t) as u8, 240])
+        }
+    });
+    let mut bytes = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .expect("a PNG");
+    bytes
+}
+
 fn shop() -> Project {
     Project {
         worktrees: Some(true),
@@ -599,6 +762,7 @@ fn studio() -> Machine {
         ],
     );
     shop_rails(&mut shop_board);
+    shop_things(&mut shop_board);
     let site_board = board(
         &site,
         vec![
@@ -927,14 +1091,33 @@ fn server() -> Machine {
             ))],
         ),
     ];
-    Machine {
+    let mut machine = Machine {
         hello: Some(hello("Box", MachineKind::Server)),
         projects: vec![api, docs, support],
         write_projects: true,
         boards,
         needs,
         events: None,
-    }
+    };
+    // S17, MOB-205: Sam and Ana are on API's board, Sam's pointer on it.
+    let peer = |login: &str, device: &str, cursor: Option<BoardPoint>| PresencePeer {
+        login: login.into(),
+        device: device.into(),
+        color: presence_color(login).into(),
+        cursor,
+        viewport: None,
+    };
+    machine.events = Some(vec![
+        Event::Needs { needs: machine.needs() },
+        Event::Presence(Presence {
+            project: "p-api".into(),
+            peers: vec![
+                peer("sam", "d-sam", Some(BoardPoint { x: 420.0, y: 150.0 })),
+                peer("ana", "d-ana", None),
+            ],
+        }),
+    ]);
+    machine
 }
 
 fn queue() -> Vec<QueuedPrompt> {
@@ -1710,6 +1893,23 @@ fn the_ios_fixtures_are_the_domains_own_values() {
     writer.json(
         "rails-glance.json",
         &serde_json::from_str::<Value>(&glance).expect("the glance is JSON"),
+    );
+    // S17: Shop's board as the phone draws it, its view's page and its
+    // picture; and `states/moved`, where another device has moved s-1 and
+    // the machine says the board changed.
+    let scene = nodus_mobile::board_scene(&json!(shop).to_string(), DAY).expect("Shop's board");
+    writer.json(
+        "board-scene.json",
+        &serde_json::from_str::<Value>(&scene).expect("the scene is JSON"),
+    );
+    writer.file(&format!("files/{BASKETS_VIEW}.html"), &baskets_page());
+    writer.raw(&format!("files/{PICTURE}"), &picture());
+    writer.json("states/moved/answers/board/load/p-shop.json", &moved(shop));
+    writer.json(
+        "states/moved/events.json",
+        &[Event::BoardChanged {
+            project_id: "p-shop".into(),
+        }],
     );
     writer.remove_the_rest();
     assert!(

@@ -4,7 +4,7 @@
 //! The window draws links along it, and so does a session's picture of the
 //! board.
 
-use nodus_domain::{LinkRoute, Rect};
+use nodus_domain::{LinkHead, LinkRoute, Rect};
 
 use crate::geometry::Point;
 
@@ -447,12 +447,120 @@ pub fn head(line: &[Point], length: f64) -> [Point; 3] {
     [tip, pt(back.x + nx, back.y + ny), pt(back.x - nx, back.y - ny)]
 }
 
+/// How thick a link is drawn, and its arrowhead, in board units, on the Mac
+/// and on the phone (27 MOB-209).
+pub const LINK_WIDTH: f64 = 1.75;
+pub const LINK_HEAD: f64 = 10.0;
+/// A dot's radius at a link's end, and a bar's thickness across one.
+pub const LINK_DOT_R: f64 = 4.0;
+pub const LINK_BAR_W: f64 = 2.0;
+
+/// What's drawn at an end of a link (spec 14's heads), in board units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HeadMark {
+    /// A filled arrowhead: its tip, then its two back corners.
+    Arrow([Point; 3]),
+    /// An open arrowhead, stroked as the link is: a back corner, the tip,
+    /// the other corner.
+    Open([Point; 3]),
+    /// A filled dot.
+    Dot { centre: Point, r: f64 },
+    /// A bar across the tip, [`LINK_BAR_W`] thick.
+    Bar([Point; 2]),
+}
+
+/// What's drawn at the end of `line`, its tip there; none for no head.
+pub fn head_mark(kind: LinkHead, line: &[Point]) -> Option<HeadMark> {
+    if line.len() < 2 {
+        return None;
+    }
+    match kind {
+        LinkHead::None => None,
+        LinkHead::Arrow => Some(HeadMark::Arrow(head(line, LINK_HEAD))),
+        LinkHead::Open => {
+            let h = head(line, LINK_HEAD);
+            Some(HeadMark::Open([h[1], h[0], h[2]]))
+        }
+        LinkHead::Dot => {
+            let h = head(line, 8.0);
+            let centre = pt(
+                (h[0].x + (h[1].x + h[2].x) / 2.0) / 2.0,
+                (h[0].y + (h[1].y + h[2].y) / 2.0) / 2.0,
+            );
+            Some(HeadMark::Dot { centre, r: LINK_DOT_R })
+        }
+        LinkHead::Bar => {
+            let h = head(line, 12.0);
+            let (bx, by) = ((h[1].x + h[2].x) / 2.0, (h[1].y + h[2].y) / 2.0);
+            let (dx, dy) = (h[0].x - bx, h[0].y - by);
+            Some(HeadMark::Bar([
+                pt(h[1].x + dx, h[1].y + dy),
+                pt(h[2].x + dx, h[2].y + dy),
+            ]))
+        }
+    }
+}
+
+/// The line a link is stroked along: `line`, its ends stopping short of an
+/// arrowhead's tip, under the head, where the run into it is longer than
+/// the head.
+pub fn stroked_line(line: &[Point], start: LinkHead, end: LinkHead) -> Vec<Point> {
+    let tucked = |run: &[Point], kind: LinkHead| -> Option<Point> {
+        if kind != LinkHead::Arrow || run.len() < 2 {
+            return None;
+        }
+        let (last, before) = (run[run.len() - 1], run[run.len() - 2]);
+        if len(last, before) <= LINK_HEAD {
+            return None;
+        }
+        let h = head(run, LINK_HEAD);
+        Some(pt((h[1].x + h[2].x) / 2.0, (h[1].y + h[2].y) / 2.0))
+    };
+    let mut out = line.to_vec();
+    if let (Some(first), Some(at)) = (out.first_mut(), tucked(&reversed(line), start)) {
+        *first = at;
+    }
+    if let (Some(last), Some(at)) = (out.last_mut(), tucked(line, end)) {
+        *last = at;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
         Rect { x, y, w, h }
+    }
+
+    /// Spec 14's heads, as the Mac and the phone draw them (27 MOB-209): an
+    /// arrow's line stops under its head when the run into it is longer
+    /// than the head, and runs to the tip when it isn't.
+    #[test]
+    fn link_heads_and_where_the_line_stops() {
+        let round = |ps: &[Point]| -> Vec<(f64, f64)> { ps.iter().map(|q| (q.x.round(), q.y.round())).collect() };
+        let line = [pt(0.0, 0.0), pt(100.0, 0.0)];
+        let Some(HeadMark::Arrow(arrow)) = head_mark(LinkHead::Arrow, &line) else {
+            panic!("an arrow");
+        };
+        assert_eq!(round(&arrow), [(100.0, 0.0), (90.0, 5.0), (90.0, -5.0)]);
+        assert_eq!(
+            round(&stroked_line(&line, LinkHead::Arrow, LinkHead::Arrow)),
+            [(10.0, 0.0), (90.0, 0.0)]
+        );
+        assert_eq!(stroked_line(&line, LinkHead::None, LinkHead::Dot), line.to_vec());
+        let short = [pt(0.0, 0.0), pt(8.0, 0.0)];
+        assert_eq!(stroked_line(&short, LinkHead::None, LinkHead::Arrow), short.to_vec());
+        assert_eq!(head_mark(LinkHead::None, &line), None);
+        let Some(HeadMark::Dot { centre, r }) = head_mark(LinkHead::Dot, &line) else {
+            panic!("a dot");
+        };
+        assert_eq!((round(&[centre]), r), (vec![(96.0, 0.0)], LINK_DOT_R));
+        let Some(HeadMark::Bar(bar)) = head_mark(LinkHead::Bar, &line) else {
+            panic!("a bar");
+        };
+        assert_eq!(round(&bar), [(100.0, 6.0), (100.0, -6.0)]);
     }
 
     #[test]

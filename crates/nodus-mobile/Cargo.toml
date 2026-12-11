@@ -44,6 +44,8 @@ uuid.workspace = true
 [dev-dependencies]
 # The fake machine (examples/fake-machine), which the tests run too.
 futures-util.workspace = true
+# Shop's picture on the board in the fixtures (S17).
+image.workspace = true
 # The hero page in the fixtures, built as a machine serves a view's page.
 nodus-views.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }

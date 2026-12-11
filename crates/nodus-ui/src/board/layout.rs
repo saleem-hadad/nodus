@@ -7,7 +7,7 @@ use nodus_board::geometry::{
     self as geo, ARCHIVE_HEADER_H, ARCHIVE_PAD, CARD_H, CARD_W, GAP, NOTE_H, NOTE_W, PAD_HEADER_H, PAD_W, Point,
     STACK_H, STACK_W, Size,
 };
-use nodus_domain::{BoardNote, BoardSection, BoardView, Rect, SessionCard, SessionKind, SessionStatus, js};
+use nodus_domain::{BoardNote, BoardView, Rect, SessionCard, js};
 
 pub use nodus_board::geometry::{find_free_spot, find_spot_beside, intersects, note_pad_rect};
 
@@ -45,21 +45,9 @@ pub const NEW_CARD_SIZE: Size = Size {
     h: geo::NEW_CARD_H,
 };
 
-/// `isTerminal(card)`.
-pub fn is_terminal(card: &SessionCard) -> bool {
-    card.node.kind == Some(SessionKind::Terminal)
-}
-
-/// `cardTitle(card)`: the user's title, else the transcript's, else a placeholder.
-pub fn card_title(card: &SessionCard) -> String {
-    if let Some(title) = card.node.title.as_deref().filter(|t| !t.is_empty()) {
-        return title.to_owned();
-    }
-    if let Some(title) = card.meta.as_ref().map(|m| m.title.as_str()).filter(|t| !t.is_empty()) {
-        return title.to_owned();
-    }
-    if is_terminal(card) { "Terminal" } else { "New session" }.to_owned()
-}
+/// `isTerminal(card)`, and `cardTitle(card)`: the user's title, else the
+/// transcript's, else a placeholder.
+pub use nodus_board::cards::{card_title, is_terminal};
 
 /// `isExpanded(card)`.
 pub fn is_expanded(card: &SessionCard) -> bool {
@@ -254,42 +242,9 @@ pub fn truncate(text: &str, max: usize) -> String {
 
 // ---- frames ------------------------------------------------------------------
 
-/// A frame (stored as a section) with its box and the active cards in it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SectionView {
-    pub section: BoardSection,
-    pub frame: Rect,
-    /// Indices into the board's cards: the active ones whose centre is in it.
-    pub members: Vec<usize>,
-}
-
-/// Every frame with its box and the active cards in it, oldest first
-/// (FRAME-002, FRAME-003, FRAME-010). One saved before frames had a size is
-/// drawn round the cards that name it, as sections were (BOARD-081).
-pub fn section_views(sections: &[BoardSection], cards: &[SessionCard]) -> Vec<SectionView> {
-    sections
-        .iter()
-        .map(|section| {
-            let named: Vec<Rect> = cards
-                .iter()
-                .filter(|c| !c.node.archived && c.node.section_id.as_deref() == Some(section.id.as_str()))
-                .map(card_rect)
-                .collect();
-            let frame = nodus_board::frames::frame_rect(section, &named);
-            let members = cards
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| !c.node.archived && holds_centre(frame, card_rect(c)))
-                .map(|(i, _)| i)
-                .collect();
-            SectionView {
-                frame,
-                section: section.clone(),
-                members,
-            }
-        })
-        .collect()
-}
+/// Every frame with its box and the active cards in it (FRAME-002…),
+/// shared with the phone's board (27 MOB-209).
+pub use nodus_board::frames::{SectionView, section_status, section_views};
 
 /// The frame that holds the centre of something of `size` at `position`:
 /// the smallest, where frames overlap (FRAME-010).
@@ -304,17 +259,6 @@ pub fn section_at(position: Point, views: &[SectionView], size: Size) -> Option<
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
         .map(|v| v.section.id.clone())
-}
-
-/// `sectionStatus` (BOARD-083).
-pub fn section_status<'a>(members: impl IntoIterator<Item = &'a SessionCard> + Clone) -> Option<SessionStatus> {
-    if members.clone().into_iter().any(|c| c.status == SessionStatus::Waiting) {
-        Some(SessionStatus::Waiting)
-    } else if members.into_iter().any(|c| c.status == SessionStatus::Working) {
-        Some(SessionStatus::Working)
-    } else {
-        None
-    }
 }
 
 /// `createSectionAt`'s spot for a new empty frame of `size` with its header
@@ -351,26 +295,7 @@ pub fn view_obstacles(views: &[BoardView]) -> Vec<Rect> {
 
 /// `splitNotes`: the notes on the board, and the ones stuck on a card that's
 /// on the board, by session.
-pub fn split_notes<'a>(
-    notes: &'a [BoardNote],
-    cards: &[SessionCard],
-) -> (Vec<&'a BoardNote>, Vec<(String, Vec<&'a BoardNote>)>) {
-    let mut free = Vec::new();
-    let mut stuck: Vec<(String, Vec<&BoardNote>)> = Vec::new();
-    for note in notes {
-        match note.session_id.as_deref() {
-            Some(sid) if cards.iter().any(|c| c.node.session_id == sid) => {
-                if let Some((_, list)) = stuck.iter_mut().find(|(id, _)| id == sid) {
-                    list.push(note);
-                } else {
-                    stuck.push((sid.to_owned(), vec![note]));
-                }
-            }
-            _ => free.push(note),
-        }
-    }
-    (free, stuck)
-}
+pub use nodus_board::notes::split_notes;
 
 /// `padSheetSpot`: where the pad's top sheet sits.
 pub fn pad_sheet_spot(pad: Rect) -> Point {
@@ -389,7 +314,7 @@ pub fn is_on_pad(position: Point, pad: Rect, size: Size) -> bool {
 mod tests {
     use super::*;
     use nodus_board::geometry::CARD_SIZE;
-    use nodus_domain::{BoardNode, FolderColor, SessionMeta};
+    use nodus_domain::{BoardNode, BoardSection, FolderColor, SessionKind, SessionMeta, SessionStatus};
     use serde_json::Map;
 
     pub(crate) fn card(id: &str, x: f64, y: f64) -> SessionCard {

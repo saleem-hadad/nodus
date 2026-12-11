@@ -24,7 +24,7 @@ use gpui::{
 use lyon::tessellation::{LineCap, LineJoin, StrokeOptions};
 use nodus_board::geometry::Point;
 use nodus_board::rails::checks;
-use nodus_board::rails::diagram::{self, CHIP_H, CHIP_W, FOOTER_GAP, FOOTER_H, INSET};
+use nodus_board::rails::diagram::{self, ARROW_HEAD, ARROW_W, CHIP_H, CHIP_W, FOOTER_GAP, FOOTER_H, INSET, arrow_line};
 use nodus_board::rails::order::{self, Tickets};
 use nodus_board::rails::outputs::{self, FooterCounts};
 use nodus_board::rails::state;
@@ -54,10 +54,6 @@ const RING: f32 = 2.0;
 /// RAIL-024: a port's size and edge.
 const PORT: f32 = 10.0;
 const PORT_EDGE: f32 = 1.5;
-/// RAIL-047: a need's arrow: its width, head, and its bends' radius.
-const ARROW_W: f32 = 1.25;
-const ARROW_HEAD: f64 = 6.0;
-const ARROW_BEND: f64 = 6.0;
 /// TICKET-020: the ticket's card.
 pub const CARD_W: f32 = 320.0;
 /// RAIL-025: the footer line's font size.
@@ -71,13 +67,6 @@ const CARD_MAX_H: f32 = 420.0;
 /// RAIL-187: the pointer rests this long on the header before its tooltip
 /// says the sentence.
 const TIP_DELAY: Duration = Duration::from_millis(500);
-
-/// RAIL-047: the line a need's arrow runs along, in the rail's units: its
-/// route through the gaps between the chips (`diagram::route`), its bends
-/// rounded.
-pub fn arrow_line(corners: &[Point]) -> Vec<Point> {
-    routes::rounded(corners, ARROW_BEND)
-}
 
 /// The purple of what a rail's brain set (SHAPE-013's words and edge tones).
 fn brain_tone(t: &Tokens) -> (Rgba, Rgba) {
@@ -1943,7 +1932,7 @@ fn paint_arrow(
         x: (head[1].x + head[2].x) / 2.0,
         y: (head[1].y + head[2].y) / 2.0,
     };
-    let width = ARROW_W * zoom;
+    let width = ARROW_W as f32 * zoom;
     let options = StrokeOptions::default()
         .with_line_width(width)
         .with_line_cap(LineCap::Butt)
@@ -1996,22 +1985,6 @@ pub fn drawn_height_at(rail: &BoardRail, tickets: &Tickets<'_>, w: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rail_047_arrows_go_down_or_bend_across() {
-        let a = Point { x: 76.0, y: 108.0 };
-        let b = Point { x: 76.0, y: 148.0 };
-        assert_eq!(arrow_line(&[a, b]), vec![a, b]);
-        let end = Point { x: 204.0, y: 148.0 };
-        let bent = arrow_line(&[a, Point { x: 76.0, y: 128.0 }, Point { x: 204.0, y: 128.0 }, end]);
-        assert_eq!((bent.first(), bent.last()), (Some(&a), Some(&end)));
-        // Down to the middle of the gap before going across, the bends rounded.
-        assert!(
-            bent.iter()
-                .any(|p| (p.y - 128.0).abs() < 1e-9 && p.x > 80.0 && p.x < 200.0)
-        );
-        assert!(bent.len() > 4);
-    }
 
     #[test]
     fn rail_024_ports_sit_mid_side_unless_a_link_meets_it() {

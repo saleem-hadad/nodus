@@ -602,12 +602,9 @@ impl BoardCanvas {
                 // action's, which comes out beside its tile (SCHED-026); nor
                 // are the sessions inside the coordinator (COORD-004) or
                 // working for a rail (RAIL-140).
-                let tiles: Vec<String> = b.tiles.iter().map(|t| t.id.clone()).collect();
-                b.cards.retain(|c| {
-                    c.node.view_of.is_none()
-                        && c.node.run_of.as_ref().is_none_or(|r| tiles.contains(r))
-                        && !c.node.off_board()
-                });
+                let tiles = std::mem::take(&mut b.tiles);
+                b.cards.retain(|c| nodus_board::cards::on_board(c, &tiles));
+                b.tiles = tiles;
                 b
             });
             if first && let Some(board) = &self.board {
@@ -1079,30 +1076,10 @@ impl BoardCanvas {
     /// archive and room right of it.
     pub fn fit_active(&mut self, duration_ms: f64, cx: &mut Context<'_, Self>) {
         let Some(board) = &self.board else { return };
-        let mut ids: Vec<String> = board
-            .cards
-            .iter()
-            .filter(|c| !c.node.archived)
-            .map(|c| c.node.session_id.clone())
-            .collect();
-        let notes: Vec<String> = board
-            .notes
-            .iter()
-            .filter(|n| n.session_id.is_none())
-            .map(|n| n.id.clone())
-            .collect();
-        let mut views: Vec<String> = board.views.iter().map(|v| v.id.clone()).collect();
-        views.extend(board.docs.iter().map(|d| d.id.clone()));
-        views.extend(board.tickets.iter().filter(|t| t.is_loose()).map(|t| t.id.clone()));
-        if !ids.is_empty() || !notes.is_empty() || !views.is_empty() {
-            let frames = layout::section_views(&board.sections, &board.cards)
-                .into_iter()
-                .filter(|g| !g.members.is_empty())
-                .map(|g| g.section.id);
-            ids.extend(frames);
-            ids.extend(notes);
-            ids.extend(views);
-            self.fit_nodes(Some(&ids), 0.2, 1.0, duration_ms, cx);
+        // The phone's board fits to the same (27 MOB-201).
+        let ids = viewport::fit_ids(board);
+        if !ids.is_empty() {
+            self.fit_nodes(Some(&ids), viewport::FIT_PADDING, viewport::FIT_MAX_ZOOM, duration_ms, cx);
             return;
         }
         let a = self.dock();

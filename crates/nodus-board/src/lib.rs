@@ -44,6 +44,7 @@ pub mod spot;
 pub mod started;
 pub mod stop;
 pub mod tiles;
+pub mod viewport;
 
 use std::future::Future;
 use std::pin::Pin;

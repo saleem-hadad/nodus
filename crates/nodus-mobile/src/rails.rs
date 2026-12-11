@@ -36,7 +36,7 @@ pub fn rails_at_a_glance(board: &str, now: f64) -> Result<String, RailsError> {
     Ok(Value::Array(glance(&board, now)).to_string())
 }
 
-fn glance(board: &BoardSnapshot, now: f64) -> Vec<Value> {
+pub(crate) fn glance(board: &BoardSnapshot, now: f64) -> Vec<Value> {
     let tickets = Tickets::new(&board.tickets);
     let is_rail = |id: &str| board.rails.iter().any(|r| r.id == id);
     let rail_name = |id: &str| board.rails.iter().find(|r| r.id == id).map(|r| r.name.clone());

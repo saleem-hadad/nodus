@@ -7,7 +7,7 @@
 //! calls them holds the store and saves it (`Store::update` does).
 
 use nodus_domain::js;
-use nodus_domain::{BoardNode, BoardNote, BoardView, FolderColor, Rect};
+use nodus_domain::{BoardNode, BoardNote, BoardView, FolderColor, Rect, SessionCard};
 use nodus_store::BoardState;
 use serde_json::{Value, json};
 
@@ -69,6 +69,40 @@ pub fn fit_note(text: &str) -> Size {
         w,
         h: clamp(rows * LINE_H + PAD_Y + FROM_H, NOTE_H, FIT_MAX_H),
     }
+}
+
+/// NOTEUI-033: a note stuck on its session's card is a sticker this big.
+pub const STICKER_W: f64 = 84.0;
+pub const STICKER_H: f64 = 54.0;
+
+/// NOTEUI-033: where sticker `index` sits on a card `width` wide, from the
+/// card's top-left: its right edge 18 + 30 × `index` in from the card's,
+/// its bottom 6 below the card's top.
+pub fn sticker_at(width: f64, index: usize) -> (f64, f64) {
+    (width - (18.0 + 30.0 * index as f64) - STICKER_W, 6.0 - STICKER_H)
+}
+
+/// `splitNotes`: the notes on the board, and the ones stuck on a card that's
+/// on the board, by session, drawn as stickers on it (27 MOB-209).
+pub fn split_notes<'a>(
+    notes: &'a [BoardNote],
+    cards: &[SessionCard],
+) -> (Vec<&'a BoardNote>, Vec<(String, Vec<&'a BoardNote>)>) {
+    let mut free = Vec::new();
+    let mut stuck: Vec<(String, Vec<&BoardNote>)> = Vec::new();
+    for note in notes {
+        match note.session_id.as_deref() {
+            Some(sid) if cards.iter().any(|c| c.node.session_id == sid) => {
+                if let Some((_, list)) = stuck.iter_mut().find(|(id, _)| id == sid) {
+                    list.push(note);
+                } else {
+                    stuck.push((sid.to_owned(), vec![note]));
+                }
+            }
+            _ => free.push(note),
+        }
+    }
+    (free, stuck)
 }
 
 /// Cards that are drawn on the board: not archived, not a run, not a view's

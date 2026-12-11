@@ -10,18 +10,17 @@
 use std::time::{Duration, Instant};
 
 use nodus_domain::{
-    AgentInfo, BoardNote, CardPr, CreatedBy, FolderColor, PrChecks, PrState, Project, SessionCard, SessionKind,
-    SessionStatus, SetupState, js,
+    AgentInfo, BoardNote, CardPr, CreatedBy, FolderColor, PrChecks, PrState, Project, SessionCard,
+    SessionStatus, js,
 };
 
-use crate::format::{agent_status_label, by_urgency, card_title, format_duration, tilde_path};
+use crate::format::{agent_status_label, by_urgency, card_title, format_duration};
 
 // ---------------------------------------------------------------- cards
 
-/// Whether a card runs a shell rather than Claude.
-pub fn is_terminal(card: &SessionCard) -> bool {
-    card.node.kind == Some(SessionKind::Terminal)
-}
+/// Whether a card runs a shell rather than Claude, and what its preview
+/// says (CARD-026), as the phone's board says it too (27 MOB-209).
+pub use nodus_board::cards::{Preview, PreviewKind, is_terminal, preview};
 
 /// CARD-001, XCARD-001: a card is drawn expanded only while active.
 pub fn is_expanded(card: &SessionCard) -> bool {
@@ -118,69 +117,6 @@ pub fn note_author(note: &BoardNote) -> Option<String> {
 pub fn rename_commit(value: &str, initial: &str) -> Option<String> {
     let v = js::trim(value);
     (v != js::trim(initial)).then(|| v.to_owned())
-}
-
-/// What kind of text the preview shows (CARD-026).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PreviewKind {
-    Reply,
-    Prompt,
-    Empty,
-    Path,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Preview {
-    pub text: String,
-    pub kind: PreviewKind,
-}
-
-/// CARD-026: a terminal's folder, Claude's last reply, the first prompt, or
-/// `No messages yet`. On a server, while its worktree is set up, `Setting
-/// up…` and the setup's last line, or why it failed (CARD-055).
-pub fn preview(card: &SessionCard, repo_path: Option<&str>) -> Preview {
-    if let Some(setup) = card.node.setup() {
-        let line = setup.line.trim();
-        let text = match setup.state {
-            SetupState::Running if line.is_empty() => "Setting up…".to_owned(),
-            SetupState::Running => format!("Setting up… {line}"),
-            SetupState::Failed if line.is_empty() => "Setup failed".to_owned(),
-            SetupState::Failed => format!("Setup failed: {line}"),
-        };
-        return Preview {
-            text,
-            kind: PreviewKind::Empty,
-        };
-    }
-    if is_terminal(card) {
-        // A server card's own folder is its worktree (CARD-057).
-        let worktree = card.node.worktree().map(|w| w.path);
-        let folder = worktree.as_deref().or(repo_path.filter(|p| !p.is_empty()));
-        return Preview {
-            text: folder.map(tilde_path).unwrap_or_default(),
-            kind: PreviewKind::Path,
-        };
-    }
-    let meta = card.meta.as_ref();
-    if let Some(reply) = meta
-        .and_then(|m| m.last_assistant_text.as_deref())
-        .filter(|t| !t.is_empty())
-    {
-        return Preview {
-            text: strip_markdown(reply),
-            kind: PreviewKind::Reply,
-        };
-    }
-    if let Some(prompt) = meta.and_then(|m| m.first_prompt.as_deref()).filter(|t| !t.is_empty()) {
-        return Preview {
-            text: prompt.to_owned(),
-            kind: PreviewKind::Prompt,
-        };
-    }
-    Preview {
-        text: "No messages yet".into(),
-        kind: PreviewKind::Empty,
-    }
 }
 
 /// CARD-027: `stripMarkdown`, shared with doc cards (DOC-011).

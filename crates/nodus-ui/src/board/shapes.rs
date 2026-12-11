@@ -21,13 +21,15 @@ pub const LINK_REACH_PX: f64 = 10.0;
 /// How far out of a node's box, in board units, its grab zones may reach
 /// (an expanded card's corners are 18 across): presses there are beside it.
 const NODE_ZONE: f64 = 9.0;
-/// How thick a link is drawn, and its arrowhead, in board units.
-pub const LINK_WIDTH: f64 = 1.75;
-pub const LINK_HEAD: f64 = 10.0;
 /// A link drawn shorter than this on screen, both ends loose, is a slip.
 pub const MIN_LINK_PX: f64 = 8.0;
 
-pub use nodus_board::routes::{End, at, distance, head, line_part, nearest, reversed, route_as};
+/// How thick a link is drawn, and its arrowhead, in board units, and what
+/// its ends draw, shared with the phone's board (27 MOB-209).
+pub use nodus_board::routes::{
+    End, HeadMark, LINK_BAR_W, LINK_WIDTH, at, distance, head_mark, line_part, nearest, reversed, route_as,
+    stroked_line,
+};
 
 /// How much of a rectangle, ellipse or diamond Claude has drawn `p` (0…1)
 /// through it (MOTION-021): its outline first, then its fill and words.

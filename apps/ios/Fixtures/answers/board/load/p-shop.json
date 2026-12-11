@@ -195,10 +195,180 @@
     "w": 240,
     "h": 160
   },
-  "sections": [],
-  "notes": [],
-  "views": [],
-  "ink": [],
+  "sections": [
+    {
+      "id": "f-checkout",
+      "name": "Checkout",
+      "color": "orange",
+      "x": -24,
+      "y": -44,
+      "w": 656,
+      "h": 284,
+      "createdAt": 1765098000000
+    }
+  ],
+  "notes": [
+    {
+      "id": "n-coupons",
+      "text": "Ask Sam about the coupon rules before Friday.",
+      "color": "yellow",
+      "x": 680,
+      "y": 0,
+      "createdAt": 1765098000000
+    },
+    {
+      "id": "n-today",
+      "text": "Ship today",
+      "color": "pink",
+      "x": 0,
+      "y": 0,
+      "sessionId": "s-5",
+      "createdAt": 1765098000000
+    }
+  ],
+  "views": [
+    {
+      "id": "9b0c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e",
+      "title": "Basket sizes",
+      "description": "How big baskets are this week",
+      "x": 680,
+      "y": 248,
+      "version": 1,
+      "createdAt": 1765098000000,
+      "updatedAt": 1765098000000,
+      "w": 300,
+      "h": 200
+    }
+  ],
+  "ink": [
+    {
+      "id": "i-ring",
+      "kind": "pen",
+      "color": "red",
+      "points": [
+        425,
+        1122,
+        422,
+        1142,
+        412,
+        1161,
+        396,
+        1177,
+        375,
+        1190,
+        351,
+        1197,
+        325,
+        1200,
+        299,
+        1197,
+        275,
+        1190,
+        254,
+        1177,
+        238,
+        1161,
+        228,
+        1142,
+        225,
+        1122,
+        228,
+        1102,
+        238,
+        1083,
+        254,
+        1067,
+        275,
+        1054,
+        299,
+        1047,
+        325,
+        1044,
+        351,
+        1047,
+        375,
+        1054,
+        396,
+        1067,
+        412,
+        1083,
+        422,
+        1102,
+        425,
+        1122
+      ],
+      "size": 1
+    },
+    {
+      "id": "i-arrow",
+      "kind": "arrow",
+      "color": "blue",
+      "points": [
+        990,
+        1262,
+        920,
+        1196
+      ],
+      "size": 1
+    },
+    {
+      "id": "i-new",
+      "kind": "text",
+      "color": "purple",
+      "points": [
+        960,
+        1266
+      ],
+      "size": 1.2,
+      "text": "new!"
+    }
+  ],
+  "shapes": [
+    {
+      "id": "sh-basket",
+      "kind": "rect",
+      "x": 0,
+      "y": 1080,
+      "w": 180,
+      "h": 84,
+      "color": "graphite",
+      "text": "Basket",
+      "createdAt": 1765098000000
+    },
+    {
+      "id": "sh-paid",
+      "kind": "diamond",
+      "x": 250,
+      "y": 1062,
+      "w": 150,
+      "h": 120,
+      "color": "blue",
+      "text": "Paid?",
+      "createdAt": 1765098000000
+    },
+    {
+      "id": "sh-orders",
+      "kind": "cylinder",
+      "x": 470,
+      "y": 1072,
+      "w": 160,
+      "h": 100,
+      "color": "green",
+      "text": "Orders",
+      "createdAt": 1765098000000
+    },
+    {
+      "id": "sh-hero",
+      "kind": "image",
+      "x": 700,
+      "y": 1040,
+      "w": 240,
+      "h": 160,
+      "color": "graphite",
+      "image": "3f1b6a2c-0d4e-4a51-9c7e-8b2f5d1e6a90.png",
+      "createdAt": 1765098000000
+    }
+  ],
   "links": [
     {
       "id": "l-1",
@@ -231,6 +401,80 @@
       "color": "graphite",
       "transfer": "move",
       "createdAt": 1765011600000
+    },
+    {
+      "id": "l-3",
+      "from": {
+        "node": "sh-basket",
+        "x": 0,
+        "y": 0
+      },
+      "to": {
+        "node": "sh-paid",
+        "x": 0,
+        "y": 0
+      },
+      "color": "graphite",
+      "createdAt": 1765098000000
+    },
+    {
+      "id": "l-4",
+      "from": {
+        "node": "sh-paid",
+        "x": 0,
+        "y": 0
+      },
+      "to": {
+        "node": "sh-orders",
+        "x": 0,
+        "y": 0
+      },
+      "color": "green",
+      "label": "yes",
+      "createdAt": 1765098000000,
+      "route": "straight"
+    },
+    {
+      "id": "l-5",
+      "from": {
+        "node": "n-coupons",
+        "x": 0,
+        "y": 0
+      },
+      "to": {
+        "node": "s-3",
+        "x": 0,
+        "y": 0
+      },
+      "color": "graphite",
+      "createdAt": 1765098000000,
+      "endHead": "dot",
+      "dashed": true
+    }
+  ],
+  "tiles": [
+    {
+      "id": "a-report",
+      "x": 610,
+      "y": 1290,
+      "handled": 1765098000000,
+      "createdAt": 1765098000000
+    }
+  ],
+  "goals": [
+    {
+      "id": "g-fast",
+      "title": "Checkout under 2 s",
+      "mission": "Get the checkout page under two seconds",
+      "sessionId": "s-3",
+      "x": 250,
+      "y": 1290,
+      "status": "active",
+      "progress": 64,
+      "every": 86400000,
+      "checkIns": 0,
+      "maxCheckIns": 30,
+      "createdAt": 1765098000000
     }
   ],
   "rails": [
@@ -397,6 +641,30 @@
       "status": "waiting",
       "since": 1765269000000,
       "createdAt": 1765269000000
+    },
+    {
+      "id": "t-8",
+      "number": 8,
+      "title": "Try Apple Pay at checkout",
+      "brief": "Try Apple Pay at checkout",
+      "source": {
+        "kind": "you"
+      },
+      "rail": "",
+      "x": 610,
+      "y": 1450,
+      "status": "waiting",
+      "since": 1765098000000,
+      "createdAt": 1765098000000
+    }
+  ],
+  "docs": [
+    {
+      "id": "d-pricing",
+      "path": "/Users/example/Code/shop/docs/pricing.md",
+      "x": 0,
+      "y": 1290,
+      "createdAt": 1765098000000
     }
   ]
 }

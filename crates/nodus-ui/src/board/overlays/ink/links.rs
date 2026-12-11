@@ -8,7 +8,7 @@ use nodus_domain::{BoardLink, LinkHead, LinkLabel, Rect};
 use super::draw::paint_dashed_rect;
 use super::*;
 use crate::board::moments::Arrival;
-use crate::board::shapes::{self, LINK_HEAD, LINK_WIDTH};
+use crate::board::shapes::{self, HeadMark, LINK_BAR_W, LINK_WIDTH};
 
 /// A label's words: the UI font, medium, 13 board units, a line 22 tall
 /// with 10 units each side.
@@ -496,24 +496,10 @@ pub(crate) fn paint_link(
     // The line stops short of an arrowhead's tip, under it, when the run
     // into it is long enough to.
     let back = shapes::reversed(line);
-    let tucked = |run: &[Point], head: LinkHead| -> Option<Point> {
-        if head != LinkHead::Arrow {
-            return None;
-        }
-        let (last, before) = (run[run.len() - 1], run[run.len() - 2]);
-        if (last.x - before.x).hypot(last.y - before.y) <= LINK_HEAD {
-            return None;
-        }
-        let h = shapes::head(run, LINK_HEAD);
-        Some(Point {
-            x: (h[1].x + h[2].x) / 2.0,
-            y: (h[1].y + h[2].y) / 2.0,
-        })
-    };
-    let (start_at, end_at) = (tucked(&back, link.start), tucked(line, link.end));
-    path.move_to(p(start_at.unwrap_or(line[0])));
-    for (i, &q) in line.iter().enumerate().skip(1) {
-        path.line_to(p(if i == line.len() - 1 { end_at.unwrap_or(q) } else { q }));
+    let stroked = shapes::stroked_line(line, link.start, link.end);
+    path.move_to(p(stroked[0]));
+    for &q in &stroked[1..] {
+        path.line_to(p(q));
     }
     if let Ok(path) = path.build() {
         window.paint_path(path, link.color);
@@ -565,10 +551,9 @@ pub(crate) fn paint_head(
             window.paint_path(path, color);
         }
     };
-    match head {
-        LinkHead::None => {}
-        LinkHead::Arrow => {
-            let h = shapes::head(line, LINK_HEAD);
+    match shapes::head_mark(head, line) {
+        None => {}
+        Some(HeadMark::Arrow(h)) => {
             let mut tri = PathBuilder::fill();
             tri.move_to(p(h[0]));
             tri.line_to(p(h[1]));
@@ -578,37 +563,14 @@ pub(crate) fn paint_head(
                 window.paint_path(tri, color);
             }
         }
-        LinkHead::Open => {
-            let h = shapes::head(line, LINK_HEAD);
-            stroke(&[h[1], h[0], h[2]], LINK_WIDTH, window);
-        }
-        LinkHead::Dot => {
-            let h = shapes::head(line, 8.0);
-            let centre = Point {
-                x: (h[0].x + (h[1].x + h[2].x) / 2.0) / 2.0,
-                y: (h[0].y + (h[1].y + h[2].y) / 2.0) / 2.0,
-            };
+        Some(HeadMark::Open(h)) => stroke(&h, LINK_WIDTH, window),
+        Some(HeadMark::Dot { centre, r }) => {
             let c = p(centre);
-            let r = px((4.0 * zoom) as f32);
+            let r = px((r * zoom) as f32);
             let b = Bounds::new(point(c.x - r, c.y - r), gpui::size(r * 2.0, r * 2.0));
             window.paint_quad(gpui::fill(b, color).corner_radii(r));
         }
-        LinkHead::Bar => {
-            let h = shapes::head(line, 12.0);
-            let (bx, by) = ((h[1].x + h[2].x) / 2.0, (h[1].y + h[2].y) / 2.0);
-            let (dx, dy) = (h[0].x - bx, h[0].y - by);
-            let across = [
-                Point {
-                    x: h[1].x + dx,
-                    y: h[1].y + dy,
-                },
-                Point {
-                    x: h[2].x + dx,
-                    y: h[2].y + dy,
-                },
-            ];
-            stroke(&across, 2.0, window);
-        }
+        Some(HeadMark::Bar(across)) => stroke(&across, LINK_BAR_W, window),
     }
 }
 

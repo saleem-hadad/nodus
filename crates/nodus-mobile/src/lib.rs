@@ -30,6 +30,7 @@ use std::sync::OnceLock;
 
 use tokio::runtime::Runtime;
 
+mod board;
 mod chat;
 mod machine;
 mod pairing;
@@ -38,6 +39,7 @@ mod screen;
 mod shows;
 mod start;
 
+pub use board::{BoardError, BoardViewport, board_scene, fit_board};
 pub use chat::{ChatReader, queued_line};
 pub use machine::{ConnectionState, Machine, MachineError, MachineListener, MachineStatus, PageFile};
 pub use pairing::{ANOTHER_VERSION, DevicePlatform, PairError, PairTarget, Redeemed, read_pair_link, redeem};

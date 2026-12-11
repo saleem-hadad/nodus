@@ -73,20 +73,23 @@ extension RailGlance {
 }
 
 /// A project's board as `board:load` answers it, with its rails read for
-/// the Rails tab (MOB-180): nil when they can't be.
+/// the Rails tab (MOB-180) and the board as the Board tab draws it
+/// (MOB-200): each nil when it can't be.
 public struct LoadedBoard: Sendable {
     public var board: BoardSnapshot
     public var rails: [RailGlance]?
+    public var scene: BoardScene?
 }
 
 extension MachineConnection {
-    /// Reads a project's board (MOB-116), and its rails from the same
-    /// answer (MOB-180).
+    /// Reads a project's board (MOB-116), and its rails (MOB-180) and its
+    /// drawing (MOB-200) from the same answer.
     public func board(_ projectId: String) async throws -> LoadedBoard {
         let answer = try await machine.call(name: "board:load", args: Wire.encode(["projectId": projectId]))
         return LoadedBoard(
             board: try Wire.decode(BoardSnapshot.self, from: answer),
-            rails: try? RailGlance.of(board: answer))
+            rails: try? RailGlance.of(board: answer),
+            scene: try? BoardScene.of(board: answer))
     }
 
     /// Settles a ticket that needs you (MOB-183): Retry (`rails:retry`), or

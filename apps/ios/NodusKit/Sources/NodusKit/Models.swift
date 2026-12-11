@@ -270,6 +270,9 @@ public enum MachineEvent: Decodable, Hashable, Sendable {
     case boardChanged(projectId: String)
     /// A project was added or changed.
     case projectsChanged
+    /// Who else is on a server's board, the whole list again (SRV-180,
+    /// MOB-205).
+    case presence(projectId: String, peers: [PresencePeer])
     /// One the app doesn't read, by its name.
     case other(String)
 
@@ -278,7 +281,7 @@ public enum MachineEvent: Decodable, Hashable, Sendable {
     }
 
     private enum Fields: String, CodingKey {
-        case sessionId, status, live, needs, items, projectId
+        case sessionId, status, live, needs, items, projectId, project, peers
     }
 
     public init(from decoder: any Decoder) throws {
@@ -305,6 +308,11 @@ public enum MachineEvent: Decodable, Hashable, Sendable {
             self = .boardChanged(projectId: try fields().decode(String.self, forKey: .projectId))
         case "projects-changed":
             self = .projectsChanged
+        case "presence":
+            let p = try fields()
+            self = .presence(
+                projectId: try p.decode(String.self, forKey: .project),
+                peers: try p.decode([PresencePeer].self, forKey: .peers))
         default:
             self = .other(name)
         }

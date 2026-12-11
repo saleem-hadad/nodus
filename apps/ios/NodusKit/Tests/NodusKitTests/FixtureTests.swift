@@ -34,6 +34,7 @@ let decoders: [String: @Sendable (String) throws -> Void] = [
     "answers/voice/transcribe.json": { _ = try fixture($0, as: TranscribeResult.self) },
     "chat-entries.json": { _ = try fixture($0, as: [ChatEntry].self) },
     "rails-glance.json": { _ = try fixture($0, as: [RailGlance].self) },
+    "board-scene.json": { _ = try fixture($0, as: BoardScene.self) },
 ]
 
 /// The kind of fixture at `path`, as `decoders` names it.
@@ -162,6 +163,51 @@ struct FixtureTests {
             contentsOf: fixtures.appending(path: "answers/board/load/p-site.json"), encoding: .utf8)
         #expect(try RailGlance.of(board: site).isEmpty)
         #expect(throws: RailsError.self) { try RailGlance.of(board: "{}") }
+    }
+
+    /// Shop's board (S17) as Rust reads it for the Board tab (MOB-202):
+    /// one of each kind, in the Mac's order, and what Fit shows.
+    @Test func shopsBoard() throws {
+        let scene = try fixture("board-scene.json", as: BoardScene.self)
+        #expect(scene.minZoom == 0.1 && scene.maxZoom == 2)
+        #expect(scene.fit == BoardRect(x: -24, y: -44, w: 1004, h: 1538))
+        let kinds = scene.items.map { $0.id.split(separator: "-").first.map(String.init) ?? "" }
+        #expect(kinds.first == "frame" && kinds.last == "ink")
+        #expect(Set(kinds) == ["frame", "rail", "card", "view", "tile", "ticket", "shape", "note", "link", "ink"])
+        let cards = scene.items.compactMap { if case .card(let card) = $0 { card } else { nil } }
+        #expect(cards.map(\.id) == ["s-1", "s-3", "s-5", "s-7"])
+        #expect(cards[0].status == .waiting)
+        #expect(cards[3].terminal && cards[3].previewKind == "path")
+        let lanes = scene.items.compactMap { if case .rail(let lane) = $0 { lane } else { nil } }
+        #expect(lanes.map(\.name) == ["Building", "Review", "Release"])
+        #expect(lanes[0].chips.first { $0.label == "T-4" }?.needsYou == true)
+        let picture = scene.items.compactMap { if case .shape(let shape) = $0, shape.shape == "image" { shape } else { nil } }
+        #expect(picture.first?.image == "3f1b6a2c-0d4e-4a51-9c7e-8b2f5d1e6a90.png")
+        // The board read from a `board:load` answer is the same.
+        let answer = try String(
+            contentsOf: fixtures.appending(path: "answers/board/load/p-shop.json"), encoding: .utf8)
+        #expect(try BoardScene.of(board: answer, now: Date(timeIntervalSince1970: 1_765_270_800)) == scene)
+        // It goes in a snapshot and comes back.
+        let kept = try JSONDecoder().decode(BoardScene.self, from: JSONEncoder().encode(scene))
+        #expect(kept == scene)
+        // MOB-208: a status event changes a card's dot.
+        var changed = scene
+        changed.set(status: .working, live: true, of: "s-1")
+        #expect(changed.items.contains { if case .card(let c) = $0 { c.id == "s-1" && c.status == .working } else { false } })
+        // MOB-201: Fit, as the Mac's Zoom to fit.
+        let fitted = try #require(scene.fitted(in: CGSize(width: 400, height: 700)))
+        #expect(fitted.zoom > 0.2 && fitted.zoom < 0.4)
+        #expect(BoardScene(fit: nil, minZoom: 0.1, maxZoom: 2, items: []).fitted(in: CGSize(width: 1, height: 1)) == nil)
+    }
+
+    /// SRV-180, MOB-205: a server's `presence` event names who else is on a
+    /// board.
+    @Test func whoElseIsOnTheBoard() throws {
+        let events = try fixture("states/box/events.json", as: [MachineEvent].self)
+        let peers = events.compactMap { if case .presence(let project, let peers) = $0, project == "p-api" { peers } else { nil } }
+        #expect(peers.first?.map(\.login) == ["sam", "ana"])
+        #expect(peers.first?.first?.cursor == PresenceCursor(x: 420, y: 150))
+        #expect(peers.first?.first?.color.hasPrefix("#") == true)
     }
 
     /// The fake machine's states (S10): nothing, many, and a server.

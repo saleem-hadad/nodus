@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use nodus_domain::js;
-use nodus_domain::{AgentInfo, SessionCard, SessionKind, SessionStatus};
+use nodus_domain::{AgentInfo, SessionCard, SessionStatus};
 
 /// `formatDuration`: a short span, as `42s`, `4m 12s` or `1h 5m` (UI-081).
 pub fn format_duration(ms: f64) -> String {
@@ -26,36 +26,12 @@ pub fn format_duration(ms: f64) -> String {
 
 /// `tildePath`: the home folder abbreviated to `~`, as a shell prompt does
 /// (UI-082). Only `/Users/<name>` and `/home/<name>` count.
-pub fn tilde_path(path: &str) -> String {
-    for root in ["/Users/", "/home/"] {
-        if let Some(rest) = path.strip_prefix(root) {
-            let name_end = rest.find('/').unwrap_or(rest.len());
-            if name_end == 0 {
-                return path.to_owned();
-            }
-            return format!("~{}", &rest[name_end..]);
-        }
-    }
-    path.to_owned()
-}
+pub use nodus_board::cards::tilde_path;
 
 /// `cardTitle`: the user's title, else the transcript's, else a placeholder
 /// (UI-083).
 pub fn card_title(card: Option<&SessionCard>) -> String {
-    let Some(card) = card else {
-        return "New session".into();
-    };
-    if let Some(title) = card.node.title.as_deref().filter(|t| !t.is_empty()) {
-        return title.to_owned();
-    }
-    if let Some(title) = card.meta.as_ref().map(|m| m.title.as_str()).filter(|t| !t.is_empty()) {
-        return title.to_owned();
-    }
-    if card.node.kind == Some(SessionKind::Terminal) {
-        "Terminal".into()
-    } else {
-        "New session".into()
-    }
+    card.map_or_else(|| "New session".into(), nodus_board::cards::card_title)
 }
 
 fn rank(status: SessionStatus) -> u8 {
@@ -231,7 +207,7 @@ pub fn to_fixed(x: f64, digits: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nodus_domain::{BoardNode, SessionMeta};
+    use nodus_domain::{BoardNode, SessionKind, SessionMeta};
 
     #[test]
     fn formats_durations() {

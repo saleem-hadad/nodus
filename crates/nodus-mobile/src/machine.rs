@@ -11,8 +11,9 @@
 
 use std::sync::Arc;
 
-use nodus_domain::ServerState;
+use nodus_domain::{ServerState, Viewport};
 use nodus_remote::{CallError, DISCONNECTED, Remote, RemoteEvent, Status, TOKEN_REFUSED};
+use nodus_wire::PresenceFrame;
 use serde_json::{Map, Value};
 use tokio::task::AbortHandle;
 
@@ -225,6 +226,22 @@ impl Machine {
     /// on this connection and every one after it.
     pub fn watch(&self, projects: Vec<String>) {
         self.remote.watch(projects);
+    }
+
+    /// MOB-206: says this phone has `project`'s board open, looking at
+    /// `viewport`, with no pointer, as SRV-180's presence; none takes it
+    /// off every board. False while it isn't connected: the next one after
+    /// it connects again puts it back.
+    pub fn presence(&self, project: Option<String>, viewport: Option<crate::BoardViewport>) -> bool {
+        self.remote.presence(&PresenceFrame {
+            project,
+            cursor: None,
+            viewport: viewport.map(|v| Viewport {
+                x: v.x,
+                y: v.y,
+                zoom: v.zoom,
+            }),
+        })
     }
 
     /// Stops: the connection closes, calls waiting fail, and the listener

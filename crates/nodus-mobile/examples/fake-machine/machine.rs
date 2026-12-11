@@ -9,6 +9,7 @@
 //! <fixtures>/answers/<group>/<name>/<projectId>.json  one project's answer, before the one for all: `board:load`
 //! <fixtures>/chats/<sessionId>.jsonl                  a session's transcript, which `session:chat` reads in chunks
 //! <fixtures>/files/<id>.html                         a view's page as a machine serves it, for GET /api/files/<id>
+//! <fixtures>/files/<name>.png                         a board picture (a picture shape's `image`), for GET /api/files/<name>
 //! <fixtures>/screens/<sessionId>.ansi                 a session's terminal output at 100 × 30, for session:open
 //! <fixtures>/states/<state>/…                         a state of its own: each file it has stands in for one above
 //! ```
@@ -302,6 +303,15 @@ impl Fixtures {
             return None;
         }
         fs::read_to_string(self.find(&format!("files/{id}.html"))?).ok()
+    }
+
+    /// A board picture, `files/<name>.png` in this state (MOB-202), by the
+    /// name its shape keeps, as a server serves it (SRV-163).
+    fn picture(&self, name: &str) -> Option<Vec<u8>> {
+        if !nodus_wire::files::file_id_ok(name) || !name.ends_with(".png") {
+            return None;
+        }
+        fs::read(self.find(&format!("files/{name}"))?).ok()
     }
 
     /// A session's terminal output, `screens/<sessionId>.ansi` in this
@@ -1182,9 +1192,11 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
                     let _ = respond(&mut stream, "401 Unauthorized", "").await;
                     return;
                 }
-                let _ = match state.fixtures.file(&path[FILES_PATH.len()..]) {
-                    Some(page) => respond_page(&mut stream, &page).await,
-                    None => respond(&mut stream, "404 Not Found", "").await,
+                let id = &path[FILES_PATH.len()..];
+                let _ = match (state.fixtures.file(id), state.fixtures.picture(id)) {
+                    (Some(page), _) => respond_page(&mut stream, &page).await,
+                    (None, Some(picture)) => respond_picture(&mut stream, &picture).await,
+                    (None, None) => respond(&mut stream, "404 Not Found", "").await,
                 };
                 return;
             }
@@ -1364,6 +1376,17 @@ async fn respond_page(stream: &mut TcpStream, page: &str) -> io::Result<()> {
         page.len()
     );
     stream.write_all(answer.as_bytes()).await
+}
+
+/// A board picture, as a server serves one (SRV-163): kept, since a name
+/// is never used for other bytes.
+async fn respond_picture(stream: &mut TcpStream, bytes: &[u8]) -> io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nX-Content-Type-Options: nosniff\r\nCache-Control: private, max-age=31536000, immutable\r\nContent-Length: {}\r\n\r\n",
+        bytes.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(bytes).await
 }
 
 async fn respond_as(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) -> io::Result<()> {

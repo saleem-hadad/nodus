@@ -7,7 +7,7 @@
 //! isn't drawn. What the window sends is checked here before it's kept.
 
 use nodus_domain::js;
-use nodus_domain::{BoardGroup, BoardSection, FolderColor, Rect};
+use nodus_domain::{BoardGroup, BoardSection, FolderColor, Rect, SessionCard, SessionStatus};
 use nodus_store::BoardState;
 use serde_json::{Map, Value};
 
@@ -89,6 +89,65 @@ pub fn frame_rect(section: &BoardSection, members: &[Rect]) -> Rect {
 pub fn holds_centre(frame: Rect, r: Rect) -> bool {
     let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
     cx >= frame.x && cx <= frame.x + frame.w && cy >= frame.y && cy <= frame.y + frame.h
+}
+
+/// A frame (stored as a section) with its box and the active cards in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SectionView {
+    pub section: BoardSection,
+    pub frame: Rect,
+    /// Indices into the board's cards: the active ones whose centre is in it.
+    pub members: Vec<usize>,
+}
+
+/// Every frame with its box and the active cards in it, oldest first
+/// (FRAME-002, FRAME-003, FRAME-010), as the Mac's board and the phone's
+/// draw them (27 MOB-209). One saved before frames had a size is drawn
+/// round the cards that name it, as sections were (BOARD-081).
+pub fn section_views(sections: &[BoardSection], cards: &[SessionCard]) -> Vec<SectionView> {
+    let card_rect = |c: &SessionCard| {
+        let size = card_size(Some(&c.node));
+        Rect {
+            x: c.node.x,
+            y: c.node.y,
+            w: size.w,
+            h: size.h,
+        }
+    };
+    sections
+        .iter()
+        .map(|section| {
+            let named: Vec<Rect> = cards
+                .iter()
+                .filter(|c| !c.node.archived && c.node.section_id.as_deref() == Some(section.id.as_str()))
+                .map(card_rect)
+                .collect();
+            let frame = frame_rect(section, &named);
+            let members = cards
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| !c.node.archived && holds_centre(frame, card_rect(c)))
+                .map(|(i, _)| i)
+                .collect();
+            SectionView {
+                frame,
+                section: section.clone(),
+                members,
+            }
+        })
+        .collect()
+}
+
+/// `sectionStatus` (BOARD-083): a frame's mark, waiting before working,
+/// from the cards in it; none while none of them works or waits.
+pub fn section_status<'a>(members: impl IntoIterator<Item = &'a SessionCard> + Clone) -> Option<SessionStatus> {
+    if members.clone().into_iter().any(|c| c.status == SessionStatus::Waiting) {
+        Some(SessionStatus::Waiting)
+    } else if members.into_iter().any(|c| c.status == SessionStatus::Working) {
+        Some(SessionStatus::Working)
+    } else {
+        None
+    }
 }
 
 /// The frames on a stored board, with where each is, oldest first.

@@ -53,6 +53,19 @@ pub const FOOTER_H: f64 = 36.0;
 /// the footer 16 under the last row.
 pub const BASE_H: f64 = DIAGRAM_TOP + CHIP_H + FOOTER_GAP + FOOTER_H - ROW_STEP;
 
+/// RAIL-047: a need's arrow: its width, its filled head, and its bends'
+/// radius, as the Mac and the phone draw it (27 MOB-209).
+pub const ARROW_W: f64 = 1.25;
+pub const ARROW_HEAD: f64 = 6.0;
+pub const ARROW_BEND: f64 = 6.0;
+
+/// RAIL-047: the line a need's arrow runs along, in the rail's units: its
+/// route through the gaps between the chips ([`Arrow::corners`]), its bends
+/// rounded.
+pub fn arrow_line(corners: &[Point]) -> Vec<Point> {
+    crate::routes::rounded(corners, ARROW_BEND)
+}
+
 /// RAIL-042: how many columns of chips fit across a rail `w` wide.
 pub fn columns(w: f64) -> usize {
     let n = ((w - INSET - RIGHT_INSET_MIN + COL_GAP) / (CHIP_W + COL_GAP)).floor();
@@ -708,6 +721,22 @@ mod tests {
     use super::*;
     use crate::rails::tests::{rail, ticket};
     use nodus_domain::TicketStatus;
+
+    #[test]
+    fn rail_047_arrows_go_down_or_bend_across() {
+        let a = Point { x: 76.0, y: 108.0 };
+        let b = Point { x: 76.0, y: 148.0 };
+        assert_eq!(arrow_line(&[a, b]), vec![a, b]);
+        let end = Point { x: 204.0, y: 148.0 };
+        let bent = arrow_line(&[a, Point { x: 76.0, y: 128.0 }, Point { x: 204.0, y: 128.0 }, end]);
+        assert_eq!((bent.first(), bent.last()), (Some(&a), Some(&end)));
+        // Down to the middle of the gap before going across, the bends rounded.
+        assert!(
+            bent.iter()
+                .any(|p| (p.y - 128.0).abs() < 1e-9 && p.x > 80.0 && p.x < 200.0)
+        );
+        assert!(bent.len() > 4);
+    }
 
     fn needing(id: &str, number: u32, needs: &[&str]) -> BoardTicket {
         BoardTicket {

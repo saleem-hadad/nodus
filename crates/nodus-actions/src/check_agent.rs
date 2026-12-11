@@ -33,15 +33,6 @@ Answer passed true only when the work clearly meets the check; when you can't te
 
 Be quick: start from the changes, and read only what the check needs.";
 
-/// 30 LAND-013: [`AGENT_SYSTEM_PROMPT`] on a rail that lands on main, whose
-/// tickets have no pull request: the diff against the default branch and
-/// the session's report stand in for it.
-pub const AGENT_LANDING_SYSTEM_PROMPT: &str = "You judge one check on a piece of work for Nodus, a board of Claude Code sessions. A Claude Code session did a ticket in this worktree, and Nodus lands its commits on the default branch once its checks pass. Judge the check you're given, and only that, from what you can read: the changes against the default branch (git diff), the files, and the session's report. Don't change anything.
-
-Answer passed true only when the work clearly meets the check; when you can't tell, it doesn't. Give the reason in one sentence that the session that did the work can act on.
-
-Be quick: start from the changes, and read only what the check needs.";
-
 /// CHECK-062: the tools it has, and those it may use without asking:
 /// reading, and only git's and gh's commands that read.
 pub const AGENT_TOOLS: &str = "Read,Glob,Grep,Bash";
@@ -97,9 +88,6 @@ pub struct AgentAsk<'a> {
     pub changes: Changes<'a>,
     /// None when it has no pull request.
     pub pr: Option<PullRequest<'a>>,
-    /// 30 LAND-013: on a rail that lands on main, what its session
-    /// reported, read in place of a pull request.
-    pub report: Option<&'a str>,
 }
 
 /// CHECK-065: the judge's answer: only `true` passes, and the reason is
@@ -171,17 +159,8 @@ pub fn agent_prompt(ask: &AgentAsk<'_>) -> String {
         )),
         Changes::Unknown => {}
     }
-    sections.push(match (&ask.pr, ask.report) {
-        (_, Some(report)) => {
-            let report = slice_utf16(trim(report), 0, PR_WORDS_MAX);
-            match report.is_empty() {
-                true => "It lands on the default branch without a pull request.".to_owned(),
-                false => {
-                    format!("It lands on the default branch without a pull request. Its session reported:\n{report}")
-                }
-            }
-        }
-        (Some(pr), None) => {
+    sections.push(match &ask.pr {
+        Some(pr) => {
             let mut lines = vec![format!("Its pull request: {}", pr.url)];
             let words = slice_utf16(trim(pr.words), 0, PR_WORDS_MAX);
             if !words.is_empty() {
@@ -206,7 +185,7 @@ pub fn agent_prompt(ask: &AgentAsk<'_>) -> String {
             }
             lines.join("\n")
         }
-        (None, None) => "It has no pull request.".to_owned(),
+        None => "It has no pull request.".to_owned(),
     });
     sections.join("\n\n")
 }
@@ -216,11 +195,7 @@ pub fn agent_prompt(ask: &AgentAsk<'_>) -> String {
 /// check), the tools that read, the pictures' folder, and the check's
 /// schema and prompts.
 pub fn agent_args(ask: &AgentAsk<'_>) -> Vec<String> {
-    let system = match ask.report {
-        Some(_) => AGENT_LANDING_SYSTEM_PROMPT,
-        None => AGENT_SYSTEM_PROMPT,
-    };
-    let mut args = headless_args(AGENT_SCHEMA, system, &agent_prompt(ask));
+    let mut args = headless_args(AGENT_SCHEMA, AGENT_SYSTEM_PROMPT, &agent_prompt(ask));
     let model = if ask.careful {
         ["--model", "sonnet", "--effort", "medium"]
     } else {
@@ -313,33 +288,7 @@ mod tests {
             brief: "Add a CSV export to the orders page.",
             changes,
             pr,
-            report: None,
         }
-    }
-
-    #[test]
-    fn land_013_on_a_landing_rail_it_reads_the_diff_against_main_and_the_report() {
-        let landing = AgentAsk {
-            report: Some(" Showed the pace in the footer. "),
-            ..ask("The pace has a test", Changes::Base("origin/main"), None)
-        };
-        assert_eq!(
-            agent_prompt(&landing),
-            "The check: The pace has a test\n\n\
-             The ticket, T-41: Add an export\nAdd a CSV export to the orders page.\n\n\
-             Its base is origin/main: see its changes with git diff origin/main...HEAD.\n\n\
-             It lands on the default branch without a pull request. Its session reported:\n\
-             Showed the pace in the footer."
-        );
-        let args = agent_args(&landing);
-        assert!(args.contains(&AGENT_LANDING_SYSTEM_PROMPT.to_owned()));
-        assert!(!args.contains(&AGENT_SYSTEM_PROMPT.to_owned()));
-        assert!(!AGENT_LANDING_SYSTEM_PROMPT.contains("pull request"));
-        let silent = AgentAsk {
-            report: Some(""),
-            ..landing
-        };
-        assert!(agent_prompt(&silent).ends_with("\n\nIt lands on the default branch without a pull request."));
     }
 
     #[test]

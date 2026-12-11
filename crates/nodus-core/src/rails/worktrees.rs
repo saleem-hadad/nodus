@@ -5,11 +5,9 @@
 //! `--worktree nodus-<…>` goes into it: Claude Code 2.1.281 reuses a
 //! worktree of that name on the branch it's on, and locks it as it does its
 //! own (probed). Its branch starts from the repository's base, or stacks on
-//! what the ticket needs, or on the ticket it's a copy of; on a rail that
-//! lands on main, always from `origin/<default>`, fetched then (30
-//! LAND-010). The ticket keeps it as it moves on, and it goes as any
-//! card's does once the last session that has it is taken off the board
-//! (SESS-220).
+//! what the ticket needs, or on the ticket it's a copy of. The ticket keeps
+//! it as it moves on, and it goes as any card's does once the last session
+//! that has it is taken off the board (SESS-220).
 //!
 //! On a server (SRV-223) a ticket's worktree is where a server card's goes,
 //! `projects/<slug>/worktrees/<first 8 of the session's id>`, made through
@@ -35,7 +33,7 @@ pub(crate) const UNTRUSTED: &str =
     "Claude Code doesn’t trust this folder yet. Start a session in it, accept, then retry.";
 /// RAIL-073: a project's repository is fetched at most this often.
 const FETCH_EVERY: Duration = Duration::from_secs(60);
-pub(crate) const FETCH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// Git as these commands run it: the core's runner, the user's environment,
 /// never asking for a password.
@@ -50,7 +48,7 @@ impl<'a> GitIn<'a> {
         Self { runner, env }
     }
 
-    pub(crate) async fn run(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<RunOutput, String> {
+    async fn run(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<RunOutput, String> {
         let request = RunRequest::new("git")
             .args(args.iter().copied())
             .cwd(cwd)
@@ -73,7 +71,7 @@ impl<'a> GitIn<'a> {
     }
 
     /// Its output, or git's last line when it fails.
-    pub(crate) async fn ok(&self, cwd: &Path, args: &[&str]) -> Result<String, String> {
+    async fn ok(&self, cwd: &Path, args: &[&str]) -> Result<String, String> {
         let out = self.run(cwd, args, GIT_TIMEOUT).await?;
         if out.succeeded() {
             return Ok(out.stdout_text());
@@ -84,7 +82,7 @@ impl<'a> GitIn<'a> {
 
 /// What git printed last: on its errors, else on its output (where a merge
 /// says it stopped).
-pub(crate) fn git_said(out: &RunOutput) -> Option<String> {
+fn git_said(out: &RunOutput) -> Option<String> {
     [out.stderr_text(), out.stdout_text()].into_iter().find_map(|text| {
         text.lines()
             .rev()
@@ -256,29 +254,17 @@ impl Inner {
             return Err(UNTRUSTED.to_owned());
         }
         let git = GitIn::new(self.runner.as_ref(), env.spawn_env());
-        // 30 LAND-010: a landing rail's tickets start from main, fetched now,
-        // and never stack: a need of one is done only once it's on main.
-        let (lands, stacked) = self.store.read(|state| {
-            let board = state.board(&project.id);
-            let lands = board
-                .and_then(|b| b.rails.get(&ticket.rail))
-                .is_some_and(nodus_domain::BoardRail::lands_on_main);
-            (lands, board.filter(|_| !lands).and_then(|b| stacking(b, ticket)))
-        });
+        let stacked = self
+            .store
+            .read(|state| state.board(&project.id).and_then(|board| stacking(board, ticket)));
         let start = match stacked {
             Some(start) => start,
             None => {
                 let (start, remote) = repository_base(&git, &root)
                     .await
                     .map_err(|why| format!("Couldn’t start its session: {why}"))?;
-                match remote {
-                    true if lands => {
-                        if let Err(why) = super::land::fetch(&git, &root, &start.base).await {
-                            tracing::warn!("[rails] fetch failed {why}");
-                        }
-                    }
-                    true => self.fetch_now_and_then(&git, &project.id, &root).await,
-                    false => {}
+                if remote {
+                    self.fetch_now_and_then(&git, &project.id, &root).await;
                 }
                 start
             }

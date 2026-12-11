@@ -7,7 +7,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::board::{BoardNode, Rect, lenient};
+use crate::board::{BoardNode, Rect};
 use crate::coordinator::ReportDay;
 use crate::hosted::{read, write};
 
@@ -26,14 +26,6 @@ string_enum! {
         Fresh = "fresh",
         Session = "session",
         None = "none",
-    }
-}
-
-string_enum! {
-    /// Where a rail lands its tickets instead of ending each with a pull
-    /// request (30 LAND-001): the repository's default branch.
-    pub enum Lands {
-        Main = "main",
     }
 }
 
@@ -135,11 +127,6 @@ pub struct BoardRail {
     /// none while it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<RailChecks>,
-    /// 30 LAND-001: `main` when it lands its tickets on the default branch
-    /// after its checks; none when each ends with a pull request. A value
-    /// this version can't read is taken as none.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
-    pub lands: Option<Lands>,
     /// The one session of a `session` rail (RAIL-068).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -203,7 +190,6 @@ impl BoardRail {
             job: None,
             does: None,
             checks: None,
-            lands: None,
             session_id: None,
             brain_id: None,
             paused: None,
@@ -213,14 +199,6 @@ impl BoardRail {
             created_at: now,
             extra: Map::new(),
         }
-    }
-
-    /// 30 LAND-001, LAND-002: whether it lands its tickets on the default
-    /// branch: set to, with a fresh session for each ticket. A `session` or
-    /// `none` rail doesn't land, whatever a copy of Nodus from before left
-    /// it with.
-    pub fn lands_on_main(&self) -> bool {
-        self.lands == Some(Lands::Main) && self.processor == RailProcessor::Fresh
     }
 
     /// The box it was given; it's drawn at least this tall (RAIL-029).
@@ -328,42 +306,19 @@ pub struct TicketReport {
 }
 
 /// What a ticket has come to so far, kept as it moves (TICKET-001).
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TicketResults {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     /// Its pull requests' URLs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prs: Vec<String>,
-    /// 30 LAND-003: how it landed on the default branch, kept wherever it
-    /// goes. One this version can't read is taken as none.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
-    pub landed: Option<Landed>,
 }
 
 impl TicketResults {
     pub fn is_empty(&self) -> bool {
-        self.summary.is_none() && self.prs.is_empty() && self.landed.is_none()
+        self.summary.is_none() && self.prs.is_empty()
     }
-}
-
-/// 30 LAND-003: a ticket's commits put on the default branch.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Landed {
-    /// The default branch's commit the push left.
-    pub commit: String,
-    /// The default branch's name.
-    pub branch: String,
-    /// The ticket's commits that went on, oldest first, at most 50.
-    #[serde(default)]
-    pub commits: Vec<String>,
-    /// When (ms).
-    pub at: f64,
-}
-
-impl Landed {
-    /// LAND-003: the most of its commits it keeps.
-    pub const COMMITS_MAX: usize = 50;
 }
 
 /// A ticket's own checkout (RAIL-071): `base` is the branch its pull
@@ -527,15 +482,11 @@ impl RailChecks {
 }
 
 string_enum! {
-    /// What a step of a check run is (CHECK-006). On a rail that lands on
-    /// main, `rebase` brings the ticket's branch up to date with it first
-    /// and `land` pushes it last (30 LAND-004).
+    /// What a step of a check run is (CHECK-006).
     pub enum CheckStepKind {
         Before = "before",
         Command = "command",
         Agent = "agent",
-        Rebase = "rebase",
-        Land = "land",
     }
 }
 
@@ -553,16 +504,11 @@ string_enum! {
 
 string_enum! {
     /// How a check run ended (CHECK-006, CHECK-020…CHECK-023, CHECK-046).
-    /// On a rail that lands on main (30 LAND-004): `conflict`, its commits
-    /// conflict with main, and `couldntLand`, git refused the push for a
-    /// reason that isn't main moving.
     pub enum CheckEnd {
         Passed = "passed",
         Failed = "failed",
         CouldntRun = "couldntRun",
         CiTooLong = "ciTooLong",
-        Conflict = "conflict",
-        CouldntLand = "couldntLand",
     }
 }
 
@@ -619,9 +565,6 @@ pub struct CheckStep {
 impl CheckStep {
     /// The Before step's id.
     pub const BEFORE: &str = "before";
-    /// 30 LAND-004: the ids of a landing run's first and last steps.
-    pub const REBASE: &str = "rebase";
-    pub const LAND: &str = "land";
 
     /// A step not run yet.
     pub fn pending(id: &str, kind: CheckStepKind, label: &str, text: &str) -> Self {
@@ -672,11 +615,6 @@ pub struct CheckRun {
 }
 
 impl CheckRun {
-    /// 30 LAND-013: whether it's a landing run, which has a `land` step.
-    pub fn lands(&self) -> bool {
-        self.steps.iter().any(|s| s.kind == CheckStepKind::Land)
-    }
-
     /// The step with this id: `before`, or one of `steps`.
     pub fn step_mut(&mut self, id: &str) -> Option<&mut CheckStep> {
         if id == CheckStep::BEFORE {
@@ -860,10 +798,6 @@ pub struct BoardTicket {
     /// later rails reuse it. Kept wherever it goes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub passes: Vec<CheckPass>,
-    /// 30 LAND-014: how often its commits conflicted with main on this
-    /// rail, which spends no try; the third time, it needs the user.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub conflicts: u32,
     pub created_at: f64,
     /// Fields this version doesn't know, written back as they were read.
     #[serde(flatten)]
@@ -1295,75 +1229,6 @@ mod tests {
         assert_eq!(run.step_mut("before").unwrap().text, "npm ci");
         assert_eq!(run.step_mut("1a1b2c3d").unwrap().from.as_deref(), Some("Building"));
         assert!(run.step_mut("nope").is_none());
-    }
-
-    #[test]
-    fn land_001_a_landing_rail_is_read_and_written_back() {
-        let raw = json!({
-            "id": "r1", "name": "Building", "x": 0, "y": 0, "w": 286, "h": 470,
-            "mode": "simple", "pace": 1, "processor": "fresh",
-            "checks": { "list": [{ "id": "0a1b2c3d", "kind": "command", "text": "cargo test" }] },
-            "lands": "main", "createdAt": 1.0
-        });
-        let rail: BoardRail = serde_json::from_value(raw.clone()).unwrap();
-        assert_eq!(rail.lands, Some(Lands::Main));
-        assert!(rail.lands_on_main());
-        assert_eq!(text(&rail), text(&raw), "written after checks");
-        // A rail whose tickets end with a pull request leaves it out.
-        assert!(!text(&BoardRail::new("r", "R", 0.0, 0.0, 1.0)).contains("lands"));
-        // LAND-002: only a fresh rail lands, whatever it was left with.
-        let session = BoardRail {
-            processor: RailProcessor::Session,
-            ..rail.clone()
-        };
-        assert!(!session.lands_on_main());
-        // A value this version can't read is no landing, and the rail is read.
-        let mut later = raw;
-        later["lands"] = json!("release");
-        let rail: BoardRail = serde_json::from_value(later).unwrap();
-        assert_eq!(rail.lands, None);
-    }
-
-    #[test]
-    fn land_003_land_004_a_landed_ticket_and_its_run_are_read_and_written_back() {
-        let raw = json!({
-            "id": "t1", "number": 41, "title": "Pace", "brief": "Show the pace.",
-            "source": { "kind": "you" }, "rail": "r1", "status": "done", "since": 2.0,
-            "results": {
-                "summary": "Showed it.",
-                "landed": { "commit": "ccccccc", "branch": "main", "commits": ["aaaaaaa", "bbbbbbb"], "at": 9.0 }
-            },
-            "checkRun": {
-                "rail": "r1", "commit": "bbbbbbb", "at": 4.0,
-                "steps": [
-                    { "id": "rebase", "kind": "rebase", "label": "Up to date with main", "text": "git rebase origin/main", "state": "passed" },
-                    { "id": "0a1b2c3d", "kind": "command", "label": "cargo test", "text": "cargo test", "state": "passed" },
-                    { "id": "land", "kind": "land", "label": "Land on main", "text": "git push origin HEAD:refs/heads/main", "state": "passed" }
-                ],
-                "end": "passed", "endedAt": 9.0
-            },
-            "conflicts": 1,
-            "createdAt": 1.0
-        });
-        let ticket: BoardTicket = serde_json::from_value(raw.clone()).unwrap();
-        let landed = ticket.results.landed.as_ref().unwrap();
-        assert_eq!((landed.commit.as_str(), landed.commits.len()), ("ccccccc", 2));
-        assert!(ticket.check_run.as_ref().unwrap().lands());
-        assert_eq!(ticket.conflicts, 1);
-        assert_eq!(text(&ticket), text(&raw));
-        for (end, word) in [(CheckEnd::Conflict, "conflict"), (CheckEnd::CouldntLand, "couldntLand")] {
-            assert_eq!(serde_json::to_value(end).unwrap(), json!(word));
-        }
-        // Landed is results enough to be written.
-        let only = TicketResults {
-            landed: Some(landed.clone()),
-            ..TicketResults::default()
-        };
-        assert!(!only.is_empty());
-        // A run without a land step isn't a landing one.
-        let mut run = ticket.check_run.unwrap();
-        run.steps.retain(|s| s.kind != CheckStepKind::Land);
-        assert!(!run.lands());
     }
 
     #[test]

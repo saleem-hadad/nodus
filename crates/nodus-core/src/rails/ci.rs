@@ -223,7 +223,7 @@ enum Read {
 }
 
 /// `gh`'s `--repo` for a pull request's repository.
-pub(super) fn repo_arg(at: &PrRef) -> String {
+fn repo_arg(at: &PrRef) -> String {
     if at.host == "github.com" {
         format!("{}/{}", at.owner, at.name)
     } else {

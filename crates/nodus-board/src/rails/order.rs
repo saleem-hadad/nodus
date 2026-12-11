@@ -12,13 +12,11 @@ use nodus_domain::{BoardNode, BoardRail, BoardTicket, RailMode, RailProcessor, T
 /// for them mid-turn. Such a ticket still takes a place (RAIL-052).
 pub const WAITING_FOR_YOU: &str = "Its session is waiting for you";
 
-/// A board's tickets, by id, with what each was copied into, and the pull
-/// requests known to be merged (30 LAND-011).
+/// A board's tickets, by id, with what each was copied into.
 pub struct Tickets<'a> {
     all: Vec<&'a BoardTicket>,
     by_id: HashMap<&'a str, &'a BoardTicket>,
     copies: HashMap<&'a str, Vec<&'a BoardTicket>>,
-    merged: HashSet<String>,
 }
 
 impl<'a> Tickets<'a> {
@@ -32,18 +30,7 @@ impl<'a> Tickets<'a> {
                 copies.entry(original).or_default().push(t);
             }
         }
-        Self {
-            all,
-            by_id,
-            copies,
-            merged: HashSet::new(),
-        }
-    }
-
-    /// LAND-011: the same, knowing these pull requests (by URL) are merged.
-    pub fn knowing_merged(mut self, urls: impl IntoIterator<Item = String>) -> Self {
-        self.merged.extend(urls);
-        self
+        Self { all, by_id, copies }
     }
 
     pub fn get(&self, id: &str) -> Option<&'a BoardTicket> {
@@ -116,36 +103,14 @@ pub fn needs_met(tickets: &Tickets<'_>, ticket: &BoardTicket) -> bool {
     ticket.needs.iter().all(|n| need_met(tickets, n, &ticket.rail))
 }
 
-/// 30 LAND-011: what a ticket on a rail that lands on main waits to see
-/// merged: the pull requests of its needs that ended with pull requests
-/// rather than landing, not known to be merged, each once. A need that (or
-/// a copy of which) landed holds nothing up, and nor does one with none.
-pub fn unmerged(tickets: &Tickets<'_>, ticket: &BoardTicket) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for need in ticket.needs.iter().filter_map(|n| tickets.get(n)) {
-        let family = tickets.family(need.id.as_str());
-        if family.iter().any(|t| t.results.landed.is_some()) {
-            continue;
-        }
-        for url in family.iter().flat_map(|t| &t.results.prs) {
-            if !tickets.merged.contains(url) && !out.contains(url) {
-                out.push(url.clone());
-            }
-        }
-    }
-    out
-}
-
 /// RAIL-051: whether a ticket may start: waiting, its needs met, its rail
 /// not paused, and, on a rail whose brain is on the board, looked at by
-/// it (RAIL-123). 30 LAND-011: on a rail that lands on main, its needs'
-/// pull requests are merged too, so it starts from a main that has them.
+/// it (RAIL-123).
 pub fn is_ready(tickets: &Tickets<'_>, ticket: &BoardTicket, rail: &BoardRail, brain_on_board: bool) -> bool {
     ticket.status == TicketStatus::Waiting
         && rail.paused.is_none()
         && (rail.mode != RailMode::Brain || !brain_on_board || ticket.looked)
         && needs_met(tickets, ticket)
-        && (!rail.lands_on_main() || unmerged(tickets, ticket).is_empty())
 }
 
 /// RAIL-052, RAIL-062: whether a ticket is in the middle of a try: working,
@@ -516,42 +481,6 @@ mod tests {
         b.needs.clear();
         b.looked = true;
         assert!(is_ready(&Tickets::new([&a, &b]), &b, &rail, true));
-    }
-
-    #[test]
-    fn land_011_a_ticket_on_a_landing_rail_waits_for_its_needs_pull_requests_to_merge() {
-        let landing = BoardRail {
-            lands: Some(nodus_domain::Lands::Main),
-            ..rail("build")
-        };
-        let pr = "https://github.com/a/b/pull/212";
-        // Its need was done on a pull-request rail, whose pull request isn't merged.
-        let mut need = ticket("a", 1, "review");
-        need.status = TicketStatus::Done;
-        need.results.prs = vec![pr.into()];
-        let t = BoardTicket {
-            needs: vec!["a".into()],
-            ..ticket("t", 2, "build")
-        };
-        let all = Tickets::new([&need, &t]);
-        assert_eq!(unmerged(&all, &t), [pr]);
-        assert!(!is_ready(&all, &t, &landing, false));
-        // A pull-request rail starts it as before.
-        assert!(is_ready(&all, &t, &rail("build"), false));
-        // Merged, it's ready.
-        let all = Tickets::new([&need, &t]).knowing_merged([pr.to_owned()]);
-        assert!(unmerged(&all, &t).is_empty() && is_ready(&all, &t, &landing, false));
-        // A need that landed holds nothing up, whatever pull requests it had.
-        need.results.landed = Some(nodus_domain::Landed {
-            commit: "c".into(),
-            branch: "main".into(),
-            commits: vec!["c".into()],
-            at: 1.0,
-        });
-        assert!(is_ready(&Tickets::new([&need, &t]), &t, &landing, false));
-        // So does one with none.
-        need.results = Default::default();
-        assert!(is_ready(&Tickets::new([&need, &t]), &t, &landing, false));
     }
 
     #[test]

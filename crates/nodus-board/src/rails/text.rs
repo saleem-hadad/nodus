@@ -20,10 +20,6 @@ const SESSION_NAME_MAX: usize = 60;
 /// so "checks" only means a rail's).
 pub const FINISH_RULES: &str = "Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, the pull request’s URL, and how each “done when” went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them.";
 
-/// 30 LAND-012: [`FINISH_RULES`] on a rail that lands on main, which has no
-/// pull request.
-pub const FINISH_RULES_LANDING: &str = "Check each “done when” yourself. Then call finish_ticket with done, a two- or three-sentence summary of what you did and checked, and how each “done when” went. If you can’t finish it, call finish_ticket with done false and say what’s in the way. Ask the user only when you can’t go on without them.";
-
 /// RAIL-068: what a rail's one session is told with each ticket.
 pub const ONE_SESSION: &str = "This session takes the rail’s tickets in turn: finish this one before the next comes.";
 
@@ -154,18 +150,8 @@ pub fn first_prompt(
     if !related.is_empty() {
         sections.push(format!("Related: {}", related.join(", ")));
     }
-    let lands = rail.is_some_and(BoardRail::lands_on_main);
     sections.push(match (checkout, &ticket.worktree) {
         (Checkout::OneSession, _) => ONE_SESSION.to_owned(),
-        // LAND-012: Nodus lands its commits itself.
-        (Checkout::Worktree { start }, Some(worktree)) if lands => {
-            let default = start.strip_prefix("origin/").unwrap_or(start);
-            format!(
-                "You’re in a worktree of your own, on the branch {}, which starts from origin/{default}. Work only on this ticket. When it’s done, commit your work on this branch, with the ticket’s number at the end of each commit’s subject, like `Show the rail’s pace ({})`. Don’t push and don’t open a pull request: once you call finish_ticket, Nodus runs the rail’s checks and lands your commits on {default} itself.",
-                worktree.branch,
-                ticket.label()
-            )
-        }
         (Checkout::Worktree { start }, Some(worktree)) => {
             let mut s = format!(
                 "You’re in a worktree of your own, on the branch {}, which starts from {start}. Work only on this ticket. When it’s done, commit, push the branch, and open a pull request with gh pr create --base {}.",
@@ -181,20 +167,9 @@ pub fn first_prompt(
         }
         _ => "Work only on this ticket.".to_owned(),
     });
-    sections.push(if lands { FINISH_RULES_LANDING } else { FINISH_RULES }.to_owned());
+    sections.push(FINISH_RULES.to_owned());
     sections.extend(routing(after));
     join_sections(sections)
-}
-
-/// 30 LAND-014: what a ticket's session hears when its commits conflict
-/// with the default branch `branch` in `files`: RAIL-081's opening, so its
-/// turn is known to be the ticket's (RAIL-068), then what to do.
-pub fn conflict_prompt(ticket: &BoardTicket, branch: &str, files: &[String]) -> String {
-    format!(
-        "[Nodus] {} isn’t finished: {branch} moved since you started, and your commits conflict with it in: {}. Run git rebase origin/{branch}, resolve each conflict keeping both what {branch} changed and what this ticket does, run the checks, and call finish_ticket again.",
-        ticket.label(),
-        files.join(", ")
-    )
 }
 
 /// Sections a blank line apart, empty ones left out.
@@ -337,11 +312,6 @@ fn ci_blocks(run: &CheckRun) -> Vec<String> {
 /// CHECK-024: what a session hears of one failed step: a command's exit
 /// and last lines, or an agent check's reason.
 fn failed_block(step: &CheckStep) -> String {
-    // 30 LAND-013: landing's own steps say what's wrong in a sentence.
-    if matches!(step.kind, CheckStepKind::Rebase | CheckStepKind::Land) {
-        let why = step.reason.as_deref().or(step.tail.as_deref()).map(trim);
-        return format!("{} failed: {}", step.label, why.unwrap_or_default());
-    }
     if step.kind == CheckStepKind::Agent {
         let reason = step.reason.as_deref().map(trim).unwrap_or_default();
         return format!("A fresh Claude checked “{}” and says: {reason}", step.text);
@@ -1237,7 +1207,6 @@ mod tests {
             ci_only: vec![&list[2]],
             agents: vec![&list[3]],
             ci: true,
-            lands: false,
         };
         assert_eq!(
             checks_section(&plan).unwrap(),

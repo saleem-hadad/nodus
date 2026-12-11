@@ -147,15 +147,15 @@ async fn connects_with_proof_and_answers_calls_by_name() {
 
     let missing = call(
         &machine,
-        "rails:retry",
-        json!({ "projectId": "p-shop", "ticketId": "t-4" }),
+        "rails:clear",
+        json!({ "projectId": "p-shop", "railId": "r-build" }),
     )
     .await;
     assert_eq!(
         missing.unwrap_err(),
         MachineError::Call {
-            channel: "rails:retry".into(),
-            message: "The fake machine has no answer for rails:retry".into(),
+            channel: "rails:clear".into(),
+            message: "The fake machine has no answer for rails:clear".into(),
         }
     );
     let bad = machine.call("projects:list".into(), "{nope".into()).await.unwrap_err();
@@ -175,7 +175,7 @@ async fn connects_with_proof_and_answers_calls_by_name() {
             "voice:transcribe",
             "session:chat",
             "session:chat",
-            "rails:retry"
+            "rails:clear"
         ]
     );
     assert_eq!(recorded[0]["args"], json!({}));
@@ -740,5 +740,129 @@ async fn mob_164_one_line_starts_a_session_where_capture_would() {
         after.len(),
         "an empty line asked the machine"
     );
+    machine.close();
+}
+
+/// A ticket of a board's, as `board:load` has it now.
+async fn ticket_now(machine: &Machine, id: &str) -> Value {
+    let shop = call(machine, "board:load", json!({ "projectId": "p-shop" }))
+        .await
+        .unwrap();
+    shop["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id)
+        .unwrap()
+        .clone()
+}
+
+/// The events until a `needs` one, which comes last when a ticket settles.
+async fn until_needs(hearing: &mut mpsc::UnboundedReceiver<Heard>) -> Vec<Value> {
+    let mut events = Vec::new();
+    loop {
+        let event = next_event(hearing).await;
+        let last = event["ev"] == "needs";
+        events.push(event);
+        if last {
+            return events;
+        }
+    }
+}
+
+/// 27 S16 (MOB-183): a ticket that needs you, settled from the phone as a
+/// machine settles it. Retry puts it back to work with its session, Mark
+/// done moves it on along its rail's arrow, and each time every socket
+/// hears that the board and What needs you changed. One that doesn't need
+/// you is refused, and the Rails tab reads the board as it is now.
+#[tokio::test]
+async fn mob_183_a_ticket_that_needs_you_is_retried_or_marked_done() {
+    let fake = fake_machine("127.0.0.1:0", None).await;
+    let (machine, mut hearing) = connect(&fake.url(), TOKEN);
+    until(&mut hearing, ConnectionState::Connected).await;
+    opening(&mut hearing).await;
+    let t4 = json!({ "projectId": "p-shop", "ticketId": "t-4" });
+    assert_eq!(ticket_now(&machine, "t-4").await["status"], "needsYou");
+
+    assert_eq!(call(&machine, "rails:retry", t4.clone()).await.unwrap(), Value::Null);
+    let heard = until_needs(&mut hearing).await;
+    assert_eq!(
+        heard[0],
+        json!({ "ev": "status", "p": { "sessionId": "s-4", "status": "working", "live": true } })
+    );
+    assert_eq!(
+        heard[1],
+        json!({ "ev": "board-changed", "p": { "projectId": "p-shop" } })
+    );
+    let needs = heard[2]["p"]["needs"].as_array().unwrap();
+    assert!(needs.iter().all(|n| n["kind"] != "ticket"), "{needs:?}");
+    assert_eq!(
+        call(&machine, "needs:list", json!({}))
+            .await
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        needs.len()
+    );
+    let retried = ticket_now(&machine, "t-4").await;
+    assert_eq!((&retried["status"], &retried["tries"]), (&json!("working"), &json!(1)));
+    assert!(retried.get("reason").is_none());
+    let glance: Value = serde_json::from_str(
+        &nodus_mobile::rails_at_a_glance(
+            &call(&machine, "board:load", json!({ "projectId": "p-shop" }))
+                .await
+                .unwrap()
+                .to_string(),
+            0.0,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        glance[0]["counts"],
+        json!([{ "text": "2 waiting" }, { "text": "1 working" }, { "text": "3 moved on" }])
+    );
+    assert_eq!(glance[0]["tickets"][0]["state"], "Working");
+
+    let again = call(&machine, "rails:retry", t4.clone()).await.unwrap_err();
+    assert_eq!(
+        again,
+        MachineError::Call {
+            channel: "rails:retry".into(),
+            message: "That ticket doesn’t need you".into(),
+        }
+    );
+
+    // A state that comes in forgets it; Mark done moves it on to Review.
+    let (line, _) = request(&fake.url(), "POST", "/fake/state").await;
+    assert_eq!(line, "HTTP/1.1 200 OK");
+    opening(&mut hearing).await;
+    let done = call(&machine, "rails:mark-done", t4).await.unwrap();
+    assert_eq!(
+        (&done["id"], &done["status"], &done["rail"], &done["passed"]),
+        (
+            &json!("t-4"),
+            &json!("waiting"),
+            &json!("r-review"),
+            &json!(["r-build"])
+        )
+    );
+    let heard = until_needs(&mut hearing).await;
+    assert_eq!(heard[0]["ev"], "board-changed");
+    assert_eq!(ticket_now(&machine, "t-4").await, done);
+    let calls: Vec<String> = calls_of(&fake.url())
+        .await
+        .iter()
+        .filter(|c| c["call"].as_str().unwrap().starts_with("rails:"))
+        .map(|c| {
+            format!(
+                "{} {}",
+                c["call"].as_str().unwrap(),
+                c["args"]["ticketId"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(calls, ["rails:retry t-4", "rails:retry t-4", "rails:mark-done t-4"]);
     machine.close();
 }

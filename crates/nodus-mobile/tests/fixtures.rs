@@ -20,6 +20,10 @@
 //! for `GET /api/files/<id>`. `chat-entries.json` has one chat entry of each
 //! kind.
 //!
+//! Shop's board has three rails (S16): Building, whose T-4 needs you,
+//! Review and Release, paused. `rails-glance.json` is them as the phone's
+//! Rails tab reads them (`nodus_mobile::rails_at_a_glance`).
+//!
 //! When they're out of date, this test writes them again and fails: commit
 //! what it wrote.
 
@@ -28,9 +32,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use nodus_domain::{
-    Answers, BoardNode, BoardSnapshot, ChatEntry, Consult, ConsultRound, Event, FolderColor, LineChanges, Need,
-    NeedKind, Project, ProjectStats, QueuedPrompt, Rect, SessionCard, SessionKind, SessionMeta, SessionStatus,
-    TranscribeResult,
+    Answers, BoardLink, BoardNode, BoardRail, BoardSnapshot, BoardTicket, ChatEntry, Consult, ConsultRound, Event,
+    FolderColor, LineChanges, Need, NeedKind, PauseWhy, Project, ProjectStats, QueuedPrompt, RailPause, Rect,
+    SessionCard, SessionKind, SessionMeta, SessionStatus, TicketStatus, TranscribeResult, Transfer,
 };
 use nodus_views::{ViewBoot, build_view_page};
 use nodus_wire::{FEATURES, Hello, MachineKind, PROTOCOL};
@@ -207,6 +211,137 @@ fn board(project: &Project, cards: Vec<SessionCard>) -> BoardSnapshot {
         viewport: None,
         offline: false,
     }
+}
+
+/// A rail, made `days` before now, with its box in a row under the cards.
+fn rail(id: &str, name: &str, at: usize, pace: u32, days: f64) -> BoardRail {
+    let mut rail = BoardRail::new(id, name, at as f64 * 320.0, 520.0, DAY - days * 24.0 * HOUR * MINUTE);
+    rail.pace = pace;
+    rail
+}
+
+/// An arrow from one rail to the next that moves its finished tickets on
+/// (RAIL-100).
+fn moves_to(id: &str, from: &str, to: &str) -> BoardLink {
+    let mut link: BoardLink = serde_json::from_value(json!({
+        "id": id,
+        "from": { "node": from },
+        "to": { "node": to },
+        "color": "graphite",
+        "createdAt": DAY - 3.0 * 24.0 * HOUR * MINUTE,
+    }))
+    .expect("a link");
+    link.transfer = Some(Transfer::Move);
+    link
+}
+
+/// A ticket from you, numbered `number`, made `minutes` before now and on
+/// `rail` since then, with the sessions that worked on it.
+fn rail_ticket(
+    number: u32,
+    title: &str,
+    rail: &str,
+    status: TicketStatus,
+    minutes: f64,
+    sessions: &[&str],
+) -> BoardTicket {
+    let mut ticket: BoardTicket = serde_json::from_value(json!({
+        "id": format!("t-{number}"),
+        "number": number,
+        "title": title,
+        "brief": title,
+        "source": { "kind": "you" },
+        "rail": rail,
+        "status": status,
+        "since": DAY - minutes * MINUTE,
+        "createdAt": DAY - minutes * MINUTE,
+    }))
+    .expect("a ticket");
+    ticket.sessions = sessions.iter().map(|s| (*s).to_owned()).collect();
+    ticket
+}
+
+/// Shop's rails (27 S16): Building moves what it finishes on to Review,
+/// and Review to Release, which is paused. Building's T-4 needs you, as
+/// What needs you says, T-5 waits for it, and three tickets moved on from
+/// it; Review checks T-2 while T-3 waits for it; Release has T-1 done.
+fn shop_rails(board: &mut BoardSnapshot) {
+    let (build, review, release) = ("r-build", "r-review", "r-release");
+    board.rails = vec![
+        rail(build, "Building", 0, 2, 3.0),
+        rail(review, "Review", 1, 1, 3.0),
+        BoardRail {
+            paused: Some(RailPause {
+                why: PauseWhy::You,
+                until: None,
+            }),
+            ..rail(release, "Release", 2, 1, 3.0)
+        },
+    ];
+    board.links = vec![moves_to("l-1", build, review), moves_to("l-2", review, release)];
+    let day = 24.0 * HOUR;
+    board.tickets = vec![
+        BoardTicket {
+            passed: vec![build.into(), review.into(), release.into()],
+            done_at: Some(DAY - 20.0 * HOUR * MINUTE),
+            ..rail_ticket(
+                1,
+                "Set up the price table",
+                release,
+                TicketStatus::Done,
+                2.0 * day,
+                &["s-21"],
+            )
+        },
+        BoardTicket {
+            passed: vec![build.into()],
+            ..rail_ticket(
+                2,
+                "Round each line once",
+                review,
+                TicketStatus::Checking,
+                day,
+                &["s-22"],
+            )
+        },
+        BoardTicket {
+            passed: vec![build.into()],
+            needs: vec!["t-2".into()],
+            ..rail_ticket(
+                3,
+                "Show the total in the header",
+                review,
+                TicketStatus::Waiting,
+                day - 60.0,
+                &["s-23"],
+            )
+        },
+        BoardTicket {
+            reason: Some("Checks failed: the export test".into()),
+            tries: 2,
+            ..rail_ticket(4, "Add the CSV export", build, TicketStatus::NeedsYou, 90.0, &["s-4"])
+        },
+        BoardTicket {
+            needs: vec!["t-4".into()],
+            ..rail_ticket(5, "Email the CSV every Monday", build, TicketStatus::Waiting, 80.0, &[])
+        },
+        rail_ticket(
+            6,
+            "Cap coupons at one a customer",
+            build,
+            TicketStatus::Waiting,
+            70.0,
+            &[],
+        ),
+        rail_ticket(
+            7,
+            "Write the 2.4 release notes",
+            release,
+            TicketStatus::Waiting,
+            30.0,
+            &[],
+        ),
+    ];
 }
 
 /// A project's counts from its board's cards, as the core counts them
@@ -390,7 +525,7 @@ fn studio() -> Machine {
         form(&site, "s-2", "Pick the hero image", 6.0),
         view(&site, "v-sales", "s-6", "Sales this week", 1.0),
     ];
-    let shop_board = board(
+    let mut shop_board = board(
         &shop,
         vec![
             card(
@@ -427,8 +562,43 @@ fn studio() -> Machine {
                 3.0 * 24.0 * HOUR,
                 "",
             )),
+            // The rails' sessions whose tries are over (S16).
+            on_rail(
+                card(
+                    "s-21",
+                    "T-1 Set up the price table",
+                    SessionStatus::Done,
+                    20.0 * HOUR,
+                    "The price table is in, with a test for each tier.",
+                ),
+                "r-release",
+                "t-1",
+            ),
+            on_rail(
+                card(
+                    "s-22",
+                    "T-2 Round each line once",
+                    SessionStatus::Done,
+                    25.0,
+                    "Each line is rounded once now, and the totals add up.",
+                ),
+                "r-review",
+                "t-2",
+            ),
+            on_rail(
+                card(
+                    "s-23",
+                    "T-3 Show the total in the header",
+                    SessionStatus::Done,
+                    3.0 * HOUR,
+                    "The header shows the basket's total.",
+                ),
+                "r-build",
+                "t-3",
+            ),
         ],
     );
+    shop_rails(&mut shop_board);
     let site_board = board(
         &site,
         vec![
@@ -1534,6 +1704,13 @@ fn the_ios_fixtures_are_the_domains_own_values() {
     // Code's own output, as nodus-terminal's tests read it.
     writer.raw("states/dialog/screens/s-1.ansi", &permission_prompt());
     writer.json("chat-entries.json", &every_entry());
+    // S16: Shop's rails as the Rails tab reads them, for NodusKit's models.
+    let shop = studio().boards.remove(0);
+    let glance = nodus_mobile::rails_at_a_glance(&json!(shop).to_string(), DAY).expect("Shop's rails");
+    writer.json(
+        "rails-glance.json",
+        &serde_json::from_str::<Value>(&glance).expect("the glance is JSON"),
+    );
     writer.remove_the_rest();
     assert!(
         writer.changed.is_empty(),
@@ -1579,6 +1756,20 @@ fn each_state_agrees_with_itself() {
             needs.windows(2).all(|pair| pair[0].since <= pair[1].since),
             "{name}: order"
         );
+        // A ticket that needs you is one of What needs you's (S16), with
+        // its last session.
+        for board in &machine.boards {
+            for ticket in board.tickets.iter().filter(|t| t.status == TicketStatus::NeedsYou) {
+                assert!(
+                    needs.iter().any(|need| need.kind == NeedKind::Ticket
+                        && need.ticket_id.as_deref() == Some(ticket.id.as_str())
+                        && need.session_id.as_deref() == ticket.latest_session()
+                        && need.title == format!("{} {}", ticket.label(), ticket.title)),
+                    "{name}: {} needs you but isn't listed",
+                    ticket.label()
+                );
+            }
+        }
     }
     assert!(none().needs().is_empty());
     assert!(many().needs().len() >= 12, "more than a phone's screen holds");

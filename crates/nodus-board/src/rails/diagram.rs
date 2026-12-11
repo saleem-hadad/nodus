@@ -269,17 +269,10 @@ impl Grid {
     }
 }
 
-/// RAIL-040…RAIL-043, RAIL-048: a rail's tickets and the places of those
-/// that moved on, laid out in rows by what they need and in as many columns
-/// as fit across it.
-pub fn layout(rail: &BoardRail, tickets: &Tickets<'_>) -> Layout {
-    layout_with(rail, tickets, 0)
-}
-
-/// [`layout`] with `preparing` chips after the tickets (TICKET-066), each
-/// in the place a new ticket would take: the first free one, as a loner's.
-pub fn layout_with(rail: &BoardRail, tickets: &Tickets<'_>, preparing: usize) -> Layout {
-    let mut items: Vec<Item<'_>> = tickets
+/// A rail's tickets and the places of those that moved on, in the rail's
+/// order (RAIL-041, RAIL-048).
+fn items<'a>(rail: &BoardRail, tickets: &Tickets<'a>) -> Vec<Item<'a>> {
+    let mut items: Vec<Item<'a>> = tickets
         .on_rail(&rail.id)
         .into_iter()
         .map(|ticket| Item { ticket, moved_to: None })
@@ -289,12 +282,17 @@ pub fn layout_with(rail: &BoardRail, tickets: &Tickets<'_>, preparing: usize) ->
         }))
         .collect();
     items.sort_by(Item::order);
+    items
+}
+
+/// Each item's needs drawn on this rail, by index (RAIL-040: only they get
+/// arrows), and its row: one below the lowest of them (RAIL-041).
+fn need_rows(items: &[Item<'_>]) -> (Vec<Vec<usize>>, Vec<usize>) {
     let index: HashMap<&str, usize> = items
         .iter()
         .enumerate()
         .map(|(i, t)| (t.ticket.id.as_str(), i))
         .collect();
-    // RAIL-040: only needs drawn on this rail get arrows.
     let needs: Vec<Vec<usize>> = items
         .iter()
         .map(|item| {
@@ -309,13 +307,53 @@ pub fn layout_with(rail: &BoardRail, tickets: &Tickets<'_>, preparing: usize) ->
             out
         })
         .collect();
-
-    // RAIL-041: a row below the lowest of its needs drawn here.
     let mut rows: Vec<Option<usize>> = vec![None; items.len()];
     for i in 0..items.len() {
         row_of(i, &needs, &mut rows, &mut HashSet::new());
     }
-    let rows: Vec<usize> = rows.into_iter().map(|r| r.unwrap_or(0)).collect();
+    let rows = rows.into_iter().map(|r| r.unwrap_or(0)).collect();
+    (needs, rows)
+}
+
+/// One line of a rail read as a list (27 MOB-180): a ticket on it, or the
+/// place of one that moved on, with the rail it went to from here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listed<'a> {
+    pub ticket: &'a BoardTicket,
+    pub moved_to: Option<String>,
+}
+
+/// A rail's diagram read as a list, top to bottom (27 MOB-180): its
+/// tickets row by row, each a row below what it needs on the rail and in
+/// the rail's order within a row (RAIL-041); then the places of the
+/// tickets that moved on (RAIL-048), in the rail's order. Unlike the
+/// diagram's columns, it doesn't depend on the rail's width.
+pub fn listed<'a>(rail: &BoardRail, tickets: &Tickets<'a>) -> Vec<Listed<'a>> {
+    let items = items(rail, tickets);
+    let (_, rows) = need_rows(&items);
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|&i| (items[i].moved_to.is_some(), rows[i], i));
+    order
+        .into_iter()
+        .map(|i| Listed {
+            ticket: items[i].ticket,
+            moved_to: items[i].moved_to.clone(),
+        })
+        .collect()
+}
+
+/// RAIL-040…RAIL-043, RAIL-048: a rail's tickets and the places of those
+/// that moved on, laid out in rows by what they need and in as many columns
+/// as fit across it.
+pub fn layout(rail: &BoardRail, tickets: &Tickets<'_>) -> Layout {
+    layout_with(rail, tickets, 0)
+}
+
+/// [`layout`] with `preparing` chips after the tickets (TICKET-066), each
+/// in the place a new ticket would take: the first free one, as a loner's.
+pub fn layout_with(rail: &BoardRail, tickets: &Tickets<'_>, preparing: usize) -> Layout {
+    let items = items(rail, tickets);
+    let (needs, rows) = need_rows(&items);
 
     // RAIL-042: tickets joined by arrows, a group at a time.
     let mut group: Vec<usize> = (0..items.len()).collect();
@@ -781,6 +819,49 @@ mod tests {
         a.rail = "release".into();
         assert_eq!(moved_to(&a, "code"), "review");
         assert_eq!(moved_to(&a, "review"), "release");
+    }
+
+    /// 27 MOB-180: a rail read as a list goes row by row, in the rail's
+    /// order within a row, whatever its width; the places of tickets that
+    /// moved on come last, with where each went.
+    #[test]
+    fn mob_180_a_rail_reads_as_a_list_in_needs_order() {
+        let mut gone = needing("gone", 1, &[]);
+        gone.rail = "review".into();
+        gone.passed = vec!["code".into()];
+        let a = needing("a", 2, &[]);
+        let b = needing("b", 3, &["a"]);
+        let c = needing("c", 4, &[]);
+        let d = needing("d", 5, &["b", "gone"]);
+        let e = needing("e", 6, &[]);
+        let all = [&gone, &a, &b, &c, &d, &e];
+        let ids = |rail: &BoardRail| {
+            listed(rail, &Tickets::new(all))
+                .iter()
+                .map(|l| (l.ticket.id.clone(), l.moved_to.clone()))
+                .collect::<Vec<_>>()
+        };
+        let want = vec![
+            ("a".to_owned(), None),
+            ("c".to_owned(), None),
+            ("e".to_owned(), None),
+            ("b".to_owned(), None),
+            ("d".to_owned(), None),
+            ("gone".to_owned(), Some("review".to_owned())),
+        ];
+        assert_eq!(ids(&rail("code")), want);
+        let narrow = BoardRail {
+            w: BoardRail::MIN_W,
+            ..rail("code")
+        };
+        assert_eq!(ids(&narrow), want, "one column reads the same");
+        // On another rail, only its own.
+        let review = listed(&rail("review"), &Tickets::new(all));
+        assert_eq!(review.len(), 1);
+        assert_eq!(
+            (review[0].ticket.id.as_str(), review[0].moved_to.as_deref()),
+            ("gone", None)
+        );
     }
 
     #[test]

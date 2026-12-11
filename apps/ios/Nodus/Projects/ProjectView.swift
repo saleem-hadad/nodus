@@ -11,8 +11,8 @@ enum ProjectTab: String, CaseIterable, Identifiable {
 }
 
 /// A project (MOB-115): its name, with its machine under it, and its tabs.
-/// Sessions lists its Claude cards (MOB-116); its rails come in S16 and its
-/// board in S17. An away machine's opens from its snapshot, read-only
+/// Sessions lists its Claude cards (MOB-116), Rails its rails (MOB-180);
+/// its board comes in S17. An away machine's opens from its snapshot, read-only
 /// (MOB-112).
 struct ProjectView: View {
     let project: Project
@@ -27,9 +27,7 @@ struct ProjectView: View {
             case .sessions:
                 SessionsList(project: project, machine: machine, chat: $chat)
             case .rails:
-                NotYet(
-                    systemImage: "list.bullet.rectangle", title: "Rails",
-                    text: "This project’s rails show here in a later version.", id: "rails-not-yet")
+                RailsList(project: project, machine: machine)
             case .board:
                 NotYet(
                     systemImage: "square.on.square", title: "Board",

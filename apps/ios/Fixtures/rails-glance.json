@@ -1,0 +1,142 @@
+[
+  {
+    "id": "r-build",
+    "name": "Building",
+    "counts": [
+      {
+        "text": "2 waiting"
+      },
+      {
+        "text": "1 needs you",
+        "needsYou": true
+      },
+      {
+        "text": "3 moved on"
+      }
+    ],
+    "tickets": [
+      {
+        "id": "t-4",
+        "label": "T-4",
+        "title": "Add the CSV export",
+        "status": "needsYou",
+        "state": "Needs you: Checks failed: the export test",
+        "needsYou": true,
+        "sessionId": "s-4"
+      },
+      {
+        "id": "t-6",
+        "label": "T-6",
+        "title": "Cap coupons at one a customer",
+        "status": "waiting",
+        "state": "Waiting for its turn"
+      },
+      {
+        "id": "t-5",
+        "label": "T-5",
+        "title": "Email the CSV every Monday",
+        "status": "waiting",
+        "state": "Waiting for T-4",
+        "unmet": true
+      },
+      {
+        "id": "t-1",
+        "label": "T-1",
+        "title": "Set up the price table",
+        "status": "movedOn",
+        "state": "Moved on to Review",
+        "sessionId": "s-21"
+      },
+      {
+        "id": "t-2",
+        "label": "T-2",
+        "title": "Round each line once",
+        "status": "movedOn",
+        "state": "Moved on to Review",
+        "sessionId": "s-22"
+      },
+      {
+        "id": "t-3",
+        "label": "T-3",
+        "title": "Show the total in the header",
+        "status": "movedOn",
+        "state": "Moved on to Review",
+        "sessionId": "s-23"
+      }
+    ]
+  },
+  {
+    "id": "r-review",
+    "name": "Review",
+    "counts": [
+      {
+        "text": "1 waiting"
+      },
+      {
+        "text": "1 working"
+      },
+      {
+        "text": "1 moved on"
+      }
+    ],
+    "tickets": [
+      {
+        "id": "t-2",
+        "label": "T-2",
+        "title": "Round each line once",
+        "status": "checking",
+        "state": "Checking",
+        "sessionId": "s-22"
+      },
+      {
+        "id": "t-3",
+        "label": "T-3",
+        "title": "Show the total in the header",
+        "status": "waiting",
+        "state": "Waiting for T-2",
+        "sessionId": "s-23",
+        "unmet": true
+      },
+      {
+        "id": "t-1",
+        "label": "T-1",
+        "title": "Set up the price table",
+        "status": "movedOn",
+        "state": "Moved on to Release",
+        "sessionId": "s-21"
+      }
+    ]
+  },
+  {
+    "id": "r-release",
+    "name": "Release",
+    "counts": [
+      {
+        "text": "1 waiting"
+      },
+      {
+        "text": "1 done"
+      }
+    ],
+    "tickets": [
+      {
+        "id": "t-1",
+        "label": "T-1",
+        "title": "Set up the price table",
+        "status": "done",
+        "state": "Done",
+        "sessionId": "s-21"
+      },
+      {
+        "id": "t-7",
+        "label": "T-7",
+        "title": "Write the 2.4 release notes",
+        "status": "waiting",
+        "state": "Waiting for its turn"
+      }
+    ],
+    "footer": {
+      "text": "Paused"
+    }
+  }
+]

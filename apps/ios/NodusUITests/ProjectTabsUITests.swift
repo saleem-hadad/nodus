@@ -1,8 +1,9 @@
 import XCTest
 
 /// A project's tabs (27 MOB-115, MOB-116): Sessions lists its Claude cards,
-/// kept up by the machine's events (MOB-208); Rails and Board come in later
-/// slices. On an iPad, the project sits beside the sidebar (MOB-210).
+/// kept up by the machine's events (MOB-208), and Rails its rails
+/// (RailsUITests); Board comes in a later slice. On an iPad, the project
+/// sits beside the sidebar (MOB-210).
 final class ProjectTabsUITests: XCTestCase {
     @MainActor func testAProjectsTabsInLight() throws { try aProjectsTabs(.light) }
     @MainActor func testAProjectsTabsInDark() throws { try aProjectsTabs(.dark) }
@@ -38,7 +39,7 @@ final class ProjectTabsUITests: XCTestCase {
         Screenshots.turning("project-sessions", look: look, in: self)
 
         tab("Rails", in: app)
-        XCTAssertTrue(element("rails-not-yet", in: app).waitForExistence(timeout: 5))
+        XCTAssertTrue(element("rail-r-build", in: app).waitForExistence(timeout: 10), "no rails")
         Screenshots.turning("project-rails", look: look, in: self)
         tab("Board", in: app)
         XCTAssertTrue(element("board-not-yet", in: app).waitForExistence(timeout: 5))

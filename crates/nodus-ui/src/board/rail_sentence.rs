@@ -213,8 +213,9 @@ pub fn lines(bits: &[Bit], width: f64, max: usize, measure: &dyn Fn(&str) -> f64
 /// ends are rails by name, Claude cards on the board by title (not a
 /// terminal or an archived one, RAIL-105) and free notes by their words
 /// (RAIL-106). 28 CHECK-134: without `checks`, a server's board says
-/// nothing of a rail's checks.
-pub(crate) fn rail_sentence(board: &BoardSnapshot, rail: &BoardRail, checks: bool) -> Vec<Bit> {
+/// nothing of a rail's checks. 30 LAND-051: `branch` is the default
+/// branch's name.
+pub(crate) fn rail_sentence(board: &BoardSnapshot, rail: &BoardRail, checks: bool, branch: &str) -> Vec<Bit> {
     let unchecked;
     let rail = if checks || rail.checks.is_none() {
         rail
@@ -225,7 +226,7 @@ pub(crate) fn rail_sentence(board: &BoardSnapshot, rail: &BoardRail, checks: boo
         };
         &unchecked
     };
-    text::sentence(rail, &board.links, |id| {
+    text::sentence(rail, &board.links, branch, |id| {
         if let Some(r) = board.rails.iter().find(|r| r.id == id) {
             return Some(End::Rail(r.name.clone()));
         }
@@ -251,6 +252,7 @@ pub fn part_name(part: &Part) -> &'static str {
         Part::Rail { .. } => "rail",
         Part::Told { .. } => "told",
         Part::Checks => "checks",
+        Part::Ends => "ends",
     }
 }
 
@@ -281,7 +283,8 @@ impl BoardCanvas {
     /// rail's units: who works the tickets and the pace RAIL-023's menu,
     /// the job RAIL-031's dialog, the order the brain's rows, an arrow to
     /// a rail `Moves`, `Copies` and `Remove arrow`, one to a card or a
-    /// note `Remove arrow`; 28 CHECK-105: its checks the checks menu.
+    /// note `Remove arrow`; 28 CHECK-105: its checks the checks menu; 30
+    /// LAND-051: how each ends LAND-050's two endings.
     pub(crate) fn open_sentence_menu(
         &mut self,
         rail_id: &str,
@@ -312,6 +315,7 @@ impl BoardCanvas {
             Part::Order => Self::brain_items(&rail, &me),
             Part::Rail { link } => self.arrow_items(link, true, &me),
             Part::Told { link } => self.arrow_items(link, false, &me),
+            Part::Ends => self.ends_items(rail_id, &me, cx),
             Part::Checks => Vec::new(),
         };
         let Some(node) = self.node(rail_id) else { return };
@@ -418,7 +422,7 @@ impl BoardCanvas {
                 json!({
                     "rail": r.id,
                     "name": r.name,
-                    "text": text::plain(&rail_sentence(board, r, !self.checks_off)),
+                    "text": text::plain(&rail_sentence(board, r, !self.checks_off, &self.default_branch())),
                     "shows": shows,
                     "hovered": hovered,
                     "parts": parts,

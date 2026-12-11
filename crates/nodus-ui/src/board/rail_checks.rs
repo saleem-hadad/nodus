@@ -109,9 +109,20 @@ pub fn short_label(checks: &RailChecks) -> String {
     format!("✓ {}", checks::ticked_on(checks))
 }
 
+/// CHECK-101's CI row: [`CI_ROW`], or on a rail that lands its tickets
+/// (30 LAND-030) `CI on main`, which it follows once each lands.
+pub fn ci_row(rail: &BoardRail, branch: &str) -> String {
+    if rail.lands_on_main() {
+        format!("CI on {branch}")
+    } else {
+        CI_ROW.to_owned()
+    }
+}
+
 /// CHECK-113: a read-only board's button's tooltip: a line each check
-/// that's on (the Before line first), CI's while it waits for it.
-pub fn tooltip_lines(checks: &RailChecks) -> String {
+/// that's on (the Before line first), CI's while it waits for it, as
+/// `ci_row` names it.
+pub fn tooltip_lines(checks: &RailChecks, ci_row: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
     if let Some(before) = checks.before.as_deref().map(js::trim).filter(|b| !b.is_empty()) {
         lines.push(format!("Before: {before}"));
@@ -121,7 +132,7 @@ pub fn tooltip_lines(checks: &RailChecks) -> String {
         CheckKind::Agent => format!("✦ {}", c.text),
     }));
     if checks.ci {
-        lines.push(CI_ROW.to_owned());
+        lines.push(ci_row.to_owned());
     }
     if lines.is_empty() {
         return "Checks off".to_owned();
@@ -847,7 +858,7 @@ impl BoardCanvas {
                     .h(px(ROW_H))
                     .text_color(color)
                     .child(slot(tick(checks.ci, lit)))
-                    .child(div().flex_1().child(CI_ROW))
+                    .child(div().flex_1().child(ci_row(&rail, &self.default_branch())))
                     .into_any_element(),
             );
         }
@@ -1160,14 +1171,14 @@ mod tests {
         assert_eq!(work_words(None, false), None);
         let mut c = checks();
         assert_eq!(
-            tooltip_lines(&c),
+            tooltip_lines(&c, CI_ROW),
             "Before: npm ci\ncargo test --workspace\n✦ The PR shows it in light and dark\nCI on the pull request"
         );
         c.list[0].off = true;
         c.ci = false;
         c.before = None;
-        assert_eq!(tooltip_lines(&c), "✦ The PR shows it in light and dark");
+        assert_eq!(tooltip_lines(&c, CI_ROW), "✦ The PR shows it in light and dark");
         c.list[1].off = true;
-        assert_eq!(tooltip_lines(&c), "Checks off");
+        assert_eq!(tooltip_lines(&c, CI_ROW), "Checks off");
     }
 }

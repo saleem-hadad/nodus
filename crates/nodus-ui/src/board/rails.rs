@@ -403,6 +403,8 @@ pub(crate) struct RailsUi {
     /// 28 CHECK-100…CHECK-107: the checks buttons, the checks menu and
     /// Claude's work on rails' checks.
     pub checks: super::rail_checks::ChecksUi,
+    /// 30 LAND-050…LAND-053: the repository the rails land on.
+    pub landing: super::rail_landing::LandingUi,
 }
 
 impl RailsUi {
@@ -816,6 +818,10 @@ impl BoardCanvas {
                 if let Some(checks) = &here.checks {
                     r.checks.clone_from(checks);
                 }
+                // 30 LAND-050: how its tickets end.
+                if let Some(lands) = here.lands {
+                    r.lands = lands;
+                }
                 // RAIL-093, RAIL-094: `Go on` lifts any pause; `Pause` is the user's.
                 match here.paused {
                     Some(true) if r.paused.is_none() => {
@@ -1009,8 +1015,13 @@ impl BoardCanvas {
 
     // ---- menus (RAIL-023, RAIL-030) --------------------------------------------------
 
-    /// RAIL-030: a rail's menu.
-    pub(crate) fn rail_menu(&self, rail: &BoardRail, me: &WeakEntity<BoardCanvas>) -> Vec<MenuItem> {
+    /// RAIL-030: a rail's menu, opened at `at`.
+    pub(crate) fn rail_menu(
+        &self,
+        rail: &BoardRail,
+        at: GPoint<Pixels>,
+        me: &WeakEntity<BoardCanvas>,
+    ) -> Vec<MenuItem> {
         if self.rails_locked() {
             return Vec::new();
         }
@@ -1052,6 +1063,8 @@ impl BoardCanvas {
                 busy,
             ));
         }
+        // 30 LAND-050: how its tickets end, under `Add checks`.
+        items.push(self.ends_row(rail, at, me));
         items.push(MenuItem::Separator);
         items.extend(Self::brain_items(rail, me));
         // RAIL-030, RAIL-093, RAIL-094: `Pause`; `Go on` from the user's
@@ -1606,7 +1619,8 @@ impl BoardCanvas {
         let grow = self.grow_report(window, cx);
         let sentences = self.sentences_report();
         let checks = self.checks_report(window, cx);
-        json!({ "pills": pills, "bar": bar, "chips": chips, "card": card, "kept": self.rails.kept, "lanes": lanes, "grow": grow, "sentences": sentences, "job": self.rails.job, "checks": checks })
+        let landing = self.landing_report();
+        json!({ "pills": pills, "bar": bar, "chips": chips, "card": card, "kept": self.rails.kept, "lanes": lanes, "grow": grow, "sentences": sentences, "job": self.rails.job, "checks": checks, "landing": landing })
     }
 
     /// TICKET-010: the pointer moved: the rail it's over, or the pill it's

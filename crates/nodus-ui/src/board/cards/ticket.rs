@@ -16,6 +16,7 @@ use gpui::{
 use lyon::tessellation::StrokeOptions;
 use nodus_board::rails::checks;
 use nodus_board::rails::diagram::{CHIP_H, CHIP_W, PLACE_H, PLACE_W};
+use nodus_board::rails::landing;
 use nodus_board::rails::order::{self, Tickets};
 use nodus_board::rails::outputs;
 use nodus_domain::{
@@ -303,7 +304,9 @@ pub fn url_label(ticket: &BoardTicket) -> String {
 /// (SRV-227), `Waiting for its turn`, `Working` (`Working · second try`),
 /// `Checking · …` (28 CHECK-111, at `now`), `Done`, `Needs you: <reason>`,
 /// or `Paused at the usage limit`; loose and waiting, [`NOT_ON_A_RAIL`]
-/// (TICKET-031).
+/// (TICKET-031). 30 LAND-052: on a landing rail, `Landing…`, `Waiting to
+/// land · after T-42`, `Conflicts with main · back to its session`,
+/// `Couldn’t land` and `CI on main failed · fixing`.
 pub fn state_line(
     ticket: &BoardTicket,
     rail: Option<&BoardRail>,
@@ -314,6 +317,10 @@ pub fn state_line(
     let limited = rail
         .and_then(|r| r.paused.as_ref())
         .is_some_and(|p| p.why == PauseWhy::Limit);
+    let paused = limited && ticket.status == TicketStatus::Working;
+    if !paused && let Some((words, needs_you)) = landing::state_line(ticket, tickets.all().iter().copied()) {
+        return (words, if needs_you { Tone::NeedsYou } else { Tone::Plain });
+    }
     match ticket.status {
         TicketStatus::Done => ("Done".to_owned(), Tone::Plain),
         TicketStatus::NeedsYou => match ticket.reason.as_deref().filter(|r| !r.trim().is_empty()) {

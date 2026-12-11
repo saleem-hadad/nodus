@@ -85,10 +85,12 @@ pub enum Icon {
     Smartphone,
     /// Lucide `list-checks`: a rail's `Add checks` (28 CHECK-106).
     ListChecks,
+    /// Lucide `git-merge`: how a rail's tickets end (30 LAND-050).
+    GitMerge,
 }
 
 impl Icon {
-    const ALL: [Self; 65] = [
+    const ALL: [Self; 66] = [
         Self::ChevronLeft,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -154,6 +156,7 @@ impl Icon {
         Self::PhoneOff,
         Self::Smartphone,
         Self::ListChecks,
+        Self::GitMerge,
     ];
 
     pub fn name(self) -> &'static str {
@@ -223,6 +226,7 @@ impl Icon {
             Self::PhoneOff => "phone-off",
             Self::Smartphone => "smartphone",
             Self::ListChecks => "list-checks",
+            Self::GitMerge => "git-merge",
         }
     }
 
@@ -387,6 +391,9 @@ impl Icon {
             Self::Smartphone => r#"<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>"#,
             Self::ListChecks => {
                 r#"<path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/>"#
+            }
+            Self::GitMerge => {
+                r#"<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>"#
             }
         }
     }

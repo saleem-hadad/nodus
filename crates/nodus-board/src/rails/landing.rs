@@ -52,6 +52,188 @@ pub fn refusal(rail: &BoardRail) -> Option<&'static str> {
     (rail.processor != RailProcessor::Fresh).then_some(FRESH_ONLY)
 }
 
+/// 30 LAND-050: `Landing on main`'s detail where it can't be picked: on a
+/// server's board or a `session` or `none` rail, LAND-002's words; with no
+/// command that runs here, [`NEEDS_CHECKS_FIRST`]. None when the rail can
+/// land as it is.
+pub fn cant_land(rail: &BoardRail, on_server: bool) -> Option<&'static str> {
+    if on_server {
+        return Some(NOT_ON_SERVERS);
+    }
+    if rail.processor != RailProcessor::Fresh {
+        return Some(FRESH_ONLY);
+    }
+    let commands = rail
+        .checks
+        .as_ref()
+        .is_some_and(|c| c.list.iter().any(RailCheck::runs_here));
+    (!commands).then_some(NEEDS_CHECKS_FIRST)
+}
+
+/// LAND-050: `Landing on main`'s detail while its rail has no command that
+/// runs here.
+pub const NEEDS_CHECKS_FIRST: &str = "Needs checks first";
+/// LAND-050: the rail menu's row and its first choice.
+pub const ENDS_WITH: &str = "Ends with";
+pub const ENDS_WITH_PR: &str = "A pull request";
+
+/// LAND-050: the choice that lands, with the default branch's name.
+pub fn landing_on(branch: &str) -> String {
+    format!("Landing on {branch}")
+}
+
+/// LAND-052: the default branch a run lands on, as its last step names it
+/// once the core has learned it.
+pub fn run_branch(run: &CheckRun) -> Option<&str> {
+    run.steps
+        .iter()
+        .find(|s| s.kind == CheckStepKind::Land)
+        .and_then(|s| s.text.strip_prefix("git push origin HEAD:refs/heads/"))
+        .filter(|b| !b.is_empty())
+}
+
+/// LAND-052: the default branch a board's tickets land on, as far as it
+/// knows: the latest landed, else a landing run's.
+pub fn board_branch<'a>(tickets: impl IntoIterator<Item = &'a BoardTicket>) -> Option<String> {
+    let mut known: Option<(f64, String)> = None;
+    for t in tickets {
+        let seen = t.results.landed.as_ref().map(|l| (l.at, l.branch.clone())).or_else(|| {
+            let run = t.check_run.as_ref().filter(|r| r.lands())?;
+            Some((run.at, run_branch(run)?.to_owned()))
+        });
+        if let Some(seen) = seen.filter(|(at, _)| known.as_ref().is_none_or(|k| *at > k.0)) {
+            known = Some(seen);
+        }
+    }
+    known.map(|(_, branch)| branch)
+}
+
+/// Whether a ticket holds its project's checks turn: its landing run has
+/// begun, or its Before line or a command runs (28 CHECK-014).
+fn holds_turn(ticket: &BoardTicket) -> bool {
+    ticket.status == TicketStatus::Checking
+        && ticket.check_run.as_ref().is_some_and(|r| {
+            let mut steps = r.before.iter().chain(&r.steps);
+            r.end.is_none()
+                && if r.lands() {
+                    steps.any(|s| s.state != CheckState::Pending)
+                } else {
+                    steps.any(|s| s.kind != CheckStepKind::Agent && s.state == CheckState::Running)
+                }
+        })
+}
+
+/// LAND-052: what a ticket on a landing rail says it's doing, where
+/// that's landing's own, and whether it needs the user then. Among the
+/// board's `tickets`:
+/// - `Landing…` while its push is under way;
+/// - `Waiting to land · after T-42` while its run waits for the project's
+///   checks turn, which T-42 holds;
+/// - `Conflicts with main · back to its session` once its commits
+///   conflicted with main and its session has them back;
+/// - `Couldn’t land` when git wouldn't take the push;
+/// - `CI on main failed · fixing` while it fixes CI on main forward.
+///
+/// None for anything else, which says what any ticket does.
+pub fn state_line<'a>(
+    ticket: &BoardTicket,
+    tickets: impl IntoIterator<Item = &'a BoardTicket>,
+) -> Option<(String, bool)> {
+    let run = ticket.check_run.as_ref().filter(|r| r.rail == ticket.rail);
+    match ticket.status {
+        TicketStatus::Checking => {
+            let run = run.filter(|r| r.lands() && r.end.is_none())?;
+            let pushing = |s: &CheckStep| s.kind == CheckStepKind::Land && s.state == CheckState::Running;
+            if run.steps.iter().any(pushing) {
+                return Some((LANDING.to_owned(), false));
+            }
+            if !run
+                .before
+                .iter()
+                .chain(&run.steps)
+                .all(|s| s.state == CheckState::Pending)
+            {
+                return None;
+            }
+            let holder = tickets.into_iter().find(|t| t.id != ticket.id && holds_turn(t))?;
+            Some((format!("Waiting to land · after {}", holder.label()), false))
+        }
+        TicketStatus::Working if ticket.conflicts > 0 => {
+            let run = run.filter(|r| r.end == Some(CheckEnd::Conflict))?;
+            let branch = run_branch(run).unwrap_or("main");
+            Some((format!("Conflicts with {branch} · back to its session"), false))
+        }
+        TicketStatus::NeedsYou if run.is_some_and(|r| r.end == Some(CheckEnd::CouldntLand)) => {
+            Some((COULDNT_LAND.to_owned(), true))
+        }
+        TicketStatus::Working | TicketStatus::Waiting if ticket.fixing_forward() => {
+            let branch = ticket.results.landed.as_ref().map_or("main", |l| l.branch.as_str());
+            Some((format!("CI on {branch} failed · fixing"), false))
+        }
+        _ => None,
+    }
+}
+
+/// LAND-052: the state lines that are words alone.
+pub const LANDING: &str = "Landing…";
+pub const COULDNT_LAND: &str = "Couldn’t land";
+
+/// LAND-053: a rail's ticket whose push is under way.
+pub fn landing_now<'a>(
+    rail: &BoardRail,
+    tickets: impl IntoIterator<Item = &'a BoardTicket>,
+) -> Option<&'a BoardTicket> {
+    tickets.into_iter().find(|t| {
+        t.rail == rail.id
+            && t.status == TicketStatus::Checking
+            && t.check_run.as_ref().is_some_and(|r| {
+                r.rail == rail.id
+                    && r.end.is_none()
+                    && r.steps
+                        .iter()
+                        .any(|s| s.kind == CheckStepKind::Land && s.state == CheckState::Running)
+            })
+    })
+}
+
+/// LAND-053: the footer while a push is under way: `Landing T-41…`.
+pub fn landing_footer(ticket: &BoardTicket) -> String {
+    format!("Landing {}…", ticket.label())
+}
+
+/// LAND-053: the footer while CI on main fails with nothing gone back to
+/// fix it (LAND-033).
+pub fn main_ci_failing(branch: &str) -> String {
+    format!("CI on {branch} is failing")
+}
+
+/// LAND-014: a landing rail's ticket git wouldn't land, for its footer's
+/// suggestion.
+pub fn couldnt_land_on<'a>(
+    rail: &BoardRail,
+    tickets: impl IntoIterator<Item = &'a BoardTicket>,
+) -> Option<&'a BoardTicket> {
+    if !rail.lands_on_main() {
+        return None;
+    }
+    tickets.into_iter().find(|t| {
+        t.rail == rail.id
+            && t.status == TicketStatus::NeedsYou
+            && t.check_run
+                .as_ref()
+                .is_some_and(|r| r.rail == rail.id && r.end == Some(CheckEnd::CouldntLand))
+    })
+}
+
+/// LAND-014: the footer's suggestion once a ticket couldn't land.
+pub const END_WITH_A_PR: &str = "End with a pull request instead";
+
+/// LAND-052: where a landed commit opens on the repository's web page
+/// (`https://github.com/<owner>/<repo>`).
+pub fn commit_url(web: &str, commit: &str) -> String {
+    format!("{}/commit/{commit}", web.trim_end_matches('/'))
+}
+
 /// The default branch's name as a sentence starts with it: `Main`.
 fn capital(branch: &str) -> String {
     let mut chars = branch.chars();
@@ -548,6 +730,139 @@ mod tests {
             r.processor = processor;
             assert_eq!(refusal(&r), Some(FRESH_ONLY), "{processor:?}");
         }
+    }
+
+    /// A ticket on rail `r` checked by a landing run onto `trunk` begun at
+    /// `at`: its first and last steps the core's, one command between.
+    fn landing(id: &str, number: u32, at: f64, states: [CheckState; 3]) -> BoardTicket {
+        let mut steps = vec![
+            rebase_step("trunk"),
+            CheckStep::pending("00000001", CheckStepKind::Command, "cargo test", "cargo test"),
+            land_step("trunk"),
+        ];
+        for (step, state) in steps.iter_mut().zip(states) {
+            step.state = state;
+        }
+        BoardTicket {
+            status: TicketStatus::Checking,
+            check_run: Some(CheckRun {
+                rail: "r".into(),
+                commit: None,
+                at,
+                before: None,
+                steps,
+                ci: None,
+                end: None,
+                ended_at: None,
+                fixing: false,
+            }),
+            ..crate::rails::tests::ticket(id, number, "r")
+        }
+    }
+
+    #[test]
+    fn land_050_landing_on_main_greys_with_why() {
+        let mut r = rail("r");
+        assert_eq!(cant_land(&r, false), Some(NEEDS_CHECKS_FIRST));
+        r.checks = Some(checked(&[("cargo test", CheckKind::Command)]));
+        assert_eq!(cant_land(&r, false), None);
+        assert_eq!(cant_land(&r, true), Some(NOT_ON_SERVERS));
+        for processor in [RailProcessor::Session, RailProcessor::None] {
+            r.processor = processor;
+            assert_eq!(cant_land(&r, false), Some(FRESH_ONLY), "{processor:?}");
+        }
+        assert_eq!(landing_on("trunk"), "Landing on trunk");
+        assert_eq!(
+            commit_url("https://github.com/o/r/", "a1b2c3d4"),
+            "https://github.com/o/r/commit/a1b2c3d4"
+        );
+    }
+
+    #[test]
+    fn land_052_land_053_say_where_a_landing_run_is() {
+        use CheckState::{Passed, Pending, Running};
+        let mut r = rail("r");
+        r.lands = Some(Lands::Main);
+        r.checks = Some(checked(&[("cargo test", CheckKind::Command)]));
+        let pushing = landing("a", 41, 1.0, [Passed, Passed, Running]);
+        let waiting = landing("b", 42, 2.0, [Pending, Pending, Pending]);
+        let all = [pushing.clone(), waiting.clone()];
+        assert_eq!(state_line(&pushing, &all), Some((LANDING.to_owned(), false)));
+        assert_eq!(
+            state_line(&waiting, &all),
+            Some(("Waiting to land · after T-41".to_owned(), false))
+        );
+        assert_eq!(landing_now(&r, &all).map(|t| t.id.as_str()), Some("a"));
+        assert_eq!(landing_footer(&pushing), "Landing T-41…");
+        assert_eq!(run_branch(pushing.check_run.as_ref().unwrap()), Some("trunk"));
+        assert_eq!(board_branch(&all).as_deref(), Some("trunk"));
+        // Checking a command: what any checking ticket says.
+        let testing = landing("c", 43, 3.0, [Passed, Running, Pending]);
+        assert_eq!(state_line(&testing, [&testing]), None);
+        // Waiting with no one holding the turn: its run is about to begin.
+        assert_eq!(state_line(&waiting, [&waiting]), None);
+        // A ticket running commands on a rail that doesn't land holds it too.
+        let other = landing("d", 44, 4.0, [Pending, Running, Pending]);
+        let mut other = BoardTicket {
+            rail: "q".into(),
+            ..other
+        };
+        if let Some(run) = other.check_run.as_mut() {
+            run.rail = "q".into();
+            run.steps.retain(|s| s.kind == CheckStepKind::Command);
+        }
+        assert_eq!(
+            state_line(&waiting, [&waiting, &other]).map(|l| l.0),
+            Some("Waiting to land · after T-44".to_owned())
+        );
+        assert_eq!(landing_now(&r, [&waiting, &other]), None);
+    }
+
+    #[test]
+    fn land_052_land_014_say_how_a_landing_run_ended() {
+        use CheckState::{Failed, Passed, Pending};
+        let mut r = rail("r");
+        r.lands = Some(Lands::Main);
+        r.checks = Some(checked(&[("cargo test", CheckKind::Command)]));
+        // Back with its session after a conflict.
+        let mut back = landing("a", 41, 1.0, [Failed, Pending, Pending]);
+        back.status = TicketStatus::Working;
+        back.conflicts = 1;
+        back.check_run.as_mut().unwrap().end = Some(CheckEnd::Conflict);
+        assert_eq!(
+            state_line(&back, [&back]),
+            Some(("Conflicts with trunk · back to its session".to_owned(), false))
+        );
+        // The user retried it: it works as any ticket.
+        back.conflicts = 0;
+        assert_eq!(state_line(&back, [&back]), None);
+        // Git wouldn't take the push.
+        let mut refused = landing("b", 42, 2.0, [Passed, Passed, Failed]);
+        refused.status = TicketStatus::NeedsYou;
+        refused.reason = Some("Couldn’t push to trunk: protected branch hook declined".into());
+        refused.check_run.as_mut().unwrap().end = Some(CheckEnd::CouldntLand);
+        assert_eq!(state_line(&refused, [&refused]), Some((COULDNT_LAND.to_owned(), true)));
+        assert_eq!(couldnt_land_on(&r, [&refused]).map(|t| t.id.as_str()), Some("b"));
+        r.lands = None;
+        assert_eq!(couldnt_land_on(&r, [&refused]), None);
+        // Fixing CI on main forward.
+        let mut fixing = landing("c", 43, 3.0, [Passed, Passed, Passed]);
+        fixing.status = TicketStatus::Working;
+        fixing.check_run.as_mut().unwrap().end = Some(CheckEnd::Passed);
+        fixing.results.landed = Some(Landed {
+            commit: "a1b2c3d4".into(),
+            branch: "trunk".into(),
+            commits: Vec::new(),
+            at: 3.0,
+        });
+        let mut ci = MainCi::pending("a1b2c3d4", 3.0, "r", 1);
+        ci.state = CiState::Failed;
+        fixing.main_ci = Some(ci);
+        assert_eq!(
+            state_line(&fixing, [&fixing]),
+            Some(("CI on trunk failed · fixing".to_owned(), false))
+        );
+        assert_eq!(main_ci_failing("trunk"), "CI on trunk is failing");
     }
 
     #[test]

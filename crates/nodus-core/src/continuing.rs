@@ -7,7 +7,9 @@
 //! that `Continue.`. While a session waits, `Event::Continuing` says how
 //! long is left; Cancel, anything sent into it, its working again or its
 //! process ending stop the wait. On a server its core does this, and its
-//! events reach the apps watching the board (18 SRV-026).
+//! events reach the apps watching the board (18 SRV-026). A rail ticket's
+//! turn that goes on so isn't judged when it fails: the turn after it is
+//! (23 RAIL-064).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,6 +41,23 @@ struct Streak {
     sending: bool,
 }
 
+/// What a session's `StopFailure` settled, for once the turn has ended:
+/// whether it ended a wait that was going, and the wait it starts, if any,
+/// by its number.
+#[derive(Clone, Copy)]
+pub(crate) struct Failed {
+    was: bool,
+    wait: Option<(u64, Duration)>,
+}
+
+impl Failed {
+    /// Whether the session is to be sent `Continue.`: the turn goes on, so
+    /// its rail doesn't judge it yet (23 RAIL-064).
+    pub(crate) fn goes_on(&self) -> bool {
+        self.wait.is_some()
+    }
+}
+
 /// What the core keeps of sessions going on by themselves.
 pub(crate) struct Continuing {
     waits: Vec<Duration>,
@@ -57,49 +76,57 @@ impl Continuing {
 }
 
 impl Inner {
-    /// QUEUE-015, QUEUE-017: a live hook from a session's own thread (not
-    /// an agent's, nor one replayed from a welcome), before the session
-    /// host client types a queued prompt at a failed turn (QUEUE-014). A
-    /// passing `StopFailure` with nothing queued waits to send `Continue.`
-    /// while the streak has tries left; any other ends the wait. A prompt
-    /// ends it too, and the streak unless it's the `Continue.` sent. A
-    /// `Stop` ends both.
-    pub(crate) fn continue_hook(self: &Arc<Self>, event: &str, session_id: &str, payload: &Value) {
-        match event {
-            "StopFailure" => {
-                let passing = payload
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .is_some_and(is_passing_api_error);
-                let queued = !self.host.queue(session_id).is_empty();
-                let (was, wait) = {
-                    let mut streaks = lock(&self.continuing.streaks);
-                    let streak = streaks.entry(session_id.to_owned()).or_default();
-                    streak.sending = false;
-                    let was = streak.waiting.take().is_some();
-                    let wait = self.continuing.waits.get(streak.sent).copied();
-                    let wait = wait.filter(|_| passing && !queued).map(|wait| {
-                        let id = self.continuing.next.fetch_add(1, Ordering::Relaxed);
-                        streak.waiting = Some(id);
-                        (id, wait)
-                    });
-                    (was, wait)
-                };
-                match wait {
-                    Some((id, wait)) => {
-                        self.said_continuing(session_id, Some(wait));
-                        let (core, session_id) = (Arc::downgrade(self), session_id.to_owned());
-                        self.runtime.spawn(async move {
-                            tokio::time::sleep(wait).await;
-                            if let Some(core) = core.upgrade() {
-                                core.continue_now(session_id, id).await;
-                            }
-                        });
+    /// QUEUE-015, QUEUE-017: a live `StopFailure` from a session's own
+    /// thread (not an agent's, nor one replayed from a welcome), settled
+    /// before the status machine ends the turn, so its rail knows whether
+    /// it goes on (23 RAIL-064), and before the session host client types a
+    /// queued prompt at it (QUEUE-014). A passing error with nothing queued
+    /// waits to send `Continue.` while the streak has tries left; any other
+    /// ends the wait. The wait starts once the turn has ended
+    /// ([`Self::wait_to_continue`]).
+    pub(crate) fn turn_failed(&self, session_id: &str, payload: &Value) -> Failed {
+        let passing = payload
+            .get("error")
+            .and_then(Value::as_str)
+            .is_some_and(is_passing_api_error);
+        let queued = !self.host.queue(session_id).is_empty();
+        let mut streaks = lock(&self.continuing.streaks);
+        let streak = streaks.entry(session_id.to_owned()).or_default();
+        streak.sending = false;
+        let was = streak.waiting.take().is_some();
+        let wait = self.continuing.waits.get(streak.sent).copied();
+        let wait = wait.filter(|_| passing && !queued).map(|wait| {
+            let id = self.continuing.next.fetch_add(1, Ordering::Relaxed);
+            streak.waiting = Some(id);
+            (id, wait)
+        });
+        Failed { was, wait }
+    }
+
+    /// QUEUE-015: the turn [`Self::turn_failed`] settled has ended: its
+    /// wait starts, or the one it ended is said to be over.
+    pub(crate) fn wait_to_continue(self: &Arc<Self>, session_id: &str, failed: Failed) {
+        match failed.wait {
+            Some((id, wait)) => {
+                self.said_continuing(session_id, Some(wait));
+                let (core, session_id) = (Arc::downgrade(self), session_id.to_owned());
+                self.runtime.spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    if let Some(core) = core.upgrade() {
+                        core.continue_now(session_id, id).await;
                     }
-                    None if was => self.said_continuing(session_id, None),
-                    None => {}
-                }
+                });
             }
+            None if failed.was => self.said_continuing(session_id, None),
+            None => {}
+        }
+    }
+
+    /// QUEUE-016, QUEUE-017: any other live hook from a session's own
+    /// thread. A prompt ends the wait, and the streak unless it's the
+    /// `Continue.` sent. A `Stop` ends both.
+    pub(crate) fn continue_hook(&self, event: &str, session_id: &str) {
+        match event {
             "UserPromptSubmit" => {
                 let was = {
                     let mut streaks = lock(&self.continuing.streaks);
@@ -153,7 +180,8 @@ impl Inner {
 
     /// QUEUE-015: the wait is up. Unless it was ended meanwhile, a running
     /// Claude that's idle is sent its next queued prompt (QUEUE-014), else
-    /// `Continue.`, as CHAT-053's Continue sends it.
+    /// `Continue.`, as CHAT-053's Continue sends it. One that can't be
+    /// sent leaves a ticket's turn to be judged (23 RAIL-064).
     async fn continue_now(self: Arc<Self>, session_id: String, id: u64) {
         let idle = self.host.is_live(&session_id)
             && !matches!(
@@ -182,6 +210,7 @@ impl Inner {
         let nodus = Nodus { inner: self };
         if let Err(err) = nodus.sessions().send(&project_id, &session_id, CONTINUE).await {
             tracing::warn!("[sessions] couldn’t continue {session_id}: {}", err.message());
+            nodus.inner.goes_on_no_more(&session_id);
         }
     }
 }

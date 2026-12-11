@@ -400,13 +400,15 @@ impl SessionsApi<'_> {
     /// row. The `Continue.` the session waits to be sent isn't sent; its
     /// error row offers Continue as before (CHAT-053). Nothing happens for
     /// a session that doesn't wait. A server session's wait is its
-    /// server's (QUEUE-018).
+    /// server's (QUEUE-018). A rail ticket's turn that waited is judged
+    /// now, as it ended (23 RAIL-064).
     pub async fn cancel_continue(&self, session_id: &str) -> CommandResult<()> {
         if let Some(route) = self.nodus.route_session(session_id) {
             let session_id = session_id.to_owned();
             return route.call(Request::SessionCancelContinue { session_id }).await;
         }
         self.nodus.inner.stop_continuing(session_id);
+        self.nodus.inner.goes_on_no_more(session_id);
         Ok(())
     }
 

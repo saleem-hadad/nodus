@@ -552,10 +552,7 @@ impl Updater {
             self.remove(&dir).await.map_err(Failure::Other)?;
             std::fs::create_dir_all(&dir).map_err(Failure::other)?;
             let args = vec!["--noqtn".into(), path_arg(app), path_arg(&target)];
-            self.system
-                .run("/usr/bin/ditto", args)
-                .await
-                .map_err(Failure::Other)?;
+            self.system.run("/usr/bin/ditto", args).await.map_err(Failure::Other)?;
             // The bundle is held to its own version.
             let version = self
                 .plist_value(&target, "CFBundleShortVersionString")

@@ -336,7 +336,10 @@ impl Edge {
             self.set_state(EdgeState::ChooseProject);
             return false;
         };
-        if matches!(lock(&self.shared).status.state, EdgeState::Off | EdgeState::ChooseProject) {
+        if matches!(
+            lock(&self.shared).status.state,
+            EdgeState::Off | EdgeState::ChooseProject
+        ) {
             self.set_state(EdgeState::Checking);
         }
         let git = Git::new(&*self.runner, env.clone());
@@ -346,7 +349,10 @@ impl Edge {
         }
         let default = git.default_branch(repo).await;
         let Ok(main) = git
-            .ok(repo, &["rev-parse", "--verify", "-q", &format!("origin/{default}^{{commit}}")])
+            .ok(
+                repo,
+                &["rev-parse", "--verify", "-q", &format!("origin/{default}^{{commit}}")],
+            )
             .await
         else {
             tracing::warn!("[edge] no origin/{default} in {}", repo.display());
@@ -676,9 +682,12 @@ fn folder_size(path: &Path) -> u64 {
     if !meta.is_dir() {
         return meta.len();
     }
-    std::fs::read_dir(path)
-        .map(|entries| entries.filter_map(Result::ok).map(|entry| folder_size(&entry.path())).sum())
-        .unwrap_or(0)
+    std::fs::read_dir(path).map_or(0, |entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| folder_size(&entry.path()))
+            .sum()
+    })
 }
 
 /// Removes a folder and all it holds; one that isn't there is fine.
@@ -893,8 +902,11 @@ mod tests {
                 },
                 ["worktree", "add", "--detach", tree, _] => {
                     std::fs::create_dir_all(tree).unwrap();
-                    std::fs::write(Path::new(tree).join(".git"), "gitdir: /repos/nodus/.git/worktrees/checkout")
-                        .unwrap();
+                    std::fs::write(
+                        Path::new(tree).join(".git"),
+                        "gitdir: /repos/nodus/.git/worktrees/checkout",
+                    )
+                    .unwrap();
                     output(0, "", "")
                 }
                 ["checkout", "--detach", "--force", commit] if self.at(commit).is_some() && cwd.exists() => {
@@ -1220,7 +1232,10 @@ mod tests {
 
         let (line, cwd, env) = world.asked("/bin/sh").pop().unwrap();
         let log = edge.join("build.log");
-        assert_eq!(line, format!("/bin/sh -c {BUILD_SCRIPT} nodus-edge arm64 {}", log.display()));
+        assert_eq!(
+            line,
+            format!("/bin/sh -c {BUILD_SCRIPT} nodus-edge arm64 {}", log.display())
+        );
         assert!(BUILD_SCRIPT.starts_with("exec /usr/bin/nice -n 10 /bin/bash packaging/macos/bundle.sh \"$1\""));
         assert_eq!(cwd.as_deref(), Some(tree.as_path()));
         assert_eq!(env["NODUS_SIGN_IDENTITY"], IDENTITY);
@@ -1244,7 +1259,10 @@ mod tests {
             matches!(&sent[sent.len() - 2].state, EdgeState::Building { commit, since } if *commit == sha('a') && *since > 0.0)
         );
         let text = std::fs::read_to_string(&log).unwrap();
-        assert!(text.starts_with(&format!("▸ Building {} of main\n", sha('a'))), "{text}");
+        assert!(
+            text.starts_with(&format!("▸ Building {} of main\n", sha('a'))),
+            "{text}"
+        );
 
         // Staged already: nothing more until main moves.
         assert!(!world.edge.pass().await);

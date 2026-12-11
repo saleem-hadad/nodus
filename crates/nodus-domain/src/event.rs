@@ -15,9 +15,8 @@ use serde_json::Value;
 
 use crate::{
     ActionRunResult, CallRoster, CaptureContext, CaptureShortcut, ClipboardOffer, EdgeStatus, MenuCommand, Need,
-    OpenCardRequest,
-    Presence, QueuedPrompt, ServerState, ServerUpdateStatus, SessionStatus, SessionUsage, SummarizeProgress,
-    TabAttachment, UpdateStatus, ViewEvent,
+    OpenCardRequest, Presence, QueuedPrompt, ServerState, ServerUpdateStatus, SessionStatus, SessionUsage,
+    SummarizeProgress, TabAttachment, UpdateStatus, ViewEvent,
 };
 
 /// One event, named after its channel.

@@ -34,8 +34,11 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// What plays the tools, as [`World::new`] takes it.
+type Tools = Box<dyn Fn(&FakeSystem, &str, &[String]) -> Result<RunOutput, String> + Send + Sync>;
+
 /// The tools, doing to the folders what the real ones would.
-fn tools() -> Box<dyn Fn(&FakeSystem, &str, &[String]) -> Result<RunOutput, String> + Send + Sync> {
+fn tools() -> Tools {
     Box::new(|_, program, args| {
         let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or_default();
         let ok = |stdout: String, stderr: String| Ok(RunOutput { stdout, stderr });
@@ -101,7 +104,13 @@ fn world() -> World {
 
 /// What bundle.sh made in the edge checkout: `dist/mac-arm64/Nodus.app`.
 fn built(world: &World, name: &str, version: &str, commit: &str) -> PathBuf {
-    let app = world.dir.path().join(name).join("dist").join("mac-arm64").join("Nodus.app");
+    let app = world
+        .dir
+        .path()
+        .join(name)
+        .join("dist")
+        .join("mac-arm64")
+        .join("Nodus.app");
     make_app(
         &app,
         &[
@@ -146,8 +155,14 @@ async fn edge_008_stages_a_copy_of_the_build_through_verify() {
     let copy = world.updates().join("edge-a1b2c3d").join("Nodus.app");
     assert_eq!(state(&updater), ready_edge("1.0.61", edge(COMMIT, 3)));
     let staged = updater.staged().unwrap();
-    assert_eq!((staged.version.as_str(), staged.app.as_path()), ("1.0.61", copy.as_path()));
-    assert!(copy.join("Contents").join("MacOS").join("Nodus").is_file(), "copied with ditto");
+    assert_eq!(
+        (staged.version.as_str(), staged.app.as_path()),
+        ("1.0.61", copy.as_path())
+    );
+    assert!(
+        copy.join("Contents").join("MacOS").join("Nodus").is_file(),
+        "copied with ditto"
+    );
     assert!(app.is_dir(), "the build itself stays for the next one");
     let runs = world.system.runs();
     let ran = |program: &str, first: &str| runs.iter().any(|run| run[0] == program && run[1] == first);
@@ -196,7 +211,10 @@ async fn edge_008_holds_the_build_to_verifys_checks() {
         assert_eq!(err, message);
         assert_eq!(state(&updater), before, "{message}: the state stays");
         assert_eq!(updater.staged(), None);
-        assert!(!world.updates().join("edge-a1b2c3d").exists(), "{message}: the copy is removed");
+        assert!(
+            !world.updates().join("edge-a1b2c3d").exists(),
+            "{message}: the copy is removed"
+        );
     }
 }
 

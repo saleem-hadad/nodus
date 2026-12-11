@@ -528,7 +528,12 @@ mod tests {
                 project: Some("p1".into())
             }
         );
-        for raw in [json!(true), json!({ "on": 1, "project": "" }), json!({ "project": 5 }), Value::Null] {
+        for raw in [
+            json!(true),
+            json!({ "on": 1, "project": "" }),
+            json!({ "project": 5 }),
+            Value::Null,
+        ] {
             assert_eq!(read(raw.clone()), EdgeBuilds::default(), "{raw}");
         }
         let fresh = serde_json::to_value(AppSettings::default()).unwrap();

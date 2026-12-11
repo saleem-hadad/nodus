@@ -140,6 +140,11 @@ pub struct BoardRail {
     /// this version can't read is taken as none.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub lands: Option<Lands>,
+    /// 30 LAND-033: CI on main failing on a commit none of its tickets
+    /// landed: its footer reads `CI on main is failing`, with the run's
+    /// link. One this version can't read is taken as none.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub main_ci_failing: Option<MainCiFailing>,
     /// The one session of a `session` rail (RAIL-068).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -204,6 +209,7 @@ impl BoardRail {
             does: None,
             checks: None,
             lands: None,
+            main_ci_failing: None,
             session_id: None,
             brain_id: None,
             paused: None,
@@ -763,6 +769,66 @@ pub struct CiJob {
     pub tail: Option<String>,
 }
 
+/// 30 LAND-030, LAND-031: CI on main after a ticket landed: the workflow
+/// runs pushes start on the default branch whose head is its commit, or a
+/// later one once a later push's run took over, with their jobs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MainCi {
+    /// CHECK-006's states: pending while it's followed.
+    pub state: CiState,
+    /// The commit whose runs count: the landed one, or a later one on the
+    /// default branch whose runs cover it (LAND-031).
+    pub commit: String,
+    /// The link of the workflow run it went by: the one that failed, else
+    /// the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    #[serde(default)]
+    pub jobs: Vec<CiJob>,
+    /// When it landed (ms), which the 60 minutes are counted from.
+    pub since: f64,
+    /// The rail it landed on, whose footer and brain hear of it.
+    pub rail: String,
+    /// Why it was skipped (no CI ran), or couldn't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// LAND-033: how often CI on main has sent the ticket back to fix it
+    /// forward, this time included once it failed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fixes: u32,
+}
+
+impl MainCi {
+    /// LAND-030: followed from when it landed as `commit` on `rail`.
+    pub fn pending(commit: &str, since: f64, rail: &str, fixes: u32) -> Self {
+        Self {
+            state: CiState::Pending,
+            commit: commit.to_owned(),
+            run: None,
+            jobs: Vec::new(),
+            since,
+            rail: rail.to_owned(),
+            note: None,
+            fixes,
+        }
+    }
+}
+
+/// 30 LAND-033: CI on main failing on a commit no ticket landed (it was
+/// pushed from elsewhere), for the rail's footer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MainCiFailing {
+    pub commit: String,
+    /// The failed run's link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// When that run began (ms): CI on main passing for a ticket that
+    /// landed after it clears it.
+    pub at: f64,
+}
+
 /// What passed on which commit (CHECK-006, CHECK-016): a check's text, or
 /// CI (whose `text` is empty), on a rail, by id.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -864,6 +930,11 @@ pub struct BoardTicket {
     /// rail, which spends no try; the third time, it needs the user.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub conflicts: u32,
+    /// 30 LAND-030: CI on main after it landed on a rail that waits for
+    /// CI. Kept wherever it goes; a copy starts without it. One this
+    /// version can't read is taken as none.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub main_ci: Option<MainCi>,
     pub created_at: f64,
     /// Fields this version doesn't know, written back as they were read.
     #[serde(flatten)]
@@ -938,6 +1009,12 @@ impl BoardTicket {
     /// The session that worked on it last.
     pub fn latest_session(&self) -> Option<&str> {
         self.sessions.last().map(String::as_str)
+    }
+
+    /// 30 LAND-033: back on its rail to fix CI on main forward, which
+    /// failed after it landed: not done again yet.
+    pub fn fixing_forward(&self) -> bool {
+        !self.is_done() && self.main_ci.as_ref().is_some_and(|c| c.state == CiState::Failed)
     }
 }
 
@@ -1364,6 +1441,49 @@ mod tests {
         let mut run = ticket.check_run.unwrap();
         run.steps.retain(|s| s.kind != CheckStepKind::Land);
         assert!(!run.lands());
+    }
+
+    #[test]
+    fn land_030_land_033_ci_on_main_is_read_and_written_back() {
+        let raw = json!({
+            "id": "t1", "number": 41, "title": "Pace", "brief": "Show the pace.",
+            "source": { "kind": "you" }, "rail": "r1", "status": "working", "since": 2.0,
+            "mainCi": {
+                "state": "failed", "commit": "ccccccc", "run": "https://github.com/o/r/actions/runs/11",
+                "jobs": [{ "name": "test", "state": "failed", "run": 11, "job": 101, "reran": true, "tail": "boom" }],
+                "since": 9.0, "rail": "r1", "fixes": 1
+            },
+            "createdAt": 1.0
+        });
+        let ticket: BoardTicket = serde_json::from_value(raw.clone()).unwrap();
+        let ci = ticket.main_ci.as_ref().unwrap();
+        assert_eq!((ci.state, ci.fixes, ci.jobs.len()), (CiState::Failed, 1, 1));
+        assert!(ticket.fixing_forward());
+        assert_eq!(text(&ticket), text(&raw));
+        // Done again, it isn't fixing; and pending, it never was.
+        let done = BoardTicket {
+            status: TicketStatus::Done,
+            ..ticket.clone()
+        };
+        assert!(!done.fixing_forward());
+        // One this version can't read is none.
+        let mut odd = raw;
+        odd["mainCi"] = json!({ "state": 3 });
+        let ticket: BoardTicket = serde_json::from_value(odd).unwrap();
+        assert_eq!(ticket.main_ci, None);
+        // A rail's footer state, the same.
+        let mut rail = BoardRail::new("r1", "Building", 0.0, 0.0, 1.0);
+        rail.main_ci_failing = Some(MainCiFailing {
+            commit: "f0f0f0f".into(),
+            run: None,
+            at: 5.0,
+        });
+        let written = serde_json::to_value(&rail).unwrap();
+        assert_eq!(written["mainCiFailing"], json!({ "commit": "f0f0f0f", "at": 5.0 }));
+        let mut odd = written;
+        odd["mainCiFailing"] = json!("red");
+        let read: BoardRail = serde_json::from_value(odd).unwrap();
+        assert_eq!(read.main_ci_failing, None);
     }
 
     #[test]

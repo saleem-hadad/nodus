@@ -3,20 +3,23 @@
 //! ticket on one waits to see merged (LAND-011), and how a landing run ends
 //! (LAND-013, LAND-014): done with what landed, back to its session with no
 //! try spent when its commits conflict with main, or the user's when git
-//! wouldn't take the push, its rail's brain hearing which (LAND-022). The
-//! core fetches, rebases, runs the checks and pushes (`nodus-core`
-//! `rails/land.rs`).
+//! wouldn't take the push, its rail's brain hearing which (LAND-022). On a
+//! rail that waits for CI, CI on main is followed after a ticket landed
+//! (LAND-030), and when it fails the ticket goes back to fix it forward
+//! (LAND-033). The core fetches, rebases, runs the checks and pushes
+//! (`nodus-core` `rails/land.rs`), and follows CI on main
+//! (`rails/main_ci.rs`).
 
 use std::collections::HashSet;
 
 use nodus_domain::js::slice_utf16;
 use nodus_domain::{
-    BoardNode, BoardRail, BoardTicket, CheckEnd, CheckRun, CheckState, CheckStep, CheckStepKind, Landed, Lands,
-    PrState, RailCheck, RailEventKind, RailProcessor, TicketStatus,
+    BoardNode, BoardRail, BoardTicket, CheckEnd, CheckRun, CheckState, CheckStep, CheckStepKind, CiState, Landed,
+    Lands, MainCi, MainCiFailing, PrState, RailCheck, RailEventKind, RailProcessor, TicketStatus,
 };
 use nodus_store::BoardState;
 
-use super::checks::{RunEnded, add_passes, checking, is_check};
+use super::checks::{RunEnded, add_passes, checking, is_check, short_commit};
 use super::{Retry, brain, finish_heard, finish_on, text};
 use crate::Effects;
 use crate::board::Board;
@@ -195,6 +198,12 @@ impl Board {
                 .latest_session()
                 .filter(|s| board.nodes.get(*s).is_some_and(|n| !n.archived))
                 .map(str::to_owned);
+            let rail_id = board.tickets.get(ticket_id)?.rail.clone();
+            let follows_ci = board
+                .rails
+                .get(&rail_id)
+                .and_then(|r| r.checks.as_ref())
+                .is_some_and(|c| c.ci);
             let ticket = board.tickets.get_mut(ticket_id)?;
             let run = ticket.check_run.as_mut().filter(|r| r.at == at && r.end.is_none())?;
             run.ended_at = Some(now);
@@ -205,6 +214,16 @@ impl Board {
                     add_passes(ticket, &run);
                     ticket.results.landed = Some(landed.clone());
                     ticket.conflicts = 0;
+                    // LAND-030: CI on main is followed from now; a fix's
+                    // landing keeps count of the fixes before it.
+                    let fixes = ticket
+                        .main_ci
+                        .as_ref()
+                        .filter(|c| c.state == CiState::Failed)
+                        .map_or(0, |c| c.fixes);
+                    if follows_ci {
+                        ticket.main_ci = Some(MainCi::pending(&landed.commit, now, &rail_id, fixes));
+                    }
                     let heard = brain::landed_text(&landed.branch, &landed.commit);
                     finish_heard(board, ticket_id, false, None, Some(heard), now, &mut effects).ok()?;
                     Some(RunEnded::Passed)
@@ -254,6 +273,237 @@ impl Board {
         }
         ended
     }
+
+    /// LAND-030, LAND-031: the tickets of a board with CI on main, followed
+    /// (pending) or over, with it and the default branch they landed on.
+    pub fn main_ci_of(&self, project_id: &str) -> Vec<(String, MainCi, String)> {
+        self.store.read(|state| {
+            let Some(board) = state.board(project_id) else {
+                return Vec::new();
+            };
+            board
+                .tickets
+                .values()
+                .filter_map(|t| {
+                    let ci = t.main_ci.clone()?;
+                    let branch = t.results.landed.as_ref()?.branch.clone();
+                    Some((t.id.clone(), ci, branch))
+                })
+                .collect()
+        })
+    }
+
+    /// LAND-030: CI on main as it stands for a ticket, followed since it
+    /// landed (`wait.since`). Passed, it also clears its rail's `CI on main
+    /// is failing` when the run that failed began before the ticket landed
+    /// (LAND-033). False once the ticket isn't followed from then any more:
+    /// gone, or landed again.
+    pub fn main_ci(&self, project_id: &str, ticket_id: &str, wait: &MainCi) -> bool {
+        let saved = self.store.update(|state| {
+            let board = state.board_mut(project_id);
+            let ticket = board.tickets.get_mut(ticket_id)?;
+            let ci = ticket
+                .main_ci
+                .as_mut()
+                .filter(|c| c.since == wait.since && c.state == CiState::Pending)?;
+            let changed = *ci != *wait;
+            *ci = wait.clone();
+            if wait.state == CiState::Passed
+                && let Some(rail) = board.rails.get_mut(&wait.rail)
+                && rail.main_ci_failing.as_ref().is_some_and(|f| f.at < wait.since)
+            {
+                rail.main_ci_failing = None;
+            }
+            Some(changed)
+        });
+        if saved == Some(true) {
+            self.rails_changed(project_id);
+        }
+        saved.is_some()
+    }
+
+    /// LAND-033: CI on main failed for a ticket, after its rerun: `wait`,
+    /// followed since it landed, is kept, and the failed run began at
+    /// `run_at` (ms).
+    /// - The run's head is its own commit: it goes back to work on its
+    ///   rail, a try spent: into its session when that's on the board, with
+    ///   [`text::fix_forward_prompt`], else waiting first in line for a fresh
+    ///   one, in a worktree from `origin/<default>`. Its third time, it
+    ///   needs the user instead.
+    /// - An earlier ticket landed since main was last green is fixing it
+    ///   already: nothing goes back.
+    /// - The head is another ticket's commit: that ticket's own follow
+    ///   sends it back.
+    /// - The head is no ticket's commit (pushed from elsewhere), or its
+    ///   ticket has left the rail it landed on: nothing goes back, and the
+    ///   rail's footer reads `CI on main is failing`.
+    ///
+    /// The rail's brain hears which (LAND-022). None when the ticket isn't
+    /// followed from then any more, or `wait` didn't fail.
+    pub fn main_ci_failed(&self, project_id: &str, ticket_id: &str, wait: &MainCi, run_at: f64) -> Option<FixForward> {
+        let now = self.now();
+        let fixed = self.store.update(|state| {
+            let board = state.board_mut(project_id);
+            let saved =
+                board.tickets.get_mut(ticket_id)?.main_ci.as_mut().filter(|c| {
+                    c.since == wait.since && c.state == CiState::Pending && wait.state == CiState::Failed
+                })?;
+            *saved = wait.clone();
+            let ticket = board.tickets.get(ticket_id)?.clone();
+            let ci = wait.clone();
+            let landed = ticket.results.landed.clone()?;
+            let head = short_commit(&ci.commit).to_owned();
+            let owner = board
+                .tickets
+                .values()
+                .find(|t| t.results.landed.as_ref().is_some_and(|l| l.commit == ci.commit))
+                .map(|t| t.id.clone());
+            let on_its_rail = ticket.is_done()
+                && ticket.rail == ci.rail
+                && board.rails.get(&ci.rail).is_some_and(BoardRail::lands_on_main);
+            match &owner {
+                Some(owner) if owner != ticket_id => return Some(FixForward::Elsewhere),
+                Some(_) if on_its_rail => {}
+                moved => {
+                    if let Some(rail) = board.rails.get_mut(&ci.rail) {
+                        rail.main_ci_failing = Some(MainCiFailing {
+                            commit: ci.commit.clone(),
+                            run: ci.run.clone(),
+                            at: run_at,
+                        });
+                    }
+                    let heard = brain::main_ci_failed_on(&landed.branch, &head, moved.is_some());
+                    brain::heard_as(board, &ci.rail, ticket_id, RailEventKind::Failed, heard, now);
+                    return Some(FixForward::Failing);
+                }
+            }
+            let landed_since = since_green(board, &ticket);
+            if let Some(fixer) = landed_since.iter().find(|t| t.id != ticket_id && t.fixing_forward()) {
+                let heard = brain::main_ci_failed_while(&landed.branch, &head, &fixer.label());
+                brain::heard_as(board, &ci.rail, ticket_id, RailEventKind::Failed, heard, now);
+                return Some(FixForward::Elsewhere);
+            }
+            let fixes = ci.fixes + 1;
+            let session = ticket
+                .latest_session()
+                .filter(|s| board.nodes.get(*s).is_some_and(|n| !n.archived))
+                .map(str::to_owned);
+            let mut back = ticket.clone();
+            if let Some(ci) = back.main_ci.as_mut() {
+                ci.fixes = fixes;
+            }
+            let prompt = text::fix_forward_prompt(&back, &landed_since);
+            let t = board.tickets.get_mut(ticket_id)?;
+            t.main_ci = back.main_ci;
+            if fixes > FIXES_MAX {
+                let reason = kept_failing(&landed.branch);
+                t.status = TicketStatus::NeedsYou;
+                t.reason = Some(reason.clone());
+                brain::heard(board, &ci.rail, ticket_id, RailEventKind::NeedsYou, &reason, now);
+                return Some(FixForward::NeedsYou);
+            }
+            // RAIL-080: it's a try; RAIL-064: judged by its own report.
+            t.report = None;
+            t.reason = None;
+            t.step = None;
+            t.conflicts = 0;
+            let heard = brain::main_ci_failed_after(&landed.branch, &head);
+            let fix = match (session, prompt) {
+                (Some(session_id), Some(prompt)) => {
+                    t.status = TicketStatus::Working;
+                    t.tries = fixes;
+                    FixForward::Retry(Retry {
+                        ticket_id: ticket_id.to_owned(),
+                        session_id,
+                        prompt,
+                    })
+                }
+                _ => {
+                    // RAIL-060: claimed, it's on its try; a fresh worktree
+                    // starts from origin/<default> (LAND-010).
+                    t.status = TicketStatus::Waiting;
+                    t.tries = fixes - 1;
+                    t.worktree = None;
+                    t.start_commit = None;
+                    FixForward::Fresh
+                }
+            };
+            brain::heard_as(board, &ci.rail, ticket_id, RailEventKind::Failed, heard, now);
+            Some(fix)
+        });
+        if fixed.is_some() {
+            self.rails_changed(project_id);
+        }
+        fixed
+    }
+}
+
+/// LAND-033: how CI on main failing ended for the ticket followed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FixForward {
+    /// Back in its session, with what to deliver into it (RAIL-068).
+    Retry(Retry),
+    /// Waiting first on its rail for a fresh session.
+    Fresh,
+    /// CI on main kept failing after it: it needs the user.
+    NeedsYou,
+    /// Nothing goes back: the rail's footer says CI on main is failing.
+    Failing,
+    /// Another ticket's to fix: its own follow sends it back, or it's
+    /// fixing it already.
+    Elsewhere,
+}
+
+/// LAND-033: the fixes forward a ticket gets; the next time CI on main
+/// fails after it, it needs the user.
+pub const FIXES_MAX: u32 = 2;
+
+/// LAND-033: the user's words for a ticket CI on main kept failing after.
+pub fn kept_failing(branch: &str) -> String {
+    format!("CI on {branch} kept failing after it landed")
+}
+
+/// LAND-033: the tickets landed on the default branch `ticket` landed on
+/// since CI on it last passed, up to and with `ticket`, oldest first, at
+/// most [`SINCE_GREEN_MAX`]: those that landed after the last one whose CI
+/// on main passed.
+pub fn since_green<'a>(board: &'a BoardState, ticket: &BoardTicket) -> Vec<&'a BoardTicket> {
+    let Some(mine) = ticket.results.landed.as_ref() else {
+        return Vec::new();
+    };
+    let mut landed: Vec<(&BoardTicket, f64)> = board
+        .tickets
+        .values()
+        .filter_map(|t| {
+            let l = t.results.landed.as_ref()?;
+            (l.branch == mine.branch && l.at <= mine.at).then_some((t, l.at))
+        })
+        .collect();
+    landed.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let green = landed
+        .iter()
+        .filter(|(t, _)| t.id != ticket.id && t.main_ci.as_ref().is_some_and(|c| c.state == CiState::Passed))
+        .map(|(_, at)| *at)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let since: Vec<&BoardTicket> = landed
+        .into_iter()
+        .filter(|(_, at)| *at > green)
+        .map(|(t, _)| t)
+        .collect();
+    let over = since.len().saturating_sub(SINCE_GREEN_MAX);
+    since[over..].to_vec()
+}
+
+/// LAND-033: the most tickets a retry names as landed since green.
+pub const SINCE_GREEN_MAX: usize = 20;
+
+/// LAND-033: what a ticket fixing CI on main forward in a fresh session is
+/// told after its brief; None for one that isn't fixing.
+pub fn fixing(board: &BoardState, ticket: &BoardTicket) -> Option<String> {
+    if !ticket.fixing_forward() {
+        return None;
+    }
+    text::fix_forward(ticket, &since_green(board, ticket))
 }
 
 #[cfg(test)]

@@ -207,10 +207,14 @@ pub fn to_start<'a>(tickets: &Tickets<'a>, rail: &BoardRail, brain_on_board: boo
         return Vec::new();
     }
     let on = tickets.on_rail(&rail.id);
-    let ready = on
+    let mut ready: Vec<&BoardTicket> = on
         .iter()
         .copied()
-        .filter(|t| is_ready(tickets, t, rail, brain_on_board));
+        .filter(|t| is_ready(tickets, t, rail, brain_on_board))
+        .collect();
+    // 30 LAND-033: one fixing CI on main forward goes ahead of the rest.
+    ready.sort_by_key(|t| !t.fixing_forward());
+    let ready = ready.into_iter();
     let taken = on.iter().filter(|t| takes_a_place(t)).count();
     let pace = match rail.processor {
         RailProcessor::None => return ready.collect(),

@@ -124,7 +124,22 @@ pub fn first_prompt(
     after: &[&str],
     checkout: Checkout<'_>,
 ) -> String {
+    fixing_prompt(ticket, rail, earlier_rail, needs, after, checkout, None)
+}
+
+/// [`first_prompt`], with `fix` ([`fix_forward`]) after the brief for a
+/// ticket that fixes CI on main forward in a fresh session (30 LAND-033).
+pub fn fixing_prompt(
+    ticket: &BoardTicket,
+    rail: Option<&BoardRail>,
+    earlier_rail: Option<&str>,
+    needs: &[&BoardTicket],
+    after: &[&str],
+    checkout: Checkout<'_>,
+    fix: Option<&str>,
+) -> String {
     let mut sections: Vec<String> = vec![lead(ticket, rail), ticket.brief.clone()];
+    sections.extend(fix.map(str::to_owned));
     if !ticket.done_when.is_empty() {
         let mut checks = "Done when:".to_owned();
         for check in &ticket.done_when {
@@ -195,6 +210,65 @@ pub fn conflict_prompt(ticket: &BoardTicket, branch: &str, files: &[String]) -> 
         ticket.label(),
         files.join(", ")
     )
+}
+
+/// 30 LAND-033: what a ticket fixing CI on main forward is told: that CI
+/// on the default branch failed after it landed, each failed job with its
+/// link and last lines, the tickets landed since main was last green
+/// (`since_green`, oldest first), and to fix it forward. None for a ticket
+/// that didn't land, or whose CI on main didn't fail.
+pub fn fix_forward(ticket: &BoardTicket, since_green: &[&BoardTicket]) -> Option<String> {
+    let landed = ticket.results.landed.as_ref()?;
+    let ci = ticket.main_ci.as_ref().filter(|c| c.state == CiState::Failed)?;
+    let branch = landed.branch.as_str();
+    let mut sections = vec![format!(
+        "CI on {branch} failed after this ticket landed as {}:",
+        checks::short_commit(&landed.commit)
+    )];
+    let failed: Vec<String> = ci
+        .jobs
+        .iter()
+        .filter(|j| j.state == CheckState::Failed)
+        .map(|job| {
+            let link = job.url.as_deref().map(|u| format!(" ({u})")).unwrap_or_default();
+            match job.tail.as_deref().filter(|t| !trim(t).is_empty()) {
+                Some(tail) => format!("{} failed{link}. Its last lines:\n{}", job.name, fenced(tail)),
+                None => format!("{} failed{link}.", job.name),
+            }
+        })
+        .collect();
+    if failed.is_empty() {
+        let link = ci.run.as_deref().map(|u| format!(" ({u})")).unwrap_or_default();
+        sections.push(format!("Its workflow run failed{link}."));
+    }
+    sections.extend(failed);
+    let landed_since: Vec<String> = since_green
+        .iter()
+        .filter_map(|t| {
+            let commit = &t.results.landed.as_ref()?.commit;
+            Some(format!("{} {} ({})", t.label(), t.title, checks::short_commit(commit)))
+        })
+        .collect();
+    let mut last = String::new();
+    if !landed_since.is_empty() {
+        last.push_str(&format!(
+            "Landed since {branch} was last green: {}. ",
+            landed_since.join(", ")
+        ));
+    }
+    last.push_str(&format!(
+        "Fix it forward: commit a fix starting from origin/{branch} and call finish_ticket. Nodus lands it as before."
+    ));
+    sections.push(last);
+    Some(join_sections(sections))
+}
+
+/// 30 LAND-033: [`fix_forward`] delivered into the ticket's session, opened
+/// as RAIL-081's retry is, so its turn is known to be the ticket's
+/// (RAIL-068).
+pub fn fix_forward_prompt(ticket: &BoardTicket, since_green: &[&BoardTicket]) -> Option<String> {
+    let fix = fix_forward(ticket, since_green)?;
+    Some(format!("[Nodus] {} isn’t finished: {fix}", ticket.label()))
 }
 
 /// Sections a blank line apart, empty ones left out.

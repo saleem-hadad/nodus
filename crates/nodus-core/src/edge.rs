@@ -1000,7 +1000,7 @@ mod tests {
         fn env(&self) -> BoxFuture<'_, EnvMap> {
             let env = EnvMap::from([
                 ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
-                ("HOME".to_owned(), "/Users/someone".to_owned()),
+                ("HOME".to_owned(), "/Users/example".to_owned()),
                 ("APPLE_ID".to_owned(), "someone@example.com".to_owned()),
                 ("APPLE_TEAM_ID".to_owned(), TEAM.to_owned()),
             ]);
@@ -1174,18 +1174,18 @@ mod tests {
             cargo_on_path(&mut env);
             env.get("PATH").cloned()
         };
-        let home = ("HOME", "/Users/someone");
+        let home = ("HOME", "/Users/example");
         assert_eq!(
             path(&[home, ("PATH", "/usr/bin:/bin")]).as_deref(),
-            Some("/usr/bin:/bin:/Users/someone/.cargo/bin")
+            Some("/usr/bin:/bin:/Users/example/.cargo/bin")
         );
-        assert_eq!(path(&[home]).as_deref(), Some("/Users/someone/.cargo/bin"));
+        assert_eq!(path(&[home]).as_deref(), Some("/Users/example/.cargo/bin"));
         let cargo_home = ("CARGO_HOME", "/opt/cargo");
         assert_eq!(
             path(&[home, cargo_home, ("PATH", "/bin")]).as_deref(),
             Some("/bin:/opt/cargo/bin")
         );
-        let already = ("PATH", "/Users/someone/.cargo/bin:/bin");
+        let already = ("PATH", "/Users/example/.cargo/bin:/bin");
         assert_eq!(path(&[home, already]).as_deref(), Some(already.1), "once");
         assert_eq!(path(&[("PATH", "/bin")]).as_deref(), Some("/bin"), "no home, no change");
     }
@@ -1284,7 +1284,7 @@ mod tests {
         assert_eq!(env["NODUS_BUILD_COMMIT"], sha('a'));
         assert_eq!(env["CARGO_TARGET_DIR"], edge.join("target").to_string_lossy());
         assert!(!env.keys().any(|key| key.starts_with("APPLE_")), "no notarizing");
-        assert_eq!(env["PATH"], "/usr/bin:/bin:/Users/someone/.cargo/bin");
+        assert_eq!(env["PATH"], "/usr/bin:/bin:/Users/example/.cargo/bin");
 
         assert_eq!(world.staged(), [("a".to_owned(), 1, vec![change('a')])]);
         let (app, _) = lock(&world.host.staged)[0].clone();

@@ -385,7 +385,7 @@ impl ShapeStyle {
 
 /// A value this version can read, or none: an older or newer version's
 /// value doesn't make the record holding it unreadable.
-fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+pub(crate) fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned,

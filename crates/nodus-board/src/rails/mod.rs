@@ -11,8 +11,9 @@
 //! [`text`] and [`brain`] what sessions are told. The [`Board`] methods
 //! below keep rails and tickets as the window and the core change them,
 //! [`loose`]'s a ticket made on the board and run where it is, and
-//! [`held`]'s the tickets a view holds; the core steps the rails and starts
-//! their sessions.
+//! [`held`]'s the tickets a view holds; [`checks`] a rail's checks, and
+//! [`landing`] how a rail that lands on main ends its tickets' runs (spec
+//! 30). The core steps the rails and starts their sessions.
 
 mod arrows;
 pub mod brain;
@@ -21,6 +22,7 @@ mod create_rail;
 mod create_ticket;
 pub mod diagram;
 pub mod held;
+pub mod landing;
 pub mod loose;
 pub mod order;
 pub mod outputs;
@@ -34,8 +36,8 @@ use std::collections::HashSet;
 
 use nodus_domain::js::{self, slice_utf16, trim};
 use nodus_domain::{
-    BoardNode, BoardNote, BoardRail, BoardSnapshot, BoardTicket, CreatedBy, Event, PauseWhy, RailChecks, RailEventKind,
-    RailMode, RailPause, RailProcessor, Rect, SessionKind, TicketSource, TicketSourceKind, TicketStatus,
+    BoardNode, BoardNote, BoardRail, BoardSnapshot, BoardTicket, CreatedBy, Event, Lands, PauseWhy, RailChecks,
+    RailEventKind, RailMode, RailPause, RailProcessor, Rect, SessionKind, TicketSource, TicketSourceKind, TicketStatus,
     TicketWorktree, Transfer,
 };
 use nodus_store::BoardState;
@@ -262,6 +264,10 @@ pub struct RailPatch {
     /// 28 CHECK-007: its whole checks, or `null` for none.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "nodus_domain::nullable")]
     pub checks: Option<Option<RailChecks>>,
+    /// 30 LAND-002: `main` to land its tickets on the default branch, or
+    /// `null` to end each with a pull request.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "nodus_domain::nullable")]
+    pub lands: Option<Option<Lands>>,
 }
 
 /// `rails:change-ticket`'s patch (RAIL-006).
@@ -548,6 +554,7 @@ fn make(board: &mut BoardState, rail_id: &str, new: &[NewTicket], now: f64) -> R
             start_commit: None,
             check_run: None,
             passes: Vec::new(),
+            conflicts: 0,
             created_at: now,
             extra: Map::new(),
         });
@@ -696,7 +703,9 @@ impl Board {
     /// job, `does` or mode changed, paused or going on. A new job takes
     /// `does` away unless the patch says it (RAIL-172). Made simple, its
     /// brain goes to the archive (RAIL-129); given one, the core starts it
-    /// (RAIL-120).
+    /// (RAIL-120). 30 LAND-002: landing turned on, or its checks or
+    /// processor changed while it lands, fails when it wouldn't land then.
+    /// A change that fails leaves the rail as it was.
     pub fn change_rail(&self, project_id: &str, rail_id: &str, patch: &RailPatch) -> Result<BoardRail, BoardError> {
         let pace = match patch.pace {
             Some(p) if p.fract() != 0.0 || !(1.0..=f64::from(BoardRail::MAX_PACE)).contains(&p) => {
@@ -709,10 +718,12 @@ impl Board {
         let mut effects = Effects::default();
         let rail = self.store.update(|state| {
             let board = state.board_mut(project_id);
-            let rail = board
+            let mut changed = board
                 .rails
-                .get_mut(rail_id)
+                .get(rail_id)
+                .cloned()
                 .ok_or_else(|| BoardError::Invalid(RAIL_GONE.into()))?;
+            let rail = &mut changed;
             let mut brain_goes = None;
             if let Some(name) = &patch.name {
                 rail.name = rail_name(name);
@@ -773,7 +784,17 @@ impl Board {
                 Some(false) => rail.paused = None,
                 None => {}
             }
-            let rail = rail.clone();
+            if let Some(lands) = patch.lands {
+                rail.lands = lands;
+            }
+            // LAND-002: checked on the rail as the whole patch leaves it, so
+            // ⌘Z's patch (RAIL-186) can put checks and landing back at once.
+            let touches = patch.lands.is_some() || patch.checks.is_some() || patch.processor.is_some();
+            if touches && let Some(why) = landing::refusal(rail) {
+                return Err(BoardError::Invalid(why.into()));
+            }
+            let rail = changed;
+            board.rails.insert(rail.id.clone(), rail.clone());
             if let Some(brain) = brain_goes {
                 archive_node(board, &brain, now, &mut effects);
             }
@@ -1060,6 +1081,8 @@ impl Board {
             let prompt = text::user_retry_prompt(&ticket, note, checks::checks_run(board, &ticket));
             let t = board.tickets.get_mut(ticket_id).expect("just found");
             t.reason = None;
+            // LAND-014: the user's go starts its conflicts' count again.
+            t.conflicts = 0;
             match session {
                 Some(session_id) => {
                     t.status = TicketStatus::Working;
@@ -1280,6 +1303,7 @@ pub(crate) mod tests {
             start_commit: None,
             check_run: None,
             passes: Vec::new(),
+            conflicts: 0,
             created_at: f64::from(number) * 10.0,
             extra: Map::new(),
         }

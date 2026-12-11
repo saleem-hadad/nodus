@@ -259,7 +259,7 @@ fn latest_pr(reported: &[String], prs: &[String]) -> Option<String> {
 /// `gh` with these arguments in `dir`, as the CI wait runs it: the user's
 /// environment, nothing waiting for a key or a pager, 30 s. What it
 /// printed, when it went well.
-async fn gh_in(runner: &dyn Runner, dir: &Path, env: &EnvMap, args: &[&str]) -> Option<String> {
+pub(super) async fn gh_in(runner: &dyn Runner, dir: &Path, env: &EnvMap, args: &[&str]) -> Option<String> {
     let mut env = env.clone();
     env.insert("GH_PROMPT_DISABLED".into(), "1".into());
     env.insert("GH_PAGER".into(), "cat".into());
@@ -341,7 +341,10 @@ impl Nodus {
     /// CHECK-060…CHECK-066: a run's agent checks that are still to run,
     /// one after another in the rail's order. Whether every one passed;
     /// false as soon as one failed or couldn't run, which ends the run.
-    /// None once the ticket isn't on this run any more.
+    /// None once the ticket isn't on this run any more. 30 LAND-013: on a
+    /// landing run (`lands`, the default branch) they read the changes
+    /// against `origin/<default>` and the session's report, and there's no
+    /// pull request to gather.
     pub(super) async fn run_agents(
         &self,
         project_id: &str,
@@ -349,6 +352,7 @@ impl Nodus {
         at: f64,
         run: &CheckRun,
         dir: &Path,
+        lands: Option<&str>,
     ) -> Option<bool> {
         let board = &self.inner.board;
         let pending: Vec<&CheckStep> = run
@@ -363,13 +367,20 @@ impl Nodus {
         let runner = self.inner.runner.as_ref();
         let env = self.env().await;
         let spawn_env = env.spawn_env();
-        let changes = changes_from(runner, &spawn_env, &ticket, dir).await;
-        let prs = board.ticket_prs(project_id, ticket_id);
-        let reported = ticket.report.as_ref().map_or(&[][..], |r| r.prs.as_slice());
-        let gathered = match latest_pr(reported, &prs) {
-            Some(url) => Some(gather(runner, &spawn_env, dir, url).await),
-            None => None,
+        let (changes, gathered) = match lands {
+            Some(default) => (Some((true, format!("origin/{default}"))), None),
+            None => {
+                let changes = changes_from(runner, &spawn_env, &ticket, dir).await;
+                let prs = board.ticket_prs(project_id, ticket_id);
+                let reported = ticket.report.as_ref().map_or(&[][..], |r| r.prs.as_slice());
+                let gathered = match latest_pr(reported, &prs) {
+                    Some(url) => Some(gather(runner, &spawn_env, dir, url).await),
+                    None => None,
+                };
+                (changes, gathered)
+            }
         };
+        let report = lands.map(|_| ticket.report.as_ref().map_or("", |r| r.summary.as_str()));
         let number = label(ticket.number);
         let careful: Vec<String> = board
             .rail(project_id, &run.rail)
@@ -389,6 +400,7 @@ impl Nodus {
                     None => Changes::Unknown,
                 },
                 pr: gathered.as_ref().map(Gathered::pr),
+                report,
             };
             let judged = async {
                 match nodus_actions::judge(runner, &env, dir, &ask).await {
@@ -623,6 +635,7 @@ mod tests {
             brief: "",
             changes: Changes::Base(&base),
             pr: Some(gathered.pr()),
+            report: None,
         };
         eprintln!("asked:\n{}\n", nodus_actions::agent_prompt(&ask));
         let started = std::time::Instant::now();

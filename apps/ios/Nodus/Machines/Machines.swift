@@ -409,6 +409,20 @@ final class MachineModel: Identifiable {
             "views:call", ViewCall(projectId: project, viewId: view, method: method, args: args), as: JSONValue.self)
     }
 
+    /// Claude's guess, on this machine, at which of `projects` one line goes
+    /// to (MOB-071).
+    func guess(_ text: String, over projects: [GuessProject], defaultProjectId: String?) async throws
+        -> ProjectGuess
+    {
+        try await connection.guess(text, over: projects, defaultProjectId: defaultProjectId)
+    }
+
+    /// Starts a session here with one line as its first prompt (MOB-164),
+    /// and gives its id.
+    func start(_ text: String, in project: Project.ID) async throws -> String {
+        try await connection.start(text, in: project)
+    }
+
     /// Keys to a session's terminal: Esc stops Claude (MOB-128).
     func write(_ data: String, to session: String) async throws {
         _ = try await connection.call("session:write", ["sessionId": session, "data": data], as: NoAnswer.self)

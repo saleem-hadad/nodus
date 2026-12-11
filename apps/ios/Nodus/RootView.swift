@@ -18,11 +18,15 @@ struct RootView: View {
     /// The column on top while they stack.
     @State private var compact = NavigationSplitViewColumn.sidebar
     @State private var settings = false
+    /// The + sheet is up (MOB-160), and its words, kept while it's closed
+    /// (MOB-166).
+    @State private var starting = false
+    @State private var start = StartModel()
 
     var body: some View {
         @Bindable var pairing = pairing
         NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compact) {
-            Sidebar(stacked: width != .regular, route: $route, settings: $settings)
+            Sidebar(stacked: width != .regular, route: $route, settings: $settings, starting: $starting)
         } content: {
             switch route {
             case .project(let ref):
@@ -54,7 +58,7 @@ struct RootView: View {
             }
             .toolbar {
                 if width == .regular {
-                    HomeButtons(settings: $settings)
+                    HomeButtons(settings: $settings, starting: $starting)
                 }
             }
         }
@@ -79,11 +83,17 @@ struct RootView: View {
                 PairSheet(start: start)
             }
         }
+        // MOB-164: the new card's chat opens once the sheet has gone.
+        .background {
+            Color.clear.sheet(isPresented: $starting) {
+                StartSheet(model: start) { chat in open(chat) }
+            }
+        }
     }
 
-    /// Opens a session's chat from a row of What needs you or Working now:
-    /// beside the list on an iPad, and over its project when they stack, so
-    /// Back goes to the project.
+    /// Opens a session's chat from a row of What needs you or Working now,
+    /// or a session just started (MOB-164): beside the list on an iPad, and
+    /// over its project when they stack, so Back goes to the project.
     private func open(_ ref: ChatRef) {
         if width == .regular {
             if route != .needs {

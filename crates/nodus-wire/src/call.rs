@@ -6,14 +6,14 @@
 //! Each is named after the core's IPC channel, the one `CommandError`
 //! carries, and takes its arguments as an object named as `api.ts` names
 //! them (`{ "projectId", "sessionId" }`), in the serde forms the domain types
-//! already have. What stays on the app (settings, zoom, capture, voice,
-//! updates, menus, Report a Problem, revealing a folder) isn't here: the
-//! server answers it with [`NOT_AVAILABLE`].
+//! already have. What stays on the app (settings, zoom, the capture panel,
+//! voice, updates, menus, Report a Problem, revealing a folder) isn't here:
+//! the server answers it with [`NOT_AVAILABLE`].
 
 use nodus_domain::{
     BoardGroup, BoardLink, BoardNote, BoardSection, BoardShape, CreateSessionOptions, CreateViewOptions, FolderColor,
-    GitFileChange, GroupPatch, InkStroke, NodePatch, ProjectPatch, QueuedPrompt, Rect, Transfer, ViewPatch, ViewReport,
-    Viewport,
+    GitFileChange, GroupPatch, GuessProject, InkStroke, NodePatch, ProjectPatch, QueuedPrompt, Rect, Transfer,
+    ViewPatch, ViewReport, Viewport,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -474,6 +474,15 @@ calls! {
     /// `Need[]`, oldest first: what needs the asker on every project the
     /// machine answers for. `needs` events carry it again whenever it changes.
     NeedsList = "needs:list" {},
+    /// `ProjectGuess` (MOB-071…MOB-073): floating capture's guess, run on
+    /// this machine over the projects a phone sends from all its machines.
+    /// `defaultProjectId` is where the line goes unless it says otherwise.
+    CaptureGuess = "capture:guess" {
+        text: String,
+        projects: Vec<GuessProject>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_project_id: Option<String>,
+    },
 
     // ---- the connection
 
@@ -973,6 +982,40 @@ mod tests {
         }
         assert_eq!(Request::NeedsList {}.name(), "needs:list");
         assert!(!Request::NeedsList {}.is_server_call());
+    }
+
+    /// MOB-071: a guess over the projects a phone sends, any machine's,
+    /// with where it goes unless it says otherwise left out when there's
+    /// none. The panel's `capture:submit` stays the app's (SRV-025).
+    #[test]
+    fn a_phone_asks_for_a_guess_over_its_own_projects() {
+        let args = json!({
+            "text": "fix the checkout total",
+            "projects": [{ "id": "p1", "name": "Shop", "machine": "Box" }],
+        });
+        let request = Request::from_call("capture:guess", args.clone()).unwrap();
+        assert_eq!(
+            request,
+            Request::CaptureGuess {
+                text: "fix the checkout total".into(),
+                projects: vec![GuessProject {
+                    id: "p1".into(),
+                    name: "Shop".into(),
+                    machine: "Box".into(),
+                }],
+                default_project_id: None,
+            }
+        );
+        assert_eq!(request.args(), args);
+        assert!(CALLS.contains(&"capture:guess"));
+        assert!(!request.is_server_call());
+        let with_default = json!({ "text": "x", "projects": [], "defaultProjectId": "p1" });
+        let Request::CaptureGuess { default_project_id, .. } =
+            Request::from_call("capture:guess", with_default).unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(default_project_id.as_deref(), Some("p1"));
     }
 
     #[test]

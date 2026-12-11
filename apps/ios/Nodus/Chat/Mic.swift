@@ -279,6 +279,7 @@ final class CannedRecorder: Recorder {
 /// words.
 struct MicButton: View {
     let mic: MicModel
+    var id = "chat-mic"
     let action: () -> Void
 
     var body: some View {
@@ -311,7 +312,7 @@ struct MicButton: View {
         .disabled(mic.phase == .transcribing)
         .accessibilityLabel(label)
         .accessibilityValue(mic.phase == .idle ? "" : "\(mic.phase)")
-        .accessibilityIdentifier("chat-mic")
+        .accessibilityIdentifier(id)
     }
 
     private var label: String {

@@ -28,7 +28,8 @@ use nodus_capture::{
 use nodus_domain::{
     Attaching, BoardNote, BoardSnapshot, BubbleGuess, CaptureAttachment, CaptureContext, CaptureGuess, CaptureReceipt,
     CaptureShortcut, CaptureSubmission, CaptureTargets, CreateSessionOptions, CreateViewOptions, Event, EventSink,
-    MenuCommand, OpenCardRequest, Rect, ServerInfo, SessionMeta, SessionStatus, TabAttachment,
+    GuessProject, MenuCommand, OpenCardRequest, ProjectGuess, Rect, ServerInfo, SessionMeta, SessionStatus,
+    TabAttachment,
 };
 use nodus_platform::runner::{Program, Runner};
 use nodus_platform::{ClaudeNotFound, Env};
@@ -480,36 +481,10 @@ impl CaptureHandlers for CoreCapture {
 /// what takes room on it, with this person's own viewport and expanded
 /// cards (SRV-164).
 fn board_of(snapshot: BoardSnapshot, person: &ServerBoardState) -> BoardState {
-    let mut board = BoardState {
-        archive: snapshot.archive,
-        viewport: person.viewport,
-        ..BoardState::default()
-    };
-    for card in snapshot.cards {
-        let mut node = card.node;
+    let mut board = nodus_board::spot::board_of(snapshot);
+    board.viewport = person.viewport;
+    for node in board.nodes.values_mut() {
         node.expanded = (!node.archived && person.expanded.contains(&node.session_id)).then_some(true);
-        board.nodes.insert(node.session_id.clone(), node);
-    }
-    for note in snapshot.notes {
-        board.notes.insert(note.id.clone(), note);
-    }
-    for view in snapshot.views {
-        board.views.insert(view.id.clone(), view);
-    }
-    for shape in snapshot.shapes {
-        board.shapes.insert(shape.id.clone(), shape);
-    }
-    for tile in snapshot.tiles {
-        board.tiles.insert(tile.id.clone(), tile);
-    }
-    for rail in snapshot.rails {
-        board.rails.insert(rail.id.clone(), rail);
-    }
-    for ticket in snapshot.tickets {
-        board.tickets.insert(ticket.id.clone(), ticket);
-    }
-    for doc in snapshot.docs {
-        board.docs.insert(doc.id.clone(), doc);
     }
     board
 }
@@ -781,6 +756,32 @@ impl CaptureApi<'_> {
         })
         .await
         .on("capture:guess")
+    }
+
+    /// `capture:guess` from a phone (27 MOB-071…MOB-073): floating
+    /// capture's guess on this machine, over the projects the phone sends
+    /// from all its machines, with this machine's Claude (on a server,
+    /// through its host with an account from the pool, MOB-072). No
+    /// project when Claude can't say, and why. Asks run side by side.
+    pub async fn guess_for_phone(
+        &self,
+        text: &str,
+        projects: &[GuessProject],
+        default_project_id: Option<&str>,
+    ) -> ProjectGuess {
+        let capture = self.service();
+        let (text, projects) = (text.to_owned(), projects.to_vec());
+        let default_project_id = default_project_id.map(str::to_owned);
+        let failed = ProjectGuess {
+            project_id: None,
+            why: nodus_capture::guess::NO_GUESS.to_owned(),
+        };
+        self.run(failed, async move {
+            capture
+                .guess_for_phone(&text, &projects, default_project_id.as_deref())
+                .await
+        })
+        .await
     }
 
     /// Where the board bubble's text goes (BUBBLE-023): None when Claude

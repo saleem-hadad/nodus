@@ -23,6 +23,8 @@ path = "src/bin/uniffi-bindgen-swift.rs"
 required-features = ["bindgen"]
 
 [dependencies]
+# Where a new card goes (MOB-164), as floating capture puts it.
+nodus-board.workspace = true
 nodus-domain.workspace = true
 nodus-remote.workspace = true
 # ChatReader (27 S11) and Screen (S14) read through these. Built for iOS
@@ -37,6 +39,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 uniffi = { workspace = true, features = ["macro-scaffolding"] }
+uuid.workspace = true
 
 [dev-dependencies]
 # The fake machine (examples/fake-machine), which the tests run too.

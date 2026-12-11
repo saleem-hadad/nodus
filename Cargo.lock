@@ -4505,6 +4505,7 @@ name = "nodus-mobile"
 version = "1.0.60"
 dependencies = [
  "futures-util",
+ "nodus-board",
  "nodus-domain",
  "nodus-remote",
  "nodus-terminal",
@@ -4518,6 +4519,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "uniffi",
+ "uuid",
 ]
 
 [[package]]

@@ -539,6 +539,19 @@ pub(crate) async fn answer(nodus: Nodus, member: Option<String>, request: Reques
 
         // MOB-060, MOB-067: what needs the member, on every project here.
         Request::NeedsList {} => give(channel, by.needs()),
+        // MOB-071, MOB-072: Claude's guess here, over a phone's projects
+        // from every machine it has.
+        Request::CaptureGuess {
+            text,
+            projects,
+            default_project_id,
+        } => give(
+            channel,
+            nodus
+                .capture()
+                .guess_for_phone(&text, &projects, default_project_id.as_deref())
+                .await,
+        ),
 
         Request::Watch { .. } | Request::SessionClose { .. } => DONE,
 

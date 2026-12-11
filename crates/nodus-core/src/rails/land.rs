@@ -30,6 +30,7 @@ use super::agents::gh_in;
 use super::ci::repo_arg;
 use super::worktrees::{FETCH_TIMEOUT, GitIn, git_said, repository_base};
 use crate::Nodus;
+use crate::drawer::Repo;
 use crate::hosting::GIT_TIMEOUT;
 use crate::nodus::lock;
 
@@ -86,6 +87,35 @@ pub(crate) async fn fetch(git: &GitIn<'_>, dir: &Path, default: &str) -> Result<
         return Ok(());
     }
     Err(git_said(&out).unwrap_or_else(|| "git fetch failed".to_owned()))
+}
+
+/// 30 LAND-050, LAND-052: what the board says of the repository a project
+/// lands on: its default branch's name, while `origin` names one (RAIL-073),
+/// and the repository's web page, while `origin` is on GitHub.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RepoOrigin {
+    pub branch: Option<String>,
+    /// `https://github.com/<owner>/<repo>`.
+    pub web: Option<String>,
+}
+
+impl Nodus {
+    /// LAND-050, LAND-052: the repository in `dir` as the board shows it.
+    pub(super) async fn repo_origin(&self, dir: &Path) -> RepoOrigin {
+        let env = self.env().await;
+        let git = GitIn::new(self.inner.runner.as_ref(), env.spawn_env());
+        let branch = match repository_base(&git, dir).await {
+            Ok((start, true)) => Some(start.base),
+            _ => None,
+        };
+        let web = git
+            .ok(dir, &["remote", "get-url", "origin"])
+            .await
+            .ok()
+            .and_then(|url| Repo::from_remote(url.trim()))
+            .map(|r| format!("https://{}/{}/{}", r.host, r.owner, r.name));
+        RepoOrigin { branch, web }
+    }
 }
 
 /// LAND-013: the default branch a ticket lands on: `origin`'s, as RAIL-073

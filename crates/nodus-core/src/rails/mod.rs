@@ -70,6 +70,9 @@ pub use nodus_actions::TicketDraft;
 /// answers them.
 pub use nodus_actions::{RailGuess, RailGuesses};
 
+/// 30 LAND-050, LAND-052: what `rails:origin` answers.
+pub use land::RepoOrigin;
+
 /// How a session's turn ended on an API error (RAIL-085): its
 /// `StopFailure`'s `error` and `last_assistant_message`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1360,6 +1363,19 @@ impl RailsApi<'_> {
             .on(CHANNEL)?;
         self.changed(project_id);
         Ok(ticket)
+    }
+
+    /// `rails:origin` (30 LAND-050, LAND-052): the default branch's name
+    /// and the repository's web page, as the project's folder has them,
+    /// for the board's words and a landed ticket's commit. A server's
+    /// board has neither: its rails don't land (LAND-002).
+    pub async fn origin(&self, project_id: &str) -> CommandResult<RepoOrigin> {
+        const CHANNEL: &str = "rails:origin";
+        if self.nodus.route_project(project_id).is_some() {
+            return Ok(RepoOrigin::default());
+        }
+        let dir = self.repo(CHANNEL, project_id)?;
+        Ok(self.nodus.on_core(self.nodus.repo_origin(&dir)).await)
     }
 
     /// `rails:check-again` (28 CHECK-025): a ticket that needs the user

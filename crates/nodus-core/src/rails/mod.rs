@@ -13,7 +13,8 @@
 //! wait while it runs (RAIL-177). A rail's checks (spec 28) run in
 //! `checks.rs`, `agents.rs` and `ci.rs`; Claude chooses and changes them
 //! (`rails:draft-checks`, `rails:change-checks`, CHECK-084…CHECK-087), one
-//! run at a time a rail.
+//! run at a time a rail. A rail that lands its tickets on main (spec 30)
+//! rebases, checks and pushes each in `land.rs`.
 //!
 //! On a Nodus server (18 SRV-220…SRV-234) its own core steps its boards'
 //! rails, whether or not anyone's app is open; a member's app sends a
@@ -26,6 +27,7 @@ mod checks;
 mod ci;
 mod engine;
 mod guesses;
+mod land;
 mod limits;
 mod outputs;
 mod tools;
@@ -39,6 +41,7 @@ use std::time::{Duration, Instant};
 
 use nodus_board::geometry::Point;
 use nodus_board::rails::checks::{BEING_CHANGED, HAS_IT, RailChecksSet, SAY_WHAT, none_found};
+use nodus_board::rails::landing;
 use nodus_board::rails::setup::{BEING_SET_UP, UPDATE_FOR_SETUP};
 use nodus_board::rails::{NOT_ON_SERVERS, NewTicket, RAIL_GONE, RailPatch, RailSetUp, TicketPatch, UPDATE_THE_SERVER};
 use nodus_domain::{BoardRail, BoardTicket, Event, SessionCard, SessionStatus, Transfer, ViewEvent};
@@ -137,6 +140,8 @@ pub(crate) struct Rails {
     changing_checks: Mutex<HashSet<String>>,
     /// 28 CHECK-012…CHECK-014: tickets' runs of their rails' checks.
     checks: checks::Checks,
+    /// 30 LAND-011: pull requests asked about for landing rails.
+    merges: land::Merges,
 }
 
 /// RAIL-177: a rail's draft under way, until dropped.
@@ -597,9 +602,15 @@ impl RailsApi<'_> {
     /// `mode: brain` starts its brain, and `mode: simple` archives it
     /// (RAIL-120, RAIL-129). `paused: false` also goes on from the usage
     /// limit (RAIL-093). It waits for the step under way, and no step runs
-    /// while a brain starts, so no ticket slips past it.
+    /// while a brain starts, so no ticket slips past it. 30 LAND-002: a
+    /// server's board doesn't land on main yet: refused here, without
+    /// asking the server, and by a server itself.
     pub async fn change(&self, project_id: &str, rail_id: &str, patch: &RailPatch) -> CommandResult<BoardRail> {
         const CHANNEL: &str = "rails:change";
+        let lands = patch.lands.is_some_and(|l| l.is_some());
+        if lands && (self.nodus.route_project(project_id).is_some() || self.nodus.inner.hosted().is_some()) {
+            return Err(CommandError::new(CHANNEL, landing::NOT_ON_SERVERS));
+        }
         if let Some(route) = self.server(CHANNEL, project_id)? {
             let (project_id, rail_id, patch) = (project_id.to_owned(), rail_id.to_owned(), as_value(patch));
             return route

@@ -90,7 +90,9 @@ pub fn push_it(pr: &CiPr, commit: &str) -> String {
 
 /// CHECK-004: which of a rail's checks run on its tickets: its commands
 /// that aren't off or CI's only, run here, its agent checks that aren't
-/// off, and CI when it waits for it. A `none` rail never checks.
+/// off, and CI when it waits for it. A `none` rail never checks. 30
+/// LAND-013: a rail that lands on main always checks, and its CI is CI on
+/// main after landing (part C), never on a pull request.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CheckPlan<'a> {
     /// The Before line, when it has one.
@@ -101,21 +103,29 @@ pub struct CheckPlan<'a> {
     pub ci_only: Vec<&'a RailCheck>,
     /// The agent checks, in order (part C).
     pub agents: Vec<&'a RailCheck>,
-    /// It waits for CI (part B).
+    /// It waits for CI on the ticket's pull requests (part B).
     pub ci: bool,
+    /// 30 LAND-013: it lands each ticket on the default branch.
+    pub lands: bool,
 }
 
 impl<'a> CheckPlan<'a> {
     /// What runs on a rail's tickets.
     pub fn of(rail: &'a BoardRail) -> Self {
+        let lands = rail.lands_on_main();
         let Some(checks) = rail.checks.as_ref().filter(|_| rail.processor != RailProcessor::None) else {
-            return Self::default();
+            return Self {
+                lands,
+                ..Self::default()
+            };
         };
-        // CHECK-049: what only CI runs counts while the rail waits for CI.
+        // CHECK-049: what only CI runs counts while the rail waits for CI
+        // on a pull request, which a landing rail never does.
+        let ci = checks.ci && !lands;
         let ci_only = checks
             .list
             .iter()
-            .filter(|c| checks.ci && c.kind == CheckKind::Command && c.ci_only && !c.off)
+            .filter(|c| ci && c.kind == CheckKind::Command && c.ci_only && !c.off)
             .collect();
         Self {
             before: checks.before.as_deref().map(trim).filter(|b| !b.is_empty()),
@@ -126,14 +136,15 @@ impl<'a> CheckPlan<'a> {
                 .iter()
                 .filter(|c| c.kind == CheckKind::Agent && !c.off)
                 .collect(),
-            ci: checks.ci,
+            ci,
+            lands,
         }
     }
 
     /// CHECK-004: whether it checks anything; a rail that doesn't has its
-    /// tickets done as their turns end.
+    /// tickets done as their turns end. One that lands always does.
     pub fn runs(&self) -> bool {
-        !self.commands.is_empty() || !self.agents.is_empty() || self.ci
+        !self.commands.is_empty() || !self.agents.is_empty() || self.ci || self.lands
     }
 }
 
@@ -400,8 +411,10 @@ pub fn cleaned(given: &RailChecks, had: Option<&RailChecks>) -> Result<Option<Ra
 /// CHECK-010, CHECK-012: a ticket's new run of its rail's checks, begun
 /// `now`, every step pending: the Before line when there is one and a
 /// command runs, then the commands that run here, then the agent checks;
-/// and CI, pending, when the rail waits for it.
-fn new_run(rail: &BoardRail, now: f64) -> CheckRun {
+/// and CI, pending, when the rail waits for it. 30 LAND-013: on a rail
+/// that lands, `Up to date with main` comes first and `Land on main` last;
+/// the core names the default branch as it learns it.
+pub(super) fn new_run(rail: &BoardRail, now: f64) -> CheckRun {
     let plan = CheckPlan::of(rail);
     let step = |c: &RailCheck| {
         let kind = match c.kind {
@@ -409,6 +422,14 @@ fn new_run(rail: &BoardRail, now: f64) -> CheckRun {
             CheckKind::Agent => CheckStepKind::Agent,
         };
         CheckStep::pending(&c.id, kind, &c.label(), &c.text)
+    };
+    let checks = plan.commands.iter().chain(&plan.agents).map(|c| step(c));
+    let steps = match plan.lands {
+        true => std::iter::once(super::landing::rebase_step("main"))
+            .chain(checks)
+            .chain([super::landing::land_step("main")])
+            .collect(),
+        false => checks.collect(),
     };
     CheckRun {
         rail: rail.id.clone(),
@@ -418,7 +439,7 @@ fn new_run(rail: &BoardRail, now: f64) -> CheckRun {
             .before
             .filter(|_| !plan.commands.is_empty())
             .map(|b| CheckStep::pending(CheckStep::BEFORE, CheckStepKind::Before, "Before", b)),
-        steps: plan.commands.iter().chain(&plan.agents).map(|c| step(c)).collect(),
+        steps,
         ci: plan.ci.then(|| CiWait::pending(now)),
         end: None,
         ended_at: None,
@@ -431,8 +452,14 @@ fn pass_kind(kind: CheckStepKind) -> Option<PassKind> {
     match kind {
         CheckStepKind::Command => Some(PassKind::Command),
         CheckStepKind::Agent => Some(PassKind::Agent),
-        CheckStepKind::Before => None,
+        CheckStepKind::Before | CheckStepKind::Rebase | CheckStepKind::Land => None,
     }
+}
+
+/// A command or an agent check: what CHECK-016 skips or reuses, and a
+/// landing run runs again when main moves (30 LAND-013).
+pub fn is_check(step: &CheckStep) -> bool {
+    matches!(step.kind, CheckStepKind::Command | CheckStepKind::Agent)
 }
 
 /// CHECK-012, CHECK-016: a run told the commit it checks (none outside a
@@ -441,7 +468,10 @@ fn pass_kind(kind: CheckStepKind) -> Option<PassKind> {
 /// step whose text already passed on this commit, on any rail, has passed,
 /// from that rail (`rail_name` names it). The Before line is skipped when
 /// no command is left to run. CI that passed on this commit has passed
-/// too (CHECK-050); with no commits it's still waited for.
+/// too (CHECK-050); with no commits it's still waited for. 30 LAND-013: a
+/// landing run checks what goes on main, so it skips nothing for want of
+/// commits on this rail (it has its own `nothing to land`), and its first
+/// and last steps are the core's.
 pub fn mark_commit(run: &mut CheckRun, commit: Option<&str>, ticket: &BoardTicket, rail_name: impl Fn(&str) -> String) {
     run.commit = commit.map(str::to_owned);
     if let (Some(commit), Some(ci)) = (commit, run.ci.as_mut()) {
@@ -456,8 +486,8 @@ pub fn mark_commit(run: &mut CheckRun, commit: Option<&str>, ticket: &BoardTicke
         }
     }
     if let Some(commit) = commit {
-        let unchanged = ticket.start_commit.as_deref() == Some(commit);
-        for step in &mut run.steps {
+        let unchanged = ticket.start_commit.as_deref() == Some(commit) && !run.lands();
+        for step in run.steps.iter_mut().filter(|s| is_check(s)) {
             if unchanged {
                 step.state = CheckState::Skipped;
                 step.reason = Some(NO_COMMITS.to_owned());
@@ -599,7 +629,7 @@ fn labels(run: &CheckRun, state: CheckState) -> String {
 /// CHECK-023, CHECK-050: the checks that ran and passed, CI among them,
 /// joined to a ticket's passes on the run's commit and rail, each once,
 /// the oldest going past 100.
-fn add_passes(ticket: &mut BoardTicket, run: &CheckRun) {
+pub(super) fn add_passes(ticket: &mut BoardTicket, run: &CheckRun) {
     let Some(commit) = run.commit.as_deref() else {
         return;
     };
@@ -692,6 +722,9 @@ pub enum RunEnded {
     /// CHECK-021, CHECK-046: the user's, with why, when a check couldn't
     /// run or CI took too long; no try spent.
     NeedsYou(String),
+    /// 30 LAND-014: its commits conflict with main: back to its session
+    /// with this, no try spent.
+    Conflict(super::Retry),
 }
 
 /// What a step of the rails finds a checking ticket to need (CHECK-026).
@@ -858,7 +891,7 @@ fn apply_fixed(run: &mut CheckRun, fixed: &Fixed) {
 }
 
 /// A ticket's rail, when it's on one and checking.
-fn checking<'a>(board: &'a BoardState, ticket_id: &str) -> Option<(&'a BoardTicket, &'a BoardRail)> {
+pub(super) fn checking<'a>(board: &'a BoardState, ticket_id: &str) -> Option<(&'a BoardTicket, &'a BoardRail)> {
     let ticket = board.tickets.get(ticket_id)?;
     if ticket.status != TicketStatus::Checking {
         return None;
@@ -953,7 +986,9 @@ impl Board {
     /// over. Passed, the ticket is done as RAIL-065 says, from its report,
     /// with what ran and passed joined to its passes. Otherwise the run
     /// keeps its end, and the core makes it a failed try or the user's.
-    /// None when the ticket isn't on that run any more.
+    /// None when the ticket isn't on that run any more. A landing run
+    /// whose checks passed ends through `end_landing` instead (30
+    /// LAND-014).
     pub fn end_check_run(&self, project_id: &str, ticket_id: &str, at: f64) -> Option<RunEnded> {
         let now = self.now();
         let mut effects = Effects::default();
@@ -972,7 +1007,11 @@ impl Board {
                     finish_on(board, ticket_id, false, None, now, &mut effects).ok()?;
                     RunEnded::Passed
                 }
-                CheckEnd::CouldntRun => RunEnded::NeedsYou(couldnt_run_reason(&run)),
+                // `run_end` gives neither of landing's own ends: those come
+                // through `end_landing` (30 LAND-014).
+                CheckEnd::CouldntRun | CheckEnd::Conflict | CheckEnd::CouldntLand => {
+                    RunEnded::NeedsYou(couldnt_run_reason(&run))
+                }
                 CheckEnd::CiTooLong => RunEnded::NeedsYou(too_long_reason(&run)),
                 CheckEnd::Failed => RunEnded::Failed(TryFailure::RailChecks(failed_labels(&run))),
             })
@@ -1120,6 +1159,11 @@ impl Board {
                 .map_err(BoardError::Invalid)?;
             let before = rail.clone();
             rail.checks = checks;
+            // 30 LAND-002: a landing rail keeps a command that runs here.
+            if let Some(why) = super::landing::refusal(rail) {
+                *rail = before;
+                return Err(BoardError::Invalid(why.into()));
+            }
             let change = Change {
                 rails: (before != *rail)
                     .then(|| (Some(before), Some(rail.clone())))

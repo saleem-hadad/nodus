@@ -64,7 +64,8 @@ pub(super) struct Checks {
     /// The runs under way.
     running: std::sync::Mutex<HashMap<String, Running>>,
     /// CHECK-014: each project's turn at running commands, fair, so tickets
-    /// take it in the order they became `checking`.
+    /// take it in the order they became `checking`. A landing run holds it
+    /// throughout (30 LAND-013).
     turns: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// CHECK-088: each rail's turn at fixing its setup, so a second fix
     /// reads the Before line the first one wrote.
@@ -72,7 +73,7 @@ pub(super) struct Checks {
 }
 
 impl Checks {
-    fn turn(&self, project_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    pub(super) fn turn(&self, project_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         Arc::clone(lock(&self.turns).entry(project_id.to_owned()).or_default())
     }
 
@@ -293,12 +294,19 @@ impl Nodus {
     /// checks, then, in the project's turn, its Before line and each
     /// command, while CI is read (CHECK-042); once they passed, the wait for
     /// CI (part B); then its end. It stops as soon as the ticket isn't on
-    /// this run any more.
+    /// this run any more. A landing run lands too (30 LAND-013, `land.rs`).
     async fn run_checks(&self, project_id: &str, ticket_id: &str, at: f64) {
         let board = &self.inner.board;
         let Some(dir) = self.check_dir(project_id, ticket_id) else {
             return;
         };
+        let lands = board
+            .ticket(project_id, ticket_id)
+            .and_then(|t| t.check_run)
+            .is_some_and(|r| r.at == at && r.lands());
+        if lands {
+            return self.land_checks(project_id, ticket_id, at, &dir).await;
+        }
         let commit = self.head_commit(&dir).await;
         let Some(run) = board.check_commit(project_id, ticket_id, at, commit.as_deref()) else {
             return;
@@ -319,7 +327,9 @@ impl Nodus {
                 Some(ci) => {
                     let (done, finished) = tokio::sync::oneshot::channel::<()>();
                     let commands = async {
-                        let ran = self.commands_and_setup(project_id, ticket_id, at, &run, &dir).await;
+                        let ran = self
+                            .commands_and_setup(project_id, ticket_id, at, &run, &dir, false)
+                            .await;
                         let _ = done.send(());
                         ran
                     };
@@ -329,7 +339,10 @@ impl Nodus {
                     let (ran, followed) = tokio::join!(commands, ci.follow(prs, save, finished));
                     ran.filter(|()| followed)
                 }
-                None => self.commands_and_setup(project_id, ticket_id, at, &run, &dir).await,
+                None => {
+                    self.commands_and_setup(project_id, ticket_id, at, &run, &dir, false)
+                        .await
+                }
             };
             if ran.is_none() {
                 return;
@@ -346,7 +359,7 @@ impl Nodus {
         // run while CI is waited for. CHECK-022: after a command failed,
         // neither.
         if checks::commands_passed(&run) {
-            let agents = self.run_agents(project_id, ticket_id, at, &run, &dir);
+            let agents = self.run_agents(project_id, ticket_id, at, &run, &dir, None);
             let went_on = match ci.as_mut() {
                 Some(ci) => {
                     self.agents_and_ci(project_id, ticket_id, at, agents, ci, prs, save)
@@ -367,7 +380,17 @@ impl Nodus {
         if self.inner.rails_closed() {
             return;
         }
-        match board.end_check_run(project_id, ticket_id, at) {
+        let ended = board.end_check_run(project_id, ticket_id, at);
+        self.check_run_ended(project_id, ticket_id, ended).await;
+        self.inner.poke_rails(project_id);
+    }
+
+    /// CHECK-020…CHECK-023, 30 LAND-014: what follows a run's end, in the
+    /// rails' step: a done ticket's arrows act; a failed try is retried or
+    /// needs the user; a conflict goes back to its session, no try spent.
+    pub(super) async fn check_run_ended(&self, project_id: &str, ticket_id: &str, ended: Option<RunEnded>) {
+        let board = &self.inner.board;
+        match ended {
             Some(RunEnded::Passed) => self.act_on_outputs(project_id, ticket_id).await,
             Some(RunEnded::Failed(failure)) => {
                 if let Some(ticket) = board.ticket(project_id, ticket_id) {
@@ -375,9 +398,14 @@ impl Nodus {
                 }
             }
             Some(RunEnded::NeedsYou(reason)) => board.ticket_needs_you(project_id, ticket_id, &reason),
+            Some(RunEnded::Conflict(retry)) => {
+                if let Err(err) = self.hand_over(project_id, &retry).await {
+                    let why = format!("Couldn’t start its session: {}", err.message());
+                    board.ticket_needs_you(project_id, ticket_id, &why);
+                }
+            }
             None => {}
         }
-        self.inner.poke_rails(project_id);
     }
 
     /// CHECK-022, CHECK-060: the agent checks, one after another, while CI
@@ -466,18 +494,20 @@ impl Nodus {
     }
 
     /// CHECK-012…CHECK-014, CHECK-088: the run's commands, then the fix of
-    /// its setup when one failed or couldn't run. None once the ticket
-    /// isn't on this run any more.
-    async fn commands_and_setup(
+    /// its setup when one failed or couldn't run. `held` when the run holds
+    /// the project's turn already (a landing run, 30 LAND-013). None once
+    /// the ticket isn't on this run any more.
+    pub(super) async fn commands_and_setup(
         &self,
         project_id: &str,
         ticket_id: &str,
         at: f64,
         run: &CheckRun,
         dir: &Path,
+        held: bool,
     ) -> Option<()> {
-        self.run_commands(project_id, ticket_id, at, run, dir).await?;
-        self.fix_setup(project_id, ticket_id, at, dir).await
+        self.run_commands(project_id, ticket_id, at, run, dir, held).await?;
+        self.fix_setup(project_id, ticket_id, at, dir, held).await
     }
 
     /// CHECK-088: once a run's commands are done and one failed or
@@ -488,7 +518,7 @@ impl Nodus {
     /// couldn't run run again, no try spent. One it was for that still
     /// doesn't pass couldn't run. Claude's run failing changes nothing. At
     /// most once a run. None once the ticket isn't on this run any more.
-    async fn fix_setup(&self, project_id: &str, ticket_id: &str, at: f64, dir: &Path) -> Option<()> {
+    async fn fix_setup(&self, project_id: &str, ticket_id: &str, at: f64, dir: &Path, held: bool) -> Option<()> {
         let board = &self.inner.board;
         let run = board
             .ticket(project_id, ticket_id)?
@@ -507,7 +537,7 @@ impl Nodus {
         let Fixed::Again { steps, .. } = fixed else {
             return Some(());
         };
-        self.run_commands(project_id, ticket_id, at, &again, dir).await?;
+        self.run_commands(project_id, ticket_id, at, &again, dir, held).await?;
         let run = board
             .ticket(project_id, ticket_id)?
             .check_run
@@ -585,12 +615,24 @@ impl Nodus {
 
     /// CHECK-012…CHECK-014: in the project's turn, the Before line, then
     /// every command in the rail's order, even after one fails. A Before
-    /// line that fails means no command runs: each couldn't run. None once
-    /// the ticket isn't on this run any more.
-    async fn run_commands(&self, project_id: &str, ticket_id: &str, at: f64, run: &CheckRun, dir: &Path) -> Option<()> {
+    /// line that fails means no command runs: each couldn't run. `held`
+    /// when the run holds the turn already. None once the ticket isn't on
+    /// this run any more.
+    async fn run_commands(
+        &self,
+        project_id: &str,
+        ticket_id: &str,
+        at: f64,
+        run: &CheckRun,
+        dir: &Path,
+        held: bool,
+    ) -> Option<()> {
         let board = &self.inner.board;
         let turn = self.inner.rails.checks.turn(project_id);
-        let _turn = turn.lock().await;
+        let _turn = match held {
+            true => None,
+            false => Some(turn.lock().await),
+        };
         let ticket = label(board.ticket(project_id, ticket_id)?.number);
         let env = self.env().await;
         let mut set_up = true;

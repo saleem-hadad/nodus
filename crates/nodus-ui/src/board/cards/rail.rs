@@ -1814,6 +1814,14 @@ fn check_rows(tk: &BoardTicket, now: f64, t: &Tokens, window: &mut Window, cx: &
                 .tooltip(native_tooltip_within(step.text.clone().into(), CARD_W))
                 .child("Before")
                 .into_any_element(),
+            // 30 LAND-004: a landing run's own steps, by their labels until
+            // part D draws them.
+            CheckStepKind::Rebase | CheckStepKind::Land => div()
+                .id(ElementId::Name(format!("{key}-label").into()))
+                .text_color(t.text_secondary)
+                .tooltip(native_tooltip_within(step.text.clone().into(), CARD_W))
+                .child(step.label.clone())
+                .into_any_element(),
             CheckStepKind::Command => div()
                 .id(ElementId::Name(format!("{key}-label").into()))
                 .overflow_hidden()

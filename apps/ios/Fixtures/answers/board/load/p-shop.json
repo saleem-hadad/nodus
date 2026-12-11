@@ -121,6 +121,72 @@
       },
       "status": "done",
       "live": false
+    },
+    {
+      "sessionId": "s-21",
+      "x": 0,
+      "y": 440,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765197600000,
+      "rail": "r-release",
+      "ticket": "t-1",
+      "meta": {
+        "sessionId": "s-21",
+        "title": "T-1 Set up the price table",
+        "lastAssistantText": "The price table is in, with a test for each tier.",
+        "messageCount": 8,
+        "createdAt": 1765197600000,
+        "updatedAt": 1765198800000,
+        "transcriptPath": "/Users/example/.claude/projects/s-21.jsonl"
+      },
+      "status": "done",
+      "live": false
+    },
+    {
+      "sessionId": "s-22",
+      "x": 320,
+      "y": 440,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765268100000,
+      "rail": "r-review",
+      "ticket": "t-2",
+      "meta": {
+        "sessionId": "s-22",
+        "title": "T-2 Round each line once",
+        "lastAssistantText": "Each line is rounded once now, and the totals add up.",
+        "messageCount": 8,
+        "createdAt": 1765268100000,
+        "updatedAt": 1765269300000,
+        "transcriptPath": "/Users/example/.claude/projects/s-22.jsonl"
+      },
+      "status": "done",
+      "live": false
+    },
+    {
+      "sessionId": "s-23",
+      "x": 640,
+      "y": 440,
+      "archived": false,
+      "createdByApp": true,
+      "autoMode": true,
+      "createdAt": 1765258800000,
+      "rail": "r-build",
+      "ticket": "t-3",
+      "meta": {
+        "sessionId": "s-23",
+        "title": "T-3 Show the total in the header",
+        "lastAssistantText": "The header shows the basket's total.",
+        "messageCount": 8,
+        "createdAt": 1765258800000,
+        "updatedAt": 1765260000000,
+        "transcriptPath": "/Users/example/.claude/projects/s-23.jsonl"
+      },
+      "status": "done",
+      "live": false
     }
   ],
   "archive": {
@@ -132,5 +198,205 @@
   "sections": [],
   "notes": [],
   "views": [],
-  "ink": []
+  "ink": [],
+  "links": [
+    {
+      "id": "l-1",
+      "from": {
+        "node": "r-build",
+        "x": 0,
+        "y": 0
+      },
+      "to": {
+        "node": "r-review",
+        "x": 0,
+        "y": 0
+      },
+      "color": "graphite",
+      "transfer": "move",
+      "createdAt": 1765011600000
+    },
+    {
+      "id": "l-2",
+      "from": {
+        "node": "r-review",
+        "x": 0,
+        "y": 0
+      },
+      "to": {
+        "node": "r-release",
+        "x": 0,
+        "y": 0
+      },
+      "color": "graphite",
+      "transfer": "move",
+      "createdAt": 1765011600000
+    }
+  ],
+  "rails": [
+    {
+      "id": "r-build",
+      "name": "Building",
+      "x": 0,
+      "y": 520,
+      "w": 286,
+      "h": 470,
+      "mode": "simple",
+      "pace": 2,
+      "processor": "fresh",
+      "createdAt": 1765011600000
+    },
+    {
+      "id": "r-review",
+      "name": "Review",
+      "x": 320,
+      "y": 520,
+      "w": 286,
+      "h": 470,
+      "mode": "simple",
+      "pace": 1,
+      "processor": "fresh",
+      "createdAt": 1765011600000
+    },
+    {
+      "id": "r-release",
+      "name": "Release",
+      "x": 640,
+      "y": 520,
+      "w": 286,
+      "h": 470,
+      "mode": "simple",
+      "pace": 1,
+      "processor": "fresh",
+      "paused": {
+        "why": "you"
+      },
+      "createdAt": 1765011600000
+    }
+  ],
+  "tickets": [
+    {
+      "id": "t-1",
+      "number": 1,
+      "title": "Set up the price table",
+      "brief": "Set up the price table",
+      "source": {
+        "kind": "you"
+      },
+      "rail": "r-release",
+      "status": "done",
+      "since": 1765098000000,
+      "sessions": [
+        "s-21"
+      ],
+      "passed": [
+        "r-build",
+        "r-review",
+        "r-release"
+      ],
+      "doneAt": 1765198800000,
+      "createdAt": 1765098000000
+    },
+    {
+      "id": "t-2",
+      "number": 2,
+      "title": "Round each line once",
+      "brief": "Round each line once",
+      "source": {
+        "kind": "you"
+      },
+      "rail": "r-review",
+      "status": "checking",
+      "since": 1765184400000,
+      "sessions": [
+        "s-22"
+      ],
+      "passed": [
+        "r-build"
+      ],
+      "createdAt": 1765184400000
+    },
+    {
+      "id": "t-3",
+      "number": 3,
+      "title": "Show the total in the header",
+      "brief": "Show the total in the header",
+      "needs": [
+        "t-2"
+      ],
+      "source": {
+        "kind": "you"
+      },
+      "rail": "r-review",
+      "status": "waiting",
+      "since": 1765188000000,
+      "sessions": [
+        "s-23"
+      ],
+      "passed": [
+        "r-build"
+      ],
+      "createdAt": 1765188000000
+    },
+    {
+      "id": "t-4",
+      "number": 4,
+      "title": "Add the CSV export",
+      "brief": "Add the CSV export",
+      "source": {
+        "kind": "you"
+      },
+      "rail": "r-build",
+      "status": "needsYou",
+      "since": 1765265400000,
+      "tries": 2,
+      "reason": "Checks failed: the export test",
+      "sessions": [
+        "s-4"
+      ],
+      "createdAt": 1765265400000
+    },
+    {
+      "id": "t-5",
+      "number": 5,
+      "title": "Email the CSV every Monday",
+      "brief": "Email the CSV every Monday",
+      "needs": [
+        "t-4"
+      ],
+      "source": {
+        "kind": "you"
+      },
+      "rail": "r-build",
+      "status": "waiting",
+      "since": 1765266000000,
+      "createdAt": 1765266000000
+    },
+    {
+      "id": "t-6",
+      "number": 6,
+      "title": "Cap coupons at one a customer",
+      "brief": "Cap coupons at one a customer",
+      "source": {
+        "kind": "you"
+      },
+      "rail": "r-build",
+      "status": "waiting",
+      "since": 1765266600000,
+      "createdAt": 1765266600000
+    },
+    {
+      "id": "t-7",
+      "number": 7,
+      "title": "Write the 2.4 release notes",
+      "brief": "Write the 2.4 release notes",
+      "source": {
+        "kind": "you"
+      },
+      "rail": "r-release",
+      "status": "waiting",
+      "since": 1765269000000,
+      "createdAt": 1765269000000
+    }
+  ]
 }

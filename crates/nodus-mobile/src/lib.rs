@@ -21,7 +21,8 @@
 //! [`form_message`] makes them. A page comes from its machine through
 //! [`Machine::download`] (MOB-142, MOB-194). A session's [`Screen`] reads
 //! the dialog Claude shows in its terminal, with the keys that answer it
-//! (MOB-144…MOB-149).
+//! (MOB-144…MOB-149). A project's rails are read from its board by
+//! [`rails_at_a_glance`] (MOB-180).
 //!
 //! `examples/fake-machine` is a stand-in machine for the app's tests (MOB-197).
 
@@ -32,6 +33,7 @@ use tokio::runtime::Runtime;
 mod chat;
 mod machine;
 mod pairing;
+mod rails;
 mod screen;
 mod shows;
 mod start;
@@ -39,6 +41,7 @@ mod start;
 pub use chat::{ChatReader, queued_line};
 pub use machine::{ConnectionState, Machine, MachineError, MachineListener, MachineStatus, PageFile};
 pub use pairing::{ANOTHER_VERSION, DevicePlatform, PairError, PairTarget, Redeemed, read_pair_link, redeem};
+pub use rails::{RailsError, rails_at_a_glance};
 pub use screen::{Screen, ScreenDialog, ScreenLines, ScreenListener, ScreenOption};
 pub use shows::{ShowError, form_message};
 pub use start::NO_TEXT;

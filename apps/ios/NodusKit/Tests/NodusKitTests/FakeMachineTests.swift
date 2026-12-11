@@ -150,8 +150,8 @@ struct FakeMachineTests {
         let words = try await connection.call("voice:transcribe", Recording(), as: TranscribeResult.self)
         #expect(words == .text("Round the total once, at the end"))
 
-        await #expect(throws: MachineError.Call(channel: "rails:retry", message: "The fake machine has no answer for rails:retry")) {
-            let _: [String] = try await connection.call("rails:retry")
+        await #expect(throws: MachineError.Call(channel: "rails:clear", message: "The fake machine has no answer for rails:clear")) {
+            let _: [String] = try await connection.call("rails:clear")
         }
     }
 

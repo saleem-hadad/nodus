@@ -27,6 +27,7 @@ nodus-tools.workspace = true
 nodus-transcripts.workspace = true
 nodus-updater.workspace = true
 nodus-views.workspace = true
+nodus-visual.workspace = true
 nodus-voice.workspace = true
 notify.workspace = true
 serde.workspace = true

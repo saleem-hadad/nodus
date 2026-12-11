@@ -1212,6 +1212,48 @@ fn needing_you(f: &Fixture, rail_id: &str, brief: &str, session: &str) -> BoardT
     f.board.ticket("p", &t.id).unwrap()
 }
 
+/// RAIL-196: a prompt into a ticket's latest session while it needs the
+/// user makes it working again: once its try is over, on one more try
+/// with its last report gone; while its session waits for them, on the
+/// same try. Another session's prompt doesn't, nor one into the rail's
+/// session of a ticket since dragged off the rail.
+#[tokio::test]
+async fn rail_196_a_prompt_into_its_session_brings_a_ticket_that_needs_you_back() {
+    let f = Fixture::new();
+    let code = rail(&f);
+    let t = needing_you(&f, &code.id, "Fix the footer", A);
+    f.store.update(|s| {
+        let ticket = s.board_mut("p").tickets.get_mut(&t.id).unwrap();
+        ticket.report = Some(serde_json::from_value(json!({ "at": 1, "done": false, "summary": "Stuck." })).unwrap());
+    });
+    f.board.ticket_prompted("p", &t.id, B);
+    assert_eq!(f.board.ticket("p", &t.id).unwrap().status, TicketStatus::NeedsYou);
+    f.board.ticket_prompted("p", &t.id, A);
+    let back = f.board.ticket("p", &t.id).unwrap();
+    assert_eq!(
+        (back.status, back.tries, back.reason, back.report),
+        (TicketStatus::Working, 1, None, None)
+    );
+
+    // Its session waiting for the user mid-turn (RAIL-062, RAIL-195).
+    f.store
+        .update(|s| s.board_mut("p").tickets.get_mut(&t.id).unwrap().tries = 2);
+    f.board.ticket_session_waiting("p", &t.id, true);
+    f.board.ticket_prompted("p", &t.id, A);
+    let answered = f.board.ticket("p", &t.id).unwrap();
+    assert_eq!(
+        (answered.status, answered.tries, answered.reason),
+        (TicketStatus::Working, 2, None)
+    );
+
+    // TICKET-032: the rails leave a loose ticket's old session alone.
+    let loose = needing_you(&f, &code.id, "Sync", B);
+    f.store
+        .update(|s| s.board_mut("p").tickets.get_mut(&loose.id).unwrap().rail = String::new());
+    f.board.ticket_prompted("p", &loose.id, B);
+    assert_eq!(f.board.ticket("p", &loose.id).unwrap().status, TicketStatus::NeedsYou);
+}
+
 /// RAIL-171: another session marks a ticket that needs the user done, as
 /// Mark done does, with the report it gives: its summary and pull requests
 /// on the ticket's results, and its send_to picking the arrows that act.

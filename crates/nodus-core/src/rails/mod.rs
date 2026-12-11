@@ -98,6 +98,23 @@ struct Signal {
     /// so a prompt that comes before the step (a session the pool resumed
     /// at once, SRV-230) can't take it away.
     failure: Option<TurnError>,
+    /// RAIL-195: whether a turn that ended (`done`) asked the user a form's
+    /// questions, taken as it ended, as `failure` is.
+    asked: bool,
+    /// RAIL-196: a live prompt that started a turn, rather than a status:
+    /// the ticket the session works on, needing the user, works again.
+    prompted: bool,
+}
+
+/// RAIL-195: the board tool whose form asks the user, as Claude Code names
+/// it in hooks.
+const ASK_TOOL: &str = "mcp__nodus__ask";
+
+/// RAIL-195: whether a turn's last words hold a form (a `questions` fence).
+fn asks_in_words(words: &str) -> bool {
+    nodus_visual::split_fences(words)
+        .iter()
+        .any(|s| matches!(s, nodus_visual::Segment::Questions(_)))
 }
 
 /// What the core keeps in memory for rails.
@@ -122,6 +139,9 @@ pub(crate) struct Rails {
     /// RAIL-085: each session's last `StopFailure`, until its next `Stop`
     /// or prompt.
     failures: Mutex<HashMap<String, KeptFailure>>,
+    /// RAIL-195: the sessions whose turn under way asked the user a form's
+    /// questions, until it ends or their next prompt.
+    asked: Mutex<HashSet<String>>,
     /// RAIL-090…RAIL-093: the account's usage limit.
     limits: limits::Limits,
     /// Sessions whose process is on its way: waiting for their worktree's
@@ -312,6 +332,8 @@ impl Inner {
     /// ticket (its brain, or its one session between tickets) whose turn
     /// stopped at the usage limit pauses the rails.
     pub(crate) fn rail_status(self: &Arc<Self>, session_id: &str, status: SessionStatus, live: bool) {
+        // RAIL-195: taken as the turn ends, for any session.
+        let asked = status == SessionStatus::Done && lock(&self.rails.asked).remove(session_id);
         let found = self.store.read(|state| {
             let project_id = state.project_id_for_session(session_id)?;
             let node = state.board(project_id)?.nodes.get(session_id)?;
@@ -350,6 +372,34 @@ impl Inner {
             status,
             live,
             failure,
+            asked,
+            prompted: false,
+        });
+        self.poke_rails(&project_id);
+    }
+
+    /// RAIL-196: a live prompt started a turn of a session working on a
+    /// ticket: the user's, typed into its chat or terminal, or anything
+    /// else delivered to it. Its board's next step reads it, in order, for
+    /// the ticket the session works on.
+    fn rail_prompted(self: &Arc<Self>, session_id: &str) {
+        let found = self.store.read(|state| {
+            let project_id = state.project_id_for_session(session_id)?;
+            let ticket = state.board(project_id)?.nodes.get(session_id)?.ticket()?;
+            Some((project_id.to_owned(), ticket))
+        });
+        let Some((project_id, ticket)) = found else {
+            return;
+        };
+        lock(&self.rails.signals).push(Signal {
+            project_id: project_id.clone(),
+            session_id: session_id.to_owned(),
+            ticket,
+            status: SessionStatus::Working,
+            live: true,
+            failure: None,
+            asked: false,
+            prompted: true,
         });
         self.poke_rails(&project_id);
     }
@@ -359,10 +409,14 @@ impl Inner {
     /// makes the turn that ticket's (`Board::turn_started`). A live one the
     /// Stop hook handed over (16 QUEUE-006) came with no `done` before it,
     /// so the turn it follows is read as ended then, for the ticket that
-    /// turn worked on (RAIL-064).
+    /// turn worked on (RAIL-064). Any other live prompt is read for the
+    /// ticket the session works on (RAIL-196).
     pub(crate) fn rail_turn_started(self: &Arc<Self>, session_id: &str, payload: &Value, live: bool) {
         let prompt = payload.get("prompt").and_then(Value::as_str).unwrap_or_default();
         let Some((project_id, before)) = self.board.turn_started(session_id, prompt) else {
+            if live {
+                self.rail_prompted(session_id);
+            }
             return;
         };
         let handed_over = payload.get("nodusQueued").and_then(Value::as_bool) == Some(true);
@@ -377,6 +431,8 @@ impl Inner {
                 status: SessionStatus::Done,
                 live: true,
                 failure: None,
+                asked: false,
+                prompted: false,
             });
         }
         self.poke_rails(&project_id);
@@ -385,8 +441,10 @@ impl Inner {
     /// RAIL-085: a hook from a session's own thread (not an agent's), before
     /// the status machine takes it: a `StopFailure` is kept for its turn's
     /// end, with whether the session goes on by itself after it (16
-    /// QUEUE-015); a `Stop` or a prompt forgets the last one. RAIL-091: a
-    /// status line's usage limits are kept.
+    /// QUEUE-015); a `Stop` or a prompt forgets the last one. RAIL-195: a
+    /// turn that calls `ask`, or whose `Stop` ends on a `questions` fence,
+    /// asked the user, until its end; a prompt starts a turn that hasn't.
+    /// RAIL-091: a status line's usage limits are kept.
     pub(crate) fn turn_hook(&self, event: &str, session_id: &str, payload: &Value, goes_on: bool) {
         let text = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
         match event {
@@ -403,8 +461,18 @@ impl Inner {
                 };
                 lock(&self.rails.failures).insert(session_id.to_owned(), kept);
             }
-            "Stop" | "UserPromptSubmit" => {
+            "PreToolUse" if text("tool_name") == ASK_TOOL => {
+                lock(&self.rails.asked).insert(session_id.to_owned());
+            }
+            "Stop" => {
                 lock(&self.rails.failures).remove(session_id);
+                if asks_in_words(&text("last_assistant_message")) {
+                    lock(&self.rails.asked).insert(session_id.to_owned());
+                }
+            }
+            "UserPromptSubmit" => {
+                lock(&self.rails.failures).remove(session_id);
+                lock(&self.rails.asked).remove(session_id);
             }
             _ => {}
         }

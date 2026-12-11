@@ -294,6 +294,8 @@ pub(crate) struct Inner {
     pub(crate) views: Views,
     pub(crate) notify: Notify,
     pub(crate) updater: Arc<Updater>,
+    /// Edge builds (spec 30 part E).
+    pub(crate) edge: Arc<crate::edge::Edge>,
     /// The actions rail's buttons (05).
     pub(crate) actions: Actions,
     /// The xAI key and transcribing recordings (05).
@@ -508,6 +510,11 @@ impl Nodus {
                     .unwrap_or_else(|| Arc::new(RealSystem::new(std::env::current_exe().unwrap_or_default()))),
                 sink,
             );
+            let edge = crate::edge::Edge::new(
+                Arc::new(crate::edge::CoreEdgeHost(core.clone())),
+                Arc::clone(&runner),
+                &config.user_data,
+            );
             Inner {
                 store: Arc::clone(&store),
                 board,
@@ -527,6 +534,7 @@ impl Nodus {
                 views,
                 notify,
                 updater,
+                edge,
                 actions: Actions::new(Arc::clone(&store)),
                 voice: match &config.voice_url {
                     Some(url) => Voice::new(Arc::clone(&store), Arc::clone(&secrets))
@@ -608,6 +616,11 @@ impl Nodus {
         ));
         // PLAT-010 step 7.
         nodus.inner.updater.start();
+        // 30 EDGE-004: and edge builds, while they're on.
+        nodus
+            .inner
+            .runtime
+            .spawn(crate::edge::follow(Arc::downgrade(&nodus.inner.edge)));
         Ok(nodus)
     }
 
@@ -691,6 +704,11 @@ impl Nodus {
     /// `window.api.settings`.
     pub fn settings(&self) -> SettingsApi<'_> {
         SettingsApi { nodus: self }
+    }
+
+    /// `window.api.edge`: edge builds (spec 30 part E).
+    pub fn edge(&self) -> crate::EdgeApi<'_> {
+        crate::EdgeApi { nodus: self }
     }
 
     /// `window.api.projects`.
@@ -880,6 +898,15 @@ impl Nodus {
         if truthy(patch.get("autoUpdate")) {
             let updater = Arc::clone(&self.inner.updater);
             self.inner.runtime.spawn(async move { updater.check(false).await });
+        }
+        if patch.get("edgeBuilds").is_some() {
+            self.inner.edge.settings_changed();
+            // 30 EDGE-003: turned off, releases are looked for again.
+            let settings = self.inner.store.read(|state| state.settings.clone());
+            if !settings.edge_builds.on && settings.auto_update {
+                let updater = Arc::clone(&self.inner.updater);
+                self.inner.runtime.spawn(async move { updater.check(false).await });
+            }
         }
     }
 

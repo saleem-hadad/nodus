@@ -11,6 +11,7 @@
 //! {"cmd":"core","method":"edge.status"}              edge builds as the core has them (30); "edge.size"
 //!                                                  the edge folder's bytes
 //! {"cmd":"menu","command":"settings"}               a menu command, as the menu sends it
+//! {"cmd":"settings","section":"Privacy"}          Settings, open at a section, by its label
 //! {"cmd":"action","name":"nodus::ZoomIn"}            a GPUI action by name (a menu item's)
 //! {"cmd":"key","keystroke":"cmd-o"}                 a keystroke through GPUI
 //! {"cmd":"key-up","keystroke":"l"}                 that key coming up (a key held: key, wait, key-up)
@@ -112,6 +113,10 @@
 //!                                                  them while driven): {urls}
 //! {"cmd":"whats-new","seen":"1.0.15"}              What's new with the slides since that version
 //!                                                  (every slide without "seen"): {slides}
+//! {"cmd":"usage-note"}                             the note about counting (29 USAGE-190): {due,
+//!                                                  open, told (the core heard it was seen),
+//!                                                  visible (the window, as the OS has it), boxes:
+//!                                                  {card, counted, turnOff, ok}} (points)
 //! {"cmd":"terminal","action":"open",…}                the terminal's windows (terminal::driver)
 //! {"cmd":"views"}                                   views' frames: live or snapshot, and why
 //! {"cmd":"native-click","x":500,"y":300}            a click AppKit routes (into a page, or GPUI);
@@ -325,6 +330,26 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
             });
             Ok(json!({ "slides": count }))
         }
+        "settings" => {
+            let label = command.get("section").and_then(Value::as_str).unwrap_or_default();
+            let section = crate::settings::Section::ALL
+                .into_iter()
+                .find(|s| s.label().eq_ignore_ascii_case(label))
+                .ok_or_else(|| format!("no section {label}"))?;
+            cx.update(|cx| {
+                if let Some(shell) = window::main_shell(cx) {
+                    let state = shell.read(cx).state.clone();
+                    state.update(cx, |s, cx| s.open_settings_at(section, cx));
+                }
+            });
+            Ok(Value::Null)
+        }
+        "usage-note" => with_window(cx, |window, cx| {
+            let shell = window::main_shell(cx).ok_or("no main window")?;
+            let shell = shell.read(cx);
+            let counting = shell.state.read(cx).settings.as_ref().map(|s| s.count_usage);
+            Ok::<_, String>(shell.usage_note.report(counting, window))
+        })?,
         "opened" => {
             let urls = cx.update(|cx| {
                 cx.try_global::<crate::servers::OpenedUrls>()

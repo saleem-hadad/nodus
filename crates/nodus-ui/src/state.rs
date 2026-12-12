@@ -960,6 +960,10 @@ pub fn merge_settings(settings: &mut AppSettings, patch: &SettingsPatch) {
     if let Some(v) = &patch.edge_builds {
         settings.edge_builds = v.clone();
     }
+    // 29 USAGE-002
+    if let Some(v) = patch.count_usage {
+        settings.count_usage = v;
+    }
     settings.merge_session_choice(patch);
 }
 

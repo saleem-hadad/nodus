@@ -367,7 +367,7 @@ CSS keyword easings used in this domain: `ease` = `cubic-bezier(0.25, 0.1, 0.25,
 ### Settings dialog
 
 - **UI-116 Opening.** Settings opens from the app menu's Settings… (⌘, / Ctrl+,) on any route.
-- **UI-117 Dialog frame.** Settings is a 680×540px Modal (never taller than the window less 48px): a 188px sidebar on `--bg-sunken` with the title `Settings` over the sections `Appearance`, `Board`, `Capture & Voice`, `Notifications`, `Updates`, `Servers` (added after 1.0.12, UI-315), and beside it the section on show, under a fixed header (the section's name and Close) in a body that scrolls when it doesn't fit. A section's rows sit in boxes (`--bg-sunken`, 0.5px `--border`, radius 10) with a hairline between rows; a group's label, when it has one, sits above its box. Changed after 1.0.10: it was one 440px column of every group.
+- **UI-117 Dialog frame.** Settings is a 680×540px Modal (never taller than the window less 48px): a 188px sidebar on `--bg-sunken` with the title `Settings` over the sections `Appearance`, `Board`, `Capture & Voice`, `Notifications`, `Updates`, `Servers` (added after 1.0.12, UI-315), `Privacy` (added after 1.0.63, UI-350), and beside it the section on show, under a fixed header (the section's name and Close) in a body that scrolls when it doesn't fit. A section's rows sit in boxes (`--bg-sunken`, 0.5px `--border`, radius 10) with a hairline between rows; a group's label, when it has one, sits above its box. Changed after 1.0.10: it was one 440px column of every group.
 - **UI-307 Sections.** Clicking a section in the sidebar shows it, scrolled to its top; the selected one has `--bg-selected` and an `--accent` icon. Settings opens at the section shown last (Appearance the first time), at Capture & Voice for the `voice-settings` menu command (a voice prompt found no key: the mic's Settings, CAP-159) and at Updates for `update-settings` (Check for Updates…, UPD-079); either switches an open dialog to its section. A 7px dot follows a section's name while something waits there: `--accent` on Updates when an update is ready, `--status-waiting` on Capture & Voice while the capture shortcut needs Accessibility (UI-133).
 - **UI-118 Reload on open.** Opening Settings re-reads the settings from the core.
 - **UI-119 Focus in and back.** Opening Settings moves keyboard focus into the dialog (the panel itself, with no ring); closing it returns focus to whatever had it before (often a terminal).
@@ -406,6 +406,7 @@ CSS keyword easings used in this domain: `ease` = `cubic-bezier(0.25, 0.1, 0.25,
 - **UI-150 Auto-update row.** Unless the state is `off`: `Download updates automatically` / `They install when you quit Nodus. Sessions keep running.` (Mac) or `They install when you choose Restart to Update, which stops the sessions.` (elsewhere), bound to `settings.autoUpdate`.
 - **UI-151 Download link on error.** In state `error` a hint shows `You can also download the latest version yourself.` with `download the latest version` linking to `https://github.com/saleem-hadad/nodus/releases/latest`.
 - **UI-152 Links open in the browser.** Links in Settings open in the default web browser, never in the app.
+- **UI-350 Privacy.** Section `Privacy` (shield icon), after `Servers` and before `Phones` (29 USAGE-200): one row, `Count which features get used` / `Which features, the app version and OS. Never what you type, your code, files or names.`, bound to `settings.countUsage`, its switch the section's one tab stop; under the box, a `What’s counted` link (10px above, as UI-151's) that opens `docs/usage.md` on GitHub. With `DO_NOT_TRACK` set (29 USAGE-003), the switch shows off and disabled, the row doesn't toggle and isn't a tab stop, and the hint is `Off because DO_NOT_TRACK is set.` (USAGE-201). Added after 1.0.63 (T-225).
 
 ### Modal
 
@@ -1311,6 +1312,7 @@ Risks:
 - [x] UI-150 Auto-update row
 - [x] UI-151 Download link on error
 - [x] UI-152 Links open in the browser
+- [x] UI-350 Privacy (added after 1.0.63)
 - [x] UI-153 Modal frame
 - [x] UI-154 Modal enter
 - [x] UI-155 Modal Escape

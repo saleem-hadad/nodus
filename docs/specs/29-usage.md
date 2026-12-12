@@ -1,6 +1,6 @@
 # 29 · Usage
 
-Parts A and D are built (T-223, T-224); parts B and C aren't yet (T-225 to T-228), so nothing is recorded but `app_daily` and nothing is sent, since the note never shows. Nodus counts which of its features get used, so we can see what people rely on and what hardly anyone touches, without sending anything anyone typed, said or made. Counts go to PostHog's EU cloud. A PostHog dashboard and a **Feature usage** view on the board read them, and a feature hardly anyone tries becomes an idea ticket.
+Parts A, C and D are built (T-223, T-225, T-224); part B isn't yet (T-226 to T-228), so nothing is recorded but `app_daily`, sent once the note has been on screen. Nodus counts which of its features get used, so we can see what people rely on and what hardly anyone touches, without sending anything anyone typed, said or made. Counts go to PostHog's EU cloud. A PostHog dashboard and a **Feature usage** view on the board read them, and a feature hardly anyone tries becomes an idea ticket.
 
 Counting is on by default. A note in the corner of the board says so the first time, with **Turn off** right there, and nothing leaves the machine before that note has been on screen. Settings › Privacy has the switch, `DO_NOT_TRACK` turns it off, and so does every build that isn't a release.
 
@@ -40,7 +40,7 @@ Paths in part B are relative to `crates/nodus-ui/src` unless they name a crate. 
 ### The install id
 
 - **USAGE-008** The install id is a random UUID v4 (lowercase, with hyphens), kept as `usage.installId` (USAGE-015). It's made the first time an event is recorded with none, and it's every event's `distinct_id`. It's made from nothing about the machine, the user or their accounts. There's no separate Reset: turning counting off deletes it, and turning it on again starts a new one.
-- **USAGE-009** **Turning off**, by the switch or the note's **Turn off**: `countUsage` becomes `false`; the queue file is deleted and the events held in memory are dropped; `usage.installId` and `usage.day` are deleted; the once-a-minute memory is cleared. `noticeSeenAt` and `lastDaily` stay, so the note doesn't come back. Nothing is sent to say it was turned off.
+- **USAGE-009** **Turning off**, by the switch or the note's **Turn off**: `countUsage` becomes `false`; the queue file is deleted and the events held in memory are dropped; `usage.installId` and `usage.day` are deleted; the once-a-minute memory is cleared. `noticeSeenAt`, `noteClosedAt` and `lastDaily` stay. Nothing is sent to say it was turned off.
 
 ### The queue and the sender
 
@@ -66,9 +66,10 @@ Paths in part B are relative to `crates/nodus-ui/src` unless they name a crate. 
 
 ### state.json
 
-- **USAGE-015** State gains a top-level `usage`, left out while it's empty: `{ installId?, noticeSeenAt?, lastDaily?, day? }`.
+- **USAGE-015** State gains a top-level `usage`, left out while it's empty: `{ installId?, noticeSeenAt?, noteClosedAt?, lastDaily?, day? }`.
   - `installId`: USAGE-008.
   - `noticeSeenAt`: when the note was first on screen (ms), USAGE-191.
+  - `noteClosedAt`: when the note was answered with **OK** or **Turn off** (ms), USAGE-192.
   - `lastDaily`: the local date `app_daily` was last recorded for, `YYYY-MM-DD`.
   - `day`: `{ date, openMs, prompts }`: the local date the app was last open, how long it's been open that day (ms) and how many prompts were sent that day (USAGE-031, USAGE-032). Saved at most once a minute and as the app quits.
 - **USAGE-016** **Both ways.** `settings.countUsage` and `usage` are both optional. Rust versions from 1.0.0 keep them, untouched, through `extra` (`AppSettings.extra`, `State.extra`). 0.9.4 drops both (PLAT-063 normalizes settings, and it drops top-level fields it doesn't know), so after a trip back to it, counting is on again with a new id and the note shows once more. A test loads a 0.9.4-shaped `state.json`, writes it back with no new keys, then sets both and reads them back.
@@ -78,6 +79,7 @@ Paths in part B are relative to `crates/nodus-ui/src` unless they name a crate. 
 - **USAGE-020** `UsageApi` on `Nodus` (`nodus.usage()`):
   - `record(feature, via, kind?, by, board)`: one `feature_used` (part B), subject to USAGE-001, USAGE-007 and USAGE-012. A `via` or `kind` part B doesn't list for the feature isn't recorded (and fails a debug build);
   - `notice_seen()`: the note has been on screen (USAGE-191);
+  - `note_closed()`: the note was answered, **OK** or **Turn off** (USAGE-192);
   - `prompted()`: a prompt the core doesn't send itself, for USAGE-032;
   - `state()`, what the UI reads (`UsageState`): `on`; `do_not_track`; and `note_due` (USAGE-190). It waits for the login shell's environment.
   Turning the switch goes through settings (USAGE-002), and the core does USAGE-008 or USAGE-009 as `countUsage` changes.
@@ -224,9 +226,9 @@ Paths in part B are relative to `crates/nodus-ui/src` unless they name a crate. 
 
 ### The note
 
-- **USAGE-190** The note is due when counting is on (USAGE-001) and `usage.noticeSeenAt` isn't set: on a new install, and on the first launch of the update that brings counting. It waits for the What's new card (06 UPD-096) to close. It sits at the bottom right of the board window, clear of the bottom bar: a small card saying `Nodus counts which features get used, never what you type, your code or your files.`, with **What's counted**, **Turn off** and **OK**. It stays until **Turn off** or **OK**, across launches.
-- **USAGE-191** Once it has been drawn in a visible window, the UI calls `notice_seen()`: `noticeSeenAt` is set, and sending can start (USAGE-007).
-- **USAGE-192** **What's counted** opens `https://github.com/saleem-hadad/nodus/blob/main/docs/usage.md` and leaves the note up. **Turn off** turns counting off (USAGE-009) and closes it. **OK** closes it. Neither brings it back.
+- **USAGE-190** The note is due when counting is on (USAGE-001) and it hasn't been answered (`usage.noteClosedAt` isn't set): on a new install, on the first launch of the update that brings counting, and when counting is turned on before it was answered. The UI asks at launch and again once the switch has changed. It waits for the What's new card (06 UPD-096) to close, its exit too, and hides at once while the switch is off. It sits at the bottom right of the window, 16 px in; on a board, 12 px above the minimap, which keeps it clear of the bottom bar at any width. It rises in as What's new does (8 px and a fade, `--dur-med`) and sinks back once answered (15 MOTION-011): a small card on `--bg-elevated` saying `Nodus counts which features get used, never what you type, your code or your files.`, with **What's counted**, **Turn off** and **OK**. It stays until **Turn off** or **OK**, across launches.
+- **USAGE-191** Once it has been drawn in a window the OS says is visible (not minimized, covered or on a sleeping display), the UI calls `notice_seen()`: `noticeSeenAt` is set, and sending can start (USAGE-007). A note seen but not answered is due again at the next launch.
+- **USAGE-192** **What's counted** (an accent link) opens `https://github.com/saleem-hadad/nodus/blob/main/docs/usage.md` and leaves the note up. **Turn off** turns counting off (USAGE-009) through the settings, as the switch does, and closes it. **OK** closes it. **Turn off** and **OK** are plain buttons of the same weight, and both call `note_closed()`, so neither brings it back, even when counting is turned on again.
 
 ### Settings › Privacy
 
@@ -245,7 +247,7 @@ Paths in part B are relative to `crates/nodus-ui/src` unless they name a crate. 
 These entries change as the parts land, each in the commit that changes the code:
 - 01: `countUsage` in the settings, and `usage` at the top of `state.json` (both kept through `extra`, USAGE-016).
 - 06: `release.yml` passes `NODUS_POSTHOG_KEY` to the app's build steps only (USAGE-004).
-- 08: Settings has a Privacy section (USAGE-200).
+- 08: Settings has a Privacy section (USAGE-200, UI-350).
 
 ## Where this spec differs from the plan
 
@@ -257,6 +259,8 @@ The plan's paths and names were checked against main on 2026-12-11. What moved o
 - The capture panel's voice is `capture/panel.rs` `press_mic`, not `Mic::record`.
 - Settings already has seven sections (Phones is the seventh, when shown), so Privacy goes after Servers and before Phones.
 - `app_daily`'s day counts need `usage.day`, besides the plan's `installId`, `noticeSeenAt` and `lastDaily`.
+- The note keeps its answer, `usage.noteClosedAt` (T-225), so one seen but not answered shows again at the next launch, as "It stays until Turn off or OK, across launches" says; `noticeSeenAt` only lets sending start.
+- On a board the note sits above the minimap rather than covering it, which keeps it clear of the bar at any window width.
 
 ## Not covered yet
 

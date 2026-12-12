@@ -1,7 +1,7 @@
 //! The Settings dialog (`SettingsDialog.tsx`, `SettingsDialog.css`;
 //! UI-116…UI-152): a sidebar of sections (Appearance, Board, Capture &
-//! Voice, Notifications, Updates, Servers, and Phones on a Mac) beside the
-//! one on show.
+//! Voice, Notifications, Updates, Servers, Privacy, and Phones on a Mac)
+//! beside the one on show.
 //!
 //! The voice key (05) and the update status (06) come from the core; the
 //! capture shortcut state (07) comes with the capture panel track, and until
@@ -75,18 +75,21 @@ pub enum Section {
     Updates,
     /// The Nodus servers this app connects to (SRV-165).
     Servers,
+    /// Counting which features get used (29 USAGE-200).
+    Privacy,
     /// The phones paired with this Mac, and the pairing QR (27 MOB-050).
     Phones,
 }
 
 impl Section {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Appearance,
         Self::Board,
         Self::CaptureVoice,
         Self::Notifications,
         Self::Updates,
         Self::Servers,
+        Self::Privacy,
         Self::Phones,
     ];
 
@@ -102,7 +105,7 @@ impl Section {
 
     /// The sections down the sidebar, with Phones or without.
     fn offered(phones: bool) -> &'static [Self] {
-        if phones { &Self::ALL } else { &Self::ALL[..6] }
+        if phones { &Self::ALL } else { &Self::ALL[..7] }
     }
 
     pub fn label(self) -> &'static str {
@@ -113,6 +116,7 @@ impl Section {
             Self::Notifications => "Notifications",
             Self::Updates => "Updates",
             Self::Servers => "Servers",
+            Self::Privacy => "Privacy",
             Self::Phones => "Phones",
         }
     }
@@ -125,6 +129,7 @@ impl Section {
             Self::Notifications => Icon::Bell,
             Self::Updates => Icon::Download,
             Self::Servers => Icon::Server,
+            Self::Privacy => Icon::Shield,
             Self::Phones => Icon::Smartphone,
         }
     }
@@ -175,6 +180,9 @@ pub struct SettingsDialog {
     edge_error: Option<String>,
     /// A build's clock, ticking while Updates shows it.
     edge_tick: Option<gpui::Task<()>>,
+    /// Whether counting is on and `DO_NOT_TRACK` is set, once the core has
+    /// read the login shell's environment (29 USAGE-201).
+    usage: Option<nodus_core::usage::UsageState>,
     serial: usize,
 }
 
@@ -201,6 +209,8 @@ struct Stops {
     edge_project: FocusHandle,
     edge_build: FocusHandle,
     edge_remove: FocusHandle,
+    /// Privacy's switch (29 USAGE-200).
+    privacy: FocusHandle,
     /// Servers: Connect to Server…, then each server's Show Projects… and
     /// Disconnect, by its id.
     connect: FocusHandle,
@@ -247,6 +257,16 @@ impl SettingsDialog {
             });
         })
         .detach();
+        // 29 USAGE-201: whether DO_NOT_TRACK holds the switch off.
+        let usage = nodus.clone();
+        cx.spawn(async move |this, cx| {
+            let state = usage.usage().state().await;
+            let _ = this.update(cx, |d, cx| {
+                d.usage = Some(state);
+                cx.notify();
+            });
+        })
+        .detach();
         // 30 EDGE-001: whether edge builds are offered, looked at afresh;
         // changes arrive as events.
         let edge_state = state.clone();
@@ -277,6 +297,7 @@ impl SettingsDialog {
             edge_project: cx.focus_handle(),
             edge_build: cx.focus_handle(),
             edge_remove: cx.focus_handle(),
+            privacy: cx.focus_handle(),
             connect: cx.focus_handle(),
             servers: Vec::new(),
         };
@@ -301,6 +322,7 @@ impl SettingsDialog {
             edge_removing: false,
             edge_error: None,
             edge_tick: None,
+            usage: None,
             serial: 0,
         }
     }
@@ -436,6 +458,7 @@ impl SettingsDialog {
                 }
                 stops.push(self.stops.connect.clone());
             }
+            Section::Privacy if loaded && !self.do_not_track() => stops.push(self.stops.privacy.clone()),
             #[cfg(target_os = "macos")]
             Section::Phones => stops.extend(self.phones.iter().flat_map(|pane| pane.read(cx).stops())),
             _ => {}
@@ -517,6 +540,7 @@ impl Render for SettingsDialog {
             Section::Notifications => self.notifications(&s, &ctx),
             Section::Updates => self.updates(&s, &ctx, update_status.as_ref(), window, cx),
             Section::Servers => self.servers(&ctx, cx),
+            Section::Privacy => self.privacy(&s, &ctx),
             Section::Phones => self.phones(&ctx),
         };
 
@@ -1240,6 +1264,56 @@ impl SettingsDialog {
 }
 
 impl SettingsDialog {
+    /// USAGE-201: `DO_NOT_TRACK` is set, here or in the login shell.
+    fn do_not_track(&self) -> bool {
+        self.usage.is_some_and(|u| u.do_not_track)
+    }
+
+    /// Privacy (29 USAGE-200, USAGE-201): the switch for counting, and What's
+    /// counted. `DO_NOT_TRACK` holds the switch off, greyed out.
+    fn privacy(&self, s: &AppSettings, ctx: &Ctx) -> Vec<AnyElement> {
+        let t = ctx.t;
+        let do_not_track = self.do_not_track();
+        let held = Ctx {
+            t,
+            loaded: ctx.loaded && !do_not_track,
+            update: ctx.update.clone(),
+        };
+        vec![
+            group(
+                None,
+                vec![
+                    switch_row(
+                        "count-usage",
+                        "Count which features get used",
+                        Some(privacy_hint(do_not_track).into()),
+                        s.count_usage,
+                        &self.stops.privacy,
+                        |v| SettingsPatch {
+                            count_usage: Some(v),
+                            ..SettingsPatch::default()
+                        },
+                        &held,
+                    )
+                    .into_any_element(),
+                ],
+                true,
+                t,
+            )
+            .into_any_element(),
+            // USAGE-192: docs/usage.md, in the browser.
+            hint_el(
+                action_link("usage-counted", "What’s counted", t, |_, cx| {
+                    crate::servers::open_url(crate::shell::usage_note::USAGE_URL, cx);
+                }),
+                t,
+            )
+            .mt(px(10.))
+            .px(px(2.))
+            .into_any_element(),
+        ]
+    }
+
     /// SRV-200: **Update server** for a server older than the app, with how
     /// it's going once pressed, until it's back on the new version.
     fn update_server_row(&self, server: &nodus_domain::ServerInfo, t: Tokens, cx: &App) -> Option<AnyElement> {
@@ -1634,6 +1708,15 @@ fn action_link(
         .into_any_element()
 }
 
+/// USAGE-200, USAGE-201: the counting switch's hint.
+fn privacy_hint(do_not_track: bool) -> &'static str {
+    if do_not_track {
+        "Off because DO_NOT_TRACK is set."
+    } else {
+        "Which features, the app version and OS. Never what you type, your code, files or names."
+    }
+}
+
 /// UI-148: the update status, as the Updates row's hint.
 pub fn update_text(state: &UpdateState) -> Option<String> {
     match state {
@@ -1700,12 +1783,16 @@ mod tests {
         assert_eq!(Section::Board.step(1), Section::CaptureVoice);
         assert_eq!(Section::Updates.step(-1), Section::Notifications);
         assert_eq!(Section::Updates.step(1), Section::Servers);
-        // 27 MOB-050: Phones comes after Servers, where it's shown.
+        // 29 USAGE-200: Privacy is the seventh, after Servers.
+        assert_eq!(Section::Servers.step(1), Section::Privacy);
+        assert_eq!(Section::shown()[6], Section::Privacy);
+        assert_eq!(Section::Privacy.label(), "Privacy");
+        // 27 MOB-050: Phones comes after Privacy, where it's shown.
         if Section::shown().contains(&Section::Phones) {
-            assert_eq!(Section::Servers.step(1), Section::Phones);
+            assert_eq!(Section::Privacy.step(1), Section::Phones);
             assert_eq!(Section::Phones.step(1), Section::Phones);
         } else {
-            assert_eq!(Section::Servers.step(1), Section::Servers);
+            assert_eq!(Section::Privacy.step(1), Section::Privacy);
         }
     }
 
@@ -1729,6 +1816,15 @@ mod tests {
             Section::shown().contains(&Section::Phones),
             offered_in(cfg!(debug_assertions), flag.as_deref())
         );
+    }
+
+    #[test]
+    fn usage_201_says_why_do_not_track_holds_the_switch_off() {
+        assert_eq!(
+            privacy_hint(false),
+            "Which features, the app version and OS. Never what you type, your code, files or names."
+        );
+        assert_eq!(privacy_hint(true), "Off because DO_NOT_TRACK is set.");
     }
 
     #[test]

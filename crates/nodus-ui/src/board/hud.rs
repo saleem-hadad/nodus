@@ -23,7 +23,7 @@ use crate::theme::{self, fonts, motion};
 
 /// The minimap's size (`style={{ width: 176, height: 118 }}`).
 const MINIMAP_W: f32 = 176.0;
-const MINIMAP_H: f32 = 118.0;
+pub(crate) const MINIMAP_H: f32 = 118.0;
 
 /// One of the zoom pill's buttons (`.board-control`).
 fn control(

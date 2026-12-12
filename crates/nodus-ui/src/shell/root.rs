@@ -19,8 +19,9 @@ use crate::projects::rail::ProjectRail;
 use crate::servers::ServersDialog;
 use crate::settings::SettingsDialog;
 use crate::shell::title_bar::{new_project_button, title_bar};
+use crate::shell::usage_note::UsageNoteSlot;
 use crate::shell::whats_new::WhatsNewSlot;
-use crate::state::{AppState, Route};
+use crate::state::{AppState, Route, StateEvent};
 use crate::theme::tokens::*;
 use crate::theme::{self, fonts};
 
@@ -43,6 +44,9 @@ pub struct Shell {
     board: Option<Entity<BoardCanvas>>,
     /// What's new in this version, in the bottom-right corner (UPD-090).
     pub(crate) whats_new: WhatsNewSlot,
+    /// The note about counting, in the same corner once What's new has gone
+    /// (29 USAGE-190).
+    pub(crate) usage_note: UsageNoteSlot,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -60,6 +64,12 @@ impl Shell {
         window.focus(&focus, cx);
         let subscriptions = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
+            // USAGE-190: the switch changed, and the core has it.
+            cx.subscribe(&state, |this, _, e: &StateEvent, cx| {
+                if *e == StateEvent::SettingsChanged {
+                    this.ask_usage_note(cx);
+                }
+            }),
             cx.observe(&menus, |_, _, cx| cx.notify()),
             // UI-002: the OS switching appearance re-themes the window.
             cx.observe_window_appearance(window, |_, window, cx| theme::sync_window(window, cx)),
@@ -94,9 +104,11 @@ impl Shell {
             board_key: None,
             board: None,
             whats_new: WhatsNewSlot::default(),
+            usage_note: UsageNoteSlot::default(),
             _subscriptions: subscriptions,
         };
         shell.ask_whats_new(cx);
+        shell.ask_usage_note(cx);
         shell
     }
 
@@ -290,6 +302,7 @@ impl Render for Shell {
         });
         let menus_open = self.menus.read(cx).is_open();
         let whats_new = self.render_whats_new(window, cx);
+        let usage_note = self.render_usage_note(whats_new.is_some(), window, cx);
 
         let main = div()
             .id("app-main")
@@ -391,6 +404,7 @@ impl Render for Shell {
             .child(main)
             // Under the session window and Settings, which cover it while open.
             .children(whats_new)
+            .children(usage_note)
             .child(self.terminal_layers.clone())
             .children(self.settings.clone())
             .children(self.report.clone())

@@ -16,13 +16,36 @@ pub struct Slide {
     pub dark: &'static [u8],
 }
 
+/// Whether this app has what `slide` shows: Settings › Phones' slide only
+/// where Settings has Phones (27 MOB-050, MOB-059).
+pub fn shown_here(slide: &Slide) -> bool {
+    use crate::settings::Section;
+    shown_with(slide, Section::shown().contains(&Section::Phones))
+}
+
+/// `shown_here` in an app with Settings › Phones or without.
+fn shown_with(slide: &Slide, phones: bool) -> bool {
+    phones || slide.title != PAIR_A_PHONE.title
+}
+
 macro_rules! shot {
     ($name:literal) => {
         include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/whats-new/", $name, ".jpg"))
     };
 }
 
+/// Settings › Phones (27 MOB-059), which only a Mac has, and only once its
+/// build offers phones (MOB-050), so `shown_here` leaves it out elsewhere.
+pub const PAIR_A_PHONE: Slide = Slide {
+    version: "1.0.64",
+    title: "Nodus on your phone",
+    text: "Pair your phone with one scan in Settings › Phones, and see what needs you from it.",
+    light: shot!("1.0.64-phones-light"),
+    dark: shot!("1.0.64-phones-dark"),
+};
+
 pub const SLIDES: &[Slide] = &[
+    PAIR_A_PHONE,
     Slide {
         version: "1.0.62",
         title: "Work carries on",
@@ -370,7 +393,8 @@ pub const SLIDES: &[Slide] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::SLIDES;
+    use super::{PAIR_A_PHONE, SLIDES, shown_here, shown_with};
+    use crate::settings::Section;
 
     fn version(v: &str) -> [u32; 3] {
         let parts: Vec<u32> = v.split('.').map(|p| p.parse().unwrap()).collect();
@@ -411,5 +435,20 @@ mod tests {
             assert_eq!(jpeg_size(slide.light), Some((600, 376)), "{} light", slide.title);
             assert_eq!(jpeg_size(slide.dark), Some((600, 376)), "{} dark", slide.title);
         }
+    }
+
+    /// 27 MOB-059: the phones slide shows only where Settings has Phones
+    /// (MOB-050): never on Windows, nor in a release build without phones.
+    #[test]
+    fn mob_059_the_phones_slide_shows_only_where_settings_has_phones() {
+        assert!(SLIDES.iter().any(|slide| slide.title == PAIR_A_PHONE.title));
+        assert!(shown_with(&PAIR_A_PHONE, true));
+        assert!(!shown_with(&PAIR_A_PHONE, false));
+        for slide in SLIDES.iter().filter(|slide| slide.title != PAIR_A_PHONE.title) {
+            assert!(shown_with(slide, false), "{}", slide.title);
+        }
+        assert_eq!(shown_here(&PAIR_A_PHONE), Section::shown().contains(&Section::Phones));
+        #[cfg(not(target_os = "macos"))]
+        assert!(!shown_here(&PAIR_A_PHONE));
     }
 }

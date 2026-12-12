@@ -313,14 +313,15 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
         // What's new, which only a packaged build shows, after an update
         // (UPD-096): every slide, or those new since `seen`.
         "whats-new" => {
-            use crate::shell::whats_new::slides::SLIDES;
+            use crate::shell::whats_new::slides::{SLIDES, shown_here};
             let seen = command.get("seen").and_then(Value::as_str).map(str::to_owned);
+            let here = SLIDES.iter().filter(|s| shown_here(s));
             let slides: Vec<_> = match seen {
                 Some(seen) => {
                     let unseen = nodus_core::Unseen { seen: Some(seen) };
-                    SLIDES.iter().filter(|s| unseen.includes(s.version)).collect()
+                    here.filter(|s| unseen.includes(s.version)).collect()
                 }
-                None => SLIDES.iter().collect(),
+                None => here.collect(),
             };
             let count = slides.len();
             cx.update(|cx| {

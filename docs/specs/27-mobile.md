@@ -105,7 +105,7 @@ The phone is one more client of the wire (18 SRV-022…SRV-027). It speaks to ea
 - **MOB-056** **Remove** asks in its row, `Remove <name>? It can’t reach this Mac any more.`, then revokes it (MOB-046). It changes nothing on the servers, which list the phone with its other devices (MOB-025).
 - **MOB-057** **No Tailscale.** While Tailscale isn't running on the Mac, the section says `Tailscale isn’t running on this Mac. Your phone can still reach your servers.` The QR then carries the servers only (`mac` null, MOB-011).
 - **MOB-058** **The QR's look.** Black on white in both themes, since a QR has to be dark on light to scan, 200px square with its quiet zone, on a white tile with corners of 12px. The rest is UI-117's look.
-- **MOB-059** **What's new** (06 UPD-098) gets a slide for the release this comes in: Settings → Phones, light and dark.
+- **MOB-059** **What's new** (06 UPD-098) gets a slide for the release this comes in: Settings → Phones, light and dark. It shows only where Settings has Phones (MOB-050), so never on Windows, nor in a release build that leaves Phones out.
 
 ## 4 · New calls, answered by servers and by the Mac
 

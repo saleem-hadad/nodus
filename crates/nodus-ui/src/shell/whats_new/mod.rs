@@ -57,7 +57,9 @@ impl Shell {
         let Some(unseen) = self.state.read(cx).nodus.updates().whats_new() else {
             return;
         };
-        let slides = SLIDES.iter().filter(|slide| unseen.includes(slide.version));
+        let slides = SLIDES
+            .iter()
+            .filter(|slide| unseen.includes(slide.version) && slides::shown_here(slide));
         self.show_whats_new(slides.collect(), cx);
     }
 

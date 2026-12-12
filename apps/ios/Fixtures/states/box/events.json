@@ -55,5 +55,27 @@
         }
       ]
     }
+  },
+  {
+    "ev": "call",
+    "p": {
+      "project": "p-api",
+      "people": [
+        {
+          "login": "sam",
+          "device": "d-sam",
+          "slot": 0,
+          "board": "p-api",
+          "prompting": false
+        },
+        {
+          "login": "ana",
+          "device": "d-ana",
+          "slot": 1,
+          "board": "p-docs",
+          "prompting": false
+        }
+      ]
+    }
   }
 ]

@@ -6,12 +6,12 @@
 //! The fixtures themselves are Studio, a Mac with a few things that need
 //! you. `states/` holds the fake machine's other states (S10): `none`, with
 //! nothing that needs you and nothing working; `many`, with more of both
-//! than a phone's screen holds; `box`, a server of its own; `nokey`, whose
-//! Mac has no key to transcribe with (S12); and `dialog`, where s-1's
-//! Claude asks in its terminal to run a command (S14): `screens/s-1.ansi`
-//! is Claude Code's own output, recorded. Each board's cards make its
-//! project's counts and its waiting rows, so what the phone shows agrees
-//! with itself.
+//! than a phone's screen holds; `box`, a server of its own, with a call on
+//! its API board (S19); `nokey`, whose Mac has no key to transcribe with
+//! (S12); and `dialog`, where s-1's Claude asks in its terminal to run a
+//! command (S14): `screens/s-1.ansi` is Claude Code's own output, recorded.
+//! Each board's cards make its project's counts and its waiting rows, so
+//! what the phone shows agrees with itself.
 //!
 //! Four sessions have transcripts, which `session:chat` reads: s-1, short;
 //! s-3, long, with a row of each kind the chat draws (S11); s-5, which
@@ -32,10 +32,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use nodus_domain::{
-    Answers, BoardLink, BoardNode, BoardPoint, BoardRail, BoardShape, BoardSnapshot, BoardTicket, ChatEntry, Consult,
-    ConsultRound, Event, FolderColor, LineChanges, Need, NeedKind, PauseWhy, Presence, PresencePeer, Project,
-    ProjectStats, QueuedPrompt, RailPause, Rect, SessionCard, SessionKind, SessionMeta, SessionStatus, TicketStatus,
-    TranscribeResult, Transfer, presence_color,
+    Answers, BoardLink, BoardNode, BoardPoint, BoardRail, BoardShape, BoardSnapshot, BoardTicket, CallPerson,
+    CallRoster, ChatEntry, Consult, ConsultRound, Event, FolderColor, LineChanges, Need, NeedKind, PauseWhy, Presence,
+    PresencePeer, Project, ProjectStats, QueuedPrompt, RailPause, Rect, SessionCard, SessionKind, SessionMeta,
+    SessionStatus, TicketStatus, TranscribeResult, Transfer, presence_color,
 };
 use nodus_views::{ViewBoot, build_view_page};
 use nodus_wire::{FEATURES, Hello, MachineKind, PROTOCOL};
@@ -59,7 +59,8 @@ fn hello(name: &str, kind: MachineKind) -> Hello {
         protocol: PROTOCOL,
         needs_setup: false,
         features: FEATURES.iter().map(|&feature| feature.to_owned()).collect(),
-        calls: true,
+        // A Mac's boards have no call (MOB-041).
+        calls: kind == MachineKind::Server,
     }
 }
 
@@ -1107,6 +1108,14 @@ fn server() -> Machine {
         cursor,
         viewport: None,
     };
+    // S19, MOB-241: Sam and Ana are in API's call, Ana from Docs' board.
+    let person = |login: &str, slot: u8, board: &str| CallPerson {
+        login: login.into(),
+        device: format!("d-{login}"),
+        slot,
+        board: Some(board.into()),
+        prompting: false,
+    };
     machine.events = Some(vec![
         Event::Needs { needs: machine.needs() },
         Event::Presence(Presence {
@@ -1115,6 +1124,10 @@ fn server() -> Machine {
                 peer("sam", "d-sam", Some(BoardPoint { x: 420.0, y: 150.0 })),
                 peer("ana", "d-ana", None),
             ],
+        }),
+        Event::Call(CallRoster {
+            project: "p-api".into(),
+            people: vec![person("sam", 0, "p-api"), person("ana", 1, "p-docs")],
         }),
     ]);
     machine

@@ -11,5 +11,5 @@
     "attachments",
     "pairing"
   ],
-  "calls": true
+  "calls": false
 }

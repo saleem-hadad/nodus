@@ -70,7 +70,8 @@ struct FixtureTests {
         #expect(hello.protocol == 2)
         #expect(!hello.needsSetup)
         #expect(hello.features.contains("pairing"))
-        #expect(hello.calls)
+        // A Mac's boards have no call (MOB-041, MOB-240).
+        #expect(!hello.calls)
     }
 
     /// MOB-041, SRV-222, SRV-187: a server leaves out its kind, its features
@@ -210,6 +211,23 @@ struct FixtureTests {
         #expect(peers.first?.first?.color.hasPrefix("#") == true)
     }
 
+    /// SRV-192, MOB-241: a server's `call` event names who's in a board's
+    /// call, in the order they joined, with the board each has open.
+    @Test func whoIsInTheCall() throws {
+        let events = try fixture("states/box/events.json", as: [MachineEvent].self)
+        let rosters = events.compactMap { if case .call(let roster) = $0 { roster } else { nil } }
+        #expect(rosters.map(\.project) == ["p-api"])
+        let people = try #require(rosters.first?.people)
+        #expect(people.map(\.login) == ["sam", "ana"])
+        #expect(people.map(\.slot) == [0, 1])
+        #expect(people.map(\.board) == ["p-api", "p-docs"])
+        #expect(people.allSatisfy { !$0.prompting })
+        // A server from before prompting leaves it out (SRV-192).
+        let json = #"{"ev":"call","p":{"project":"p","people":[{"login":"a","device":"d","slot":3,"board":null}]}}"#
+        let older = try JSONDecoder().decode(MachineEvent.self, from: Data(json.utf8))
+        #expect(older == .call(CallRoster(project: "p", people: [CallPerson(login: "a", device: "d", slot: 3)])))
+    }
+
     /// The fake machine's states (S10): nothing, many, and a server.
     @Test func theStates() throws {
         #expect(try fixture("states/none/answers/needs/list.json", as: [Need].self).isEmpty)
@@ -217,6 +235,7 @@ struct FixtureTests {
         let box = try fixture("states/box/hello.json", as: Hello.self)
         #expect(box.name == "Box")
         #expect(box.kind == .server)
+        #expect(box.calls)
         #expect(kind(of: "states/many/answers/board/load/p-data.json") == "answers/board/load/<projectId>.json")
     }
 

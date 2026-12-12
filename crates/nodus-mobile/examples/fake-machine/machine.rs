@@ -76,6 +76,20 @@
 //! screen clears to Claude's next lines, and Claude works (Esc: its turn
 //! ends). The answered screen is what the session replays from then on.
 //!
+//! A board's call (27 S19) is joined on `/api/call` as on a server
+//! (SRV-188…SRV-192), proved first, but with no UDP offer, so the audio
+//! stays on the call socket. Who's in starts as the state's `call` events
+//! have it; the phone joining, leaving, closing its call socket and saying
+//! it's prompting change it, and every open socket hears `call`. Each
+//! control is recorded as a call, and the audio frames are counted:
+//!
+//! ```text
+//! call:join       { project } → joined, as `octo` on the device `d-phone`, in the lowest free slot; an unknown
+//!                 project is refused, `Unknown project <id>`
+//! call:leave      {} → left
+//! call:prompting  { on }: the roster says it
+//! ```
+//!
 //! It answers from one state at a time: the fixtures as they are, or one of
 //! `states/` (`--state`, a spare's `?state=`, or `POST /fake/state`). With
 //! live times ([`Fixtures::live_times`]), every time it sends is moved on by
@@ -87,6 +101,7 @@
 //!
 //! ```text
 //! GET  /fake/calls                      the calls this machine had, not its spares', one JSON line each
+//! GET  /fake/call-audio                 → { frames }: the audio frames its call sockets were sent
 //! GET  /fake/pair-link[?as=mac|server]  a pairing link with a fresh code, as text: nodus://pair#…
 //! POST /api/pair/redeem                 { code, deviceName, platform } → { token }, a token it takes from then on
 //! POST /fake/spare[?state=<state>]      → { url }: another fake machine on a free port, with tokens of its own
@@ -110,13 +125,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use nodus_domain::{Event, Need, QueuedPrompt, SessionStatus};
+use nodus_domain::{CallPerson, CallRoster, Event, Need, QueuedPrompt, SessionStatus};
 use nodus_transcripts::chat::{CHAT_CHUNK_BYTES, read_chunk};
 use nodus_views::VIEW_CSP;
 use nodus_wire::{
-    Answer, CallError, CallFrame, FILES_PATH, Frame, HELLO_PATH, Hello, HttpError, MAX_FRAME, MachineKind,
-    PAIR_LINK_VERSION, PAIR_REDEEM_PATH, PROVE_PATH, PairLink, PairMachine, PairRedeem, PairRedeemed, Proof,
-    SOCKET_PATH, hint, proof, secret_hash,
+    Answer, CALL_PATH, CallControl, CallError, CallFrame, CallReply, FILES_PATH, Frame, HELLO_PATH, Hello, HttpError,
+    MAX_FRAME, MachineKind, PAIR_LINK_VERSION, PAIR_REDEEM_PATH, PROVE_PATH, PairLink, PairMachine, PairRedeem,
+    PairRedeemed, Proof, SOCKET_PATH, hint, proof, secret_hash,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -196,6 +211,7 @@ const SCREEN_CHUNK: usize = 1024;
 
 /// The fake machine's routes for tests.
 const CALLS_PATH: &str = "/fake/calls";
+const CALL_AUDIO_PATH: &str = "/fake/call-audio";
 const PAIR_LINK_PATH: &str = "/fake/pair-link";
 const SPARE_PATH: &str = "/fake/spare";
 const STATE_PATH: &str = "/fake/state";
@@ -478,6 +494,8 @@ struct State {
     spares: Mutex<Vec<FakeMachine>>,
     /// What the phone changed: each session's queue and turn.
     sessions: Mutex<Sessions>,
+    /// The audio frames its call sockets were sent (27 S19).
+    call_frames: AtomicU64,
     /// Events for every open socket, as a state comes in or a session
     /// changes.
     events: broadcast::Sender<Event>,
@@ -505,6 +523,12 @@ struct Sessions {
     /// The board changes the phone made (27 S18), oldest first: each one's
     /// project, call and arguments.
     changes: Vec<(String, String, Value)>,
+    /// Each board's call once the phone joined or left it (27 S19), by
+    /// project.
+    calls: HashMap<String, CallRoster>,
+    /// The phone's call sockets that are in a call, by their number: its
+    /// project and their slot.
+    in_call: HashMap<u64, (String, u8)>,
 }
 
 /// A session the phone started (MOB-164).
@@ -1067,8 +1091,129 @@ impl State {
                     live,
                 }
             }
+            // Who's in a call, as the phone left it (27 S19).
+            Event::Call(roster) => Event::Call(sessions.calls.get(&roster.project).cloned().unwrap_or(roster)),
             event => event,
         }
+    }
+
+    /// A board's call now: as the phone left it, or as the state's `call`
+    /// events have it, or empty.
+    fn roster(&self, sessions: &Sessions, project: &str) -> CallRoster {
+        if let Some(roster) = sessions.calls.get(project) {
+            return roster.clone();
+        }
+        let told = self
+            .fixtures
+            .events()
+            .unwrap_or_default()
+            .into_iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::Call(roster) if roster.project == project => Some(roster),
+                _ => None,
+            });
+        told.unwrap_or_else(|| CallRoster {
+            project: project.to_owned(),
+            people: Vec::new(),
+        })
+    }
+
+    /// Keeps a call's roster, and tells every open socket (SRV-192).
+    fn keep_roster(&self, sessions: &mut Sessions, roster: CallRoster) {
+        sessions.calls.insert(roster.project.clone(), roster.clone());
+        // No socket open is no one to tell.
+        let _ = self.events.send(Event::Call(roster));
+    }
+
+    /// Whether the state lists `project`.
+    fn knows(&self, project: &str) -> bool {
+        let listed = self.fixtures.find("answers/projects/list.json");
+        let projects: Vec<Value> = listed.and_then(|file| read_json(&file).ok()).unwrap_or_default();
+        projects.iter().any(|p| p["id"] == project)
+    }
+
+    /// A control frame from call socket `socket` (SRV-189), recorded, and
+    /// what it answers.
+    fn call_control(&self, socket: u64, text: &str) -> Vec<CallReply> {
+        match CallControl::read(text) {
+            Some(CallControl::Join { project }) => {
+                self.fixtures.record("call:join", &json!({ "project": project }));
+                if !self.knows(&project) {
+                    let message = format!("Unknown project {project}");
+                    return vec![CallReply::Refused { project, message }];
+                }
+                let mut replies = Vec::new();
+                let mut sessions = self.lock_sessions();
+                if let Some((there, slot)) = sessions.in_call.get(&socket).cloned() {
+                    if there == project {
+                        return vec![CallReply::Joined {
+                            project,
+                            slot,
+                            udp: None,
+                        }];
+                    }
+                    self.out_of_call(&mut sessions, socket);
+                    replies.push(CallReply::Left {
+                        project: there,
+                        other_device: false,
+                    });
+                }
+                let mut roster = self.roster(&sessions, &project);
+                let slot = (0..)
+                    .find(|slot| roster.people.iter().all(|p| p.slot != *slot))
+                    .unwrap_or(0);
+                roster.people.push(CallPerson {
+                    login: "octo".into(),
+                    device: "d-phone".into(),
+                    slot,
+                    board: None,
+                    prompting: false,
+                });
+                sessions.in_call.insert(socket, (project.clone(), slot));
+                self.keep_roster(&mut sessions, roster);
+                replies.push(CallReply::Joined {
+                    project,
+                    slot,
+                    udp: None,
+                });
+                replies
+            }
+            Some(CallControl::Leave {}) => {
+                self.fixtures.record("call:leave", &json!({}));
+                let mut sessions = self.lock_sessions();
+                self.out_of_call(&mut sessions, socket)
+                    .map(|project| CallReply::Left {
+                        project,
+                        other_device: false,
+                    })
+                    .into_iter()
+                    .collect()
+            }
+            Some(CallControl::Prompting { on }) => {
+                self.fixtures.record("call:prompting", &json!({ "on": on }));
+                let mut sessions = self.lock_sessions();
+                if let Some((project, slot)) = sessions.in_call.get(&socket).cloned() {
+                    let mut roster = self.roster(&sessions, &project);
+                    for person in roster.people.iter_mut().filter(|p| p.slot == slot) {
+                        person.prompting = on;
+                    }
+                    self.keep_roster(&mut sessions, roster);
+                }
+                Vec::new()
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Takes call socket `socket` out of its call, if it's in one, and
+    /// gives the project it was in.
+    fn out_of_call(&self, sessions: &mut Sessions, socket: u64) -> Option<String> {
+        let (project, slot) = sessions.in_call.remove(&socket)?;
+        let mut roster = self.roster(sessions, &project);
+        roster.people.retain(|p| p.slot != slot);
+        self.keep_roster(sessions, roster);
+        Some(project)
     }
 
     /// `POST /fake/state`: answers from `name` from now on, forgetting what
@@ -1223,6 +1368,7 @@ impl FakeMachine {
             minted: AtomicU64::new(0),
             spares: Mutex::new(Vec::new()),
             sessions: Mutex::new(Sessions::default()),
+            call_frames: AtomicU64::new(0),
             events: broadcast::channel(64).0,
             stopping: Notify::new(),
         });
@@ -1297,7 +1443,7 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
                 }
                 proved = Some(token);
             }
-            (_, SOCKET_PATH) => {
+            (_, path @ (SOCKET_PATH | CALL_PATH)) => {
                 let authorized = state.admits(&head, proved.as_deref());
                 let Some(key) = header(&head, "sec-websocket-key").filter(|_| authorized) else {
                     let _ = respond(&mut stream, "401 Unauthorized", "").await;
@@ -1314,7 +1460,11 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
                     .max_message_size(Some(MAX_FRAME))
                     .max_frame_size(Some(MAX_FRAME));
                 let socket = WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await;
-                talk(socket, &state).await;
+                if path == CALL_PATH {
+                    call(socket, &state).await;
+                } else {
+                    talk(socket, &state).await;
+                }
                 return;
             }
             ("POST", PAIR_REDEEM_PATH) => {
@@ -1346,6 +1496,11 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
             ("GET", CALLS_PATH) => {
                 let calls = state.fixtures.calls();
                 let _ = respond_as(&mut stream, "200 OK", "application/x-ndjson", &calls).await;
+                return;
+            }
+            ("GET", CALL_AUDIO_PATH) => {
+                let frames = state.call_frames.load(Ordering::Relaxed);
+                let _ = respond(&mut stream, "200 OK", &json!({ "frames": frames }).to_string()).await;
                 return;
             }
             ("GET", PAIR_LINK_PATH) => {
@@ -1440,6 +1595,35 @@ async fn talk(socket: WebSocketStream<TcpStream>, state: &State) {
             return;
         }
     }
+}
+
+/// A call socket (27 S19): its controls answered, its audio counted, and
+/// out of its call once it closes.
+async fn call(socket: WebSocketStream<TcpStream>, state: &State) {
+    let number = state.minted.fetch_add(1, Ordering::Relaxed);
+    let (mut sink, mut stream) = socket.split();
+    while let Some(Ok(message)) = stream.next().await {
+        let replies = match message {
+            Message::Text(text) => state.call_control(number, text.as_str()),
+            Message::Binary(_) => {
+                state.call_frames.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            Message::Close(_) => break,
+            _ => continue,
+        };
+        for reply in replies {
+            if sink
+                .send(Message::Text(Utf8Bytes::from(reply.to_text())))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    }
+    let mut sessions = state.lock_sessions();
+    state.out_of_call(&mut sessions, number);
 }
 
 fn text(frame: &Frame) -> Message {

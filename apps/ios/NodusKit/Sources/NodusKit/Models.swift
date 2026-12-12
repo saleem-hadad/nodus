@@ -273,6 +273,9 @@ public enum MachineEvent: Decodable, Hashable, Sendable {
     /// Who else is on a server's board, the whole list again (SRV-180,
     /// MOB-205).
     case presence(projectId: String, peers: [PresencePeer])
+    /// Who's in a server board's call, the whole list again (SRV-192,
+    /// MOB-241).
+    case call(CallRoster)
     /// One the app doesn't read, by its name.
     case other(String)
 
@@ -313,6 +316,8 @@ public enum MachineEvent: Decodable, Hashable, Sendable {
             self = .presence(
                 projectId: try p.decode(String.self, forKey: .project),
                 peers: try p.decode([PresencePeer].self, forKey: .peers))
+        case "call":
+            self = .call(try frame.decode(CallRoster.self, forKey: .p))
         default:
             self = .other(name)
         }

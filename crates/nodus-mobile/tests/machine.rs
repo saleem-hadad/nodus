@@ -9,7 +9,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use nodus_board::geometry::{EXPANDED_W, NEW_CARD_H, Size};
 use nodus_board::spot::{DEFAULT_WINDOW, board_of, spot_on_board};
 use nodus_domain::BoardSnapshot;
-use nodus_mobile::{ConnectionState, Machine, MachineError, MachineListener, MachineStatus};
+use nodus_mobile::{
+    CallLink, CallListener, CallPhase, CallState, ConnectionState, Machine, MachineError, MachineListener,
+    MachineStatus,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
@@ -931,5 +934,183 @@ async fn mob_228_an_ipads_changes_are_kept_as_a_machine_keeps_them() {
         serde_json::from_str(&nodus_mobile::board_scene(&board.to_string(), 0.0).unwrap()).unwrap()
     };
     assert_eq!(scene(&back), scene(&before));
+    machine.close();
+}
+
+/// What a phone's call tells it.
+#[derive(Debug)]
+enum CallHeard {
+    Changed(CallState),
+    Ended(Option<String>),
+}
+
+struct CallEars(mpsc::UnboundedSender<CallHeard>);
+
+impl CallListener for CallEars {
+    fn changed(&self, state: CallState) {
+        let _ = self.0.send(CallHeard::Changed(state));
+    }
+
+    fn ended(&self, message: Option<String>) {
+        let _ = self.0.send(CallHeard::Ended(message));
+    }
+}
+
+/// What the call next says: a state `wanted` picks, or its end.
+async fn call_heard(
+    hearing: &mut mpsc::UnboundedReceiver<CallHeard>,
+    wanted: impl Fn(&CallState) -> bool,
+) -> CallHeard {
+    let wait = async {
+        loop {
+            match hearing.recv().await {
+                Some(CallHeard::Changed(state)) if !wanted(&state) => {}
+                Some(heard) => return heard,
+                None => panic!("the call's listener went"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), wait)
+        .await
+        .expect("the call as wanted")
+}
+
+/// The next `call` event, skipping the rest: who's in, as `login@slot`.
+async fn next_roster(hearing: &mut mpsc::UnboundedReceiver<Heard>) -> Vec<String> {
+    loop {
+        let event = next_event(hearing).await;
+        if event["ev"] == "call" {
+            assert_eq!(event["p"]["project"], "p-api");
+            let people = event["p"]["people"].as_array().unwrap();
+            return people
+                .iter()
+                .map(|p| {
+                    format!(
+                        "{}@{}{}",
+                        p["login"].as_str().unwrap(),
+                        p["slot"],
+                        if p["prompting"] == true { " prompting" } else { "" }
+                    )
+                })
+                .collect();
+        }
+    }
+}
+
+/// A second of a voice saying syllables (180 ms on, 70 ms off, its loudest
+/// at −22 dBFS) over quiet room noise, 48 kHz, starting `from` samples in:
+/// what the call's voice detection takes for speech, as in nodus-server's
+/// tests/call.rs.
+fn talking(from: usize) -> Vec<f32> {
+    use std::f32::consts::{PI, TAU};
+    let gain = 10f32.powf(-22.0 / 20.0) / 0.883;
+    let mut seed = 99u32 ^ from as u32;
+    (from..from + 48_000)
+        .map(|i| {
+            let t = i as f32 / 48_000.0;
+            let syllable = t % 0.25;
+            let envelope = if syllable < 0.18 {
+                (PI * syllable / 0.18).sin()
+            } else {
+                0.0
+            };
+            let phase = TAU * (130.0 * t - 12.0 / (TAU * 3.0) * (TAU * 3.0 * t).cos());
+            let voiced: f32 = (1..12).map(|h| (phase * h as f32).sin() / h as f32).sum();
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let noise = (seed as f32 / u32::MAX as f32 * 2.0 - 1.0) * 0.005;
+            gain * envelope * voiced + noise
+        })
+        .collect()
+}
+
+/// How many audio frames the fake machine's call sockets were sent.
+async fn call_frames(url: &str) -> u64 {
+    let (line, body) = request(url, "GET", "/fake/call-audio").await;
+    assert_eq!(line, "HTTP/1.1 200 OK");
+    serde_json::from_str::<Value>(&body).unwrap()["frames"]
+        .as_u64()
+        .unwrap()
+}
+
+/// 27 S19, MOB-241…MOB-248: Box's API board has a call with Sam and Ana in
+/// it. The phone's own `CallLink` joins it muted, and every socket hears
+/// it's in; its talking is sent only once unmuted; a voice prompt shows in
+/// the roster; Leave takes it out. An unknown project is refused. Each
+/// control is recorded.
+#[tokio::test(flavor = "multi_thread")]
+async fn mob_242_the_fake_machines_call_is_joined_muted_and_left() {
+    let fake = fake_machine("127.0.0.1:0", None).await;
+    let (line, body) = request(&fake.url(), "POST", "/fake/spare?state=box").await;
+    assert_eq!(line, "HTTP/1.1 200 OK", "{body}");
+    let url = serde_json::from_str::<Value>(&body).unwrap()["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (machine, mut hearing) = connect(&url, TOKEN);
+    let status = until(&mut hearing, ConnectionState::Connected).await;
+    let hello: Value = serde_json::from_str(&status.hello.unwrap()).unwrap();
+    assert_eq!(hello["calls"], true);
+    assert_eq!(next_roster(&mut hearing).await, ["sam@0", "ana@1"]);
+
+    let (ears, mut heard) = mpsc::unbounded_channel();
+    let link = CallLink::join(&machine, "p-api".into(), Arc::new(CallEars(ears))).unwrap();
+    let CallHeard::Changed(joined) = call_heard(&mut heard, |s| s.phase == CallPhase::In).await else {
+        panic!("ended before it was in");
+    };
+    assert_eq!((joined.slot, joined.muted), (Some(2), true));
+    assert_eq!(next_roster(&mut hearing).await, ["sam@0", "ana@1", "octo@2"]);
+
+    // Muted, nothing is sent; unmuted, the talking is.
+    let mut at = 0;
+    link.input(talking(at), nodus_mobile::CALL_RATE);
+    at += 48_000;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(call_frames(&url).await, 0);
+    link.set_muted(false);
+    call_heard(&mut heard, |s| !s.muted).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while call_frames(&url).await < 20 {
+        assert!(tokio::time::Instant::now() < deadline, "the phone's talking never came");
+        link.input(talking(at), nodus_mobile::CALL_RATE);
+        at += 48_000;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    link.set_prompting(true);
+    assert_eq!(next_roster(&mut hearing).await, ["sam@0", "ana@1", "octo@2 prompting"]);
+    link.set_prompting(false);
+    assert_eq!(next_roster(&mut hearing).await, ["sam@0", "ana@1", "octo@2"]);
+
+    link.leave();
+    assert!(matches!(
+        call_heard(&mut heard, |_| false).await,
+        CallHeard::Ended(None)
+    ));
+    assert_eq!(next_roster(&mut hearing).await, ["sam@0", "ana@1"]);
+
+    let (ears, mut heard) = mpsc::unbounded_channel();
+    let _refused = CallLink::join(&machine, "p-nope".into(), Arc::new(CallEars(ears))).unwrap();
+    let CallHeard::Ended(message) = call_heard(&mut heard, |_| false).await else {
+        unreachable!()
+    };
+    assert_eq!(message.as_deref(), Some("Unknown project p-nope"));
+
+    let controls: Vec<Value> = calls_of(&url)
+        .await
+        .into_iter()
+        .filter(|call| call["call"].as_str().is_some_and(|name| name.starts_with("call:")))
+        .collect();
+    assert_eq!(
+        controls,
+        [
+            json!({ "call": "call:join", "args": { "project": "p-api" } }),
+            json!({ "call": "call:prompting", "args": { "on": true } }),
+            json!({ "call": "call:prompting", "args": { "on": false } }),
+            json!({ "call": "call:leave", "args": {} }),
+            json!({ "call": "call:join", "args": { "project": "p-nope" } }),
+        ]
+    );
     machine.close();
 }

@@ -93,18 +93,13 @@ impl Section {
         Self::Phones,
     ];
 
-    /// The sections down the sidebar: Phones is a Mac's, and only when
-    /// this app has phones (27 MOB-050).
+    /// The sections down the sidebar: Phones is a Mac's, in every Mac
+    /// build (27 MOB-050).
     pub fn shown() -> &'static [Self] {
         #[cfg(target_os = "macos")]
         let phones = crate::phones::offered();
         #[cfg(not(target_os = "macos"))]
         let phones = false;
-        Self::offered(phones)
-    }
-
-    /// The sections down the sidebar, with Phones or without.
-    fn offered(phones: bool) -> &'static [Self] {
         if phones { &Self::ALL } else { &Self::ALL[..7] }
     }
 
@@ -1796,26 +1791,21 @@ mod tests {
         }
     }
 
-    /// 27 MOB-050: until the iPhone app ships, a release build leaves
-    /// Phones out unless it's launched with `NODUS_PHONES=1`.
+    /// 27 MOB-050: a Mac build has Phones, release or debug, with no
+    /// environment variable to launch it with: after Servers, with Privacy
+    /// between them (29 USAGE-200), and last.
     #[cfg(target_os = "macos")]
     #[test]
-    fn phones_is_left_out_of_a_release_build_without_nodus_phones() {
-        use crate::phones::offered_in;
-        for flag in [None, Some(""), Some("0"), Some("true")] {
-            assert!(!offered_in(false, flag), "{flag:?}");
-            assert!(!Section::offered(offered_in(false, flag)).contains(&Section::Phones));
-        }
-        assert!(offered_in(false, Some("1")));
-        assert_eq!(Section::offered(offered_in(false, Some("1"))), &Section::ALL);
-        // A debug build always has it, for tests and the driver.
-        assert!(offered_in(true, None));
-        // The sidebar follows this build and the NODUS_PHONES it ran with.
-        let flag = std::env::var("NODUS_PHONES").ok();
+    fn a_mac_build_has_phones_after_servers_with_no_env_var() {
+        assert!(crate::phones::offered());
+        assert_eq!(Section::shown(), &Section::ALL);
         assert_eq!(
-            Section::shown().contains(&Section::Phones),
-            offered_in(cfg!(debug_assertions), flag.as_deref())
+            Section::shown()[5..],
+            [Section::Servers, Section::Privacy, Section::Phones]
         );
+        assert_eq!(Section::Servers.step(1), Section::Privacy);
+        assert_eq!(Section::Privacy.step(1), Section::Phones);
+        assert_eq!(Section::Phones.step(1), Section::Phones);
     }
 
     #[test]

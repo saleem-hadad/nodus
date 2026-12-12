@@ -95,8 +95,8 @@ The phone is one more client of the wire (18 SRV-022…SRV-027). It speaks to ea
 
 ## 3 · Settings → Phones
 
-- **MOB-050** **The section.** `Phones` (lucide `smartphone`) comes after `Servers` in Settings (UI-117), so Servers is no longer the last section (UI-315).
-  Until the iPhone app ships, a release build leaves `Phones` out of Settings and doesn't start answering phones, so it never listens, unless it's launched with `NODUS_PHONES=1`; a debug build always has it.
+- **MOB-050** **The section.** `Phones` (lucide `smartphone`) comes after `Servers` in Settings (UI-117), so Servers is no longer the last section (UI-315). Privacy sits between them (29 USAGE-200), so Phones is last.
+  Every Mac build has `Phones` and answers paired phones, a release build as well as a debug one, with no environment variable to launch it with. Windows has no `Phones`.
 - **MOB-051** **Pair a phone.** A row `Pair a phone` / `Use your phone’s camera. Nodus on your phone opens with the code.` with `Pair a Phone…`. It shows the QR (MOB-058) in the section itself, in place of the row, with `Scan it with your phone’s camera. It pairs with this Mac and your <n> servers.` (`your server` for one, `It pairs with this Mac.` with none), and `Done`. Showing it makes the Mac's code and asks each server for one (MOB-021), all at once, and starts the listener (MOB-032). `Making a code…` holds the QR's place meanwhile. Without the Mac (MOB-057) it says `It pairs with your <n> servers.`; when no machine gave a code, there's no QR, only `There’s nothing to pair with yet.`, the servers' lines (MOB-052) and `Try Again`. `Done`, leaving the section and closing Settings each take the QR down.
 - **MOB-052** **Servers in the QR.** Each server the Mac is signed in to with a device token, connected, and saying `pairing` gives a code. Any other is left out, and a line under the QR names it: `<name> isn’t in this code: <why>` (`it’s offline`, `it needs an update`, `it runs a newer Nodus than this Mac`, or the server's error).
 - **MOB-053** **Expiry.** The codes last 10 minutes. After that the QR is replaced by `This code has expired.` with `Show a New Code`. Each code works once, so after a phone pairs, `Pair Another Phone` makes new codes.
@@ -105,7 +105,7 @@ The phone is one more client of the wire (18 SRV-022…SRV-027). It speaks to ea
 - **MOB-056** **Remove** asks in its row, `Remove <name>? It can’t reach this Mac any more.`, then revokes it (MOB-046). It changes nothing on the servers, which list the phone with its other devices (MOB-025).
 - **MOB-057** **No Tailscale.** While Tailscale isn't running on the Mac, the section says `Tailscale isn’t running on this Mac. Your phone can still reach your servers.` The QR then carries the servers only (`mac` null, MOB-011).
 - **MOB-058** **The QR's look.** Black on white in both themes, since a QR has to be dark on light to scan, 200px square with its quiet zone, on a white tile with corners of 12px. The rest is UI-117's look.
-- **MOB-059** **What's new** (06 UPD-098) gets a slide for the release this comes in: Settings → Phones, light and dark. It shows only where Settings has Phones (MOB-050), so never on Windows, nor in a release build that leaves Phones out.
+- **MOB-059** **What's new** (06 UPD-098) gets a slide for the release this comes in: Settings → Phones, light and dark. It shows only where Settings has Phones (MOB-050): on every Mac, never on Windows.
 
 ## 4 · New calls, answered by servers and by the Mac
 

@@ -34,8 +34,8 @@ macro_rules! shot {
     };
 }
 
-/// Settings › Phones (27 MOB-059), which only a Mac has, and only once its
-/// build offers phones (MOB-050), so `shown_here` leaves it out elsewhere.
+/// Settings › Phones (27 MOB-059), which only a Mac has (MOB-050), so
+/// `shown_here` leaves it out elsewhere.
 pub const PAIR_A_PHONE: Slide = Slide {
     version: "1.0.64",
     title: "Nodus on your phone",
@@ -438,7 +438,7 @@ mod tests {
     }
 
     /// 27 MOB-059: the phones slide shows only where Settings has Phones
-    /// (MOB-050): never on Windows, nor in a release build without phones.
+    /// (MOB-050): every Mac build, never Windows.
     #[test]
     fn mob_059_the_phones_slide_shows_only_where_settings_has_phones() {
         assert!(SLIDES.iter().any(|slide| slide.title == PAIR_A_PHONE.title));

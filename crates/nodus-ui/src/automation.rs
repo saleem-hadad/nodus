@@ -41,8 +41,7 @@
 //!                                                  down, "remove" with "id" forgets a phone,
 //!                                                  "tailscale" with "up" stands in for Tailscale
 //!                                                  (MOB-057; without "up", Tailscale again) (Mac
-//!                                                  only; a release build needs NODUS_PHONES=1;
-//!                                                  NODUS_PHONES_BIND=127.0.0.1:0 listens on
+//!                                                  only; NODUS_PHONES_BIND=127.0.0.1:0 listens on
 //!                                                  loopback in a debug build)
 //! {"cmd":"call"}                                   this app's board call (UI-343…UI-349):
 //!                                                  {mine: {phase, slot, muted, prompting,

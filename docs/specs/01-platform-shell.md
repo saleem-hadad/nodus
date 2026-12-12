@@ -442,7 +442,7 @@ Top level (`State`):
 | `captures` | `CaptureRecord[]` | absent | newest first, at most 20 (07) |
 | `servers` | `ServerRecord[]` | absent | the Nodus servers this app connects to, add order (SRV-161); added after 1.0.12, absent while empty |
 | `serverBoards` | `{ [projectId]: ServerBoardState }` | absent | what's this person's own on server boards (SRV-164); added after 1.0.12, absent while empty |
-| `usage` | `{ installId?, noticeSeenAt?, lastDaily?, day? }` | absent | what counting keeps (29 USAGE-015); added after 1.0.63, absent while empty, and forgotten if it can't be read |
+| `usage` | `{ installId?, noticeSeenAt?, noteClosedAt?, lastDaily?, day? }` | absent | what counting keeps (29 USAGE-015); added after 1.0.63, absent while empty, and forgotten if it can't be read |
 
 `AppSettings`:
 

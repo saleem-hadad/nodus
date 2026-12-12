@@ -70,6 +70,10 @@ pub struct UsageRecord {
     /// for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice_seen_at: Option<f64>,
+    /// When the note was answered, **OK** or **Turn off**, in ms
+    /// (USAGE-192). Until then it shows at every launch with counting on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_closed_at: Option<f64>,
     /// The local date `app_daily` was last recorded for, `YYYY-MM-DD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_daily: Option<String>,
@@ -85,6 +89,7 @@ impl UsageRecord {
     pub fn is_empty(&self) -> bool {
         self.install_id.is_none()
             && self.notice_seen_at.is_none()
+            && self.note_closed_at.is_none()
             && self.last_daily.is_none()
             && self.day.is_none()
             && self.extra.is_empty()

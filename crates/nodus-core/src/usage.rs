@@ -32,8 +32,8 @@ pub struct UsageState {
     /// `DO_NOT_TRACK` is set, here or in the login shell (USAGE-003): the
     /// switch shows off, greyed out (USAGE-201).
     pub do_not_track: bool,
-    /// The note is due (USAGE-190): counting is on, and the note hasn't been
-    /// on screen.
+    /// The note is due (USAGE-190): counting is on, and the note hasn't
+    /// been answered with OK or Turn off.
     pub note_due: bool,
 }
 
@@ -75,6 +75,18 @@ impl UsageApi<'_> {
         });
     }
 
+    /// USAGE-192: the note was answered, OK or Turn off, so it doesn't show
+    /// again. Turn off also turns the switch off, through settings.
+    pub fn note_closed(&self) {
+        let inner = &self.nodus.inner;
+        if inner.usage.setup.is_none() {
+            return;
+        }
+        inner.store.update(|state| {
+            state.usage.note_closed_at.get_or_insert_with(crate::projects::now_ms);
+        });
+    }
+
     /// USAGE-032: a prompt the core doesn't send itself, for the day's
     /// count: a new session the bar starts with one. Messages sent through
     /// [`crate::SessionsApi::send`] and [`crate::SessionsApi::deliver`]
@@ -96,11 +108,11 @@ impl UsageApi<'_> {
         }
         let do_not_track = usage.do_not_track(inner).unwrap_or(false);
         let on = usage.on(inner);
-        let seen = inner.store.read(|state| state.usage.notice_seen_at.is_some());
+        let answered = inner.store.read(|state| state.usage.note_closed_at.is_some());
         UsageState {
             on,
             do_not_track,
-            note_due: on && !seen,
+            note_due: on && !answered,
         }
     }
 }
@@ -601,10 +613,40 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        not(any(target_os = "macos", windows)),
+        ignore = "the app counts only on macOS and Windows (USAGE-013)"
+    )]
+    async fn usage_190_the_note_is_due_until_it_is_answered() {
+        let (_dir, nodus) = counting(&[]);
+        assert!(nodus.usage().state().await.note_due);
+        // Seen, but the app quit before OK: it shows again next launch.
+        nodus.usage().notice_seen();
+        assert!(nodus.usage().state().await.note_due);
+        nodus.usage().note_closed();
+        assert!(!nodus.usage().state().await.note_due);
+        // USAGE-192: turned off and on again, it doesn't come back.
+        for on in [false, true] {
+            nodus
+                .settings()
+                .update(SettingsPatch {
+                    count_usage: Some(on),
+                    ..SettingsPatch::default()
+                })
+                .await;
+        }
+        let state = nodus.usage().state().await;
+        assert!(state.on && !state.note_due);
+        let usage = nodus.inner.store.read(|s| s.usage.clone());
+        assert!(usage.notice_seen_at.is_some() && usage.note_closed_at.is_some());
+    }
+
+    #[tokio::test]
     async fn usage_006_a_server_or_a_core_without_a_setup_never_counts() {
         let (_dir, plain) = crate::tests::nodus();
         note_new(&plain, Via::Menu);
         plain.usage().notice_seen();
+        plain.usage().note_closed();
         plain.inner.usage.tick(&plain.inner, "2026-12-11", true);
         assert!(queued(&plain).is_empty());
         assert!(plain.inner.store.read(|s| s.usage.is_empty()));

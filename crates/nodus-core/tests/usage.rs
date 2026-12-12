@@ -223,6 +223,9 @@ async fn usage_007_events_wait_for_the_note_then_go_as_one_batch() {
     assert!(queue.exists(), "the events wait in the queue");
 
     nodus.usage().notice_seen();
+    // USAGE-190: seen, it stays due until it's answered.
+    assert!(nodus.usage().state().await.note_due);
+    nodus.usage().note_closed();
     assert!(!nodus.usage().state().await.note_due);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while stub.batches().is_empty() && tokio::time::Instant::now() < deadline {

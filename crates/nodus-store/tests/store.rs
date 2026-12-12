@@ -338,6 +338,7 @@ fn usage_016_a_0_9_4_state_keeps_countings_keys_both_ways() {
     let usage = UsageRecord {
         install_id: Some("0b7f3c1e-8f1a-4d2b-9c3e-5a6b7c8d9e0f".into()),
         notice_seen_at: Some(1_796_981_400_250.0),
+        note_closed_at: Some(1_796_981_460_000.0),
         last_daily: Some("2026-12-11".into()),
         day: Some(UsageDay {
             date: "2026-12-11".into(),
@@ -360,6 +361,7 @@ fn usage_016_a_0_9_4_state_keeps_countings_keys_both_ways() {
         json!({
             "installId": "0b7f3c1e-8f1a-4d2b-9c3e-5a6b7c8d9e0f",
             "noticeSeenAt": 1_796_981_400_250_u64,
+            "noteClosedAt": 1_796_981_460_000_u64,
             "lastDaily": "2026-12-11",
             "day": { "date": "2026-12-11", "openMs": 5_400_000, "prompts": 7 }
         })

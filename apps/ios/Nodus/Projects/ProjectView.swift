@@ -23,6 +23,7 @@ struct ProjectView: View {
     @Binding var tab: ProjectTab
     /// The board is drawn in the detail column, beside this.
     var boardBeside = false
+    @Environment(Calls.self) private var calls
 
     var body: some View {
         Group {
@@ -46,6 +47,7 @@ struct ProjectView: View {
                 if machine.readOnly {
                     ReadOnlyBar(lastSeen: machine.lastSeen)
                 }
+                ProjectCallBar(project: project, machine: machine)
                 Picker("Show", selection: $tab) {
                     ForEach(ProjectTab.allCases) { tab in
                         Text(tab.rawValue).tag(tab)
@@ -72,6 +74,21 @@ struct ProjectView: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("project-title")
+            }
+            // A call nobody's in yet is started from here; one with people in
+            // it has its bar (MOB-241).
+            if Calls.has(machine), machine.calls[project.id]?.people.isEmpty ?? true,
+                !calls.isIn(project.id, on: machine), calls.problem(for: project.id, on: machine) == nil
+            {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        Task { await calls.join(project, on: machine) }
+                    } label: {
+                        Label("Join the call", systemImage: "phone")
+                    }
+                    .disabled(machine.readOnly)
+                    .accessibilityIdentifier("call-start")
+                }
             }
         }
     }

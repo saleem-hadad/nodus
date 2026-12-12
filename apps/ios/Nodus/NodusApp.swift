@@ -22,6 +22,7 @@ struct NodusApp: App {
             RootView()
                 .environment(machines)
                 .environment(pairing)
+                .environment(Calls.app)
                 .preferredColorScheme(appearance)
                 // The system Camera, or a link, opens the app with the
                 // pairing link (MOB-013).

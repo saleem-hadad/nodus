@@ -75,6 +75,23 @@ enum DevFlags {
         #endif
     }
 
+    /// `-NodusCannedCall [denied]`: a board's call hears a stand-in voice
+    /// and plays to nothing, with no microphone or speaker, for UI tests
+    /// (MOB-244); `denied` stands for a microphone that isn't allowed
+    /// (MOB-252).
+    enum CannedCall: Equatable {
+        case allowed, denied
+    }
+
+    static func cannedCall(arguments: [String]) -> CannedCall? {
+        #if DEBUG
+            guard let at = arguments.firstIndex(of: "-NodusCannedCall") else { return nil }
+            return at + 1 < arguments.count && arguments[at + 1] == "denied" ? .denied : .allowed
+        #else
+            return nil
+        #endif
+    }
+
     /// `-NodusForgetMachines`: every paired machine, token and snapshot is
     /// forgotten before the app starts, so a UI test starts from nothing.
     static func forgetMachines(arguments: [String]) -> Bool {

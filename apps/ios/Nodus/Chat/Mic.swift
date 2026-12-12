@@ -77,6 +77,8 @@ final class MicModel {
         }
         self.recorder = recorder
         phase = .recording
+        // MOB-248: the call sends nothing while a prompt records.
+        Calls.app.prompting(true)
         metering = Task { [weak self] in
             while !Task.isCancelled {
                 self?.level = recorder.level()
@@ -123,6 +125,7 @@ final class MicModel {
         metering?.cancel()
         metering = nil
         level = 0
+        Calls.app.prompting(false)
     }
 }
 
@@ -170,6 +173,8 @@ protocol Recorder: AnyObject {
 final class MicRecorder: Recorder {
     private var recorder: AVAudioRecorder?
     private let file = FileManager.default.temporaryDirectory.appending(path: "nodus-prompt-\(UUID().uuidString).m4a")
+    /// It records in a call's audio session (MOB-248).
+    private var inCall = false
 
     static let settings: [String: Any] = [
         AVFormatIDKey: kAudioFormatMPEG4AAC,
@@ -192,15 +197,27 @@ final class MicRecorder: Recorder {
 
     func start() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .default)
-        try session.setActive(true)
+        // In a call, the prompt records in the call's session, which already
+        // records (MOB-248); taking it over would stop the call's sound.
+        inCall = Calls.app.soundOn
+        if !inCall {
+            try session.setCategory(.record, mode: .default)
+            try session.setActive(true)
+        }
         let recorder = try AVAudioRecorder(url: file, settings: Self.settings)
         recorder.isMeteringEnabled = true
         guard recorder.record() else {
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            letGo()
             throw DidntStart()
         }
         self.recorder = recorder
+    }
+
+    /// The session goes back to what else wants it, unless a call has it.
+    private func letGo() {
+        if !inCall {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     func level() -> Double {
@@ -213,7 +230,7 @@ final class MicRecorder: Recorder {
     func stop() throws -> Data {
         recorder?.stop()
         recorder = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        letGo()
         defer { try? FileManager.default.removeItem(at: file) }
         return try Data(contentsOf: file)
     }
@@ -222,7 +239,7 @@ final class MicRecorder: Recorder {
         recorder?.stop()
         recorder?.deleteRecording()
         recorder = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        letGo()
     }
 }
 

@@ -41,6 +41,16 @@ The gear on the projects list opens Settings. It lists each paired machine with 
 - **Remove** forgets the machine and its token on this phone. On a server the phone can reach, it also signs this phone out there.
 - A Mac keeps its own list of phones. To stop a phone reaching your Mac, remove it on the Mac too: **Settings → Phones**, **Remove**. Then the phone says **It turned this phone down. Pair it again.**
 
+## A board's call
+
+A server's boards each have a call, as on the Mac. A Mac's own boards don't.
+
+- While people are in a board's call, its project shows **Call on this board** with who's in and **Join**. When nobody's in it, the phone button at the top of the project starts it.
+- **Join** asks for the microphone the first time, and you come in muted. Once you're in, the call's bar sits at the top of every screen: who's in, where the sound plays, **Mute** and **Leave**. Someone dimmed has another board open.
+- The call goes on with the phone locked or Nodus in the background. A phone call pauses it, and it comes back when that ends.
+- You're in a call on one device at a time: joining on your Mac takes the phone out, and the bar says **You joined from another device.**
+- Without the microphone you can still listen. The bar says **Allow the microphone for Nodus in Settings.**
+
 ## When a machine can't be reached
 
 - **Asleep · last seen 14:02** is a Mac that doesn't answer: asleep, shut down, or Nodus isn't running on it. Nothing keeps your Mac awake for the phone.

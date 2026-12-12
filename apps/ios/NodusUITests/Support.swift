@@ -46,6 +46,16 @@ enum FakeMachine {
             .compactMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
     }
 
+    /// How many audio frames the call sockets of the fake machine at
+    /// `machine` were sent (27 S19).
+    static func callFrames(of machine: String) throws -> Int {
+        let answer = try request("GET", "\(machine)/fake/call-audio")
+        guard let fields = try JSONSerialization.jsonObject(with: Data(answer.utf8)) as? [String: Any],
+            let frames = fields["frames"] as? Int
+        else { throw Failed(what: "call audio", answer: answer) }
+        return frames
+    }
+
     /// A pairing link with a fresh code from the fake machine at `machine`
     /// (MOB-011): the machine's own route for tests.
     static func pairLink(_ machine: String) throws -> String {

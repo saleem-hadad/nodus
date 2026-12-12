@@ -10,6 +10,7 @@ import SwiftUI
 struct RootView: View {
     @Environment(Machines.self) private var machines
     @Environment(Pairing.self) private var pairing
+    @Environment(Calls.self) private var calls
     @Environment(\.horizontalSizeClass) private var width
     @State private var route: Route?
     /// The chat in the detail (MOB-120).
@@ -28,50 +29,57 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var pairing = pairing
-        NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compact) {
-            Sidebar(stacked: width != .regular, route: $route, settings: $settings, starting: $starting)
-        } content: {
-            switch route {
-            case .project(let ref):
-                if let machine = machines.machine(ref.machine), let project = machine.project(ref.project) {
-                    ProjectView(
-                        project: project, machine: machine, chat: $chat, tab: tab(of: ref),
-                        boardBeside: width == .regular)
+        // MOB-241: in a call, its bar is over every screen, and the columns'
+        // bars sit under it. (A top inset on the columns went over them.)
+        VStack(spacing: 0) {
+            if let current = calls.current {
+                CallBar(current: current)
+            }
+            NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compact) {
+                Sidebar(stacked: width != .regular, route: $route, settings: $settings, starting: $starting)
+            } content: {
+                switch route {
+                case .project(let ref):
+                    if let machine = machines.machine(ref.machine), let project = machine.project(ref.project) {
+                        ProjectView(
+                            project: project, machine: machine, chat: $chat, tab: tab(of: ref),
+                            boardBeside: width == .regular)
+                        .id(ref)
+                    } else {
+                        NothingPicked()
+                    }
+                case .needs, nil:
+                    if width == .regular {
+                        NeedsList(route: $route)
+                    } else {
+                        NothingPicked()
+                    }
+                }
+            } detail: {
+                if width == .regular, case .project(let ref) = route, tabs[ref] == .board,
+                    let machine = machines.machine(ref.machine), let project = machine.project(ref.project)
+                {
+                    // MOB-210: the board fills the detail, and a chat opened
+                    // from it, or from the list beside, comes over it.
+                    NavigationStack {
+                        BoardTab(project: project, machine: machine)
+                            .navigationTitle(project.name)
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar { HomeButtons(settings: $settings, starting: $starting) }
+                            .navigationDestination(item: $chat) { chat in
+                                if let machine = machines.machine(chat.machine) {
+                                    ChatView(ref: chat, machine: machine)
+                                        .id(chat)
+                                }
+                            }
+                    }
                     .id(ref)
                 } else {
-                    NothingPicked()
-                }
-            case .needs, nil:
-                if width == .regular {
-                    NeedsList(route: $route)
-                } else {
-                    NothingPicked()
+                    details
                 }
             }
-        } detail: {
-            if width == .regular, case .project(let ref) = route, tabs[ref] == .board,
-                let machine = machines.machine(ref.machine), let project = machine.project(ref.project)
-            {
-                // MOB-210: the board fills the detail, and a chat opened
-                // from it, or from the list beside, comes over it.
-                NavigationStack {
-                    BoardTab(project: project, machine: machine)
-                        .navigationTitle(project.name)
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar { HomeButtons(settings: $settings, starting: $starting) }
-                        .navigationDestination(item: $chat) { chat in
-                            if let machine = machines.machine(chat.machine) {
-                                ChatView(ref: chat, machine: machine)
-                                    .id(chat)
-                            }
-                        }
-                }
-                .id(ref)
-            } else {
-                details
-            }
+            .navigationSplitViewStyle(.balanced)
         }
-        .navigationSplitViewStyle(.balanced)
         .tint(Theme.accent.color)
         .onAppear { fit(width) }
         .onChange(of: width) { fit(width) }

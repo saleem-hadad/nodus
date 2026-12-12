@@ -151,6 +151,9 @@ final class MachineModel: Identifiable {
     /// Who else is on each of its boards, by project (MOB-205): a server
     /// says, and only while the phone has a board of it open.
     private(set) var peers: [String: [PresencePeer]] = [:]
+    /// Who's in each of its boards' calls, by project (MOB-241): a server
+    /// says, for every project the phone watches, and again as it changes.
+    private(set) var calls: [String: CallRoster] = [:]
     /// When each session's turn began, as the phone saw it start: the
     /// machine doesn't say (MOB-109).
     private(set) var turnStarted: [String: Date] = [:]
@@ -563,6 +566,12 @@ final class MachineModel: Identifiable {
         _ = try await connection.call("session:write", ["sessionId": session, "data": data], as: NoAnswer.self)
     }
 
+    /// Joins `project`'s call here, muted (MOB-242). It throws, in the
+    /// machine's words, while it isn't connected or has no calls.
+    func joinCall(_ project: Project.ID) throws -> PhoneCall {
+        try PhoneCall(machine: connection, project: project)
+    }
+
     /// Stops talking to it, at once.
     func close() {
         connection.close()
@@ -617,6 +626,11 @@ final class MachineModel: Identifiable {
                 // The moment it went is when it was last seen.
                 seen()
             }
+            if status.state != .connected {
+                // Who's in its calls comes again with the next watch
+                // (SRV-192); meanwhile nobody can join them.
+                calls = [:]
+            }
         case .event(.projectsChanged):
             Task { await refresh() }
         case .event(.status(let session, let status, let live)):
@@ -633,6 +647,8 @@ final class MachineModel: Identifiable {
             }
         case .event(.presence(let project, let peers)):
             self.peers[project] = peers
+        case .event(.call(let roster)):
+            calls[roster.project] = roster
         case .event, .notice:
             break
         }

@@ -231,13 +231,13 @@ impl Feature {
             Self::CaptureSend => &[Panel],
             Self::Voice => &[Bar, Capture, Chat, Card, Window, Field, Ring],
             Self::SpeakHere | Self::RingPick => &[Ring],
-            Self::NoteNew => &[Menu, Ring, Bar, Paste, Tool],
-            Self::ShapeAdd => &[Dock, Ring, Edge, Tool],
-            Self::LinkAdd => &[Dock, Edge, Tool],
+            Self::NoteNew => &[Menu, Ring, Bar, Paste, Dock, Tool],
+            Self::ShapeAdd => &[Dock, Shortcut, Ring, Edge, Tool],
+            Self::LinkAdd => &[Dock, Shortcut, Edge, Tool],
             Self::PictureAdd => &[Picker, Drop, Paste, Tool],
             Self::InkDraw => &[Dock, Shortcut, Tool],
             Self::FrameNew => &[Menu, Ring, Selection, Shortcut, Tool],
-            Self::Group => &[Shortcut, Selection, Tool],
+            Self::Group => &[Shortcut, Selection, Menu, Tool],
             Self::Undo => &[Shortcut, Selection],
             Self::SelectionAsk => &[Selection],
             Self::DrawingEdit
@@ -247,8 +247,8 @@ impl Feature {
             | Self::VisualShow
             | Self::FormAsk
             | Self::CoordinatorMessage => &[Tool],
-            Self::ViewNew => &[Menu, Grid, Bar, Tool],
-            Self::DocNew => &[Menu, Drop, Tool],
+            Self::ViewNew => &[Menu, Grid, Bar, Ring, Tool],
+            Self::DocNew => &[Menu, Grid, Drop, Tool],
             Self::DocComment => &[Doc, Tool],
             Self::RailNew => &[Menu, Grid, Tool],
             Self::RailDraft => &[Lane, Arrow, Field],

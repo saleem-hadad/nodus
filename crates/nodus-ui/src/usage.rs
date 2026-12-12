@@ -193,11 +193,18 @@ mod tests {
             .map(|m| (F::Voice, m.via(), None)),
         );
 
+        records_as_you(&places).await;
+    }
+
+    /// Each of `places` through the core as it is, which drops (and fails
+    /// a debug build on) a `via` or `kind` part B doesn't list: each comes
+    /// back as you on the project's board, a laptop's and a server's.
+    async fn records_as_you(places: &[(Feature, Via, Option<Kind>)]) {
         let dir = tempfile::tempdir().unwrap();
         let tap = Recorded::default();
         let nodus = core(dir.path(), &tap);
         for (project, board) in [(HERE, Board::Laptop), (THERE, Board::Server)] {
-            for &(feature, via, kind) in &places {
+            for &(feature, via, kind) in places {
                 used(&nodus, Some(project), feature, via, kind);
             }
             let want: Vec<Use> = places
@@ -206,5 +213,137 @@ mod tests {
                 .collect();
             assert_eq!(tap.take(), want);
         }
+    }
+
+    /// The ink's tool taken up from the dock, and with its key.
+    fn ink_vias() -> (Via, Via) {
+        let mut by_key = crate::board::overlays::ink::Ink::default();
+        by_key.by_key = true;
+        (crate::board::overlays::ink::Ink::default().via(), by_key.via())
+    }
+
+    /// The selection bar's asks, as each is made of what's picked.
+    fn ask_outcomes() -> [crate::board::bar::AskOutcome; 3] {
+        use crate::board::bar::AskOutcome;
+        let at = nodus_board::geometry::Point { x: 0.0, y: 0.0 };
+        [
+            AskOutcome::Into {
+                session_id: "s".into(),
+                text: "a".into(),
+            },
+            AskOutcome::Pick { text: "a".into(), at },
+            AskOutcome::Session { text: "a".into(), at },
+        ]
+    }
+
+    #[test]
+    fn usage_090_each_wedge_counts_as_its_own_kind() {
+        use crate::board::overlays::ring::MAKES;
+        let kinds: Vec<Kind> = MAKES.iter().map(|&(make, _)| make.kind()).collect();
+        assert_eq!(
+            kinds,
+            Feature::RingPick.kinds(),
+            "one kind a wedge, in the ring's order"
+        );
+    }
+
+    #[test]
+    fn usage_092_to_095_the_ink_counts_from_the_dock_or_its_key() {
+        assert_eq!(ink_vias(), (Via::Dock, Via::Shortcut));
+    }
+
+    #[test]
+    fn usage_101_an_ask_counts_by_what_came_of_it() {
+        use crate::board::bar::{AskOutcome, ask_kind};
+        use nodus_domain::AskKind;
+        let sent: Vec<Option<Kind>> = ask_outcomes().iter().map(AskOutcome::kind).collect();
+        // Claude's pick is counted once it has picked, as what it picked.
+        assert_eq!(sent, [Some(Kind::Into), None, Some(Kind::Session)]);
+        assert_eq!(
+            [AskKind::Answer, AskKind::Change, AskKind::Session].map(ask_kind),
+            [Kind::Answer, Kind::Change, Kind::Session]
+        );
+    }
+
+    /// What each place part B's board, views, pages and docs entries name
+    /// records (USAGE-090…USAGE-115), as the code calls [`used`] (through
+    /// `BoardCanvas::used`): the ring by its wedge, the ink by how its tool
+    /// was taken up, a selection ask by what came of it, the rest with the
+    /// via each caller gives.
+    #[tokio::test]
+    async fn usage_090_to_115_each_place_records_a_use_part_b_lists() {
+        use crate::board::bar::{AskOutcome, ask_kind};
+        use crate::board::overlays::ring::MAKES;
+        use Feature as F;
+        use Via as V;
+        use nodus_domain::AskKind;
+        let (dock, key) = ink_vias();
+        let (group, ungroup) = (Some(Kind::Group), Some(Kind::Ungroup));
+        let (undo, redo) = (Some(Kind::Undo), Some(Kind::Redo));
+        let mut places: Vec<(F, V, Option<Kind>)> = vec![
+            // USAGE-091: the board menu and the pad's, the ring and Speak
+            // here, the bar, ⌘V, the pad.
+            (F::NoteNew, V::Menu, None),
+            (F::NoteNew, V::Ring, None),
+            (F::NoteNew, V::Bar, None),
+            (F::NoteNew, V::Paste, None),
+            (F::NoteNew, V::Dock, None),
+            // USAGE-092: the ink's shape gesture and text click, the ring,
+            // an edge dot.
+            (F::ShapeAdd, dock, None),
+            (F::ShapeAdd, key, None),
+            (F::ShapeAdd, V::Ring, None),
+            (F::ShapeAdd, V::Edge, None),
+            // USAGE-093: the Arrow tool, a rail's port or an edge dot.
+            (F::LinkAdd, dock, None),
+            (F::LinkAdd, key, None),
+            (F::LinkAdd, V::Edge, None),
+            // USAGE-094, USAGE-095
+            (F::PictureAdd, V::Picker, None),
+            (F::PictureAdd, V::Drop, None),
+            (F::PictureAdd, V::Paste, None),
+            (F::InkDraw, dock, None),
+            (F::InkDraw, key, None),
+            // USAGE-097, USAGE-098
+            (F::FrameNew, V::Menu, None),
+            (F::FrameNew, V::Ring, None),
+            (F::FrameNew, V::Selection, None),
+            (F::FrameNew, V::Shortcut, None),
+            (F::Group, V::Shortcut, group),
+            (F::Group, V::Shortcut, ungroup),
+            (F::Group, V::Selection, group),
+            (F::Group, V::Selection, ungroup),
+            (F::Group, V::Menu, group),
+            (F::Group, V::Menu, ungroup),
+            // USAGE-100: ⌘Z on the board or a lane's field, and in the
+            // selection bar's.
+            (F::Undo, V::Shortcut, undo),
+            (F::Undo, V::Shortcut, redo),
+            (F::Undo, V::Selection, undo),
+            (F::Undo, V::Selection, redo),
+            // USAGE-110, USAGE-114, USAGE-115
+            (F::ViewNew, V::Menu, None),
+            (F::ViewNew, V::Grid, None),
+            (F::ViewNew, V::Bar, None),
+            (F::ViewNew, V::Ring, None),
+            (F::DocNew, V::Menu, None),
+            (F::DocNew, V::Grid, None),
+            (F::DocNew, V::Drop, None),
+            (F::DocComment, V::Doc, None),
+        ];
+        // USAGE-090: each wedge; USAGE-101: each ask, as it's sent or as
+        // Claude's pick ran it.
+        places.extend(MAKES.iter().map(|&(make, _)| (F::RingPick, V::Ring, Some(make.kind()))));
+        places.extend(
+            ask_outcomes()
+                .iter()
+                .filter_map(AskOutcome::kind)
+                .map(|kind| (F::SelectionAsk, V::Selection, Some(kind))),
+        );
+        places.extend(
+            [AskKind::Answer, AskKind::Change, AskKind::Session]
+                .map(|k| (F::SelectionAsk, V::Selection, Some(ask_kind(k)))),
+        );
+        records_as_you(&places).await;
     }
 }

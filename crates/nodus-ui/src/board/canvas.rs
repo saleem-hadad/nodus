@@ -290,7 +290,7 @@ pub struct BoardCanvas {
     pub search_query: String,
     /// The New view dialog is up, for a view centred on this point or in
     /// view (spec 04).
-    pub view_dialog: Option<Option<Point>>,
+    pub view_dialog: Option<(Option<Point>, crate::usage::Via)>,
     /// GOAL-010: the New goal dialog, while it's up.
     pub goal_dialog: Option<super::goals::GoalAsk>,
     /// DOC-062: the New doc dialog, while it's up.

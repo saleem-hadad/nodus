@@ -18,6 +18,7 @@ use super::hud::rgba_mix;
 use super::layout::{holds_centre, is_terminal, section_views};
 use super::scene::{FlowNode, NodeKind};
 use crate::theme::tokens::Tokens;
+use crate::usage::{Feature, Kind, Via};
 
 /// FRAME-005: a new empty frame holds one new session's card.
 pub const NEW_FRAME_SIZE: Size = nodus_board::frames::NEW_FRAME_SIZE;
@@ -198,7 +199,8 @@ impl BoardCanvas {
 
     /// GROUP-001: glues these things, and whatever was glued to them,
     /// together as one new group, selected. Fewer than two: nothing.
-    pub fn group_things(&mut self, ids: &[String], cx: &mut Context<'_, Self>) {
+    /// Counted `via` where it was asked (29 USAGE-098).
+    pub fn group_things(&mut self, ids: &[String], via: Via, cx: &mut Context<'_, Self>) {
         let members: Vec<String> = self
             .with_groups(ids)
             .into_iter()
@@ -207,6 +209,7 @@ impl BoardCanvas {
         if members.len() < 2 || self.exactly_one_group(&members).is_some() {
             return;
         }
+        self.used(Feature::Group, via, Some(Kind::Group), cx);
         let group = BoardGroup {
             id: uuid::Uuid::new_v4().to_string(),
             members: members.clone(),
@@ -224,8 +227,9 @@ impl BoardCanvas {
     }
 
     /// GROUP-003: the groups any of these things is in come apart; the
-    /// things stay where they are, selected.
-    pub fn ungroup_things(&mut self, ids: &[String], cx: &mut Context<'_, Self>) {
+    /// things stay where they are, selected. Counted `via` where it was
+    /// asked (29 USAGE-098).
+    pub fn ungroup_things(&mut self, ids: &[String], via: Via, cx: &mut Context<'_, Self>) {
         let mut gone: Vec<String> = Vec::new();
         for id in ids {
             if let Some(g) = self.group_of(id)
@@ -237,6 +241,7 @@ impl BoardCanvas {
         if gone.is_empty() {
             return;
         }
+        self.used(Feature::Group, via, Some(Kind::Ungroup), cx);
         self.recorded(cx, |c, cx| c.state.update(cx, |s, cx| s.remove_groups(gone, cx)));
         cx.notify();
     }

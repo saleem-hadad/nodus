@@ -9,6 +9,7 @@ use nodus_board::geometry::Point;
 use nodus_domain::{Rect, ShapeKind};
 
 use super::canvas::BoardCanvas;
+use crate::usage::{Feature, Via};
 pub use nodus_board::pictures::{fitted, picture_size};
 
 /// Pictures dropped together step this far apart.
@@ -32,14 +33,15 @@ impl BoardCanvas {
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
-            let _ = this.update(cx, |c, cx| c.add_images(paths, None, cx));
+            let _ = this.update(cx, |c, cx| c.add_images(paths, None, Via::Picker, cx));
         })
         .detach();
     }
 
     /// SHAPE-007, SHAPE-008: pictures from files, the first centred on
-    /// `at` (or the view's middle), the rest stepping down from it.
-    pub(crate) fn add_images(&mut self, paths: Vec<PathBuf>, at: Option<Point>, cx: &mut Context<'_, Self>) {
+    /// `at` (or the view's middle), the rest stepping down from it. Counted
+    /// `via` where they came from once the first is up (29 USAGE-094).
+    pub(crate) fn add_images(&mut self, paths: Vec<PathBuf>, at: Option<Point>, via: Via, cx: &mut Context<'_, Self>) {
         let paths: Vec<PathBuf> = paths.into_iter().filter(|p| is_picture(p)).collect();
         if paths.is_empty() {
             return;
@@ -48,6 +50,7 @@ impl BoardCanvas {
         let rt = super::core_rt(cx);
         let project_id = self.project_id.clone();
         cx.spawn(async move |this, cx| {
+            let mut counted = false;
             for (i, path) in paths.into_iter().enumerate() {
                 let bytes = std::fs::read(&path).ok();
                 let size = bytes.as_deref().and_then(picture_size);
@@ -55,13 +58,19 @@ impl BoardCanvas {
                 let name =
                     super::on_core(&rt, async move { nodus.board().import_image(&project_id, &path).await }).await;
                 let Ok(name) = name else { continue };
-                let _ = this.update(cx, |c, cx| c.put_up_image(name, size, at, i, cx));
+                let _ = this.update(cx, |c, cx| {
+                    if !std::mem::replace(&mut counted, true) {
+                        c.used(Feature::PictureAdd, via, None, cx);
+                    }
+                    c.put_up_image(name, size, at, i, cx);
+                });
             }
         })
         .detach();
     }
 
-    /// SHAPE-007: a picture pasted (its bytes and type).
+    /// SHAPE-007: a picture pasted (its bytes and type), counted once it's
+    /// up (29 USAGE-094).
     pub(crate) fn paste_image(&mut self, bytes: Vec<u8>, ext: &'static str, cx: &mut Context<'_, Self>) {
         let size = picture_size(&bytes);
         let nodus = self.state.read(cx).nodus.clone();
@@ -79,7 +88,10 @@ impl BoardCanvas {
             )
             .await;
             let Ok(name) = name else { return };
-            let _ = this.update(cx, |c, cx| c.put_up_image(name, size, at, 0, cx));
+            let _ = this.update(cx, |c, cx| {
+                c.used(Feature::PictureAdd, Via::Paste, None, cx);
+                c.put_up_image(name, size, at, 0, cx);
+            });
         })
         .detach();
     }
@@ -102,7 +114,7 @@ impl BoardCanvas {
             w,
             h,
         };
-        self.add_shape(ShapeKind::Image, rect, String::new(), Some(name), false, cx);
+        self.put_shape(ShapeKind::Image, rect, Some(name), false, cx);
     }
 
     /// Where a picture shape's file is; a server board's, once it's here

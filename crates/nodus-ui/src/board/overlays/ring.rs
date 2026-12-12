@@ -28,7 +28,7 @@ use crate::components::icon::{Icon, icon};
 use crate::components::tween::enter;
 use crate::theme::tokens::{DUR_FAST, TEXT_SM};
 use crate::theme::{self, motion};
-use crate::usage::Via;
+use crate::usage::{Feature, Kind, Via};
 
 /// RING-001: how long a press holds still before the ring opens: long
 /// enough that a press to select or drag never does.
@@ -55,6 +55,21 @@ pub(crate) enum Make {
     Frame,
     /// RING-010: nothing made: the board listens on the spot.
     Mic,
+}
+
+impl Make {
+    /// 29 USAGE-090: the wedge, as `ring_pick` counts it.
+    pub(crate) fn kind(self) -> Kind {
+        match self {
+            Make::Session => Kind::Session,
+            Make::Terminal => Kind::Terminal,
+            Make::Note => Kind::Note,
+            Make::Shape => Kind::Shape,
+            Make::Text => Kind::Text,
+            Make::Frame => Kind::Frame,
+            Make::Mic => Kind::Mic,
+        }
+    }
 }
 
 /// RING-003, RING-010: the wedges, clockwise from the top.
@@ -270,6 +285,7 @@ impl BoardCanvas {
     /// RING-003: makes the wedge's thing with its top left, or its middle,
     /// where the ring was opened, as the right-click menu's "New … here" and
     /// the dock's tools do. RING-010: Speak here listens there instead.
+    /// Counted by the wedge, as is what it makes (29 USAGE-090).
     fn ring_pick(&mut self, i: usize, cx: &mut Context<'_, Self>) {
         let Some(ring) = self.overlays.ring.open.take() else {
             return;
@@ -279,10 +295,14 @@ impl BoardCanvas {
         }
         let p = ring.spot;
         let scale = size_at(self.viewport.zoom);
-        match MAKES[i].0 {
+        let make = MAKES[i].0;
+        if !(make == Make::Frame && ring.no_frame) {
+            self.used(Feature::RingPick, Via::Ring, Some(make.kind()), cx);
+        }
+        match make {
             Make::Session => self.create_session_centred(p, SessionKind::Claude, Via::Ring, cx),
             Make::Terminal => self.create_session_centred(p, SessionKind::Terminal, Via::Ring, cx),
-            Make::Note => self.create_note_at(p, cx),
+            Make::Note => self.create_note_at(p, Via::Ring, cx),
             // SHAPE-002: the kind last picked, at its usual size, centred.
             Make::Shape => {
                 let kind = self.overlays.ink.shape_kind();
@@ -294,7 +314,7 @@ impl BoardCanvas {
                     w,
                     h,
                 };
-                self.add_shape(kind, rect, String::new(), None, true, cx);
+                self.add_shape(kind, rect, Via::Ring, cx);
             }
             // SHAPE-004: words, the line centred on the spot.
             Make::Text => {
@@ -306,9 +326,9 @@ impl BoardCanvas {
                     w,
                     h,
                 };
-                self.add_shape(ShapeKind::Text, rect, String::new(), None, true, cx);
+                self.add_shape(ShapeKind::Text, rect, Via::Ring, cx);
             }
-            Make::Frame if !ring.no_frame => self.create_section_at(p, cx),
+            Make::Frame if !ring.no_frame => self.create_section_at(p, Via::Ring, cx),
             Make::Frame => {}
             Make::Mic => self.overlays.ring.listen = Some(p),
         }

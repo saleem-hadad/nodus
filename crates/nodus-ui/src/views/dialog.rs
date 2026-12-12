@@ -77,7 +77,7 @@ pub struct DialogUi {
 /// The dialog, while the canvas has it up.
 pub fn render(canvas: &BoardCanvas, window: &mut Window, cx: &mut Context<'_, BoardCanvas>) -> Option<AnyElement> {
     let state = window.use_keyed_state(ElementId::Name("view-dialog".into()), cx, |_, _| DialogUi::default());
-    let Some(at) = canvas.view_dialog else {
+    let Some((at, via)) = canvas.view_dialog else {
         if state.read(cx).field.is_some() || state.read(cx).error.is_some() {
             state.update(cx, |s, _| *s = DialogUi::default());
         }
@@ -100,7 +100,7 @@ pub fn render(canvas: &BoardCanvas, window: &mut Window, cx: &mut Context<'_, Bo
                 InputEvent::Change => watch.update(cx, |_, cx| cx.notify()),
                 // VIEW-154: ⌘Enter in the box (the field takes it as its
                 // secondary Enter before the dialog's key listener sees it).
-                InputEvent::PressEnter { secondary: true, .. } => create_view(&me, &watch, &field, at, cx),
+                InputEvent::PressEnter { secondary: true, .. } => create_view(&me, &watch, &field, at, via, cx),
                 _ => {}
             });
             state.update(cx, |s, _| {
@@ -132,7 +132,7 @@ pub fn render(canvas: &BoardCanvas, window: &mut Window, cx: &mut Context<'_, Bo
     };
     let create = {
         let (me, state, field) = (me.clone(), state.clone(), field.clone());
-        move |_: &mut Window, cx: &mut App| create_view(&me, &state, &field, at, cx)
+        move |_: &mut Window, cx: &mut App| create_view(&me, &state, &field, at, via, cx)
     };
     let create_key = create.clone();
 
@@ -481,6 +481,7 @@ fn create_view(
     state: &Entity<DialogUi>,
     field: &Entity<TextareaState>,
     at: Option<nodus_board::geometry::Point>,
+    via: crate::usage::Via,
     cx: &mut App,
 ) {
     let value = field.read(cx).value().to_string();
@@ -494,7 +495,7 @@ fn create_view(
         s.error = None;
         cx.notify();
     });
-    let task = canvas.update(cx, |c, cx| c.create_view(what, at, cx));
+    let task = canvas.update(cx, |c, cx| c.create_view(what, at, via, cx));
     let (me, state) = (me.clone(), state.clone());
     cx.spawn(async move |cx| {
         let result = task.await;

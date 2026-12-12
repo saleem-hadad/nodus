@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::canvas::BoardCanvas;
 use super::layout::{bounds_of, card_obstacles, find_free_spot, rect_at};
+use crate::usage::{Feature, Via};
 
 /// What ⌘C puts beside the notes' text.
 #[derive(Serialize, Deserialize)]
@@ -74,7 +75,8 @@ impl BoardCanvas {
     /// ⌘V: copied notes land as a group centred on the pointer (on the
     /// middle of the view when the pointer is off the board), moved to the
     /// nearest spot clear of cards, notes and the dock, and become the
-    /// selection. False when the clipboard holds no notes.
+    /// selection, counted once (29 USAGE-091). False when the clipboard
+    /// holds no notes.
     pub(crate) fn paste_notes(&mut self, cx: &mut Context<'_, Self>) -> bool {
         if self.board.is_none() {
             return false;
@@ -118,6 +120,7 @@ impl BoardCanvas {
         );
         let pasted = placed(notes, Point { x: group.x, y: group.y }, spot, crate::parity::now_ms(cx));
         let ids: Vec<String> = pasted.iter().map(|n| n.id.clone()).collect();
+        self.used(Feature::NoteNew, Via::Paste, None, cx);
         // BOARD-191: a step ⌘Z takes back, from the key or the Edit menu.
         self.recorded(cx, |c, cx| {
             c.state.update(cx, |s, cx| {

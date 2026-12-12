@@ -16,6 +16,7 @@ use nodus_board::docs::{NewDocKind, new_doc_path};
 use nodus_domain::js;
 
 use super::canvas::BoardCanvas;
+use super::docs::NewDocAsk;
 use crate::components::button::button;
 use crate::components::modal::Modal;
 use crate::components::text_field::new_input;
@@ -66,7 +67,7 @@ pub fn render(canvas: &BoardCanvas, window: &mut Window, cx: &mut Context<'_, Bo
             let sub = window.subscribe(&field, cx, move |field, e: &InputEvent, window, cx| match e {
                 InputEvent::Change => watch.update(cx, |_, cx| cx.notify()),
                 // DOC-062: Return creates it.
-                InputEvent::PressEnter { .. } => create(&me, &watch, &field, ask.at, window, cx),
+                InputEvent::PressEnter { .. } => create(&me, &watch, &field, ask, window, cx),
                 _ => {}
             });
             state.update(cx, |s, _| {
@@ -96,7 +97,7 @@ pub fn render(canvas: &BoardCanvas, window: &mut Window, cx: &mut Context<'_, Bo
     };
     let go = {
         let (me, state, field) = (me.clone(), state.clone(), field.clone());
-        move |window: &mut Window, cx: &mut App| create(&me, &state, &field, ask.at, window, cx)
+        move |window: &mut Window, cx: &mut App| create(&me, &state, &field, ask, window, cx)
     };
 
     // DOC-062: the two-way switch, Intent or Blank.
@@ -304,7 +305,7 @@ fn create(
     me: &WeakEntity<BoardCanvas>,
     state: &Entity<DialogUi>,
     field: &Entity<InputState>,
-    at: Option<nodus_board::geometry::Point>,
+    ask: NewDocAsk,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -319,7 +320,7 @@ fn create(
         s.error = None;
         cx.notify();
     });
-    let task = canvas.update(cx, |c, cx| c.create_doc(kind, name, at, cx));
+    let task = canvas.update(cx, |c, cx| c.create_doc(kind, name, ask.at, ask.via, cx));
     let (me, state) = (me.clone(), state.clone());
     let window = window.window_handle();
     cx.spawn(async move |cx| {

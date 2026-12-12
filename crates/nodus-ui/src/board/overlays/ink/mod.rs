@@ -36,6 +36,7 @@ use crate::components::tween::enter;
 use crate::platform::keys;
 use crate::theme::tokens::{Tokens, inset_shadow};
 use crate::theme::{self, fonts, motion, tokens::DUR_FAST};
+use crate::usage::{Feature, Via};
 
 /// The dock's tools: the pointer, the ink's pen and eraser, and the tools
 /// that put shapes and links on the board (spec 14).
@@ -182,6 +183,8 @@ enum InkGesture {
         /// RAIL-190: drawn from a rail's right port: let go on nothing, it
         /// grows the next rail.
         grows: bool,
+        /// Where it was started, as the link is counted (29 USAGE-093).
+        via: Via,
     },
     /// A link drawn from a thing's edge dot (SHAPE-062): let go where it
     /// was pressed, a click (SHAPE-061).
@@ -236,6 +239,9 @@ enum InkGesture {
 #[derive(Default)]
 pub(crate) struct Ink {
     pub tool: InkTool,
+    /// The tool was taken up with its key (INKUI-002), not from the dock,
+    /// so what it draws counts as `shortcut` (29 USAGE-092…USAGE-095).
+    pub(crate) by_key: bool,
     /// The pen's colour, read from storage the first time the dock is drawn.
     color: Option<InkColor>,
     /// The colour new shapes, words and arrows take (SHAPE-017), read the
@@ -309,6 +315,11 @@ impl Ink {
 
     pub fn shape_kind(&self) -> ShapeKind {
         self.shape_kind.unwrap_or(ShapeKind::Rect)
+    }
+
+    /// Where what the tool out draws is counted from (29 USAGE-092…USAGE-095).
+    pub fn via(&self) -> Via {
+        if self.by_key { Via::Shortcut } else { Via::Dock }
     }
 
     /// Lets go of a gesture under way (the window lost the pointer).

@@ -253,7 +253,9 @@ impl BoardCanvas {
 
     /// A new shape like `like` at `rect`, linked from `from`, as one change;
     /// selected, its words open for writing (the field takes the keyboard).
+    /// Counted as a shape from an edge (29 USAGE-092).
     fn add_linked_shape(&mut self, from: &str, like: BoardShape, rect: Rect, cx: &mut Context<'_, Self>) {
+        self.used(Feature::ShapeAdd, Via::Edge, None, cx);
         let now = crate::parity::now_ms(cx);
         let shape = BoardShape {
             id: uuid::Uuid::new_v4().to_string(),

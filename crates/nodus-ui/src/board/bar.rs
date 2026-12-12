@@ -10,8 +10,8 @@ use nodus_board::geometry::Point;
 use nodus_board::ink_draw::{fallback_width, stroke_box};
 use nodus_board::mention::{self, Mention};
 use nodus_domain::{
-    BoardNote, BubbleRoute, CaptureAttachment, CreateSessionOptions, FolderColor, Rect, SessionEffort, SessionModel,
-    SessionStatus, ShapeKind, attached_message, carried_words, file_stem, js,
+    AskKind, BoardNote, BubbleRoute, CaptureAttachment, CreateSessionOptions, FolderColor, Rect, SessionEffort,
+    SessionModel, SessionStatus, ShapeKind, attached_message, carried_words, file_stem, js,
 };
 
 use super::canvas::BoardCanvas;
@@ -140,6 +140,29 @@ pub enum AskOutcome {
     /// ASK-069: a new session on the text, given what's picked, its card at
     /// `at`, where Claude can't answer in a bubble (a server board).
     Session { text: String, at: Point },
+}
+
+impl AskOutcome {
+    /// 29 USAGE-101: the ask, as `selection_ask` counts it when it's sent;
+    /// none for Claude's pick, counted once it has picked
+    /// ([`ask_kind`]).
+    pub fn kind(&self) -> Option<UsageKind> {
+        match self {
+            AskOutcome::Into { .. } => Some(UsageKind::Into),
+            AskOutcome::Pick { .. } => None,
+            AskOutcome::Session { .. } => Some(UsageKind::Session),
+        }
+    }
+}
+
+/// 29 USAGE-101: what Claude's pick (or a click on the chip while it
+/// picks) ran an ask as, as `selection_ask` counts it.
+pub fn ask_kind(kind: AskKind) -> UsageKind {
+    match kind {
+        AskKind::Answer => UsageKind::Answer,
+        AskKind::Change => UsageKind::Change,
+        AskKind::Session => UsageKind::Session,
+    }
 }
 
 /// ASK-030, ASK-040: what an ask becomes, from its text and what's picked:
@@ -584,13 +607,13 @@ impl BoardCanvas {
             }
             // BOARD-136.
             Submission::View { text } => {
-                let made = self.create_view(text, None, cx);
+                let made = self.create_view(text, None, Via::Bar, cx);
                 self.toast_view_error(made, cx)
             }
             Submission::Note { text, color } => {
                 // BOARD-137.
                 let spot = self.free_note_spot(self.viewport_centre(NOTE_SIZE));
-                self.put_note(text, color, spot, true, cx);
+                self.put_note(text, color, spot, true, Via::Bar, cx);
                 Task::ready(true)
             }
         }
@@ -615,11 +638,11 @@ impl BoardCanvas {
             }
             None => self.start_bar_session(&text, &[], &[], Place::Spot(at), None, None, cx),
             Some(BubbleRoute::Note) => {
-                self.put_note(text, FolderColor::Yellow, at, false, cx);
+                self.put_note(text, FolderColor::Yellow, at, false, Via::Ring, cx);
                 Task::ready(true)
             }
             Some(BubbleRoute::View) => {
-                let made = self.create_view_at(text, at, cx);
+                let made = self.create_view_at(text, at, Via::Ring, cx);
                 self.toast_view_error(made, cx)
             }
         }
@@ -642,8 +665,18 @@ impl BoardCanvas {
         })
     }
 
-    /// A sticky note of the text at `spot`, brought into view when `follow`.
-    fn put_note(&mut self, text: String, color: FolderColor, spot: Point, follow: bool, cx: &mut Context<'_, Self>) {
+    /// A sticky note of the text at `spot`, brought into view when `follow`,
+    /// counted `via` where it was asked (29 USAGE-091).
+    fn put_note(
+        &mut self,
+        text: String,
+        color: FolderColor,
+        spot: Point,
+        follow: bool,
+        via: Via,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.used(Feature::NoteNew, via, None, cx);
         let note = BoardNote {
             id: uuid::Uuid::new_v4().to_string(),
             text,
@@ -992,9 +1025,14 @@ impl BoardCanvas {
     }
 
     /// ASK-030, ASK-031, ASK-040: Return in the selection bar's field. True
-    /// when its text should clear.
+    /// when its text should clear. Counted as it's sent, or once Claude
+    /// has picked (29 USAGE-101).
     pub fn submit_ask(&mut self, text: &str, bounds: Rect, cx: &mut Context<'_, Self>) -> Task<bool> {
-        match ask_outcome(text, &self.picked(bounds, cx)) {
+        let outcome = ask_outcome(text, &self.picked(bounds, cx));
+        if let Some(kind) = outcome.kind() {
+            self.used(Feature::SelectionAsk, Via::Selection, Some(kind), cx);
+        }
+        match outcome {
             AskOutcome::Into { session_id, text } => self.submit_from_bar(
                 Submission::Into {
                     session_id,
@@ -1131,9 +1169,10 @@ impl BoardCanvas {
     }
 
     /// The New view dialog (BOARD-144; spec 04 draws it): centred on a flow
-    /// point (the pane menu) or in view (the title bar).
-    pub fn open_view_dialog(&mut self, at: Option<Point>, cx: &mut Context<'_, Self>) {
-        self.view_dialog = Some(at);
+    /// point (the pane menu) or in view (the New grid); the view it makes is
+    /// counted `via` where it was opened (29 USAGE-110).
+    pub fn open_view_dialog(&mut self, at: Option<Point>, via: Via, cx: &mut Context<'_, Self>) {
+        self.view_dialog = Some((at, via));
         cx.notify();
     }
 

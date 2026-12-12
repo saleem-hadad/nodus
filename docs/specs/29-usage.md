@@ -1,6 +1,6 @@
 # 29 · Usage
 
-Parts A, C and D are built (T-223, T-225, T-224), and part B's sessions, chat, bar, capture and voice and Claude's tool calls (T-226); the rest of part B isn't yet (T-227, T-228), so the board's, views', rails' and the app's own features aren't recorded. Nodus counts which of its features get used, so we can see what people rely on and what hardly anyone touches, without sending anything anyone typed, said or made. Counts go to PostHog's EU cloud. A PostHog dashboard and a **Feature usage** view on the board read them, and a feature hardly anyone tries becomes an idea ticket.
+Parts A, C and D are built (T-223, T-225, T-224), and part B's sessions, chat, bar, capture and voice and Claude's tool calls (T-226), and the board, views, pages and docs (T-227); the rest of part B isn't yet (T-228), so rails' and the app's own features aren't recorded. Nodus counts which of its features get used, so we can see what people rely on and what hardly anyone touches, without sending anything anyone typed, said or made. Counts go to PostHog's EU cloud. A PostHog dashboard and a **Feature usage** view on the board read them, and a feature hardly anyone tries becomes an idea ticket.
 
 Counting is on by default. A note in the corner of the board says so the first time, with **Turn off** right there, and nothing leaves the machine before that note has been on screen. Settings › Privacy has the switch, `DO_NOT_TRACK` turns it off, and so does every build that isn't a release.
 
@@ -121,7 +121,7 @@ Paths in part B are relative to `crates/nodus-ui/src` unless they name a crate. 
   - `card`: a card's own controls (an expanded card's header, a ticket's chip or card, a tile, a session card's buttons);
   - `field`: a rail's field (the add bar under a rail, or the empty lane's field);
   - `selection`: the selection bar;
-  - `dock`: the board's dock tools;
+  - `dock`: the board's dock: its drawing tools (INKUI-001), and the note pad (BOARD-069);
   - `edge`: a shape's edge dots;
   - `paste`: pasting onto the board;
   - `picker`: the file picker;
@@ -160,28 +160,28 @@ Paths in part B are relative to `crates/nodus-ui/src` unless they name a crate. 
 
 ### Board
 
-- **USAGE-090** `ring_pick`, via `ring`, kind `session`, `terminal`, `note`, `shape`, `text`, `frame` or `mic`: `board/overlays/ring.rs` `ring_pick`, by its `Make`.
-- **USAGE-091** `note_new`, via `menu`, `ring`, `bar`, `paste` or `tool`. You: `board/commands.rs` `add_note` (which `create_note_at` and `note_beside_pad` reach), `board/bar.rs` `put_note`, `board/clipboard.rs` `paste_notes`. Claude: `create_note`.
-- **USAGE-092** `shape_add`, via `dock`, `ring`, `edge` or `tool`. You: `board/shapes.rs` `add_shape` (its callers give the via: `board/overlays/ink/input.rs`'s shape gesture and text click are `dock`, `ring.rs` is `ring`; a picture is `picture_add`, not this), and `board/overlays/ink/edges.rs` `add_linked_shape` (`edge`). Claude: `draw_on_board` with a shape.
-- **USAGE-093** `link_add`, via `dock`, `edge` or `tool`. You: a link made in `board/overlays/ink/input.rs` `ink_mouse_up`'s link gesture, started by `link_press` (`dock`) or `ink_link_from_port` (`edge`). Claude: `draw_on_board` with a link.
-- **USAGE-094** `picture_add`, via `picker`, `drop`, `paste` or `tool`. You: `board/images.rs` `pick_images` (`picker`), `add_images` (`drop`), `paste_image` (`paste`). Claude: `draw_on_board` with a picture.
-- **USAGE-095** `ink_draw`, via `dock`, `shortcut` or `tool`. You: a pen stroke ending in `board/overlays/ink/input.rs` `ink_mouse_up` (its draw gesture), not `ink/ops.rs` `ink_commit`, which erasing, moving, recolouring and clearing call too. Claude: `draw_on_board` with a stroke.
+- **USAGE-090** `ring_pick`, via `ring`, kind `session`, `terminal`, `note`, `shape`, `text`, `frame` or `mic`: `board/overlays/ring.rs` `ring_pick`, by its `Make` (`Make::kind`), when it makes something or listens (the Frame wedge inside a frame makes nothing). What it makes counts too, via `ring`: `session_new`, `note_new`, `shape_add` (Shape and Text) and `frame_new`.
+- **USAGE-091** `note_new`, via `menu`, `ring`, `bar`, `paste`, `dock` or `tool`. You: `board/commands.rs` `add_note`, the via from its caller: `create_note_at` (the board menu's New note here, `menu`; the ring, `ring`), `note_beside_pad` (a click on the note pad, `dock`; the pad's menu, `menu`) and `peel_note` (the pad's top sheet dragged off, `dock`); `board/bar.rs` `put_note` (the bar's note, `bar`; Speak here's note, `ring`); `board/clipboard.rs` `paste_notes`, once per paste (`paste`). Claude: `create_note`.
+- **USAGE-092** `shape_add`, via `dock`, `shortcut`, `ring`, `edge` or `tool`. You: `board/shapes.rs` `add_shape`, its callers giving the via: `board/overlays/ink/input.rs`'s shape gesture and text click (`dock`, or `shortcut` when the Shape tool was taken up with its key, R; `InkState::via`), `ring.rs` (`ring`); and `board/overlays/ink/edges.rs` `add_linked_shape` (`edge`). A picture goes up through `put_shape`, which isn't counted: it's `picture_add`. Claude: `draw_on_board` with a shape.
+- **USAGE-093** `link_add`, via `dock`, `shortcut`, `edge` or `tool`. You: a link made where `board/overlays/ink/input.rs` `ink_mouse_up` ends a link gesture: the Arrow tool's (`dock`, or `shortcut` when it was taken up with its key, A), a rail's port's (`ink_link_from_port`, `edge`) and a thing's edge dot's (`edge`). Claude: `draw_on_board` with a link.
+- **USAGE-094** `picture_add`, via `picker`, `drop`, `paste` or `tool`. You: `board/images.rs` `add_images`, once its first picture is up, the via from its caller: `pick_images` (`picker`) or files dropped (`board/docs.rs` `drop_files`, `drop`); `paste_image` once it's up (`paste`). Claude: `draw_on_board` with a picture.
+- **USAGE-095** `ink_draw`, via `dock` or `shortcut` (the Pen taken up from the dock or with its key, P), or `tool`. You: a pen stroke ending in `board/overlays/ink/input.rs` `ink_mouse_up` (its draw gesture), not `ink/ops.rs` `ink_commit`, which erasing, moving, recolouring and clearing call too. Each stroke is recorded; the once-a-minute rule (USAGE-012) keeps one. Claude: `draw_on_board` with a stroke.
 - **USAGE-096** `drawing_edit`, via `tool`: Claude's `update_drawing` and `erase_from_board`.
-- **USAGE-097** `frame_new`, via `menu`, `ring`, `selection`, `shortcut` or `tool`. You: `board/commands.rs` `create_section_at` and `frame_things`. Claude: `create_frame`.
-- **USAGE-098** `group`, via `shortcut`, `selection` or `tool`, kind `group` or `ungroup`. You: `board/frames.rs` `group_things`, `ungroup_things`. Claude: `change_board` when it groups or ungroups.
+- **USAGE-097** `frame_new`, via `menu`, `ring`, `selection`, `shortcut` or `tool`. You: `board/commands.rs` `create_section_at` (the board menu's New frame here, `menu`; the ring, `ring`) and `frame_things` (a thing's menu, `menu`; the selection bar, `selection`; ⌥⌘G, `shortcut`), when there's a frame. Claude: `create_frame`.
+- **USAGE-098** `group`, via `shortcut`, `selection`, `menu` or `tool`, kind `group` or `ungroup`. You: `board/frames.rs` `group_things`, `ungroup_things`, when they glued or took apart something, the via from the caller: ⌘G and ⇧⌘G (`shortcut`), the selection bar (`selection`), a thing's menu (`menu`). Claude: `change_board` when it groups or ungroups.
 - **USAGE-099** `board_change`, via `tool`: Claude's `change_board`, every call that changed something.
-- **USAGE-100** `undo`, via `shortcut` or `selection`, kind `undo` or `redo`: `board/history.rs` `undo`, `redo`, when they took a step back or forward (not a doc's own undo).
-- **USAGE-101** `selection_ask`, via `selection`, kind `answer`, `change`, `session` or `into`: `board/overlays/selection.rs` `ask_submit`, its kind from `board/bar.rs` `ask_outcome`.
+- **USAGE-100** `undo`, via `shortcut` or `selection`, kind `undo` or `redo`: `board/history.rs` `undo`, `redo`, when they took a step back or forward (not a doc's own undo), the via from the caller: ⌘Z and ⇧⌘Z on the board or in an empty rail lane's field (`shortcut`), and in the selection bar's empty field (`selection`). Each step is recorded; the once-a-minute rule keeps one.
+- **USAGE-101** `selection_ask`, via `selection`, kind `answer`, `change`, `session` or `into`: an ask from `board/overlays/selection.rs` `ask_submit`, by what `board/bar.rs` `ask_outcome` makes of it: `into` and `session` as it's sent (`submit_ask`); Claude's pick once it has picked (`board/answer.rs` `picked_ask`), or as the chip is clicked while it picks (`ask_switch`), as `answer`, `change` or `session`. Switching an ask that ran already isn't another ask.
 - **USAGE-102** `board_look`, via `tool`: Claude's `look_at_board`.
 
 ### Views, pages and docs
 
-- **USAGE-110** `view_new`, via `menu`, `grid`, `bar` or `tool`. You: `board/commands.rs` `create_view`, `create_view_at`. Claude: `create_view`.
+- **USAGE-110** `view_new`, via `menu`, `grid`, `bar`, `ring` or `tool`. You: `board/commands.rs` `create_view`, `create_view_at`, once the view is made, the via from the caller: the New view dialog (`views/dialog.rs`), opened from the board menu (`menu`) or the New grid (`grid`); the bar (`board/bar.rs` `submit_ready`, `bar`); Speak here's view (`submit_from_bubble`, `ring`). Claude: `create_view`.
 - **USAGE-111** `page_show`, via `tool`: Claude's `show_page`.
 - **USAGE-112** `visual_show`, via `tool`: Claude's `show_visual`.
 - **USAGE-113** `form_ask`, via `tool`: Claude's `ask`.
-- **USAGE-114** `doc_new`, via `menu`, `drop` or `tool`. You: `board/docs.rs` `create_doc`, `add_docs` (`drop`). Claude: `create_doc`, `open_doc`.
-- **USAGE-115** `doc_comment`, via `doc` or `tool`. You: `doc_editor/comments.rs` `post_draft`, `post_reply`. Claude: `reply_to_comment`.
+- **USAGE-114** `doc_new`, via `menu`, `grid`, `drop` or `tool`. You: `board/docs.rs` `create_doc` once it's made, from the New doc dialog (`board/doc_dialog.rs`) opened from the board menu (`menu`) or the New grid (`grid`); `add_docs` when it put up a new card (files dropped from the OS or from the Changes window, `drop`). Claude: `create_doc`, `open_doc`.
+- **USAGE-115** `doc_comment`, via `doc` or `tool`. You: `doc_editor/comments.rs` `post_draft`, `post_reply`, once posted. Claude: `reply_to_comment`.
 
 ### Rails and longer work
 
@@ -258,6 +258,7 @@ The plan's paths and names were checked against main on 2026-12-11. What moved o
 - The chat's queue is in `chat/view.rs` (`deliver`, `send_queued_now`), not `chat/composer.rs`; `start_merge` and `ask_outcome` are in `board/bar.rs`; ink is under `board/overlays/ink/`; `paste_notes` is in `board/clipboard.rs`.
 - `ink_draw` fires where a pen stroke ends, not in `ink_commit`, which erasing, moving and recolouring call too. `link_add` fires where the link gesture ends.
 - The capture panel's voice is `capture/panel.rs` `press_mic`, not `Mic::record`.
+- Found wiring T-227 (2026-12-12): the note pad (a click on its top sheet, or one dragged off) makes notes too, and counts as `dock`, as BOARD-069 makes the pad part of the dock. The Shape and Arrow tools have keys (R, A) as the Pen does (P), so `shape_add` and `link_add` take `shortcut` as `ink_draw` does, by how the tool was taken up. A link gesture starts with the Arrow tool or at a rail's port or an edge dot, not in `link_press`, which only takes a link's end elsewhere. A thing's menu groups and ungroups (`menu`), the New grid opens New doc (`grid`), and Speak here's bubble can make a view (`ring`). A selection ask's `answer` and `change` are only known once Claude has picked (`picked_ask`), so it's counted then. `add_shape` counts and `put_shape`, which pictures go up through, doesn't.
 - Settings already has seven sections (Phones is the seventh, when shown), so Privacy goes after Servers and before Phones.
 - `app_daily`'s day counts need `usage.day`, besides the plan's `installId`, `noticeSeenAt` and `lastDaily`.
 - The note keeps its answer, `usage.noteClosedAt` (T-225), so one seen but not answered shows again at the next launch, as "It stays until Turn off or OK, across launches" says; `noticeSeenAt` only lets sending start.

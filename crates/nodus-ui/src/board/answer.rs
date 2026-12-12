@@ -23,9 +23,10 @@ use nodus_domain::{
 };
 use nodus_transcripts::chat::ChatLog;
 
-use super::bar::Place;
+use super::bar::{Place, ask_kind};
 use super::canvas::BoardCanvas;
 use super::layout::{stack_top, truncate};
+use crate::usage::{Feature, Via};
 
 /// How often the bubble reads what its session's transcript gained.
 const POLL: Duration = Duration::from_millis(400);
@@ -357,7 +358,8 @@ impl BoardCanvas {
     }
 
     /// ASK-042: Claude's pick came back: the ask runs as it says, unless
-    /// the chip was clicked meanwhile or another ask took its place.
+    /// the chip was clicked meanwhile or another ask took its place. The
+    /// ask is counted as it runs (29 USAGE-101).
     fn picked_ask(&mut self, id: u64, pick: Option<AskPick>, cx: &mut Context<'_, Self>) {
         let settings = self.settings_model(cx);
         let Some(run) = self.overlays.ask_run.as_mut().filter(|r| r.id == id && r.picking) else {
@@ -368,12 +370,14 @@ impl BoardCanvas {
         run.model = model;
         run.effort = effort;
         run.reason = pick.map(|p| p.reason).unwrap_or_default();
+        self.used(Feature::SelectionAsk, Via::Selection, Some(ask_kind(kind)), cx);
         self.run_ask_as(kind, cx);
     }
 
     /// ASK-045: a click on the chip's `to`: the ask runs again that way.
     /// Clicked while Claude still picks, it runs so, on Settings' model,
-    /// and the pick is dropped.
+    /// and the pick is dropped: the ask is counted then, as it runs (29
+    /// USAGE-101).
     pub(crate) fn ask_switch(&mut self, to: AskKind, cx: &mut Context<'_, Self>) {
         let settings = self.settings_model(cx);
         if self.live_ask().is_none() {
@@ -382,6 +386,7 @@ impl BoardCanvas {
         if let Some(run) = self.overlays.ask_run.as_mut().filter(|r| r.picking) {
             run.picking = false;
             (run.model, run.effort) = settings;
+            self.used(Feature::SelectionAsk, Via::Selection, Some(ask_kind(to)), cx);
         }
         self.run_ask_as(to, cx);
     }

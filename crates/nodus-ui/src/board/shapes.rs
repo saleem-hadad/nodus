@@ -10,6 +10,7 @@ use nodus_domain::{BoardLink, BoardShape, InkColor, LinkEnd, LinkLabel, Rect, Sh
 use super::canvas::BoardCanvas;
 use super::layout::{SECTION_HEADER_H, contains_point};
 use super::scene::{FlowNode, NodeKind};
+use crate::usage::{Feature, Via};
 use gpui::Context;
 
 /// How close the pointer must come to a link to take it, in screen px, on
@@ -188,12 +189,20 @@ impl BoardCanvas {
         self.apply_outcome(out, cx);
     }
 
-    /// SHAPE-002: a new shape, selected; with `edit`, its words open for writing.
-    pub(crate) fn add_shape(
+    /// SHAPE-002: a new shape, selected, its words open for writing;
+    /// counted `via` where it was asked (29 USAGE-092).
+    pub(crate) fn add_shape(&mut self, kind: ShapeKind, rect: Rect, via: Via, cx: &mut Context<'_, Self>) -> String {
+        self.used(Feature::ShapeAdd, via, None, cx);
+        self.put_shape(kind, rect, None, true, cx)
+    }
+
+    /// A new shape, selected; with `edit`, its words open for writing. A
+    /// picture's holds its `image`, and is counted where it was asked for
+    /// (29 USAGE-094), not here.
+    pub(crate) fn put_shape(
         &mut self,
         kind: ShapeKind,
         rect: Rect,
-        text: String,
         image: Option<String>,
         edit: bool,
         cx: &mut Context<'_, Self>,
@@ -207,7 +216,7 @@ impl BoardCanvas {
             w: nodus_domain::js::round(rect.w.max(nodus_board::shapes::SHAPE_MIN)),
             h: nodus_domain::js::round(rect.h.max(nodus_board::shapes::SHAPE_MIN)),
             color: self.overlays.ink.shape_color(),
-            text,
+            text: String::new(),
             image,
             by: None,
             created_at: crate::parity::now_ms(cx),

@@ -239,6 +239,7 @@ impl BoardCanvas {
                     zoom,
                     into: false,
                     grows: false,
+                    via: self.overlays.ink.via(),
                 });
             }
             InkTool::Eraser => {
@@ -263,8 +264,9 @@ impl BoardCanvas {
                     w,
                     h,
                 };
+                let via = self.overlays.ink.via();
                 self.ink_set_tool(InkTool::Select, Some(window), cx);
-                self.add_shape(ShapeKind::Text, rect, String::new(), None, true, cx);
+                self.add_shape(ShapeKind::Text, rect, via, cx);
             }
             InkTool::Select => {}
         }
@@ -307,6 +309,7 @@ impl BoardCanvas {
             zoom: self.viewport.zoom,
             into,
             grows,
+            via: Via::Edge,
         });
         cx.notify();
     }
@@ -558,12 +561,15 @@ impl BoardCanvas {
     }
 
     /// The pointer lifting: the gesture's change goes in (INKUI-008…INKUI-015).
+    /// A shape, a link or a pen stroke made is counted (29 USAGE-092,
+    /// USAGE-093, USAGE-095).
     pub(crate) fn ink_mouse_up(&mut self, _: &MouseUpEvent, cx: &mut Context<'_, Self>) {
         let Some(gesture) = self.overlays.ink.gesture.take() else {
             return;
         };
         cx.stop_propagation();
         let current = self.ink_strokes();
+        let via = self.overlays.ink.via();
         match gesture {
             InkGesture::Shape {
                 kind,
@@ -589,7 +595,7 @@ impl BoardCanvas {
                 };
                 self.overlays.ink.tool = InkTool::Select;
                 self.overlays.ink.picker = None;
-                let id = self.add_shape(kind, rect, String::new(), None, true, cx);
+                let id = self.add_shape(kind, rect, via, cx);
                 // MOTION-010: one drawn corner to corner was seen as it grew.
                 if dragged {
                     self.moments.hush(&id);
@@ -603,6 +609,7 @@ impl BoardCanvas {
                 zoom,
                 into,
                 grows,
+                via,
             } => {
                 // LINK-011: a slip, unless it reached something to hold.
                 if target.is_none() && distance(start, end) * zoom < shapes::MIN_LINK_PX {
@@ -641,6 +648,7 @@ impl BoardCanvas {
                 let mut change = nodus_board::drawing::Change::default();
                 change.link(None, Some(link));
                 self.commit_change(change, cx);
+                self.used(Feature::LinkAdd, via, None, cx);
             }
             InkGesture::Reattach { id, head, end, target } => {
                 let Some(before) = self.link(&id).cloned() else {
@@ -679,12 +687,16 @@ impl BoardCanvas {
                 } else {
                     pts
                 };
+                let pen = base.kind == InkKind::Pen;
                 let mut next = current;
                 next.push(InkStroke {
                     points: flatten(&kept),
                     ..base
                 });
                 self.ink_commit(next, cx);
+                if pen {
+                    self.used(Feature::InkDraw, via, None, cx);
+                }
             }
             InkGesture::Erase {
                 gone,
@@ -741,6 +753,7 @@ impl BoardCanvas {
                     let mut change = nodus_board::drawing::Change::default();
                     change.link(None, Some(link));
                     self.commit_change(change, cx);
+                    self.used(Feature::LinkAdd, Via::Edge, None, cx);
                     self.clear_selection(cx);
                     self.overlays.ink.link = Some(id);
                 }

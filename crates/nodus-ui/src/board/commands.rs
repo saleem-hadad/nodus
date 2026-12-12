@@ -798,8 +798,9 @@ impl BoardCanvas {
 
     /// FRAME-020…FRAME-022: a frame round these things (and whatever is
     /// glued to them), tidied first when it would take in others; Claude
-    /// names it when something in it says what it's about.
-    pub fn frame_things(&mut self, ids: &[String], cx: &mut Context<'_, Self>) {
+    /// names it when something in it says what it's about. Counted `via`
+    /// where it was asked (29 USAGE-097).
+    pub fn frame_things(&mut self, ids: &[String], via: Via, cx: &mut Context<'_, Self>) {
         let Some(board) = self.board.clone() else { return };
         let ids = self.with_groups(ids);
         let items: Vec<(String, nodus_domain::Rect)> = ids
@@ -810,6 +811,7 @@ impl BoardCanvas {
         if items.is_empty() {
             return;
         }
+        self.used(Feature::FrameNew, via, None, cx);
         let others: Vec<nodus_domain::Rect> = self
             .nodes
             .iter()
@@ -839,8 +841,10 @@ impl BoardCanvas {
     }
 
     /// `createSectionAt` (BOARD-092, FRAME-005): an empty frame one session
-    /// fits in, by the click or at the nearest free spot, shown.
-    pub fn create_section_at(&mut self, p: Point, cx: &mut Context<'_, Self>) {
+    /// fits in, by the click or at the nearest free spot, shown. Counted
+    /// `via` where it was asked (29 USAGE-097).
+    pub fn create_section_at(&mut self, p: Point, via: Via, cx: &mut Context<'_, Self>) {
+        self.used(Feature::FrameNew, via, None, cx);
         let mut obstacles: Vec<nodus_domain::Rect> = self
             .nodes
             .iter()
@@ -962,8 +966,10 @@ impl BoardCanvas {
 
     // ---- notes ---------------------------------------------------------------------
 
-    /// `addNote` (BOARD-116).
-    fn add_note(&mut self, p: Point, id: String, cx: &mut Context<'_, Self>) {
+    /// `addNote` (BOARD-116), counted `via` where it was asked (29
+    /// USAGE-091).
+    fn add_note(&mut self, p: Point, id: String, via: Via, cx: &mut Context<'_, Self>) {
+        self.used(Feature::NoteNew, via, None, cx);
         let note = BoardNote {
             id,
             text: String::new(),
@@ -986,9 +992,9 @@ impl BoardCanvas {
     }
 
     /// `peelNote` (BOARD-117).
-    pub(crate) fn peel_note(&mut self, p: Point, cx: &mut Context<'_, Self>) {
+    pub(crate) fn peel_note(&mut self, p: Point, via: Via, cx: &mut Context<'_, Self>) {
         let id = std::mem::replace(&mut self.draft_id, uuid::Uuid::new_v4().to_string());
-        self.add_note(p, id, cx);
+        self.add_note(p, id, via, cx);
         self.rebuild(cx);
     }
 
@@ -998,25 +1004,25 @@ impl BoardCanvas {
         find_free_spot(p, &obstacles, Some(self.dock()), NOTE_SIZE)
     }
 
-    /// BOARD-118.
-    pub fn note_beside_pad(&mut self, cx: &mut Context<'_, Self>) {
+    /// BOARD-118: from the pad (`dock`) or its menu.
+    pub fn note_beside_pad(&mut self, via: Via, cx: &mut Context<'_, Self>) {
         let Some(board) = &self.board else { return };
         let pad = layout::note_pad_rect(board.archive);
         let spot = self.free_note_spot(Point {
             x: pad.x + pad.w + nodus_board::geometry::GAP,
             y: pad_sheet_spot(pad).y,
         });
-        self.peel_note(spot, cx);
+        self.peel_note(spot, via, cx);
         self.ensure_visible(spot, NOTE_SIZE, cx);
     }
 
     /// BOARD-119.
-    pub fn create_note_at(&mut self, p: Point, cx: &mut Context<'_, Self>) {
+    pub fn create_note_at(&mut self, p: Point, via: Via, cx: &mut Context<'_, Self>) {
         let spot = self.free_note_spot(Point {
             x: p.x - NOTE_W / 2.0,
             y: p.y - NOTE_H / 2.0,
         });
-        self.add_note(spot, uuid::Uuid::new_v4().to_string(), cx);
+        self.add_note(spot, uuid::Uuid::new_v4().to_string(), via, cx);
         self.ensure_visible(spot, NOTE_SIZE, cx);
     }
 
@@ -1172,11 +1178,13 @@ impl BoardCanvas {
 
     // ---- views ------------------------------------------------------------------------
 
-    /// BOARD-125: errors go back to the caller.
+    /// BOARD-125: errors go back to the caller. Counted `via` where it was
+    /// asked once it's made (29 USAGE-110).
     pub fn create_view(
         &mut self,
         description: String,
         at: Option<Point>,
+        via: Via,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Task<Result<(), nodus_core::CommandError>> {
         let preferred = match at {
@@ -1189,7 +1197,7 @@ impl BoardCanvas {
         let mut obstacles = card_obstacles(self.cards(), &[]);
         obstacles.extend(self.notes_in_the_way());
         let spot = find_free_spot(preferred, &obstacles, Some(self.dock()), VIEW_SIZE);
-        self.place_view(description, spot, true, cx)
+        self.place_view(description, spot, true, via, cx)
     }
 
     /// A view with its top left exactly at `at`, the board left where it is
@@ -1198,17 +1206,20 @@ impl BoardCanvas {
         &mut self,
         description: String,
         at: Point,
+        via: Via,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Task<Result<(), nodus_core::CommandError>> {
-        self.place_view(description, at, false, cx)
+        self.place_view(description, at, false, via, cx)
     }
 
-    /// A view at `spot`, brought into view when `follow`.
+    /// A view at `spot`, brought into view when `follow`, counted `via`
+    /// once it's made.
     fn place_view(
         &mut self,
         description: String,
         spot: Point,
         follow: bool,
+        via: Via,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Task<Result<(), nodus_core::CommandError>> {
         let opts = nodus_domain::CreateViewOptions {
@@ -1226,6 +1237,7 @@ impl BoardCanvas {
             })
             .await?;
             let _ = this.update(cx, |c, cx| {
+                c.used(Feature::ViewNew, via, None, cx);
                 c.state.update(cx, |s, cx| s.upsert_view(view, cx));
                 if follow {
                     c.ensure_visible(spot, VIEW_SIZE, cx);

@@ -34,6 +34,7 @@ use crate::components::tooltip::native_tooltip;
 use crate::state::AppState;
 use crate::theme::tokens::{Tokens, shadow};
 use crate::theme::{self, ai};
+use crate::usage::{Feature, Via};
 
 /// DOC-111: the yellow notes tone, the bar beside a thread's words and,
 /// at 28%, their background in the text.
@@ -274,7 +275,7 @@ impl CommentMargin {
 
     /// DOC-112: ⌘Return or `Comment`: the thread is posted (`docs:comment`),
     /// nothing when it's empty, and sent to its Claude when it mentions
-    /// `@Claude` (DOC-113).
+    /// `@Claude` (DOC-113). Counted once posted (29 USAGE-115).
     fn post_draft(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(draft) = &self.draft else { return };
         let text = js::trim(&draft.field.read(cx).value()).to_owned();
@@ -295,6 +296,7 @@ impl CommentMargin {
                 m.posting = false;
                 match posted {
                     Ok(comment) => {
+                        crate::usage::used(&m.nodus, Some(&m.project_id), Feature::DocComment, Via::Doc, None);
                         m.draft = None;
                         let (doc_id, id) = (m.doc_id.clone(), comment.id.clone());
                         let thread = comment.clone();
@@ -318,6 +320,7 @@ impl CommentMargin {
 
     /// DOC-112: Return in a `Reply…` field: the reply is posted
     /// (`docs:reply`), and sent to its Claude when it mentions `@Claude`.
+    /// Counted once posted (29 USAGE-115).
     fn post_reply(&mut self, comment_id: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(reply) = self.replies.get(comment_id) else {
             return;
@@ -343,6 +346,7 @@ impl CommentMargin {
             let _ = this.update_in(cx, |m, window, cx| {
                 match posted {
                     Ok(thread) => {
+                        crate::usage::used(&m.nodus, Some(&m.project_id), Feature::DocComment, Via::Doc, None);
                         field.update(cx, |f, cx| f.set_value("", window, cx));
                         let (doc_id, id) = (m.doc_id.clone(), thread.id.clone());
                         let put = thread.clone();

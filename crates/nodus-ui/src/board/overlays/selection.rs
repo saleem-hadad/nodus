@@ -344,7 +344,7 @@ fn actions(counts: &SelectionCounts) -> Vec<Action> {
             enabled: true,
             run: |c, cx| {
                 let ids = c.selected_things();
-                c.ungroup_things(&ids, cx);
+                c.ungroup_things(&ids, Via::Selection, cx);
             },
         }
     } else {
@@ -356,7 +356,7 @@ fn actions(counts: &SelectionCounts) -> Vec<Action> {
             enabled: counts.things >= 2,
             run: |c, cx| {
                 let ids = c.selected_things();
-                c.group_things(&ids, cx);
+                c.group_things(&ids, Via::Selection, cx);
             },
         }
     });
@@ -368,7 +368,7 @@ fn actions(counts: &SelectionCounts) -> Vec<Action> {
         enabled: counts.things > 0,
         run: |c, cx| {
             let ids = c.selected_things();
-            c.frame_things(&ids, cx);
+            c.frame_things(&ids, Via::Selection, cx);
         },
     });
     out.push(Action {
@@ -526,7 +526,12 @@ impl BoardCanvas {
             .field
             .as_ref()
             .is_none_or(|f| super::trimmed_empty(&f.read(cx).value()));
-        empty && if redo { self.redo(cx) } else { self.undo(cx) }
+        empty
+            && if redo {
+                self.redo(Via::Selection, cx)
+            } else {
+                self.undo(Via::Selection, cx)
+            }
     }
 
     /// ASK-030: Return in the field: what's typed, asked about what's

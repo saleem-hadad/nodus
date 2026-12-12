@@ -531,7 +531,7 @@ impl BoardCanvas {
         // BOARD-038.
         if node.is_draft() {
             if click_count == 1 {
-                self.note_beside_pad(cx);
+                self.note_beside_pad(Via::Dock, cx);
             }
             return;
         }
@@ -1079,7 +1079,7 @@ impl BoardCanvas {
             } else {
                 // MOTION-010: the sheet was in hand all the way.
                 let id = self.draft_id.clone();
-                self.peel_note(node.position, cx);
+                self.peel_note(node.position, Via::Dock, cx);
                 self.moments.hush(&id);
             }
             return;
@@ -1678,7 +1678,11 @@ impl BoardCanvas {
         }
         // BOARD-159: the board's undo, for everything on it.
         if key == "z" && modk && !m.alt && !other {
-            return if m.shift { self.redo(cx) } else { self.undo(cx) };
+            return if m.shift {
+                self.redo(Via::Shortcut, cx)
+            } else {
+                self.undo(Via::Shortcut, cx)
+            };
         }
         let sel = self.selected_cards();
         let note_sel = self.selected_notes();
@@ -1735,9 +1739,9 @@ impl BoardCanvas {
                     return false;
                 }
                 match (m.shift, m.alt) {
-                    (false, false) => self.group_things(&things, cx),
-                    (true, false) => self.ungroup_things(&things, cx),
-                    (false, true) => self.frame_things(&things, cx),
+                    (false, false) => self.group_things(&things, Via::Shortcut, cx),
+                    (true, false) => self.ungroup_things(&things, Via::Shortcut, cx),
+                    (false, true) => self.frame_things(&things, Via::Shortcut, cx),
                     (true, true) => return false,
                 }
                 true
@@ -1866,6 +1870,7 @@ impl BoardCanvas {
                 "p" | "a" | "r" | "x" => {
                     if let Some(tool) = super::overlays::ink::tool_for_key(&ch) {
                         self.ink_set_tool(tool, None, cx);
+                        self.overlays.ink.by_key = true;
                     }
                     true
                 }

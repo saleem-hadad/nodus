@@ -118,20 +118,20 @@ impl BoardCanvas {
             ),
             disabled(
                 item(&me, "New frame here", Icon::Frame, move |c, cx| {
-                    c.create_section_at(p, cx);
+                    c.create_section_at(p, Via::Menu, cx);
                 }),
                 in_archive || in_section,
             ),
             disabled(
                 item(&me, "New note here", Icon::StickyNote, move |c, cx| {
-                    c.create_note_at(p, cx);
+                    c.create_note_at(p, Via::Menu, cx);
                 }),
                 in_archive,
             ),
             disabled(
                 // BOARD-144: the New view dialog (spec 04), centred at p.
                 item(&me, "New view here…", Icon::LayoutDashboard, move |c, cx| {
-                    c.open_view_dialog(Some(p), cx);
+                    c.open_view_dialog(Some(p), Via::Menu, cx);
                 }),
                 in_archive,
             ),
@@ -172,7 +172,7 @@ impl BoardCanvas {
             // aren't on a server's board yet (DOC-006).
             items.push(disabled(
                 item(&me, "New doc here…", Icon::FileText, move |c, cx| {
-                    c.open_doc_dialog(Some(p), cx);
+                    c.open_doc_dialog(Some(p), Via::Menu, cx);
                 }),
                 in_archive || self.read_only(),
             ));
@@ -208,7 +208,9 @@ impl BoardCanvas {
         let host = host.as_deref();
         let items = match &node.kind {
             NodeKind::Pad | NodeKind::Note { index: None } => {
-                vec![item(&me, "New note", Icon::StickyNote, BoardCanvas::note_beside_pad)]
+                vec![item(&me, "New note", Icon::StickyNote, |c, cx| {
+                    c.note_beside_pad(Via::Menu, cx);
+                })]
             }
             NodeKind::Note { index: Some(i) } => self.note_menu(&board.notes[*i], &me),
             NodeKind::View { index } => self.view_menu_items(&board.views[*index], &me),
@@ -309,18 +311,28 @@ impl BoardCanvas {
         let mut items = Vec::new();
         if ids.len() > 1 && self.exactly_one_group(&ids).is_none() {
             let group = ids.clone();
-            items.push(item(me, "Group", Icon::Group, move |c, cx| c.group_things(&group, cx)).hint(keys("⌘G")));
+            items.push(
+                item(me, "Group", Icon::Group, move |c, cx| {
+                    c.group_things(&group, Via::Menu, cx);
+                })
+                .hint(keys("⌘G")),
+            );
         }
         if self.any_grouped(&ids) {
             let ungroup = ids.clone();
             items.push(
                 item(me, "Ungroup", Icon::Ungroup, move |c, cx| {
-                    c.ungroup_things(&ungroup, cx);
+                    c.ungroup_things(&ungroup, Via::Menu, cx);
                 })
                 .hint(keys("⇧⌘G")),
             );
         }
-        items.push(item(me, "Put in a frame", Icon::Frame, move |c, cx| c.frame_things(&ids, cx)).hint(keys("⌥⌘G")));
+        items.push(
+            item(me, "Put in a frame", Icon::Frame, move |c, cx| {
+                c.frame_things(&ids, Via::Menu, cx);
+            })
+            .hint(keys("⌥⌘G")),
+        );
         items
     }
 

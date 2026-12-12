@@ -100,14 +100,14 @@ When you or Claude use a feature. The same values are counted at most once a min
 | `feature` | What | `via` | `kind` |
 | --- | --- | --- | --- |
 | `ring_pick` | Something picked on the board ring | `ring` | `session`, `terminal`, `note`, `shape`, `text`, `frame`, `mic` |
-| `note_new` | A sticky note | `menu`, `ring`, `bar`, `paste`, `tool` | |
-| `shape_add` | A shape or text | `dock`, `ring`, `edge`, `tool` | |
-| `link_add` | A link between two things | `dock`, `edge`, `tool` | |
+| `note_new` | A sticky note | `menu`, `ring`, `bar`, `paste`, `dock`, `tool` | |
+| `shape_add` | A shape or text | `dock`, `shortcut`, `ring`, `edge`, `tool` | |
+| `link_add` | A link between two things | `dock`, `shortcut`, `edge`, `tool` | |
 | `picture_add` | A picture | `picker`, `drop`, `paste`, `tool` | |
 | `ink_draw` | A pen stroke | `dock`, `shortcut`, `tool` | |
 | `drawing_edit` | Claude changed or erased a drawing | `tool` | |
 | `frame_new` | A frame | `menu`, `ring`, `selection`, `shortcut`, `tool` | |
-| `group` | Things grouped or ungrouped | `shortcut`, `selection`, `tool` | `group`, `ungroup` |
+| `group` | Things grouped or ungrouped | `shortcut`, `selection`, `menu`, `tool` | `group`, `ungroup` |
 | `board_change` | Claude moved, lined up, coloured, linked or removed things | `tool` | |
 | `undo` | A step undone or redone on the board | `shortcut`, `selection` | `undo`, `redo` |
 | `selection_ask` | A question about a selection, by what came of it | `selection` | `answer`, `change`, `session`, `into` |
@@ -117,11 +117,11 @@ When you or Claude use a feature. The same values are counted at most once a min
 
 | `feature` | What | `via` |
 | --- | --- | --- |
-| `view_new` | A view | `menu`, `grid`, `bar`, `tool` |
+| `view_new` | A view | `menu`, `grid`, `bar`, `ring`, `tool` |
 | `page_show` | Claude showed a page beside its card | `tool` |
 | `visual_show` | Claude showed a chart, table or stats in its chat | `tool` |
 | `form_ask` | Claude asked you questions in a form | `tool` |
-| `doc_new` | A doc card | `menu`, `drop`, `tool` |
+| `doc_new` | A doc card | `menu`, `grid`, `drop`, `tool` |
 | `doc_comment` | A comment on a doc | `doc`, `tool` |
 
 **Rails and longer work**
@@ -184,7 +184,7 @@ Turning counting off sends nothing, so `settings_change` with `privacy` is only 
 - `card`: a card's own controls, such as a ticket's or a tile's
 - `field`: a rail's field, such as the add bar under it
 - `selection`: the selection bar
-- `dock`: the board's dock tools
+- `dock`: the board's dock: its drawing tools, and the note pad
 - `edge`: a shape's edge dots
 - `paste`: pasting onto the board
 - `picker`: the file picker

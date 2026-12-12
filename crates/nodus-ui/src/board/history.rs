@@ -17,6 +17,7 @@ use nodus_domain::{BoardDoc, BoardNode, BoardRail, BoardSnapshot, BoardView, Cre
 
 use super::canvas::BoardCanvas;
 use super::ticket_drag::Landing;
+use crate::usage::{Feature, Kind, Via};
 
 /// BOARD-196: how long what a session's board tool changed glows, in ms.
 pub(crate) const GLOW_MS: f64 = 1500.0;
@@ -273,14 +274,16 @@ impl BoardCanvas {
     }
 
     /// BOARD-159 (INKUI-021, SHAPE-040): ⌘Z. False when there's nothing
-    /// to undo.
-    pub(crate) fn undo(&mut self, cx: &mut Context<'_, Self>) -> bool {
+    /// to undo. A step taken back is counted `via` where it was asked (29
+    /// USAGE-100).
+    pub(crate) fn undo(&mut self, via: Via, cx: &mut Context<'_, Self>) -> bool {
         self.ink_finish_label(None, cx);
         self.ink_finish_link_label(None, cx);
         let current = self.ink_strokes();
         let Some(step) = self.history.undo(&current) else {
             return false;
         };
+        self.used(Feature::Undo, via, Some(Kind::Undo), cx);
         self.overlays.ink.selected = None;
         let turn = step.turn;
         self.apply_step(step, cx);
@@ -289,12 +292,13 @@ impl BoardCanvas {
         true
     }
 
-    /// BOARD-159: ⇧⌘Z.
-    pub(crate) fn redo(&mut self, cx: &mut Context<'_, Self>) -> bool {
+    /// BOARD-159: ⇧⌘Z, counted as `undo` is.
+    pub(crate) fn redo(&mut self, via: Via, cx: &mut Context<'_, Self>) -> bool {
         let current = self.ink_strokes();
         let Some(step) = self.history.redo(&current) else {
             return false;
         };
+        self.used(Feature::Undo, via, Some(Kind::Redo), cx);
         self.overlays.ink.selected = None;
         let turn = step.turn;
         self.apply_step(step, cx);

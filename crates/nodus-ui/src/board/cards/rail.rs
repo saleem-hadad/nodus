@@ -46,6 +46,7 @@ use crate::board::units::fu;
 use crate::components::icon::{Icon, icon};
 use crate::components::tooltip::{native_tooltip, native_tooltip_within};
 use crate::theme::{self, ai, fonts, motion, tokens::Tokens};
+use crate::usage::Via;
 
 /// RAIL-021: the lane's corners.
 const RADIUS: f32 = 16.0;
@@ -810,12 +811,12 @@ impl BoardCanvas {
                     // The field's own ⌘Z and ⇧⌘Z run first: empty, they're
                     // the board's.
                     .capture_action(cx.listener(move |this, _: &Undo, _, cx| {
-                        if js::trim(&undo.read(cx).value()).is_empty() && this.undo(cx) {
+                        if js::trim(&undo.read(cx).value()).is_empty() && this.undo(Via::Shortcut, cx) {
                             cx.stop_propagation();
                         }
                     }))
                     .capture_action(cx.listener(move |this, _: &Redo, _, cx| {
-                        if js::trim(&redo.read(cx).value()).is_empty() && this.redo(cx) {
+                        if js::trim(&redo.read(cx).value()).is_empty() && this.redo(Via::Shortcut, cx) {
                             cx.stop_propagation();
                         }
                     }))

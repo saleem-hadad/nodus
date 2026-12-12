@@ -53,7 +53,8 @@ impl BoardCanvas {
     // ---- the keys and the dock --------------------------------------------------------
 
     /// INKUI-003: choosing a tool finishes a label; any tool but the pointer
-    /// lets go of the selected stroke.
+    /// lets go of the selected stroke. Taken up so, it's the dock's until
+    /// its key says otherwise (`Ink::by_key`).
     pub(crate) fn ink_set_tool(&mut self, tool: InkTool, window: Option<&mut Window>, cx: &mut Context<'_, Self>) {
         self.ink_finish_label(window, cx);
         self.ink_finish_link_label(None, cx);
@@ -61,6 +62,7 @@ impl BoardCanvas {
             self.overlays.ink.picker = None;
         }
         self.overlays.ink.tool = tool;
+        self.overlays.ink.by_key = false;
         if tool != InkTool::Select {
             self.overlays.ink.selected = None;
             self.overlays.ink.link = None;

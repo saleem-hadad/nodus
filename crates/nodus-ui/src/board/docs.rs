@@ -22,6 +22,7 @@ use super::moments::POP_MS;
 use super::scene::NodeKind;
 use crate::state::AppState;
 use crate::terminal::panes::{doc_pane, pane_doc};
+use crate::usage::{Feature, Via};
 use nodus_board::geometry::{Point, Size};
 
 /// DOC-022: how long the status line says who changed the file.
@@ -111,10 +112,12 @@ pub fn left_out_toast(left_out: &[DocError]) -> String {
 pub const LEFT_OUT: &str = "Only markdown files in this project can be docs";
 
 /// What the New doc dialog was opened for (DOC-061, DOC-062): where the
-/// card's top left goes, or none for the middle of the view.
+/// card's top left goes, or none for the middle of the view, and where it
+/// was opened from, as the doc is counted (29 USAGE-114).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NewDocAsk {
     pub at: Option<Point>,
+    pub via: Via,
 }
 
 /// The docs whose open doc takes the keyboard when it's next drawn: opened
@@ -363,7 +366,7 @@ impl AppState {
                         editor.update(cx, |e, _| e.set_claude_id(id.clone()));
                     }
                     if s.doc_in_window(&doc) && s.session_window.has_room() {
-                        s.split(crate::usage::Via::Doc, |s, cx| s.open_beside(&id, cx), cx);
+                        s.split(Via::Doc, |s, cx| s.open_beside(&id, cx), cx);
                     } else {
                         s.docs.claude_shown.insert(doc);
                     }
@@ -608,8 +611,8 @@ impl BoardCanvas {
 
     /// DOC-061, DOC-062: the New doc dialog, the card to go with its top
     /// left at `at` (the board menu's spot) or in the middle of the view.
-    pub(crate) fn open_doc_dialog(&mut self, at: Option<Point>, cx: &mut Context<'_, Self>) {
-        self.doc_dialog = Some(NewDocAsk { at });
+    pub(crate) fn open_doc_dialog(&mut self, at: Option<Point>, via: Via, cx: &mut Context<'_, Self>) {
+        self.doc_dialog = Some(NewDocAsk { at, via });
         cx.notify();
     }
 
@@ -620,12 +623,14 @@ impl BoardCanvas {
 
     /// DOC-064: New doc's `Create`: the file is written, its card pops in
     /// and the board pans to it; once it's in, it opens with the caret at
-    /// the start of its third line, its message line saying so.
+    /// the start of its third line, its message line saying so. Counted
+    /// `via` where the dialog was opened (29 USAGE-114).
     pub(crate) fn create_doc(
         &mut self,
         kind: NewDocKind,
         name: String,
         at: Option<Point>,
+        via: Via,
         cx: &mut Context<'_, Self>,
     ) -> Task<Result<(), CommandError>> {
         let at = at.unwrap_or_else(|| {
@@ -642,7 +647,10 @@ impl BoardCanvas {
                 nodus.docs().create(&project_id, kind, &name, at.x, at.y).await
             })
             .await?;
-            let _ = this.update(cx, |c, cx| c.show_new_doc(doc, cx));
+            let _ = this.update(cx, |c, cx| {
+                c.used(Feature::DocNew, via, None, cx);
+                c.show_new_doc(doc, cx);
+            });
             Ok(())
         })
     }
@@ -686,7 +694,7 @@ impl BoardCanvas {
     /// takes no docs yet (DOC-006).
     pub(crate) fn drop_files(&mut self, paths: Vec<PathBuf>, at: Option<Point>, cx: &mut Context<'_, Self>) {
         let (pictures, rest): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| is_picture(p));
-        self.add_images(pictures, at, cx);
+        self.add_images(pictures, at, Via::Drop, cx);
         let (docs, others): (Vec<PathBuf>, Vec<PathBuf>) =
             rest.into_iter().partition(|p| is_markdown(&p.to_string_lossy()));
         if !docs.is_empty() && self.on_server(cx) {
@@ -703,7 +711,7 @@ impl BoardCanvas {
     /// (the middle of the view without one) go up as doc cards there, the
     /// new ones selected; a file with a card already brings that card up
     /// and flashes it. Files left out, here or before (`left_out`), say so
-    /// once in the toast.
+    /// once in the toast. New cards are counted as dropped (29 USAGE-114).
     pub(crate) fn add_docs(
         &mut self,
         paths: Vec<String>,
@@ -735,6 +743,9 @@ impl BoardCanvas {
                     .filter(|p| p.card == DocCard::New)
                     .map(|p| p.doc.id.clone())
                     .collect();
+                if !new.is_empty() {
+                    c.used(Feature::DocNew, Via::Drop, None, cx);
+                }
                 for put in added.docs.iter().filter(|p| p.card == DocCard::New) {
                     c.state.update(cx, |s, cx| s.upsert_doc(put.doc.clone(), cx));
                 }

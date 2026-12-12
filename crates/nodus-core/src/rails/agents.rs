@@ -16,6 +16,7 @@ use nodus_domain::js::trim;
 use nodus_domain::{BoardTicket, CheckRun, CheckState, CheckStep, CheckStepKind, PrRef, label};
 use nodus_platform::env::EnvMap;
 use nodus_platform::runner::{RunRequest, Runner};
+use reqwest::Url;
 use serde_json::Value;
 
 use super::worktrees::GitIn;
@@ -28,6 +29,20 @@ pub(crate) const PICTURES_MAX: usize = 10;
 pub(crate) const PICTURE_BYTES_MAX: usize = 10 * 1024 * 1024;
 /// How long one picture's download may take.
 const PICTURE_WAIT: Duration = Duration::from_secs(30);
+/// At most this many redirects for one picture, as reqwest's own.
+const REDIRECTS_MAX: usize = 10;
+/// CHECK-061: GitHub's own hosts that a pull request's pictures come
+/// from: attachments on github.com, and GitHub's user-content hosts.
+const PICTURE_HOSTS: [&str; 5] = [
+    "github.com",
+    "user-images.githubusercontent.com",
+    "private-user-images.githubusercontent.com",
+    "raw.githubusercontent.com",
+    "camo.githubusercontent.com",
+];
+/// Those of them the user's GitHub token goes to, for a private
+/// repository's attachments and files. The others are public or signed.
+const TOKEN_HOSTS: [&str; 2] = ["github.com", "raw.githubusercontent.com"];
 
 /// CHECK-061: what a pull request's words are made of.
 const PR_FIELDS: &str = "number,title,url,body,comments,reviews";
@@ -109,15 +124,32 @@ pub(crate) fn pr_words(view: &Value) -> String {
     parts.join("\n\n")
 }
 
+/// An HTTPS address on the usual port, with no name or password before
+/// its host, whose host is one of `hosts` exactly.
+fn https_on(url: &Url, hosts: &[&str]) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url.host_str().is_some_and(|host| hosts.contains(&host))
+}
+
 /// CHECK-061: whether a link is a picture on GitHub's own hosts: an
-/// attachment on github.com, or anything on githubusercontent.com.
+/// attachment on github.com, or one on GitHub's user-content hosts. The
+/// link is read as reqwest reads it, so the host checked is the host
+/// asked.
 pub(crate) fn on_github(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else {
+    let Ok(url) = Url::parse(url) else {
         return false;
     };
-    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let host = host.to_ascii_lowercase();
-    (host == "github.com" && path.starts_with("user-attachments/")) || host.ends_with(".githubusercontent.com")
+    https_on(&url, &PICTURE_HOSTS)
+        && (url.host_str() != Some("github.com") || url.path().starts_with("/user-attachments/"))
+}
+
+/// CHECK-061: whether the user's GitHub token may go to `url`: only to
+/// GitHub's hosts that need it.
+fn takes_token(url: &Url) -> bool {
+    https_on(url, &TOKEN_HOSTS)
 }
 
 /// The links of the pictures in some Markdown: `![…](<url>)` and
@@ -195,13 +227,39 @@ fn extension(content_type: &str) -> Option<&'static str> {
     })
 }
 
-/// One picture's bytes and extension: a picture of at most 10 MB.
-async fn download(client: &reqwest::Client, url: &str, token: Option<&str>) -> Option<(Vec<u8>, &'static str)> {
-    let mut request = client.get(url);
-    if let Some(token) = token {
-        request = request.header(reqwest::header::AUTHORIZATION, format!("token {token}"));
+/// What's at `url`, when it went well. Its redirects are followed here
+/// rather than by reqwest, so that each request has the user's token only
+/// when `token_to` allows its address: never on to another host.
+async fn fetch(
+    client: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+    token_to: &(dyn Fn(&Url) -> bool + Sync),
+) -> Option<reqwest::Response> {
+    let mut at = Url::parse(url).ok()?;
+    for _ in 0..=REDIRECTS_MAX {
+        let mut request = client.get(at.clone());
+        if let Some(token) = token.filter(|_| token_to(&at)) {
+            request = request.header(reqwest::header::AUTHORIZATION, format!("token {token}"));
+        }
+        let response = request.send().await.ok()?;
+        if !response.status().is_redirection() {
+            return response.error_for_status().ok();
+        }
+        let location = response.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
+        at = at.join(location).ok()?;
     }
-    let mut response = request.send().await.ok()?.error_for_status().ok()?;
+    None
+}
+
+/// One picture's bytes and extension: a picture of at most 10 MB.
+async fn download(
+    client: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+    token_to: &(dyn Fn(&Url) -> bool + Sync),
+) -> Option<(Vec<u8>, &'static str)> {
+    let mut response = fetch(client, url, token, token_to).await?;
     let content_type = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)?
@@ -223,16 +281,30 @@ async fn download(client: &reqwest::Client, url: &str, token: Option<&str>) -> O
 }
 
 /// CHECK-061: the first 10 pictures at `links`, downloaded into `dir`
-/// with the user's GitHub token, as `picture-1.png` and on: the names of
-/// those that came, and how many didn't.
+/// with the user's GitHub token where GitHub needs it, as `picture-1.png`
+/// and on: the names of those that came, and how many didn't.
 pub(crate) async fn download_pictures(links: &[String], token: Option<&str>, dir: &Path) -> (Vec<String>, usize) {
+    download_pictures_with(links, token, &takes_token, dir).await
+}
+
+/// [`download_pictures`], with the token going where `token_to` allows.
+async fn download_pictures_with(
+    links: &[String],
+    token: Option<&str>,
+    token_to: &(dyn Fn(&Url) -> bool + Sync),
+    dir: &Path,
+) -> (Vec<String>, usize) {
     let links = &links[..links.len().min(PICTURES_MAX)];
-    let Ok(client) = reqwest::Client::builder().timeout(PICTURE_WAIT).build() else {
+    let client = reqwest::Client::builder()
+        .timeout(PICTURE_WAIT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build();
+    let Ok(client) = client else {
         return (Vec::new(), links.len());
     };
     let mut names = Vec::new();
     for (i, url) in links.iter().enumerate() {
-        let Some((bytes, ext)) = download(&client, url, token).await else {
+        let Some((bytes, ext)) = download(&client, url, token, token_to).await else {
             tracing::warn!("[checks] couldn't download a picture from {url}");
             continue;
         };
@@ -302,11 +374,16 @@ pub(crate) async fn gather(runner: &dyn Runner, env: &EnvMap, dir: &Path, url: S
     if links.is_empty() {
         return gathered;
     }
-    let host = PrRef::parse(&gathered.url).map(|at| at.host).unwrap_or_default();
-    let token = gh_in(runner, dir, env, &["auth", "token", "--hostname", &host])
-        .await
-        .map(|t| t.trim().to_owned())
-        .filter(|t| !t.is_empty());
+    // The pictures are on github.com's hosts, so only its token goes
+    // there: never a GitHub Enterprise one.
+    let token = if PrRef::parse(&gathered.url).is_some_and(|at| at.host == "github.com") {
+        gh_in(runner, dir, env, &["auth", "token", "--hostname", "github.com"])
+            .await
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())
+    } else {
+        None
+    };
     let Ok(scratch) = Scratch::new() else {
         gathered.missed = links.len().min(PICTURES_MAX);
         return gathered;
@@ -506,6 +583,68 @@ mod tests {
     }
 
     #[test]
+    fn check_061_the_token_goes_only_to_github() {
+        for url in [
+            "https://github.com/user-attachments/assets/aaa",
+            "https://GitHub.com/user-attachments/assets/aaa",
+            "https://github.com:443/user-attachments/files/1/log.txt",
+            "https://user-images.githubusercontent.com/1/c.png",
+            "https://private-user-images.githubusercontent.com/2/d.png?jwt=x",
+            "https://raw.githubusercontent.com/o/shop/main/a.png",
+            "https://camo.githubusercontent.com/abc/def",
+        ] {
+            assert!(on_github(url), "{url}");
+        }
+        for url in [
+            "https://evil.tld?.githubusercontent.com/a.png",
+            "https://evil.tld#.githubusercontent.com/a.png",
+            "https://evil.tld\\.githubusercontent.com/a.png",
+            "https://github.com@evil.tld/",
+            "https://github.com@evil.tld/user-attachments/assets/aaa",
+            "https://me:secret@github.com/user-attachments/assets/aaa",
+            "https://github.com.evil.tld/",
+            "https://github.com.evil.tld/user-attachments/assets/aaa",
+            "https://evil.tld/#github.com",
+            "https://evil.tld/user-attachments/assets/aaa#github.com",
+            "https://githubusercontent.com.evil.example/x.png",
+            "https://evil.githubusercontent.com/x.png",
+            "https://evilgithub.com/user-attachments/assets/aaa",
+            "https://gіthub.com/user-attachments/assets/aaa",
+            "https://github.com:8443/user-attachments/assets/aaa",
+            "https://raw.githubusercontent.com:444/o/shop/main/a.png",
+            "https://140.82.112.3/user-attachments/assets/aaa",
+            "http://github.com/user-attachments/assets/aaa",
+            "//github.com/user-attachments/assets/aaa",
+            "",
+        ] {
+            assert!(!on_github(url), "{url}");
+        }
+        let view = json!({ "body": "![x](https://evil.tld?.githubusercontent.com/a.png)" });
+        assert!(picture_links(&view).is_empty());
+
+        let url = |s: &str| Url::parse(s).unwrap();
+        assert!(takes_token(&url("https://github.com/user-attachments/assets/aaa")));
+        assert!(takes_token(&url("https://raw.githubusercontent.com/o/shop/main/a.png")));
+        for s in [
+            "https://user-images.githubusercontent.com/1/c.png",
+            "https://private-user-images.githubusercontent.com/2/d.png?jwt=x",
+            "https://camo.githubusercontent.com/abc/def",
+            "https://evil.tld/?.github.com",
+            "https://github.com@evil.tld/",
+            "https://github.com.evil.tld/",
+            "https://github.com:8443/",
+            "http://github.com/",
+        ] {
+            assert!(!takes_token(&url(s)), "{s}");
+        }
+        // A redirect to another host leaves the token behind.
+        let from = url("https://github.com/user-attachments/assets/aaa");
+        assert!(takes_token(&from.join("/user-attachments/assets/bbb").unwrap()));
+        assert!(!takes_token(&from.join("https://evil.tld/a.png").unwrap()));
+        assert!(!takes_token(&from.join("//evil.tld/a.png").unwrap()));
+    }
+
+    #[test]
     fn check_061_the_latest_pull_request() {
         let pr = |n: u32| format!("https://github.com/o/shop/pull/{n}");
         let others = [pr(90), "https://example.com/x".to_owned()];
@@ -515,9 +654,10 @@ mod tests {
     }
 
     /// A web server on this machine that answers each path from `pages`
-    /// (status, type, body), and keeps each request's headers.
+    /// (status, a header such as its type, body), and keeps each
+    /// request's headers.
     async fn serve(
-        pages: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>,
+        pages: Vec<(&'static str, &'static str, String, Vec<u8>)>,
     ) -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -540,18 +680,17 @@ mod tests {
                 let path = asked.split_whitespace().nth(1).unwrap_or_default().to_owned();
                 let _ = seen.send(asked);
                 let page = pages.iter().find(|(p, ..)| *p == path);
-                let (status, kind, length, body) = match page {
-                    Some((_, status, kind, body)) => (*status, *kind, body.len().to_string(), body.clone()),
-                    None => ("404 Not Found", "text/plain", "0".into(), Vec::new()),
+                let (status, header, length, body) = match page {
+                    Some((_, status, header, body)) => (*status, header.as_str(), body.len().to_string(), body.clone()),
+                    None => ("404 Not Found", "Content-Type: text/plain", "0".into(), Vec::new()),
                 };
                 let length = if path == "/huge.png" {
                     (PICTURE_BYTES_MAX + 1).to_string()
                 } else {
                     length
                 };
-                let head = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
-                );
+                let head =
+                    format!("HTTP/1.1 {status}\r\n{header}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
                 let _ = stream.write_all(head.as_bytes()).await;
                 let _ = stream.write_all(&body).await;
             }
@@ -638,10 +777,20 @@ mod tests {
     async fn check_061_downloads_pictures_with_the_users_token() {
         let png = vec![0x89, b'P', b'N', b'G'];
         let (base, mut heard) = serve(vec![
-            ("/a", "200 OK", "image/png", png.clone()),
-            ("/b", "200 OK", "image/jpeg; charset=binary", vec![1, 2, 3]),
-            ("/page", "200 OK", "text/html", b"<html>sign in</html>".to_vec()),
-            ("/huge.png", "200 OK", "image/png", Vec::new()),
+            ("/a", "200 OK", "Content-Type: image/png".into(), png.clone()),
+            (
+                "/b",
+                "200 OK",
+                "Content-Type: image/jpeg; charset=binary".into(),
+                vec![1, 2, 3],
+            ),
+            (
+                "/page",
+                "200 OK",
+                "Content-Type: text/html".into(),
+                b"<html>sign in</html>".to_vec(),
+            ),
+            ("/huge.png", "200 OK", "Content-Type: image/png".into(), Vec::new()),
         ])
         .await;
         let links: Vec<String> = ["/a", "/page", "/gone", "/huge.png", "/b"]
@@ -649,7 +798,8 @@ mod tests {
             .map(|p| format!("{base}{p}"))
             .collect();
         let scratch = Scratch::new().unwrap();
-        let (names, missed) = download_pictures(&links, Some("secret"), &scratch.0).await;
+        // This server stands in for GitHub.
+        let (names, missed) = download_pictures_with(&links, Some("secret"), &|_| true, &scratch.0).await;
         assert_eq!(names, ["picture-1.png", "picture-5.jpg"]);
         assert_eq!(missed, 3, "a page, a link that's gone and one over 10 MB");
         assert_eq!(std::fs::read(scratch.0.join("picture-1.png")).unwrap(), png);
@@ -658,6 +808,12 @@ mod tests {
             asked.to_ascii_lowercase().contains("authorization: token secret"),
             "{asked}"
         );
+        while heard.try_recv().is_ok() {}
+        // Anywhere that isn't GitHub, the picture comes without the token.
+        let (names, _) = download_pictures(&links[..1], Some("secret"), &scratch.0).await;
+        assert_eq!(names, ["picture-1.png"]);
+        let asked = heard.try_recv().unwrap();
+        assert!(!asked.to_ascii_lowercase().contains("authorization"), "{asked}");
         // At most 10.
         let many: Vec<String> = (0..12).map(|_| format!("{base}/a")).collect();
         let (names, missed) = download_pictures(&many, None, &scratch.0).await;
@@ -666,5 +822,50 @@ mod tests {
         let dir = scratch.0.clone();
         drop(scratch);
         assert!(!dir.exists());
+    }
+
+    #[tokio::test]
+    async fn check_061_a_redirect_never_takes_the_token_to_another_host() {
+        let png = vec![0x89, b'P', b'N', b'G'];
+        let (elsewhere, mut heard_elsewhere) = serve(vec![(
+            "/a.png",
+            "200 OK",
+            "Content-Type: image/png".into(),
+            png.clone(),
+        )])
+        .await;
+        let (github, mut heard) = serve(vec![
+            ("/here", "302 Found", "Location: /a.png".into(), Vec::new()),
+            ("/a.png", "200 OK", "Content-Type: image/png".into(), png.clone()),
+            ("/away", "302 Found", format!("Location: {elsewhere}/a.png"), Vec::new()),
+            ("/round", "302 Found", "Location: /round".into(), Vec::new()),
+        ])
+        .await;
+        // The first server stands in for GitHub, the second for anywhere else.
+        let port = Url::parse(&github).unwrap().port();
+        let token_to = move |url: &Url| url.port() == port;
+        let links = [
+            format!("{github}/here"),
+            format!("{github}/away"),
+            format!("{github}/round"),
+        ];
+        let scratch = Scratch::new().unwrap();
+        let (names, missed) = download_pictures_with(&links, Some("secret"), &token_to, &scratch.0).await;
+        assert_eq!(names, ["picture-1.png", "picture-2.png"]);
+        assert_eq!(missed, 1, "one that only ever redirects");
+        assert_eq!(std::fs::read(scratch.0.join("picture-2.png")).unwrap(), png);
+        let has_token = |asked: &str| asked.to_ascii_lowercase().contains("authorization: token secret");
+        // On GitHub, each request has it, redirected or not.
+        let mut asked = Vec::new();
+        while let Ok(one) = heard.try_recv() {
+            asked.push(one);
+        }
+        assert_eq!(asked.len(), 3 + REDIRECTS_MAX + 1);
+        assert!(asked.iter().all(|a| has_token(a)), "{asked:?}");
+        // Elsewhere, never.
+        let asked = heard_elsewhere.try_recv().unwrap();
+        assert!(asked.starts_with("GET /a.png "), "{asked}");
+        assert!(!asked.to_ascii_lowercase().contains("authorization"), "{asked}");
+        assert!(heard_elsewhere.try_recv().is_err());
     }
 }

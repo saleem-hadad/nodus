@@ -21,6 +21,7 @@ use crate::components::tooltip::native_tooltip;
 use crate::components::tween::transition;
 use crate::theme::motion;
 use crate::theme::tokens::{DUR_FAST, Tokens, hard, ring, shadows};
+use crate::usage::Via;
 use crate::voice::{Mic, NoticeAnchor, Z, spinner, voice_notice, voice_status};
 
 impl BoardCanvas {
@@ -100,7 +101,7 @@ impl BoardCanvas {
         let m = mic.read(cx);
         match m.phase() {
             Phase::Recording => m.stop(),
-            Phase::Idle => m.record(),
+            Phase::Idle => m.record(Via::Bar),
             _ => {}
         }
     }
@@ -241,7 +242,7 @@ impl BoardCanvas {
                     if m.phase() == Phase::Recording {
                         m.stop();
                     } else {
-                        m.record();
+                        m.record(Via::Bar);
                     }
                 })
             })

@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use nodus_store::{State, Store, UsageDay};
 use nodus_usage::{Cards, Daily, Event, Few, Go, HoursOpen, Machine, OnceAMinute, Outbox, Projects, Prompts, Queue};
-use nodus_usage::{QUIT_WAIT, ServerProjects, Use};
+use nodus_usage::{QUIT_WAIT, ServerProjects};
 
-pub use nodus_usage::{Board, By, Feature, Kind, Setup, Via};
+pub use nodus_usage::{Board, By, Feature, Kind, Setup, Use, Via};
 
 use crate::Nodus;
 use crate::nodus::{Inner, lock};
@@ -49,18 +49,16 @@ impl UsageApi<'_> {
     /// (USAGE-007). Returns at once, and does nothing while counting is off.
     pub fn record(&self, feature: Feature, via: Via, kind: Option<Kind>, by: By, board: Board) {
         let inner = &self.nodus.inner;
-        if !feature.allows(via, kind) {
-            debug_assert!(false, "part B doesn't list {feature:?} via {via:?}, kind {kind:?}");
-            return;
-        }
-        let used = Use {
-            feature,
-            via,
-            kind,
-            by,
-            board,
-        };
-        inner.usage.record(inner, used);
+        inner.usage.use_feature(
+            inner,
+            Use {
+                feature,
+                via,
+                kind,
+                by,
+                board,
+            },
+        );
     }
 
     /// USAGE-191: the note has been drawn in a visible window, so sending
@@ -117,10 +115,46 @@ impl UsageApi<'_> {
     }
 }
 
+/// Every `feature_used` a core is asked to record that part B allows,
+/// before any rule (USAGE-001, USAGE-012) decides whether it's kept: for
+/// tests, which give one as [`crate::NodusConfig::usage_tap`] (T-226).
+#[derive(Debug, Clone, Default)]
+pub struct Recorded(Arc<Mutex<Vec<Use>>>);
+
+impl Recorded {
+    /// What was recorded since the last take, in order.
+    pub fn take(&self) -> Vec<Use> {
+        std::mem::take(&mut *lock(&self.0))
+    }
+}
+
+/// USAGE-170: Claude's tool calls that succeeded, as `by: claude` on a
+/// laptop board: a server board's calls run on its server, which counts
+/// nothing (USAGE-006).
+pub(crate) struct ClaudeUses(pub(crate) Weak<Inner>);
+
+impl nodus_tools::ToolUse for ClaudeUses {
+    fn used(&self, feature: Feature, via: Via, kind: Option<Kind>) {
+        let Some(inner) = self.0.upgrade() else { return };
+        inner.usage.use_feature(
+            &inner,
+            Use {
+                feature,
+                via,
+                kind,
+                by: By::Claude,
+                board: Board::Laptop,
+            },
+        );
+    }
+}
+
 /// The core's counting.
 pub(crate) struct Usage {
     /// What this build and process allow; none for a core that never counts.
     setup: Option<Setup>,
+    /// Tests' copy of what's recorded.
+    tap: Option<Recorded>,
     /// The machine every event names; none where nothing is counted.
     machine: Option<Machine>,
     /// The queue and its sender, while there's a setup.
@@ -144,7 +178,7 @@ struct Memory {
 impl Usage {
     /// Counting for a core with `setup`, keeping its queue in `user_data`.
     /// A server never counts (USAGE-006).
-    pub(crate) fn new(setup: Option<Setup>, user_data: &std::path::Path, server: bool) -> Self {
+    pub(crate) fn new(setup: Option<Setup>, tap: Option<Recorded>, user_data: &std::path::Path, server: bool) -> Self {
         let setup = setup.filter(|_| !server);
         let outbox = setup.as_ref().map(|setup| {
             Arc::new(Outbox::new(
@@ -157,6 +191,7 @@ impl Usage {
         Self {
             machine: setup.as_ref().and_then(|_| Machine::current(crate::VERSION)),
             setup,
+            tap,
             outbox,
             memory: Mutex::default(),
         }
@@ -189,6 +224,21 @@ impl Usage {
     /// screen (USAGE-007).
     fn may_send(&self, inner: &Inner) -> bool {
         self.on(inner) && inner.store.read(|state| state.usage.notice_seen_at.is_some())
+    }
+
+    /// One `feature_used`, from [`UsageApi::record`] or a tool call:
+    /// dropped (failing a debug build) when part B doesn't list its `via`
+    /// or `kind` (USAGE-020).
+    fn use_feature(&self, inner: &Inner, used: Use) {
+        let Use { feature, via, kind, .. } = used;
+        if !feature.allows(via, kind) {
+            debug_assert!(false, "part B doesn't list {feature:?} via {via:?}, kind {kind:?}");
+            return;
+        }
+        if let Some(tap) = &self.tap {
+            lock(&tap.0).push(used);
+        }
+        self.record(inner, used);
     }
 
     fn record(&self, inner: &Inner, used: Use) {
@@ -651,7 +701,7 @@ mod tests {
         assert!(queued(&plain).is_empty());
         assert!(plain.inner.store.read(|s| s.usage.is_empty()));
         assert_eq!(plain.usage().state().await, UsageState::default());
-        let server = Usage::new(Some(Setup::read(|_| None)), plain.inner.user_data.as_path(), true);
+        let server = Usage::new(Some(Setup::read(|_| None)), None, plain.inner.user_data.as_path(), true);
         assert!(server.setup.is_none() && server.outbox.is_none());
     }
 }

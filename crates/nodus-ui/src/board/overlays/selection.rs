@@ -33,6 +33,7 @@ use crate::components::tween::enter;
 use crate::platform::keys;
 use crate::theme::tokens::{DUR_MED, RADIUS_MD, TEXT_MD, TEXT_SM};
 use crate::theme::{self, ai, fonts, motion};
+use crate::usage::Via;
 
 /// The bar's height, its padding left and right, and the gap between its
 /// parts, in px.
@@ -378,7 +379,7 @@ fn actions(counts: &SelectionCounts) -> Vec<Action> {
         enabled: counts.active_count > 0,
         run: |c, cx| {
             let ids = c.selected_cards();
-            c.archive_cards(&ids, cx);
+            c.archive_cards(&ids, Via::Selection, cx);
         },
     });
     out

@@ -1266,7 +1266,13 @@ impl Render for TerminalHost {
             // TERM-032: files dropped type their quoted paths; TERM-034: anything else is ignored.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 let nodus = this.terminals.read(cx).nodus.clone();
-                if nodus.sessions().on_server(&this.session_id) {
+                let on_server = nodus.sessions().on_server(&this.session_id);
+                if !paths.paths().is_empty() {
+                    // 29 USAGE-068: on its session's board.
+                    let (attach, via) = (crate::usage::Feature::Attach, crate::usage::Via::Terminal);
+                    crate::usage::used_on(&nodus, on_server, attach, via, None);
+                }
+                if on_server {
                     // TERM-112: a server session gets the files uploaded,
                     // and their paths on the server (SRV-163).
                     this.upload_dropped(nodus, paths.paths().to_vec(), cx);

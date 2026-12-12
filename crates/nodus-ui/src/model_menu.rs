@@ -16,6 +16,7 @@ use crate::components::icon::{Icon, icon};
 use crate::components::tooltip::native_tooltip;
 use crate::state::AppState;
 use crate::theme::tokens::Tokens;
+use crate::usage::{Feature, Via};
 
 /// Told the model picked; None is Claude Code's own.
 pub type OnModel = Rc<dyn Fn(Option<SessionModel>, &mut Window, &mut App)>;
@@ -90,12 +91,14 @@ pub fn pending(card: &SessionCard) -> bool {
 
 /// MODEL-032: switches a session's model or effort: on its card at once,
 /// then in the core, which saves it and starts a running Claude again on it.
-/// Gives back why it couldn't, the card as it was.
+/// Gives back why it couldn't, the card as it was. Counted `via` its menu's
+/// place once it has switched (29 USAGE-062).
 pub fn switch(
     state: &Entity<AppState>,
     project_id: &str,
     session_id: &str,
     switch: ModelSwitch,
+    via: Via,
     cx: &mut App,
 ) -> Task<Result<(), String>> {
     let set = |card: &mut SessionCard, switch: ModelSwitch| match switch {
@@ -123,9 +126,9 @@ pub fn switch(
             .set_model(&project_id, &session_id, switch)
             .await
             .map_err(|err| err.ipc_message());
-        if result.is_err()
-            && let Some(before) = before
-        {
+        if result.is_ok() {
+            crate::usage::used(&nodus, Some(&project_id), Feature::ModelSwitch, via, None);
+        } else if let Some(before) = before {
             cx.update(|cx| put(&state, &session_id, before, cx));
         }
         result

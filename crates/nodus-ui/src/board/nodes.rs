@@ -56,6 +56,7 @@ use nodus_domain::{BoardNote, BoardShape, BoardView, NodePatch, Rect, SessionCar
 use super::canvas::BoardCanvas;
 use super::units::fu;
 use crate::theme;
+use crate::usage::Via;
 
 /// What the canvas tells every node it draws.
 #[derive(Debug, Clone, PartialEq)]
@@ -323,13 +324,13 @@ impl BoardActions {
     /// Expands active cards in place, or folds them back (BOARD-150).
     pub fn expand(&self, ids: &[String], expanded: bool, cx: &mut App) {
         let ids = ids.to_vec();
-        self.with(cx, move |c, cx| c.expand_cards(&ids, expanded, cx));
+        self.with(cx, move |c, cx| c.expand_cards(&ids, expanded, Via::Card, cx));
     }
 
     /// Archives active sessions, asking first when one is running (BOARD-110).
     pub fn archive(&self, ids: &[String], cx: &mut App) {
         let ids = ids.to_vec();
-        self.with(cx, move |c, cx| c.archive_cards(&ids, cx));
+        self.with(cx, move |c, cx| c.archive_cards(&ids, Via::Card, cx));
     }
 
     /// Stops sessions, asking first when one is mid-turn (BOARD-112).

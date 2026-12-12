@@ -33,6 +33,7 @@ pub mod shell;
 pub mod state;
 pub mod terminal;
 pub mod theme;
+pub mod usage;
 pub mod views;
 pub mod voice;
 

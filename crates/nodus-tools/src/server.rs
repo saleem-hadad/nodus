@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 
 use crate::look::Look;
 use crate::schema::{BOARD_SERVER, INSTRUCTIONS, PROTOCOL_VERSION, SESSION_TOOL_NAMES, ToolLists};
+use crate::usage::ToolUse;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
@@ -411,6 +412,8 @@ pub struct McpServer<H> {
     version: String,
     handlers: Option<H>,
     tools: ToolLists,
+    /// Where each call that succeeded is counted (29 USAGE-170).
+    usage: Option<Arc<dyn ToolUse>>,
 }
 
 impl<H: BoardToolHandlers> McpServer<H> {
@@ -422,7 +425,16 @@ impl<H: BoardToolHandlers> McpServer<H> {
             version: version.into(),
             handlers,
             tools: ToolLists::new(),
+            usage: None,
         }
+    }
+
+    /// The same server, telling `usage` what each call that succeeded used
+    /// (29 USAGE-170).
+    #[must_use]
+    pub fn counting(mut self, usage: Arc<dyn ToolUse>) -> Self {
+        self.usage = Some(usage);
+        self
     }
 
     pub fn handlers(&self) -> Option<&H> {
@@ -512,7 +524,11 @@ impl<H: BoardToolHandlers> McpServer<H> {
     /// `callTool`: runs a tool and wraps what it gives, or why it failed, as
     /// a tool result (TOOL-021 to TOOL-025).
     async fn call_tool(&self, params: &Value, session_id: &str) -> Value {
-        match self.dispatch(params, session_id).await {
+        let result = self.dispatch(params, session_id).await;
+        if let Ok(reply) = &result {
+            self.count(params, session_id, reply);
+        }
+        match result {
             // TOOL-023: JSON.stringify(value, null, 2), without `isError`.
             Ok(Reply::Json(value)) => serde_json::json!({
                 "content": [{ "type": "text", "text": json::to_string_pretty(&value).unwrap_or_default() }]
@@ -532,13 +548,28 @@ impl<H: BoardToolHandlers> McpServer<H> {
         }
     }
 
-    async fn dispatch(&self, params: &Value, session_id: &str) -> Result<Reply, ToolError> {
-        // TOOL-022: `arguments` when it's an object (an array is one too), else {}.
-        let empty = Value::Object(Map::new());
-        let args = match params.get("arguments") {
-            Some(a @ (Value::Object(_) | Value::Array(_))) => a,
-            _ => &empty,
+    /// USAGE-170: what a call that succeeded used, once, to the counter.
+    fn count(&self, params: &Value, session_id: &str, reply: &Reply) {
+        let (Some(usage), Some(handlers)) = (&self.usage, &self.handlers) else {
+            return;
         };
+        let tool = params.get("name").and_then(Value::as_str).unwrap_or_default();
+        let answer = match reply {
+            Reply::Json(value) => Some(value),
+            Reply::Look(_) => None,
+        };
+        // USAGE-122: tickets a rail's brain adds are its.
+        let brain = matches!(tool, "add_tickets" | "create_ticket") && handlers.is_rail_brain(session_id);
+        let empty = Value::Object(Map::new());
+        let args = arguments(params).unwrap_or(&empty);
+        for (feature, via, kind) in crate::usage::uses(tool, args, answer, brain) {
+            usage.used(feature, via, kind);
+        }
+    }
+
+    async fn dispatch(&self, params: &Value, session_id: &str) -> Result<Reply, ToolError> {
+        let empty = Value::Object(Map::new());
+        let args = arguments(params).unwrap_or(&empty);
         let name_value = params.get("name");
         let name = js_string(name_value);
         // TOOL-025, in order.
@@ -685,6 +716,12 @@ impl<H: BoardToolHandlers> McpServer<H> {
 enum Reply {
     Json(Value),
     Look(Look),
+}
+
+/// TOOL-022: a call's `arguments` when it's an object (an array is one
+/// too); none stands for {}.
+fn arguments(params: &Value) -> Option<&Value> {
+    params.get("arguments").filter(|a| a.is_object() || a.is_array())
 }
 
 /// `{jsonrpc: '2.0', id, <key>: value}`, the id left out when the request had

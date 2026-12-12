@@ -501,7 +501,7 @@ impl ChatView {
                         if s.session_window.ids().is_empty() {
                             s.open_terminal(&id, cx);
                         } else {
-                            s.open_beside(&id, cx);
+                            s.split(crate::usage::Via::Chat, |s, cx| s.open_beside(&id, cx), cx);
                         }
                     });
                 });

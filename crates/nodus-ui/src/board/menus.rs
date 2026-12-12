@@ -15,6 +15,7 @@ use crate::components::color_swatches::color_swatches;
 use crate::components::context_menu::MenuItem;
 use crate::components::icon::Icon;
 use crate::platform::keys;
+use crate::usage::Via;
 
 /// An item that runs a board command; what it changes is one step ⌘Z
 /// takes back (BOARD-191).
@@ -103,14 +104,14 @@ impl BoardCanvas {
         let mut items = vec![
             disabled(
                 item(&me, "New session here", Icon::Plus, move |c, cx| {
-                    c.create_session_centred(p, SessionKind::Claude, cx);
+                    c.create_session_centred(p, SessionKind::Claude, Via::Menu, cx);
                 })
                 .hint("N"),
                 in_archive,
             ),
             disabled(
                 item(&me, "New terminal here", Icon::SquareTerminal, move |c, cx| {
-                    c.create_session_centred(p, SessionKind::Terminal, cx);
+                    c.create_session_centred(p, SessionKind::Terminal, Via::Menu, cx);
                 })
                 .hint("T"),
                 in_archive,
@@ -361,7 +362,7 @@ impl BoardCanvas {
                     c.state.update(cx, |s, cx| s.open_terminal(&id, cx));
                 }),
                 item(me, "Collapse", Icon::Minimize2, move |c, cx| {
-                    c.expand_cards(std::slice::from_ref(&other), false, cx);
+                    c.expand_cards(std::slice::from_ref(&other), false, Via::Menu, cx);
                 })
                 .hint("E"),
             ]
@@ -373,7 +374,7 @@ impl BoardCanvas {
                 })
                 .hint(keys("↩")),
                 item(me, "Expand on board", Icon::Maximize2, move |c, cx| {
-                    c.expand_cards(std::slice::from_ref(&other), true, cx);
+                    c.expand_cards(std::slice::from_ref(&other), true, Via::Menu, cx);
                 })
                 .hint("E"),
             ]
@@ -476,7 +477,7 @@ impl BoardCanvas {
             let agents = id.clone();
             items.push(item(me, format!("Agents ({count})"), Icon::Bot, move |c, cx| {
                 let id = agents.clone();
-                c.state.update(cx, |s, cx| s.open_agents(&id, None, cx));
+                c.state.update(cx, |s, cx| s.open_agents(&id, None, Via::Menu, cx));
             }));
         }
         let rename = id.clone();
@@ -505,7 +506,12 @@ impl BoardCanvas {
                 "Archive".to_owned()
             };
             let ids = group.clone();
-            items.push(item(me, label, Icon::Archive, move |c, cx| c.archive_cards(&ids, cx)).hint(keys("⌫")));
+            items.push(
+                item(me, label, Icon::Archive, move |c, cx| {
+                    c.archive_cards(&ids, Via::Menu, cx);
+                })
+                .hint(keys("⌫")),
+            );
         }
         if !running.is_empty() {
             let label = if running.len() > 1 {
@@ -614,7 +620,7 @@ impl BoardCanvas {
             ),
             disabled(
                 item(me, archive_label, Icon::Archive, move |c, cx| {
-                    c.archive_cards(&sessions, cx);
+                    c.archive_cards(&sessions, Via::Menu, cx);
                 }),
                 !has_sessions,
             ),

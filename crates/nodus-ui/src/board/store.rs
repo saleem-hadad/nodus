@@ -14,6 +14,7 @@ use nodus_domain::{
 use crate::state::AppState;
 use crate::terminal::actions::{PreviewFind, PreviewFindState};
 use crate::terminal::panes::{Panes, doc_pane, pane_doc, panes_for, remember};
+use crate::usage::{Feature, Via};
 
 /// `unstickNotes`: stickers on cards leaving the board fall off, onto the
 /// board where an active card was, or back where they were from an archived one.
@@ -565,6 +566,22 @@ impl AppState {
         }
     }
 
+    /// 29 USAGE-063: `open` puts something beside what the session window
+    /// shows, counted as a split `via` where it was asked when it added a
+    /// pane to the window that was up.
+    pub fn split(
+        &mut self,
+        via: Via,
+        open: impl FnOnce(&mut Self, &mut Context<'_, Self>),
+        cx: &mut Context<'_, Self>,
+    ) {
+        let before = self.session_window.is_open().then(|| self.session_window.len());
+        open(self, cx);
+        if before.is_some_and(|panes| self.session_window.len() > panes) {
+            self.used(Feature::PaneSplit, via, None);
+        }
+    }
+
     /// SPLIT-006: one pane closes; its card stays, still running, and leaves
     /// the cards it was beside. The window closes with its last pane.
     pub fn close_pane(&mut self, session_id: &str, cx: &mut Context<'_, Self>) {
@@ -657,7 +674,9 @@ impl AppState {
     }
 
     /// `openAgents`.
-    pub fn open_agents(&mut self, session_id: &str, agent_id: Option<&str>, cx: &mut Context<'_, Self>) {
+    pub fn open_agents(&mut self, session_id: &str, agent_id: Option<&str>, via: Via, cx: &mut Context<'_, Self>) {
+        // 29 USAGE-070.
+        self.used(Feature::AgentsOpen, via, None);
         self.agent_view = Some((session_id.to_owned(), agent_id.map(str::to_owned)));
         cx.notify();
     }

@@ -13,6 +13,7 @@ use nodus_domain::Attaching;
 use super::view::ChatView;
 use crate::components::attach::{self as attach, Attached, Attaches, Destination};
 use crate::theme::tokens::Tokens;
+use crate::usage::Feature;
 
 /// The composer's attachments; what was left out shows on the line over it.
 impl Attaches for ChatView {
@@ -70,6 +71,8 @@ impl ChatView {
         }
         let nodus = self.state.read(cx).nodus.clone();
         if attach::attach_dropped(nodus, paths, to, cx) {
+            // 29 USAGE-068.
+            self.used(Feature::Attach, cx);
             self.focus_composer(window, cx);
         }
     }
@@ -88,7 +91,12 @@ impl ChatView {
             return true;
         }
         let nodus = self.state.read(cx).nodus.clone();
-        attach::attach_pasted(nodus, to, cx)
+        let attached = attach::attach_pasted(nodus, to, cx);
+        if attached {
+            // 29 USAGE-068.
+            self.used(Feature::Attach, cx);
+        }
+        attached
     }
 
     /// CHAT-063: a chip's × takes it off.

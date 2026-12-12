@@ -31,6 +31,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::bridge::PanelSlot;
 use super::stubs::Stubs;
+use crate::usage::{Feature, Via};
 
 /// A guess in flight: `None` until it answers.
 type Pending = watch::Receiver<Option<Option<CaptureGuess>>>;
@@ -617,6 +618,8 @@ impl CapturePanel {
 
     fn attach(&mut self, more: Vec<CaptureAttachment>, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !more.is_empty() {
+            // 29 USAGE-068: the panel is on no board.
+            crate::usage::used(&self.nodus, None, Feature::Attach, Via::Capture, None);
             self.attachments.extend(more);
             self.save_attachments();
             self.forget_if_cleared();
@@ -796,7 +799,11 @@ impl CapturePanel {
             };
             let _ = this.update_in(cx, |p, window, cx| {
                 match made {
-                    Ok(receipt) => p.sent(receipt, trimmed, window, cx),
+                    Ok(receipt) => {
+                        // 29 USAGE-081: once it's gone.
+                        crate::usage::used(&p.nodus, None, Feature::CaptureSend, Via::Panel, None);
+                        p.sent(receipt, trimmed, window, cx);
+                    }
                     Err(message) => p.error = Some(message),
                 }
                 p.sending = false;
@@ -866,6 +873,10 @@ impl CapturePanel {
     pub(super) fn press_mic(&mut self, cx: &mut Context<'_, Self>) {
         let voice = Arc::clone(&self.voice);
         let recording = self.voice_state.phase == Phase::Recording;
+        if !recording {
+            // 29 USAGE-082: as it starts listening.
+            crate::usage::used(&self.nodus, None, Feature::Voice, Via::Capture, None);
+        }
         let work = self.nodus.voice().run(async move {
             if recording {
                 voice.stop().await;

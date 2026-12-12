@@ -257,6 +257,8 @@ pub fn title_bar(state: &Entity<AppState>, actions: Vec<AnyElement>, window: &mu
             let state = state.clone();
             move |checked: bool, cx: &mut App| {
                 state.update(cx, |s, cx| {
+                    // 29 USAGE-071.
+                    s.used(crate::usage::Feature::FocusMode, crate::usage::Via::Button, None);
                     s.update_settings(
                         SettingsPatch {
                             focus_mode: Some(checked),

@@ -20,7 +20,8 @@
 //! nodus-core builds a [`StoreHandlers`] on the store and the board, with a
 //! [`ProjectAdder`] (its `projects.add`), [`ViewTools`] (nodus-views'
 //! `Views`) and [`DocTools`] (the docs' files it follows, spec 24), and an
-//! [`McpServer`] with the app's version. How to write a
+//! [`McpServer`] with the app's version, counting each call that succeeds
+//! through a [`ToolUse`] (29 USAGE-170). How to write a
 //! view's page isn't in the tools: it's nodus-views' `nodus:views` skill,
 //! which every Claude process with the tools loads (VIEW-159). The session
 //! host client hands the server each relayed request and sends back what it
@@ -34,6 +35,7 @@ mod handlers;
 mod look;
 mod schema;
 mod server;
+mod usage;
 
 pub use handlers::{
     CoordinatorTools, DocTools, NO_SESSIONS_STARTED, ProjectAdder, RailTools, SERVER_PROJECTS, SessionStarter,
@@ -46,3 +48,4 @@ pub use schema::{
     SESSION_TOOL_NAMES, TICKET_TOOL_NAMES, VIEW_TOOL_NAMES,
 };
 pub use server::{BoardToolHandlers, BoxFuture, McpRelay, McpServer, ONLY_FOR_DOC_CLAUDE, ToolError};
+pub use usage::ToolUse;

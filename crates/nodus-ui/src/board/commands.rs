@@ -21,6 +21,15 @@ use super::layout::{
 };
 use super::scene::FlowNode;
 use crate::terminal::actions::PreviewFind;
+use crate::usage::{Feature, Kind, Via};
+
+/// 29 USAGE-060: a new session's kind, as it's counted.
+pub(crate) fn session_kind(kind: SessionKind) -> Kind {
+    match kind {
+        SessionKind::Claude => Kind::Claude,
+        SessionKind::Terminal => Kind::Terminal,
+    }
+}
 
 /// A view can start a session at most this often.
 const VIEW_START_GAP_MS: f64 = 3000.0;
@@ -120,6 +129,11 @@ impl BoardCanvas {
         self.state.read(cx).nodus.clone()
     }
 
+    /// 29 USAGE-050: one use of `feature` by you, on this board.
+    pub(crate) fn used(&self, feature: Feature, via: Via, kind: Option<Kind>, cx: &gpui::App) {
+        crate::usage::used(&self.state.read(cx).nodus, Some(&self.project_id), feature, via, kind);
+    }
+
     /// Notes sit on top of cards, and views among them, so new cards (and
     /// notes) keep clear of both (`notesInTheWay`), and of docs (DOC-023).
     pub(crate) fn notes_in_the_way(&self) -> Vec<nodus_domain::Rect> {
@@ -205,8 +219,9 @@ impl BoardCanvas {
         }
     }
 
-    /// BOARD-150.
-    pub fn expand_cards(&mut self, ids: &[String], expanded: bool, cx: &mut Context<'_, Self>) {
+    /// BOARD-150, counted `via` where it was asked when it expands (29
+    /// USAGE-064).
+    pub fn expand_cards(&mut self, ids: &[String], expanded: bool, via: Via, cx: &mut Context<'_, Self>) {
         let targets: Vec<SessionCard> = self
             .cards()
             .iter()
@@ -215,6 +230,9 @@ impl BoardCanvas {
             .collect();
         if targets.is_empty() {
             return;
+        }
+        if expanded {
+            self.used(Feature::CardExpand, via, None, cx);
         }
         // Expanding shows the session there, as opening it would in the modal.
         if expanded {
@@ -282,8 +300,9 @@ impl BoardCanvas {
 
     // ---- creating sessions ------------------------------------------------------------
 
-    /// `createSession` (BOARD-099…BOARD-102).
-    pub fn create_session(&mut self, at: Option<Point>, kind: SessionKind, cx: &mut Context<'_, Self>) {
+    /// `createSession` (BOARD-099…BOARD-102), counted `via` where it was
+    /// asked once it has started (29 USAGE-060).
+    pub fn create_session(&mut self, at: Option<Point>, kind: SessionKind, via: Via, cx: &mut Context<'_, Self>) {
         if self.board.is_none() {
             return;
         }
@@ -297,17 +316,17 @@ impl BoardCanvas {
             }
             None => spot_for_new_session(dock, self.cards(), NEW_CARD_SIZE, &others),
         };
-        self.start_session(round(spot), kind, false, cx);
+        self.start_session(round(spot), kind, false, via, cx);
     }
 
     /// SPLIT-005: a new card on the board beside `next_to`'s card, shown in
     /// the session window in a pane of its own.
-    pub fn create_session_beside(&mut self, next_to: &str, kind: SessionKind, cx: &mut Context<'_, Self>) {
+    pub fn create_session_beside(&mut self, next_to: &str, kind: SessionKind, via: Via, cx: &mut Context<'_, Self>) {
         if self.board.is_none() {
             return;
         }
         let spot = self.spot_beside(next_to, cx);
-        self.start_session(spot, kind, true, cx);
+        self.start_session(spot, kind, true, via, cx);
     }
 
     /// Where a new card goes beside `next_to`'s (SPLIT-005, CHAT-054): clear
@@ -362,8 +381,9 @@ impl BoardCanvas {
     }
 
     /// Starts a session at `pos` (BOARD-101) and opens it: in the window on
-    /// its own, or `beside` the cards on show (SPLIT-005).
-    fn start_session(&mut self, pos: Point, kind: SessionKind, beside: bool, cx: &mut Context<'_, Self>) {
+    /// its own, or `beside` the cards on show (SPLIT-005). Counted `via`
+    /// once it has started (29 USAGE-060).
+    fn start_session(&mut self, pos: Point, kind: SessionKind, beside: bool, via: Via, cx: &mut Context<'_, Self>) {
         let opts = CreateSessionOptions {
             x: pos.x,
             y: pos.y,
@@ -382,6 +402,7 @@ impl BoardCanvas {
             .await;
             let _ = this.update(cx, |c, cx| match created {
                 Ok(card) => {
+                    c.used(Feature::SessionNew, via, Some(session_kind(kind)), cx);
                     let id = card.node.session_id.clone();
                     c.state.update(cx, |s, cx| {
                         s.upsert_card(card, cx);
@@ -467,12 +488,12 @@ impl BoardCanvas {
     }
 
     /// A session centred on a flow point (BOARD-048, BOARD-176).
-    pub fn create_session_centred(&mut self, p: Point, kind: SessionKind, cx: &mut Context<'_, Self>) {
+    pub fn create_session_centred(&mut self, p: Point, kind: SessionKind, via: Via, cx: &mut Context<'_, Self>) {
         let at = Point {
             x: p.x - CARD_SIZE.w / 2.0,
             y: p.y - CARD_SIZE.h / 2.0,
         };
-        self.create_session(Some(at), kind, cx);
+        self.create_session(Some(at), kind, via, cx);
     }
 
     // ---- archiving, stopping, restoring ------------------------------------------------
@@ -506,8 +527,9 @@ impl BoardCanvas {
         self.confirm(title, message, "Stop & Archive", true, cx)
     }
 
-    /// BOARD-110.
-    pub fn archive_cards(&mut self, ids: &[String], cx: &mut Context<'_, Self>) {
+    /// BOARD-110, counted `via` where it was asked once they're archived (29
+    /// USAGE-065).
+    pub fn archive_cards(&mut self, ids: &[String], via: Via, cx: &mut Context<'_, Self>) {
         let targets: Vec<SessionCard> = self
             .cards()
             .iter()
@@ -525,6 +547,7 @@ impl BoardCanvas {
         // BOARD-191: archiving is one step ⌘Z takes back, at once when
         // nothing asks, so it joins the rest of a ⌫'s.
         let archive = move |c: &mut Self, cx: &mut Context<'_, Self>| {
+            c.used(Feature::SessionArchive, via, None, cx);
             c.recorded(cx, |c, cx| {
                 let Some(board) = &c.board else { return };
                 let top = stack_top(board.archive);
@@ -915,7 +938,7 @@ impl BoardCanvas {
             };
             self.state.update(cx, |s, cx| s.save_section(section, cx));
         }
-        self.create_session(Some(spot), kind, cx);
+        self.create_session(Some(spot), kind, Via::Menu, cx);
     }
 
     /// BOARD-096.

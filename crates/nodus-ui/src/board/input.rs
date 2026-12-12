@@ -23,6 +23,7 @@ use super::scene::{FlowNode, NodeKind, paint_order};
 use super::ticket_drag::{Landing, landing};
 use super::viewport;
 use crate::platform::Platform;
+use crate::usage::{Feature, Via};
 
 /// How far the pointer may wander in a click, screen px (BOARD-186): past
 /// it a press on a node drags it and one on the pane draws a marquee.
@@ -635,7 +636,7 @@ impl BoardCanvas {
         if click_count == 2 {
             let p = self.to_flow(at);
             if !self.in_dock(p) {
-                self.create_session_centred(p, SessionKind::Claude, cx);
+                self.create_session_centred(p, SessionKind::Claude, Via::Shortcut, cx);
             }
         }
     }
@@ -1423,8 +1424,19 @@ impl BoardCanvas {
             self.ask_to_take(&rail, &session, at, back, cx);
         }
 
+        // 29 USAGE-065: cards dropped on the archive, not moved within it.
+        let archiving = patches.iter().any(|p| {
+            p.archived == Some(true)
+                && board
+                    .cards
+                    .iter()
+                    .any(|c| c.node.session_id == p.session_id && !c.node.archived)
+        });
         // BOARD-065: the cards in one patch, then each moved note and view.
         let apply = move |c: &mut BoardCanvas, cx: &mut Context<'_, BoardCanvas>| {
+            if archiving {
+                c.used(Feature::SessionArchive, Via::Drag, None, cx);
+            }
             c.state.update(cx, |s, cx| {
                 s.patch_cards(patches, cx);
                 for note in notes {
@@ -1657,7 +1669,7 @@ impl BoardCanvas {
                     cx.notify();
                 });
             }
-            self.open_search(cx);
+            self.open_search(Via::Shortcut, cx);
             return true;
         }
         // BOARD-158.
@@ -1754,7 +1766,7 @@ impl BoardCanvas {
                                 if !shape_sel.is_empty() {
                                     c.delete_shapes(&shape_sel, cx);
                                 }
-                                c.archive_cards(&sel, cx);
+                                c.archive_cards(&sel, Via::Shortcut, cx);
                                 c.delete_views(&view_sel, cx);
                                 // DOC-027: the cards go; their files stay.
                                 if !doc_sel.is_empty() {
@@ -1826,11 +1838,11 @@ impl BoardCanvas {
             _ if plain => match ch.as_str() {
                 // BOARD-165.
                 "n" => {
-                    self.create_session(None, SessionKind::Claude, cx);
+                    self.create_session(None, SessionKind::Claude, Via::Shortcut, cx);
                     true
                 }
                 "t" => {
-                    self.create_session(None, SessionKind::Terminal, cx);
+                    self.create_session(None, SessionKind::Terminal, Via::Shortcut, cx);
                     true
                 }
                 // BOARD-166, BOARD-167, BOARD-169: the prompt bar and ink (spec 11).
@@ -1875,7 +1887,7 @@ impl BoardCanvas {
                         return self.toggle_docs(&doc_sel, cx);
                     }
                     let expand = active.iter().any(|e| !e);
-                    self.expand_cards(&sel, expand, cx);
+                    self.expand_cards(&sel, expand, Via::Shortcut, cx);
                     true
                 }
                 _ => false,
@@ -1932,8 +1944,8 @@ impl BoardCanvas {
                     panes.has_room().then(|| panes.focused().map(str::to_owned)).flatten()
                 };
                 match beside {
-                    Some(next_to) => self.create_session_beside(&next_to, kind, cx),
-                    None => self.create_session(None, kind, cx),
+                    Some(next_to) => self.create_session_beside(&next_to, kind, Via::Menu, cx),
+                    None => self.create_session(None, kind, Via::Menu, cx),
                 }
             }
             // MODAL-031: over the session window (and the preview), which close.
@@ -1943,7 +1955,7 @@ impl BoardCanvas {
                     s.preview_session_id = None;
                     cx.notify();
                 });
-                self.open_search(cx);
+                self.open_search(Via::Menu, cx);
             }
             _ => {}
         }

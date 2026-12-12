@@ -78,6 +78,7 @@ use crate::components::icon::{Icon, icon};
 use crate::components::split_button::SplitButton;
 use crate::platform::keys;
 use crate::theme;
+use crate::usage::Via;
 
 /// The tokio runtime the core runs on: core commands that spawn processes
 /// or talk to the session host must run there, not on GPUI's executor.
@@ -183,7 +184,7 @@ pub fn new_button(
         title: Some(format!("New session ({})", keys("⌘N")).into()),
         on_click: Rc::new(move |_, cx| {
             if let Some(b) = session.upgrade() {
-                b.update(cx, |b, cx| b.create_session(None, SessionKind::Claude, cx));
+                b.update(cx, |b, cx| b.create_session(None, SessionKind::Claude, Via::Button, cx));
             }
         }),
         items,
@@ -276,7 +277,7 @@ impl Make {
 
     fn make(self, b: &mut canvas::BoardCanvas, cx: &mut gpui::Context<'_, canvas::BoardCanvas>) {
         match self {
-            Make::Terminal => b.create_session(None, SessionKind::Terminal, cx),
+            Make::Terminal => b.create_session(None, SessionKind::Terminal, Via::Grid, cx),
             Make::Coordinator => b.open_coordinator_dialog(cx),
             Make::OpenCoordinator => b.show_coordinator(cx),
             Make::Consultant => b.open_consultant_dialog(cx),

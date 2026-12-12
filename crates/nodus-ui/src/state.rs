@@ -394,7 +394,7 @@ impl AppState {
             MenuCommand::ReportProblem => self.open_report(cx),
             MenuCommand::Close => self.close_top_layer(cx),
             MenuCommand::NewProject => self.add_project(None, false, cx),
-            MenuCommand::ToggleFocus => self.toggle_focus_mode(cx),
+            MenuCommand::ToggleFocus => self.toggle_focus_mode(crate::usage::Via::Menu, cx),
             // The board's own (09, 11).
             MenuCommand::NewSession | MenuCommand::NewTerminal | MenuCommand::Search => {
                 cx.emit(StateEvent::BoardMenu(command));
@@ -869,11 +869,13 @@ impl AppState {
         .detach();
     }
 
-    /// UI-047, UI-294: flips focus mode, only while it's offered.
-    pub fn toggle_focus_mode(&mut self, cx: &mut Context<'_, Self>) {
+    /// UI-047, UI-294: flips focus mode, only while it's offered; counted
+    /// `via` where it was asked (29 USAGE-071).
+    pub fn toggle_focus_mode(&mut self, via: crate::usage::Via, cx: &mut Context<'_, Self>) {
         if let Some(settings) = &self.settings
             && settings.focus_feature
         {
+            self.used(crate::usage::Feature::FocusMode, via, None);
             let focus_mode = !settings.focus_mode;
             self.update_settings(
                 SettingsPatch {

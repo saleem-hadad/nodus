@@ -41,6 +41,7 @@ use crate::components::tween::{enter, transition};
 use crate::parity;
 use crate::theme::tokens::*;
 use crate::theme::{self, fonts, motion};
+use crate::usage::{Feature, Via};
 
 /// The meter's bars, left to right, show these bands: the lowest in the middle.
 pub const BAR_BANDS: [usize; 5] = [3, 1, 0, 2, 4];
@@ -91,6 +92,9 @@ pub struct Mic {
     controller: Arc<VoiceController>,
     runtime: Handle,
     nodus: Nodus,
+    /// The project whose prompts it's for, whose board its voice is
+    /// counted on (29 USAGE-082).
+    project_id: String,
     /// What it shows.
     pub state: VoiceState,
     on_text: OnText,
@@ -112,7 +116,7 @@ impl Mic {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let (slot, settings) = mics(cx);
-        let project = project_id;
+        let project = project_id.clone();
         let backend = nodus.voice().backend(
             Arc::new(move || Some(project.clone())),
             Arc::new(move || {
@@ -179,6 +183,7 @@ impl Mic {
             // The controller's timers and tasks run on the core's runtime.
             runtime: crate::board::core_rt(cx).unwrap_or_else(Handle::current),
             nodus: nodus.clone(),
+            project_id,
             state,
             on_text,
             own_field: None,
@@ -203,8 +208,9 @@ impl Mic {
         self.state.phase
     }
 
-    /// VOICE-026.
-    pub fn record(&self) {
+    /// VOICE-026, counted `via` where it was pressed (29 USAGE-082).
+    pub fn record(&self, via: Via) {
+        crate::usage::used(&self.nodus, Some(&self.project_id), Feature::Voice, via, None);
         let c = self.controller.clone();
         self.runtime.spawn(async move { c.record().await });
     }
@@ -577,6 +583,19 @@ pub enum MicVariant {
     Bar,
 }
 
+impl MicVariant {
+    /// 29 USAGE-082: where its voice is counted from; a rail's add bar is
+    /// its field.
+    pub fn via(self) -> Via {
+        match self {
+            Self::Window => Via::Window,
+            Self::Card => Via::Card,
+            Self::Composer => Via::Chat,
+            Self::Bar => Via::Field,
+        }
+    }
+}
+
 /// TICKET-018: the add bar's mic at rest says what it's for; recording
 /// and transcribing it says what the session mic says (VOICE-043).
 pub const FIELD_MIC_TIP: &str = "Say what needs doing. It’s typed in for you to send.";
@@ -785,7 +804,7 @@ impl Render for SessionMic {
                     if m.phase() == Phase::Recording {
                         m.stop();
                     } else {
-                        m.record();
+                        m.record(variant.via());
                     }
                 })
             })

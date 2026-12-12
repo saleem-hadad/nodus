@@ -66,7 +66,7 @@ A crate depends only on crates in lower layers. When a crate needs something fro
 | --- | --- |
 | L0 | `nodus-domain` (types, events, JSON as JavaScript writes it, UTF-16 helpers) |
 | L1 | `nodus-store`, `nodus-platform`, `nodus-host-proto`, `nodus-terminal`, `nodus-wire` |
-| L2 | `nodus-transcripts`, `nodus-git`, `nodus-host` |
+| L2 | `nodus-transcripts`, `nodus-git`, `nodus-host`, `nodus-usage` |
 | L3 | `nodus-sessions`, `nodus-board` |
 | L4 | `nodus-views`, `nodus-tools`, `nodus-actions`, `nodus-voice`, `nodus-capture`, `nodus-updater`, `nodus-feedback`, `nodus-remote` |
 | L5 | `nodus-core` |

@@ -27,6 +27,7 @@ use crate::terminal::actions::card;
 use crate::terminal::host::{HostEvent, TerminalHost};
 use crate::terminal::store::{Terminals, TerminalsEvent};
 use crate::theme::{self, fonts};
+use crate::usage::{Feature, Via};
 
 /// How often the transcript is looked at while the chat is up (CHAT-018).
 const POLL: Duration = Duration::from_millis(250);
@@ -960,9 +961,11 @@ impl ChatView {
             self.wake_terminal(cx);
         }
         // CHAT-052: sent while Claude works, it shows until Claude takes it.
-        let working = self
-            .card(cx)
-            .is_some_and(|c| c.live && c.status == SessionStatus::Working);
+        let working = self.working(cx);
+        if now && working {
+            // 29 USAGE-067: ⌘Return, or Send now, while Claude works.
+            self.used(Feature::SendNow, cx);
+        }
         let handed = (now && working).then(|| {
             let id = uuid::Uuid::new_v4().to_string();
             self.handed.push(Handed {
@@ -981,6 +984,10 @@ impl ChatView {
             } else {
                 nodus.sessions().deliver(&project, &session, &text).await.map(Some)
             };
+            if let Ok(Some(nodus_core::Delivery::Queued)) = result {
+                // 29 USAGE-066.
+                crate::usage::used(&nodus, Some(&project), Feature::PromptQueued, Via::Chat, None);
+            }
             let _ = this.update(cx, |this, cx| {
                 this.sending = false;
                 if let Err(err) = result {
@@ -993,6 +1000,18 @@ impl ChatView {
             });
         })
         .detach();
+    }
+
+    /// Claude is running and in a turn, working.
+    fn working(&self, cx: &App) -> bool {
+        self.card(cx)
+            .is_some_and(|c| c.live && c.status == SessionStatus::Working)
+    }
+
+    /// 29 USAGE-050: one use from this chat, on its session's board.
+    pub(super) fn used(&self, feature: Feature, cx: &App) {
+        let nodus = &self.state.read(cx).nodus;
+        crate::usage::used(nodus, Some(&self.project_id), feature, Via::Chat, None);
     }
 
     fn took_handed(&mut self, entries: &[ChatEntry]) {
@@ -1014,7 +1033,7 @@ impl ChatView {
             cx.notify();
             return;
         }
-        let done = crate::model_menu::switch(&self.state, &self.project_id, &self.session_id, switch, cx);
+        let done = crate::model_menu::switch(&self.state, &self.project_id, &self.session_id, switch, Via::Chat, cx);
         cx.spawn(async move |this, cx| {
             if let Err(err) = done.await {
                 let _ = this.update(cx, |this, cx| {
@@ -1034,6 +1053,8 @@ impl ChatView {
             session_id: self.session_id.clone(),
             message_id,
         };
+        // 29 USAGE-061.
+        self.used(Feature::SessionFork, cx);
         self.state.update(cx, |s, cx| s.fork_session(from, cx));
     }
 
@@ -1095,6 +1116,10 @@ impl ChatView {
     /// while it works, which takes it at its next step.
     pub(crate) fn send_queued_now(&mut self, id: &str, cx: &mut Context<'_, Self>) {
         if let Some(item) = self.unqueue(id, cx) {
+            // 29 USAGE-067: once; `deliver` counts it while Claude works.
+            if !self.working(cx) {
+                self.used(Feature::SendNow, cx);
+            }
             self.deliver(item.text, true, cx);
         }
     }

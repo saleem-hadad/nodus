@@ -15,6 +15,8 @@ nodus-board.workspace = true
 nodus-domain.workspace = true
 nodus-sessions.workspace = true
 nodus-store.workspace = true
+# Which feature each tool call is, counted once it succeeds (29 USAGE-170).
+nodus-usage.workspace = true
 nodus-visual.workspace = true
 # Draws the board as a picture for look_at_board (TOOL-111): its text in
 # the system's fonts, and the pictures on it.

@@ -363,7 +363,7 @@ impl AppState {
                         editor.update(cx, |e, _| e.set_claude_id(id.clone()));
                     }
                     if s.doc_in_window(&doc) && s.session_window.has_room() {
-                        s.open_beside(&id, cx);
+                        s.split(crate::usage::Via::Doc, |s, cx| s.open_beside(&id, cx), cx);
                     } else {
                         s.docs.claude_shown.insert(doc);
                     }

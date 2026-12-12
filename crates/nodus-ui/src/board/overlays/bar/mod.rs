@@ -26,6 +26,7 @@ use crate::board::canvas::BoardCanvas;
 use crate::board::layout::card_title;
 use crate::components::attach::{self, Attached, Attaches, Destination};
 use crate::components::mention::{MentionMenu, Mentions, content};
+use crate::usage::{Feature, Via};
 
 /// What's open above the pill: the slash menu with its commands and the
 /// one highlighted, the `@` picker, or the colour picker.
@@ -322,6 +323,8 @@ impl BoardCanvas {
         }
         let nodus = self.state.read(cx).nodus.clone();
         if attach::attach_dropped(nodus, paths, to, cx) {
+            // 29 USAGE-068.
+            self.used(Feature::Attach, Via::Bar, None, cx);
             self.bar_focus_field(window, cx);
         }
     }
@@ -342,7 +345,12 @@ impl BoardCanvas {
             return true;
         }
         let nodus = self.state.read(cx).nodus.clone();
-        attach::attach_pasted(nodus, to, cx)
+        let attached = attach::attach_pasted(nodus, to, cx);
+        if attached {
+            // 29 USAGE-068.
+            self.used(Feature::Attach, Via::Bar, None, cx);
+        }
+        attached
     }
 
     /// The driver's `bar`: the prompt bar as last drawn, in points: its
@@ -466,7 +474,7 @@ impl BoardCanvas {
             self.show_toast("Claude is asking you something. Answer it, then switch.".to_owned(), cx);
             return;
         }
-        let done = crate::model_menu::switch(&self.state, &self.project_id, &into.session_id, switch, cx);
+        let done = crate::model_menu::switch(&self.state, &self.project_id, &into.session_id, switch, Via::Bar, cx);
         cx.spawn(async move |this, cx| {
             if let Err(err) = done.await {
                 let _ = this.update(cx, |c, cx| c.show_toast(format!("Couldn’t switch: {err}"), cx));
@@ -555,6 +563,8 @@ impl BoardCanvas {
         };
         self.overlays.bar.sending = true;
         cx.notify();
+        // 29 USAGE-080: by what it sends.
+        self.used(Feature::BarSend, Via::Bar, Some(submission.kind()), cx);
         let done = self.submit_from_bar(submission, cx);
         cx.spawn(async move |this, cx| {
             let done = done.await;

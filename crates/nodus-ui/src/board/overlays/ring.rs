@@ -28,6 +28,7 @@ use crate::components::icon::{Icon, icon};
 use crate::components::tween::enter;
 use crate::theme::tokens::{DUR_FAST, TEXT_SM};
 use crate::theme::{self, motion};
+use crate::usage::Via;
 
 /// RING-001: how long a press holds still before the ring opens: long
 /// enough that a press to select or drag never does.
@@ -279,8 +280,8 @@ impl BoardCanvas {
         let p = ring.spot;
         let scale = size_at(self.viewport.zoom);
         match MAKES[i].0 {
-            Make::Session => self.create_session_centred(p, SessionKind::Claude, cx),
-            Make::Terminal => self.create_session_centred(p, SessionKind::Terminal, cx),
+            Make::Session => self.create_session_centred(p, SessionKind::Claude, Via::Ring, cx),
+            Make::Terminal => self.create_session_centred(p, SessionKind::Terminal, Via::Ring, cx),
             Make::Note => self.create_note_at(p, cx),
             // SHAPE-002: the kind last picked, at its usual size, centred.
             Make::Shape => {

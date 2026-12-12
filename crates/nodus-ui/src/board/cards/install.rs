@@ -117,10 +117,8 @@ impl CardActions for CanvasActions {
     }
     fn open_agents(&self, session_id: &str, agent_id: Option<&str>, cx: &mut App) {
         if let Some(state) = self.state(cx) {
-            let view = (session_id.to_owned(), agent_id.map(str::to_owned));
             state.update(cx, |s, cx| {
-                s.agent_view = Some(view);
-                cx.notify();
+                s.open_agents(session_id, agent_id, crate::usage::Via::Card, cx);
             });
         }
     }

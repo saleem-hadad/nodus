@@ -4671,6 +4671,7 @@ dependencies = [
  "nodus-sessions",
  "nodus-store",
  "nodus-transcripts",
+ "nodus-usage",
  "nodus-visual",
  "resvg 0.46.0",
  "serde_json",

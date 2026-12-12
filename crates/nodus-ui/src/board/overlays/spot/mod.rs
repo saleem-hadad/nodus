@@ -14,6 +14,7 @@ use nodus_domain::js;
 use nodus_voice::controller::Phase;
 
 use crate::board::canvas::BoardCanvas;
+use crate::usage::Via;
 use crate::voice::Mic;
 
 /// Something said on the board, while Claude decides where it goes
@@ -93,7 +94,7 @@ impl BoardCanvas {
         let m = mic.read(cx);
         if m.phase() == Phase::Idle {
             self.overlays.voice_at = Some(at);
-            m.record();
+            m.record(Via::Ring);
         }
         cx.notify();
     }

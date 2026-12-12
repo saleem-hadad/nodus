@@ -36,6 +36,7 @@ use crate::platform::{Platform, keys};
 use crate::state::AppState;
 use crate::theme::tokens::*;
 use crate::theme::{self, fonts};
+use crate::usage::{Feature, Via};
 
 /// How long `Copied` shows (MODAL-017).
 const COPIED_FOR: Duration = Duration::from_millis(1400);
@@ -250,6 +251,8 @@ impl SessionWindow {
 
     /// MODAL-026: archived, and its pane closes (the window with its last, SPLIT-006).
     fn archive(&mut self, cx: &mut Context<'_, Self>) {
+        // 29 USAGE-065.
+        self.state.read(cx).used(Feature::SessionArchive, Via::Window, None);
         actions::patch_cards(
             &self.state,
             vec![nodus_domain::NodePatch {
@@ -786,7 +789,7 @@ fn split_menu(state: &Entity<AppState>, beside: &str, at: gpui::Bounds<gpui::Pix
             items.push(
                 MenuItem::item(label, icon, move |_, cx| {
                     if let Some(board) = board.upgrade() {
-                        board.update(cx, |b, cx| b.create_session_beside(&beside, kind, cx));
+                        board.update(cx, |b, cx| b.create_session_beside(&beside, kind, Via::Menu, cx));
                     }
                 })
                 .hint(keys(hint)),
@@ -808,11 +811,11 @@ fn split_menu(state: &Entity<AppState>, beside: &str, at: gpui::Bounds<gpui::Pix
             SplitPick::Card { id, title, shell } => {
                 let icon = if shell { Icon::SquareTerminal } else { Icon::Sparkles };
                 MenuItem::item(title, icon, move |_, cx| {
-                    state.update(cx, |s, cx| s.open_beside(&id, cx));
+                    state.update(cx, |s, cx| s.split(Via::Window, |s, cx| s.open_beside(&id, cx), cx));
                 })
             }
             SplitPick::Doc { id, title } => MenuItem::item(title, Icon::FileText, move |_, cx| {
-                state.update(cx, |s, cx| s.open_doc_window(&id, cx));
+                state.update(cx, |s, cx| s.split(Via::Window, |s, cx| s.open_doc_window(&id, cx), cx));
             }),
         });
     }

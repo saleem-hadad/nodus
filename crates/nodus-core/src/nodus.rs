@@ -162,6 +162,9 @@ pub struct NodusConfig {
     /// process's ([`crate::usage::Setup::from_process`]), tests a stub's.
     /// None counts nothing, and a server never does (USAGE-006).
     pub usage: Option<crate::usage::Setup>,
+    /// Where tests read every `feature_used` the core is asked to record,
+    /// whether or not it counts (T-226).
+    pub usage_tap: Option<crate::usage::Recorded>,
 }
 
 impl NodusConfig {
@@ -189,6 +192,7 @@ impl NodusConfig {
             voice_url: None,
             continue_waits: crate::continuing::WAITS.to_vec(),
             usage: None,
+            usage_tap: None,
         }
     }
 }
@@ -431,7 +435,10 @@ impl Nodus {
                     .chain(config.picture_dirs.iter().cloned())
                     .collect(),
             });
-            let server = Arc::new(McpServer::new(crate::VERSION, Some(tools)));
+            // USAGE-170: and counts Claude's calls that succeed.
+            let server = Arc::new(
+                McpServer::new(crate::VERSION, Some(tools)).counting(Arc::new(crate::usage::ClaudeUses(core.clone()))),
+            );
             let agents = Agents::new(&config.home, Arc::new(SystemClock));
             let pending_work = agents.clone();
             let status = StatusMachine::new(
@@ -573,7 +580,12 @@ impl Nodus {
                 calls: crate::calls::Calls::new(config.call_audio.clone()),
                 needs: crate::needs::Needs::default(),
                 continuing: crate::continuing::Continuing::new(config.continue_waits.clone()),
-                usage: crate::usage::Usage::new(config.usage.clone(), &config.user_data, config.hosting.is_some()),
+                usage: crate::usage::Usage::new(
+                    config.usage.clone(),
+                    config.usage_tap.clone(),
+                    &config.user_data,
+                    config.hosting.is_some(),
+                ),
             }
         });
         config

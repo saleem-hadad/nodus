@@ -77,14 +77,14 @@ When you or Claude use a feature. The same values are counted at most once a min
 | `session_fork` | A chat forked at a turn | `chat` | |
 | `model_switch` | The model or effort changed | `chat`, `bar` | |
 | `pane_split` | Something opened beside a session, in a second pane | `window`, `chat`, `doc` | |
-| `card_expand` | A card expanded | `shortcut`, `button`, `menu` | |
-| `session_archive` | A session archived | `menu`, `shortcut`, `drag`, `tool` | |
+| `card_expand` | A card expanded | `shortcut`, `card`, `menu` | |
+| `session_archive` | A session archived | `menu`, `shortcut`, `card`, `selection`, `window`, `drag`, `tool` | |
 | `prompt_queued` | A message queued while Claude works | `chat` | |
 | `send_now` | A queued message sent at once | `chat` | |
 | `attach` | A file or picture attached | `chat`, `bar`, `terminal`, `capture` | |
-| `search` | Search opened | `shortcut` | |
-| `agents_open` | A session's agents opened | `menu`, `card`, `shortcut` | |
-| `focus_mode` | Focus mode turned on or off | `menu`, `shortcut` | |
+| `search` | Search opened | `shortcut`, `menu` | |
+| `agents_open` | A session's agents opened | `menu`, `card` | |
+| `focus_mode` | Focus mode turned on or off | `menu`, `shortcut`, `button` | |
 
 **Bar, capture and voice**
 
@@ -168,8 +168,8 @@ Turning counting off sends nothing, so `settings_change` with `privacy` is only 
 `via` is one of these:
 
 - `button`: a button on the board or in a window
-- `shortcut`: a keyboard shortcut
-- `menu`: a context menu, a card's or rail's menu, or the app's menu
+- `shortcut`: a keyboard shortcut, or a double-click on the empty board
+- `menu`: a context menu, a card's or rail's menu, or the app's menu (its shortcuts, such as ⌘N, too)
 - `ring`: the board ring (a long press)
 - `bar`: the prompt bar at the bottom of the board
 - `grid`: the board's New grid

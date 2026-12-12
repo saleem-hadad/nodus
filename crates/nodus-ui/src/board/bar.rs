@@ -21,6 +21,7 @@ use super::layout::{
     spot_for_new_session, truncate,
 };
 use super::scene::{FlowNode, NodeKind};
+use crate::usage::{Feature, Kind as UsageKind, Via};
 
 /// How much of the board around a bubble's spot a session is pointed at
 /// (BUBBLE-033), in board units.
@@ -52,6 +53,16 @@ pub enum Submission {
 }
 
 impl Submission {
+    /// 29 USAGE-080: what the bar sent, as `bar_send` counts it.
+    pub fn kind(&self) -> UsageKind {
+        match self {
+            Self::Session { .. } => UsageKind::NewSession,
+            Self::Into { .. } => UsageKind::IntoSession,
+            Self::View { .. } => UsageKind::View,
+            Self::Note { .. } => UsageKind::Note,
+        }
+    }
+
     /// The pictures and files it carries (BAR-047).
     fn attachments(&self) -> &[CaptureAttachment] {
         match self {
@@ -543,6 +554,8 @@ impl BoardCanvas {
                 mentions,
                 attachments,
             } => {
+                // 29 USAGE-060: the bar's new session.
+                self.used(Feature::SessionNew, Via::Bar, Some(UsageKind::Claude), cx);
                 let choice = self.bar_model_choice(cx);
                 let mentioned = mention::context(self.board.as_ref(), &mentions);
                 self.start_bar_session(
@@ -594,6 +607,8 @@ impl BoardCanvas {
         at: Point,
         cx: &mut Context<'_, Self>,
     ) -> Task<bool> {
+        // 29 USAGE-083.
+        self.used(Feature::SpeakHere, Via::Ring, None, cx);
         match route {
             Some(BubbleRoute::Session(model)) => {
                 self.start_bar_session(&text, &[], &[], Place::Spot(at), Some(model), None, cx)
@@ -759,6 +774,8 @@ impl BoardCanvas {
                 crate::board::on_core(&rt, async move { nodus.sessions().create(&project_id, &opts).await }).await;
             this.update(cx, |c, cx| match created {
                 Ok(card) => {
+                    // 29 USAGE-032: a prompt the core didn't send itself.
+                    c.nodus(cx).usage().prompted();
                     let id = card.node.session_id.clone();
                     c.state.update(cx, |s, cx| {
                         s.upsert_card(card, cx);
@@ -1016,6 +1033,8 @@ impl BoardCanvas {
         if sources.is_empty() {
             return;
         }
+        // 29 USAGE-080.
+        self.used(Feature::BarSend, Via::Bar, Some(UsageKind::Merge), cx);
         self.merge_focus = focus.map(js::trim).filter(|f| !f.is_empty()).map(str::to_owned);
         self.merge = Some(sources);
         cx.notify();
@@ -1084,8 +1103,10 @@ impl BoardCanvas {
 
     // ---- ⌘K search and the New view dialog ---------------------------------------------
 
-    /// Opens ⌘K search (BOARD-157, BOARD-171; spec 11 draws it).
-    pub fn open_search(&mut self, cx: &mut Context<'_, Self>) {
+    /// Opens ⌘K search (BOARD-157, BOARD-171; spec 11 draws it), counted
+    /// `via` where it was asked (29 USAGE-069).
+    pub fn open_search(&mut self, via: Via, cx: &mut Context<'_, Self>) {
+        self.used(Feature::Search, via, None, cx);
         self.search_open = true;
         cx.notify();
     }

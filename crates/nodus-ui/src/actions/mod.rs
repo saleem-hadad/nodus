@@ -48,6 +48,7 @@ use crate::parity;
 use crate::state::AppState;
 use crate::theme::tokens::*;
 use crate::theme::{self, motion};
+use crate::usage::{self, Feature, Kind as UsageKind, Via};
 
 /// What the board does for the rail (0.9.4's `onRun` prop).
 #[derive(Clone, Default)]
@@ -230,6 +231,15 @@ impl ActionRail {
     /// the board at the spot a new card would take; its card goes into the
     /// store, where the rail finds it and the canvas leaves it out (ACT-032).
     fn run(&mut self, action: ProjectAction, cx: &mut Context<'_, Self>) {
+        // 29 USAGE-060: a run is a Claude session, started from its button.
+        let nodus = &self.state.read(cx).nodus;
+        usage::used(
+            nodus,
+            Some(&self.project_id),
+            Feature::SessionNew,
+            Via::Button,
+            Some(UsageKind::Claude),
+        );
         if let Some(run) = self.hooks.run.clone() {
             run(&action, cx);
             return;

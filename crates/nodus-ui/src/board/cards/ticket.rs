@@ -34,11 +34,15 @@ use crate::theme::fonts;
 use crate::theme::tokens::Tokens;
 
 /// RAIL-044: the stub, and how far the perforation down it stays from the
-/// chip's top and bottom.
-pub const STUB_W: f32 = 44.0;
+/// chip's top and bottom. 48 holds `T-263` with [`LABEL_PAD`] either side.
+pub const STUB_W: f32 = 48.0;
 const PERF_INSET: f32 = 6.0;
-/// RAIL-110: the ID pill a chip folds down to as it leaves (RAIL-111).
-pub const PILL_W: f32 = 40.0;
+/// RAIL-044, RAIL-110: the room a ticket's `T-41` keeps clear either side,
+/// in its stub and in its ID pill.
+pub const LABEL_PAD: f32 = 6.0;
+/// RAIL-110: the ID pill a chip folds down to as it leaves (RAIL-111), wide
+/// enough for `T-263` with [`LABEL_PAD`] either side.
+pub const PILL_W: f32 = 48.0;
 pub const PILL_H: f32 = 20.0;
 /// TICKET-031: a loose ticket's chip, and one in a view's tray (VIEW-168).
 const LOOSE: (f32, f32) = (loose::CHIP_W as f32, loose::CHIP_H as f32);
@@ -814,9 +818,9 @@ pub fn rail_chip(
         .child(
             div()
                 .absolute()
-                .left(fu(label_cx - 22.0))
+                .left(fu(label_cx - STUB_W / 2.0))
                 .top(fu(label_top))
-                .w(fu(44.))
+                .w(fu(STUB_W))
                 .h(fu(14.))
                 .flex()
                 .justify_center()
@@ -978,13 +982,13 @@ fn edge_light(phase: f32, (w, h): (f32, f32), color: Rgba, z: f32) -> impl IntoE
 }
 
 /// RAIL-044: what a chip's stub reads: `T-41`, or, with no number yet, its
-/// key at 10 units, cut with `…` to fit (VIEW-168).
+/// key at 10 units, cut with `…` to fit inside its [`LABEL_PAD`] (VIEW-168).
 fn stub_label(ticket: &BoardTicket, window: &Window) -> String {
     if ticket.number > 0 {
         return ticket.label();
     }
     let measure = measurer(window, 10.0, FontWeight::MEDIUM, true);
-    ellipsized(&ticket.label(), STUB_W as f64 - 4.0, &measure)
+    ellipsized(&ticket.label(), f64::from(STUB_W - 2.0 * LABEL_PAD), &measure)
 }
 
 /// RAIL-204: a ticket done on its rail, as a solid bead in the Finished

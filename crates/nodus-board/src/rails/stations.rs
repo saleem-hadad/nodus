@@ -46,10 +46,11 @@ pub const WELL_END: f64 = 10.0;
 pub const WELL_GAP: f64 = 8.0;
 /// RAIL-204: the Finished row is this far under the wells. Its beads start
 /// this far in from the panel's left, each this big and this far from the
-/// next, in rows this far apart.
+/// next, in rows this far apart. 56 holds a solid bead's `✓ T-263` with about 6
+/// either side.
 pub const FINISHED_GAP: f64 = 16.0;
 pub const BEADS_X: f64 = 92.0;
-pub const BEAD_W: f64 = 48.0;
+pub const BEAD_W: f64 = 56.0;
 pub const BEAD_H: f64 = 20.0;
 pub const BEAD_GAP: f64 = 6.0;
 pub const BEAD_ROW: f64 = 26.0;
@@ -951,7 +952,9 @@ mod tests {
         assert_eq!((l.width, drawn_width(&old), rect_w), (220.0, 220.0, 220.0));
         assert_eq!(l.slot("a").unwrap().rect, rect(20.0, 68.0, 180.0, 44.0));
         assert_eq!(l.wells[0].rect.w, 196.0);
-        // Two beads fit a row there.
+        // One bead fits a row there: two need 230.
+        assert_eq!(l.finished.unwrap().per_row, 1);
+        let l = layout(&rail_at(230.0, 470.0), &Tickets::new([&a]));
         assert_eq!(l.finished.unwrap().per_row, 2);
     }
 
@@ -972,7 +975,7 @@ mod tests {
         assert_eq!(l.wells[0].rect, rect(12.0, 40.0, 196.0, 32.0 + 96.0));
         let top = 40.0 + 32.0 + 96.0 + 16.0;
         assert_eq!(finished.label, rect(20.0, top + 3.0, 66.0, 14.0));
-        // Beads from 92 in, 48×20 and 6 apart, in number order; the cleared
+        // Beads from 92 in, 56×20 and 6 apart, in number order; the cleared
         // place isn't drawn (RAIL-033).
         let beads: Vec<(&str, Option<&str>, f64)> = finished
             .beads
@@ -983,20 +986,20 @@ mod tests {
             beads,
             [
                 ("d1", None, 92.0),
-                ("p2", Some("review"), 146.0),
-                ("d3", None, 200.0),
-                ("d5", None, 254.0)
+                ("p2", Some("review"), 154.0),
+                ("d3", None, 216.0),
+                ("d5", None, 278.0)
             ]
         );
         assert!(
             finished
                 .beads
                 .iter()
-                .all(|b| b.rect.y == top && (b.rect.w, b.rect.h) == (48.0, 20.0))
+                .all(|b| b.rect.y == top && (b.rect.w, b.rect.h) == (56.0, 20.0))
         );
         assert_eq!(l.counts.finished, 4);
         // A done ticket is still its ticket; a place isn't.
-        assert_eq!(l.ticket_rect("d1"), Some(rect(92.0, top, 48.0, 20.0)));
+        assert_eq!(l.ticket_rect("d1"), Some(rect(92.0, top, 56.0, 20.0)));
         assert_eq!(l.ticket_rect("p2"), None);
         // They wrap in rows 26 apart: five fit across 424.
         let many: Vec<BoardTicket> = (1..=7)
@@ -1006,7 +1009,7 @@ mod tests {
         let finished = l.finished.unwrap();
         assert_eq!(finished.per_row, 5);
         let at = |i: usize| (finished.beads[i].rect.x, finished.beads[i].rect.y - finished.rect.y);
-        assert_eq!((at(4), at(5), at(6)), ((308.0, 0.0), (92.0, 26.0), (146.0, 26.0)));
+        assert_eq!((at(4), at(5), at(6)), ((340.0, 0.0), (92.0, 26.0), (154.0, 26.0)));
         assert_eq!(finished.rect.h, 46.0);
     }
 

@@ -15,6 +15,7 @@ use nodus_board::geometry::{Point, intersects};
 use nodus_domain::{BoardLink, BoardSnapshot, Rect, Transfer};
 
 use super::canvas::BoardCanvas;
+use super::cards::ticket;
 use super::shapes;
 use crate::components::tooltip::native_tooltip;
 use crate::theme::tokens::Tokens;
@@ -31,9 +32,9 @@ const CHIP_PAD: f64 = 8.0;
 const CHIP_STEP: f64 = 8.0;
 const CHIP_GAP: f64 = 4.0;
 const CHIP_HEAD: f64 = 10.0;
-/// RAIL-110: the ID pill riding an arrow.
-const PILL_W: f64 = 40.0;
-const PILL_H: f64 = 20.0;
+/// RAIL-110: the ID pill riding an arrow, the one its chip folded down to.
+const PILL_W: f64 = ticket::PILL_W as f64;
+const PILL_H: f64 = ticket::PILL_H as f64;
 
 /// RAIL-102: where an arrow's transfer chip sits: the middle of its line.
 fn chip_point(line: &[Point]) -> Point {

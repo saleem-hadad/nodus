@@ -332,7 +332,7 @@ Connections (`nodesConnectable={false}`), edge selection/focus, React Flow's del
 - **BOARD-144** The New view dialog (04) opens from the pane menu with a point (the view is centred there) or from the title bar's New grid with none (centred in view); it closes via its own close.
 - **BOARD-145** ⌘K search (11) receives the non-terminal cards (active and archived) and a query that persists between openings; `onStart(ids)` closes search and starts a merge with the query as focus.
 - **BOARD-146** The empty-board hint shows while the board has no active cards (terminals count as active) and no rails or tickets (23 RAIL-147).
-- **BOARD-147** The title bar shows the board's `New session` split button (see UI details): one click creates a session at the default spot, as ⌘N does, and its chevron drops the New grid of everything else the board can make, which on a server's board also adds projects from that server (08 UI-329). Changed after 1.0.25: it was two split buttons, `New Automation` and `New Session`. Changed after 1.0.27: a server's board gained `Add from GitHub on <server>…`. Changed after 1.0.39: it was a menu button, `New`, whose menu listed `New session` first and the rest as rows.
+- **BOARD-147** The title bar shows the board's `New session` split button (see UI details): one click creates a session at the default spot, as ⌘N does, and its chevron drops the New grid of everything else the board can make, which on a server's board also adds projects from that server (08 UI-329). Changed after 1.0.25: it was two split buttons, `New Automation` and `New Session`. Changed after 1.0.27: a server's board gained `Add from GitHub on <server>…`. Changed after 1.0.39: it was a menu button, `New`, whose menu listed `New session` first and the rest as rows. Changed after 1.0.67: see BTN-030; the grid's `Automation…` is `Button…`, which opens the field that makes a button on the spot.
 
 ### Board actions exposed to nodes (10/04 call these)
 
@@ -534,9 +534,9 @@ One split button (08 UI-172…UI-176) in the title bar's action slot, so the boa
 | Work | `Rail` | `TrainTrack` | `A work queue that runs tickets` | 23 RAIL-010 |
 | Work | `Goal…` | `Target` | `Works until a number is met` | 21 GOAL-014 |
 | Watch | `View…` | `LayoutDashboard` | `A live dashboard Claude builds` | the New view dialog (BOARD-144) |
-| Watch | `Automation…` | `Clock` | `Runs a prompt on a schedule` | 20 SCHED-045 |
+| Watch | `Button…` | `Zap` | `Runs a prompt when you press it` | the field that makes a button, in the middle of the view (31 BTN-030) |
 
-A server's board has no `Doc…` (24 DOC-006), and `Rail` and the coordinator's tile only while its server says it has them (23 RAIL-161, 22 COORD-061); a read-only board has no `New session` at all (18 SRV-028). The arrow keys move between the tiles and Return picks one; Escape closes the grid (08 UI-342, UI-160). On a server's board, while its server is connected, a separator and `Add from GitHub on <server>…` (`FolderPlus`) follow the tiles as an ordinary row, opening that server's Add from GitHub dialog (08 UI-329, 18 SRV-120), as the grid's New Project menu does (08 UI-308). Changed after 1.0.39: this was a menu button, `New` (08 UI-339), whose menu had `New session`, `New terminal`, `New view…`, then `New automation…`, `New goal…`, `New rail` and the coordinator's item as rows. Changed after 1.0.40: the Work group gained `Doc…`, before `Rail`. Changed after 1.0.43: a board in the app no longer has an `Own worktree per session` checkbox under the tiles (03 SESS-217). Changed after 1.0.44: `Coordinator…` no longer has a `Beta` hint (22 COORD-010), and a server's board had no `Rail`. Changed after 1.0.45: nor a coordinator's tile.
+A server's board has no `Doc…` (24 DOC-006), and `Rail` and the coordinator's tile only while its server says it has them (23 RAIL-161, 22 COORD-061); a read-only board has no `New session` at all (18 SRV-028). The arrow keys move between the tiles and Return picks one; Escape closes the grid (08 UI-342, UI-160). On a server's board, while its server is connected, a separator and `Add from GitHub on <server>…` (`FolderPlus`) follow the tiles as an ordinary row, opening that server's Add from GitHub dialog (08 UI-329, 18 SRV-120), as the grid's New Project menu does (08 UI-308). Changed after 1.0.39: this was a menu button, `New` (08 UI-339), whose menu had `New session`, `New terminal`, `New view…`, then `New automation…`, `New goal…`, `New rail` and the coordinator's item as rows. Changed after 1.0.40: the Work group gained `Doc…`, before `Rail`. Changed after 1.0.43: a board in the app no longer has an `Own worktree per session` checkbox under the tiles (03 SESS-217). Changed after 1.0.44: `Coordinator…` no longer has a `Beta` hint (22 COORD-010), and a server's board had no `Rail`. Changed after 1.0.45: nor a coordinator's tile. Changed after 1.0.67: see BTN-030; the Watch group's second tile was `Automation…` (`Clock`, `Runs a prompt on a schedule`), which opened the action dialog as an automation (20 SCHED-045).
 
 ### Selection bar wiring (content and look: 11)
 
@@ -635,6 +635,8 @@ p = clicked flow point. `inArchive` = p inside the dock (stack zone ∪ pad); `i
 7. `Select all active` — BoxSelect — hint `⌘A` [`Ctrl+A`]
 8. `Zoom to fit` — Maximize — `fitActive` (320ms)
 9. `Show everything` — Maximize — fit all drawn nodes, padding 0.12, 320ms
+
+Changed after 1.0.67: see BTN-030. After `New note here` comes `New button here…` — Zap — disabled if inArchive or on a read-only board — the field that makes a button, its left edge at p and its middle level with it. It takes the place of `New automation here…` (20 SCHED-048), which came after `New view here…`.
 
 ### Card (right-click a Claude session card: active, pile top, or result)
 

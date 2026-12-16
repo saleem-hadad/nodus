@@ -129,18 +129,18 @@ impl BoardCanvas {
                 in_archive,
             ),
             disabled(
+                // BTN-030: the field that makes a button, at p.
+                item(&me, "New button here…", Icon::Zap, move |c, cx| {
+                    c.open_button_field(p, Via::Menu, cx);
+                }),
+                in_archive || self.read_only(),
+            ),
+            disabled(
                 // BOARD-144: the New view dialog (spec 04), centred at p.
                 item(&me, "New view here…", Icon::LayoutDashboard, move |c, cx| {
                     c.open_view_dialog(Some(p), Via::Menu, cx);
                 }),
                 in_archive,
-            ),
-            disabled(
-                // SCHED-048: a new automation, its tile at p.
-                item(&me, "New automation here…", Icon::Clock, move |c, cx| {
-                    c.new_automation(Some(p), cx);
-                }),
-                in_archive || self.read_only(),
             ),
             disabled(
                 // GOAL-013: a new goal, its tile at p.

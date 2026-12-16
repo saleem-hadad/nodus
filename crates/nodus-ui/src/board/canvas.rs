@@ -295,10 +295,13 @@ pub struct BoardCanvas {
     pub goal_dialog: Option<super::goals::GoalAsk>,
     /// DOC-062: the New doc dialog, while it's up.
     pub doc_dialog: Option<super::docs::NewDocAsk>,
-    /// BTN-040, SCHED-045: the button dialog, asked for (it's made when the
-    /// canvas next draws) and while it's up.
-    pub(crate) dialog_ask: Option<super::tiles::DialogAsk>,
+    /// BTN-040: the button dialog, asked for by the button's id (it's made
+    /// when the canvas next draws) and while it's up.
+    pub(crate) dialog_ask: Option<String>,
     pub(crate) button_dialog: Option<Entity<crate::actions::dialog::ActionDialogView>>,
+    /// BTN-031…BTN-034: the field that makes a button on the spot, and the
+    /// buttons being drafted from it.
+    pub(crate) buttons: super::button_field::ButtonFields,
     /// The New coordinator dialog is up (spec 22).
     pub coordinator_dialog: bool,
     /// The New consultant dialog is up (CONS-051).
@@ -464,6 +467,7 @@ impl BoardCanvas {
             doc_dialog: None,
             dialog_ask: None,
             button_dialog: None,
+            buttons: Default::default(),
             coordinator_dialog: false,
             consultant_dialog: false,
             consultant_review: None,
@@ -625,6 +629,8 @@ impl BoardCanvas {
                 self.archive_left_answers(cx);
             }
             self.rebuild(cx);
+            // BTN-033: buttons made on the spot whose pills just came.
+            self.buttons_arrived(cx);
             self.settle_frames(cx);
             self.join_taken_over_runs(cx);
             self.keep_tiles_ticking(cx);

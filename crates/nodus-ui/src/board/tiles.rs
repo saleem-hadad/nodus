@@ -18,16 +18,6 @@ use crate::components::icon::Icon;
 use crate::usage::Via;
 use nodus_board::geometry::Point;
 
-/// What the button dialog is asked to open as (BTN-040, SCHED-045). The
-/// canvas makes the dialog when it next draws, as that needs the window.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum DialogAsk {
-    /// A pill's `Edit…` (BTN-027): the button dialog on its review step.
-    Edit(String),
-    /// `New` › `Automation…`, or `New automation here…` with where on the board.
-    NewAutomation(Option<(f64, f64)>),
-}
-
 /// BTN-027: a row of a pill's menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PillItem {
@@ -108,12 +98,6 @@ pub(crate) fn copy_targets(
 /// BTN-045: the toast once a button is copied.
 fn copied_toast(name: &str, project: &str) -> String {
     format!("Copied “{name}” to {project}")
-}
-
-/// 29 USAGE-135: where a new automation's dialog was opened from, by where
-/// its tile goes: the board menu's spot, or none from the New grid.
-pub fn automation_via(tile_at: Option<(f64, f64)>) -> Via {
-    if tile_at.is_some() { Via::Menu } else { Via::Grid }
 }
 
 /// BTN-020: what letting go of a press on a pill, within the drag
@@ -383,35 +367,28 @@ impl BoardCanvas {
     }
 
     /// BTN-027, BTN-040: `Edit…` opens the button dialog on its review step.
+    /// The canvas makes it when it next draws, as that needs the window.
     fn edit_tile_action(&mut self, id: &str, cx: &mut Context<'_, Self>) {
-        self.dialog_ask = Some(DialogAsk::Edit(id.to_owned()));
+        self.dialog_ask = Some(id.to_owned());
         cx.notify();
     }
 
-    /// BTN-040, SCHED-045: the button dialog over the board, made from what
-    /// was asked for (it needs the window), then drawn until it closes.
+    /// BTN-040: the button dialog over the board, made for the button whose
+    /// `Edit…` asked for it (it needs the window), then drawn until it closes.
     pub(crate) fn render_button_dialog(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<AnyElement> {
-        if let Some(ask) = self.dialog_ask.take() {
-            let made = match ask {
-                DialogAsk::Edit(id) => self.tile_action(&id).map(|action| (Some(action), false, None)),
-                DialogAsk::NewAutomation(at) => Some((None, true, at)),
-            };
-            if let Some((action, automation, tile_at)) = made {
-                let me = cx.entity().downgrade();
-                let on_close: OnClose = Rc::new(move |_, cx| {
-                    if let Some(canvas) = me.upgrade() {
-                        canvas.update(cx, BoardCanvas::close_button_dialog);
-                    }
-                });
-                let (state, project) = (self.state.clone(), self.project_id.clone());
-                self.button_dialog = Some(cx.new(|cx| {
-                    ActionDialogView::new(state, project, action, automation, tile_at, on_close, window, cx)
-                }));
-            }
+        if let Some(action) = self.dialog_ask.take().and_then(|id| self.tile_action(&id)) {
+            let me = cx.entity().downgrade();
+            let on_close: OnClose = Rc::new(move |_, cx| {
+                if let Some(canvas) = me.upgrade() {
+                    canvas.update(cx, BoardCanvas::close_button_dialog);
+                }
+            });
+            let (state, project) = (self.state.clone(), self.project_id.clone());
+            self.button_dialog = Some(cx.new(|cx| ActionDialogView::new(state, project, action, on_close, window, cx)));
         }
         self.button_dialog.clone().map(IntoElement::into_any_element)
     }
@@ -528,21 +505,6 @@ impl BoardCanvas {
                 }
             }
         }));
-    }
-
-    /// SCHED-045, SCHED-048: the action dialog as a new automation, its tile
-    /// at `at` (its top left, a tile's middle at the point) when given: the
-    /// board menu's spot, or none from the New grid, which the automation
-    /// counts as once it's saved (29 USAGE-135, `automation_via`).
-    pub(crate) fn new_automation(&mut self, at: Option<Point>, cx: &mut Context<'_, Self>) {
-        let at = at.map(|p| {
-            (
-                nodus_domain::js::round(p.x - BoardTile::W / 2.0),
-                nodus_domain::js::round(p.y - BoardTile::H / 2.0),
-            )
-        });
-        self.dialog_ask = Some(DialogAsk::NewAutomation(at));
-        cx.notify();
     }
 
     /// BTN-025: pills dragged to new spots, there at once, then saved.

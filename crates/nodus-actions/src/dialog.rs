@@ -33,33 +33,6 @@ pub const EXAMPLES: [(&str, &str); 5] = [
     ),
 ];
 
-/// SCHED-046: an automation's examples: label, what it does, when it runs.
-pub const AUTOMATION_EXAMPLES: [(&str, &str, &str); 4] = [
-    (
-        "Morning PR sweep",
-        "Look at the open pull requests and sum up what waits on me: reviews I owe, my PRs with new comments, and anything failing CI. Don’t change anything.",
-        "every weekday at 9",
-    ),
-    (
-        "Dependency check",
-        "Check the project’s dependencies for updates and security advisories, and write a short note on the board with what’s worth upgrading.",
-        "mondays at 10",
-    ),
-    (
-        "Nightly tests",
-        "Run the full test suite on the main branch and tell me what failed and why. Don’t fix anything.",
-        "every day at 2am",
-    ),
-    (
-        "Tidy the board",
-        "Archive the sessions that are done and haven’t been active since the morning. Leave anything working or waiting for me alone.",
-        "every day at 6pm",
-    ),
-];
-
-/// SCHED-046.
-pub const AUTOMATION_PLACEHOLDER: &str = "For example: look at the open pull requests and sum up what waits on me.";
-
 /// ACT-069.
 pub const DESCRIPTION_PLACEHOLDER: &str =
     "For example: archive the sessions that are done, so the board only shows what’s still going on.";
@@ -115,9 +88,6 @@ pub struct ActionDialog {
     pub schedule: Option<ActionSchedule>,
     /// SCHED-041: the When field says something that isn't a time.
     pub when_unclear: bool,
-    /// SCHED-045: opened as an automation (`New automation…`, or a tile's
-    /// `Edit automation…`): always on a schedule.
-    pub automation: bool,
     request: i64,
 }
 
@@ -153,94 +123,39 @@ impl ActionDialog {
                 .unwrap_or_default(),
             schedule: a.and_then(|a| a.schedule.clone()),
             when_unclear: false,
-            automation: false,
             request: 0,
             action,
         }
     }
 
-    /// SCHED-045: the dialog as an automation, new or one being edited. A
-    /// new one starts every weekday at 9, with the When field empty.
-    pub fn automation(action: Option<ProjectAction>) -> Self {
-        let mut d = Self::new(action);
-        d.automation = true;
-        d.scheduled = true;
-        if d.schedule.is_none() {
-            d.schedule = schedule::parse(DEFAULT_WHEN);
-        }
-        d
-    }
-
-    /// ACT-068, BTN-003: a button's, as the app calls them.
+    /// ACT-068, BTN-003: a button's, as the app calls them. Buttons are made
+    /// on the board now, so the dialog only edits one (BTN-040).
     pub fn title(&self) -> &'static str {
-        match (self.automation, self.action.is_some()) {
-            (true, true) => "Edit automation",
-            (true, false) => "New automation",
-            (false, true) => "Edit button",
-            (false, false) => "New button",
+        if self.action.is_some() {
+            "Edit button"
+        } else {
+            "New button"
         }
     }
 
     /// ACT-068.
     pub fn subtitle(&self) -> &'static str {
-        match (self.automation, self.step) {
-            // SCHED-045
-            (true, Step::Describe) => "Say what it should do and when. Claude writes the prompt each run follows.",
-            (true, Step::Review) => {
-                "Each time, a session runs this prompt in auto mode, beside its tile on the board. It goes when it’s done."
-            }
-            (false, Step::Describe) => "Say what the button should do. Claude writes the prompt each press runs.",
-            (false, Step::Review) => {
+        match self.step {
+            Step::Describe => "Say what the button should do. Claude writes the prompt each press runs.",
+            Step::Review => {
                 "Each press runs a session on this prompt in auto mode, beside its button. It goes when it’s done."
             }
         }
     }
 
-    /// SCHED-045: an automation has no `When I press it` | `On a schedule`
-    /// switch: it's always on a schedule.
-    pub fn shows_when_switch(&self) -> bool {
-        !self.automation
-    }
-
-    /// The example chips' labels.
-    pub fn chip_labels(&self) -> Vec<&'static str> {
-        if self.automation {
-            AUTOMATION_EXAMPLES.iter().map(|e| e.0).collect()
-        } else {
-            EXAMPLES.iter().map(|e| e.0).collect()
-        }
-    }
-
-    /// The description field's placeholder.
-    pub fn description_placeholder(&self) -> &'static str {
-        if self.automation {
-            AUTOMATION_PLACEHOLDER
-        } else {
-            DESCRIPTION_PLACEHOLDER
-        }
-    }
-
     /// ACT-070: a chip is highlighted while the description is its text.
     pub fn chip_selected(&self, index: usize) -> bool {
-        if self.automation {
-            return AUTOMATION_EXAMPLES
-                .get(index)
-                .is_some_and(|(_, text, when)| self.description == *text && self.when == *when);
-        }
         EXAMPLES.get(index).is_some_and(|(_, text)| self.description == *text)
     }
 
     /// ACT-070: a chip replaces the description; chips do nothing while drafting.
     pub fn pick_chip(&mut self, index: usize) {
         if self.drafting {
-            return;
-        }
-        // SCHED-046: an automation's chip sets when it runs too.
-        if self.automation {
-            if let Some((_, text, when)) = AUTOMATION_EXAMPLES.get(index) {
-                (*text).clone_into(&mut self.description);
-                self.set_when(when);
-            }
             return;
         }
         if let Some((_, text)) = EXAMPLES.get(index) {
@@ -257,20 +172,15 @@ impl ActionDialog {
     /// draft is in flight.
     pub fn begin_draft(&mut self) -> Option<DraftRequest> {
         let what = trim(&self.description);
-        if what.is_empty() || self.drafting || (self.automation && self.when_unclear) {
+        if what.is_empty() || self.drafting {
             return None;
         }
         self.request += 1;
         self.drafting = true;
         self.error = None;
-        // SCHED-047: an automation's drafter is told when it runs.
-        let description = match (&self.schedule, self.automation) {
-            (Some(s), true) => format!("{what}\n\nIt runs on its own: {}.", schedule::describe(s)),
-            _ => what.to_owned(),
-        };
         Some(DraftRequest {
             id: self.request,
-            description,
+            description: what.to_owned(),
         })
     }
 
@@ -286,9 +196,8 @@ impl ActionDialog {
                 self.icon = draft.icon;
                 self.prompt = draft.prompt;
                 self.step = Step::Review;
-                // SCHED-008: a time in the description becomes the schedule;
-                // an automation keeps the one the user set (SCHED-047).
-                if let (false, Some(found)) = (self.automation, schedule::parse(&draft.when)) {
+                // SCHED-008: a time in the description becomes the schedule.
+                if let Some(found) = schedule::parse(&draft.when) {
                     self.scheduled = true;
                     self.when = draft.when;
                     self.when_unclear = false;
@@ -487,16 +396,10 @@ impl ActionDialog {
                 } else {
                     "Draft with Claude"
                 },
-                enabled: !trim(&self.description).is_empty()
-                    && !self.drafting
-                    && !(self.automation && self.when_unclear),
+                enabled: !trim(&self.description).is_empty() && !self.drafting,
             },
             Step::Review => Button {
-                label: match (self.action.is_some(), self.automation) {
-                    (true, _) => "Save",
-                    (false, true) => "Add automation",
-                    (false, false) => "Add action",
-                },
+                label: if self.action.is_some() { "Save" } else { "Add action" },
                 enabled: !trim(&self.prompt).is_empty() && !self.saving,
             },
         }
@@ -510,6 +413,19 @@ impl ActionDialog {
         };
         next.unwrap_or(Submit::Nothing)
     }
+}
+
+/// BTN-032: what `actions:save` is sent for a button made on the board from
+/// one `line`, once Claude's `draft` of it is back: its name, icon and
+/// prompt, the line as its description, and the draft's `when` as its
+/// schedule when that reads as one (SCHED-008), as the dialog saves a draft
+/// reviewed as it came. None for a draft without a prompt.
+pub fn spot_button(new_id: &str, line: &str, draft: ActionDraft, now: f64) -> Option<Value> {
+    let mut d = ActionDialog::new(None);
+    line.clone_into(&mut d.description);
+    let request = d.begin_draft()?;
+    d.draft_done(request.id, Ok(draft));
+    d.begin_save(new_id, now)
 }
 
 #[cfg(test)]
@@ -714,51 +630,58 @@ mod tests {
     }
 
     #[test]
-    fn opens_as_an_automation() {
-        // SCHED-045
-        let mut d = ActionDialog::automation(None);
-        assert_eq!((d.title(), d.shows_when_switch()), ("New automation", false));
-        assert!(d.subtitle().starts_with("Say what it should do and when."));
-        assert_eq!(d.description_placeholder(), AUTOMATION_PLACEHOLDER);
-        assert!(d.scheduled);
-        assert_eq!(schedule::describe(d.schedule.as_ref().unwrap()), "Weekdays at 9:00");
-        assert_eq!(d.when, "", "the field shows its placeholder");
-        // SCHED-046: a chip says what and when.
-        d.pick_chip(2);
-        assert!(d.chip_selected(2) && !d.chip_selected(0));
-        assert_eq!(d.when, "every day at 2am");
-        assert_eq!(d.time_text(), "2:00");
-        assert_eq!(d.chip_labels()[0], "Morning PR sweep");
-        // An unclear When holds the draft back.
-        d.set_when("whenever");
-        assert!(!d.primary_button().enabled && d.begin_draft().is_none());
-        d.set_when("every weekday at 9");
-        // SCHED-047: the drafter hears when it runs; the draft's own `when` doesn't win.
-        let request = d.begin_draft().unwrap();
-        assert!(
-            request
-                .description
-                .ends_with("\n\nIt runs on its own: Weekdays at 9:00.")
-        );
-        d.draft_done(
-            request.id,
-            Ok(ActionDraft {
-                name: "Nightly Tests".into(),
-                icon: "test-tube".into(),
-                prompt: "Run them.".into(),
-                when: "every day at 2am".into(),
-            }),
-        );
-        assert_eq!(schedule::describe(d.schedule.as_ref().unwrap()), "Weekdays at 9:00");
-        assert_eq!(d.primary_button().label, "Add automation");
-        let raw = d.begin_save("id", 1.0).unwrap();
-        assert_eq!(raw["schedule"]["days"], json!([1, 2, 3, 4, 5]));
-        // Editing one from its tile.
-        let saved = crate::normalize_action(&raw, None, 1.0).unwrap();
-        let e = ActionDialog::automation(Some(saved));
+    fn btn_032_a_line_on_the_board_saves_as_drafted() {
+        let draft = |when: &str| ActionDraft {
+            name: "PR Sweep".into(),
+            icon: "git-pull-request".into(),
+            prompt: "Sum up the open PRs.".into(),
+            when: when.into(),
+        };
+        let line = "  sum up the open PRs ";
+        let raw = spot_button("b1", line, draft(""), 7.0).unwrap();
         assert_eq!(
-            (e.title(), e.step, e.when.as_str()),
-            ("Edit automation", Step::Review, "every weekday at 9")
+            raw,
+            json!({
+                "id": "b1", "name": "PR Sweep", "icon": "git-pull-request", "description": "sum up the open PRs",
+                "prompt": "Sum up the open PRs.", "createdAt": 7.0,
+            })
         );
+        // SCHED-008: words that say when make it a scheduled button.
+        let line = "every weekday at 9, sum up the open PRs";
+        let raw = spot_button("b2", line, draft("every weekday at 9"), 7.0).unwrap();
+        assert_eq!(
+            raw["schedule"],
+            json!({ "words": "every weekday at 9", "days": [1, 2, 3, 4, 5], "at": "09:00" })
+        );
+        let saved = crate::normalize_action(&raw, None, 7.0).unwrap();
+        assert_eq!(schedule::describe(saved.schedule.as_ref().unwrap()), "Weekdays at 9:00");
+        // A `when` that isn't one leaves it a plain button; an empty line
+        // or a draft without a prompt saves nothing.
+        assert_eq!(
+            spot_button("b3", line, draft("soon"), 7.0).unwrap().get("schedule"),
+            None
+        );
+        assert_eq!(spot_button("b4", "  ", draft(""), 7.0), None);
+        let empty = ActionDraft {
+            prompt: " ".into(),
+            ..draft("")
+        };
+        assert_eq!(spot_button("b5", line, empty, 7.0), None);
+    }
+
+    #[test]
+    fn btn_040_the_dialog_edits_a_button() {
+        let edit = ActionDialog::new(Some(existing()));
+        assert_eq!((edit.title(), edit.step), ("Edit button", Step::Review));
+        assert_eq!(
+            edit.subtitle(),
+            "Each press runs a session on this prompt in auto mode, beside its button. It goes when it’s done."
+        );
+        // `Redraft…` goes back to the describe step.
+        let mut redraft = edit.clone();
+        assert_eq!(redraft.back_button().map(|b| b.label), Some("Redraft…"));
+        redraft.back();
+        assert_eq!(redraft.step, Step::Describe);
+        assert_eq!(redraft.primary_button().label, "Draft with Claude");
     }
 }

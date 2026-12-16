@@ -407,13 +407,6 @@ mod tests {
     }
 
     #[test]
-    fn usage_135_a_new_automation_counts_where_its_dialog_opened() {
-        use crate::board::tiles::automation_via;
-        assert_eq!(automation_via(Some((120.0, 80.0))), Via::Menu, "the board menu's spot");
-        assert_eq!(automation_via(None), Via::Grid, "the New grid");
-    }
-
-    #[test]
     fn usage_154_a_setting_counts_as_its_section() {
         use crate::settings::Section;
         let kinds: Vec<Kind> = Section::ALL.iter().filter_map(|s| s.usage_kind()).collect();
@@ -429,12 +422,11 @@ mod tests {
     /// entries name records (USAGE-120…USAGE-159), as the code calls
     /// [`used`] (through `BoardCanvas::used`, `AppState::used` or itself):
     /// a rail setting by what changed, an arrow by its transfer, a setting
-    /// by its section, a new automation by where its dialog opened, the
+    /// by its section, a new button by where its field was opened, the
     /// rest with the via each caller gives.
     #[tokio::test]
     async fn usage_120_to_159_each_place_records_a_use_part_b_lists() {
         use crate::board::rails::{setting_kind, transfer_kind};
-        use crate::board::tiles::automation_via;
         use crate::settings::Section;
         use Feature as F;
         use Via as V;
@@ -480,7 +472,10 @@ mod tests {
             (F::GoalNew, V::Menu, None),
             (F::GoalNew, V::Grid, None),
             (F::GoalCheckIn, V::Menu, None),
-            (F::AutomationRun, V::Menu, None),
+            // USAGE-137: the board menu's field, the ring's and the New grid's.
+            (F::ButtonNew, V::Menu, None),
+            (F::ButtonNew, V::Ring, None),
+            (F::ButtonNew, V::Grid, None),
             // USAGE-150…USAGE-159
             (F::DrawerOpen, V::Card, None),
             (F::ChangesOpen, V::Card, None),
@@ -503,8 +498,6 @@ mod tests {
                 .iter()
                 .map(|patch| (F::RailSetting, V::Menu, setting_kind(patch))),
         );
-        // USAGE-135: from the board menu's spot, or the New grid.
-        places.extend([Some((0.0, 0.0)), None].map(|at| (F::AutomationNew, automation_via(at), None)));
         // USAGE-154: each section that changes settings.
         places.extend(
             Section::ALL

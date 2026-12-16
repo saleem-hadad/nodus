@@ -12,6 +12,7 @@
 mod answer;
 mod ask_change;
 pub mod bar;
+mod button_field;
 pub mod canvas;
 pub mod cards;
 mod clipboard;
@@ -146,7 +147,7 @@ pub fn loading(spinning: bool, cx: &App) -> AnyElement {
 /// BOARD-147: the title bar's `New session` (spec 09 § Title-bar actions),
 /// a split button whose chevron drops the rest as tiles in three groups:
 /// a terminal and the coordinator (COORD-010); a doc (DOC-060), a rail
-/// (RAIL-146) and a goal (GOAL-014); a view and an automation (SCHED-045).
+/// (RAIL-146) and a goal (GOAL-014); a view and a button (BTN-030).
 /// Under them, Add from GitHub on a server's board (SRV-120).
 pub fn new_button(
     board: &Entity<canvas::BoardCanvas>,
@@ -205,7 +206,8 @@ enum Make {
     Rail,
     Goal,
     View,
-    Automation,
+    /// BTN-030: the field that makes a button, in the middle of the view.
+    Button,
 }
 
 /// COORD-010, COORD-061, SRV-241: the coordinator's tile, while the board
@@ -243,7 +245,7 @@ fn new_grid(on_server: bool, rails: bool, coordinator: Option<Make>) -> [Vec<Mak
         .into_iter()
         .flatten()
         .collect(),
-        vec![Make::View, Make::Automation],
+        vec![Make::View, Make::Button],
     ]
 }
 
@@ -258,7 +260,7 @@ impl Make {
             Make::Rail => ("Rail", Icon::TrainTrack, "A work queue that runs tickets"),
             Make::Goal => ("Goal…", Icon::Target, "Works until a number is met"),
             Make::View => ("View…", Icon::LayoutDashboard, "A live dashboard Claude builds"),
-            Make::Automation => ("Automation…", Icon::Clock, "Runs a prompt on a schedule"),
+            Make::Button => ("Button…", Icon::Zap, "Runs a prompt when you press it"),
         };
         let board = board.downgrade();
         let tile = Tile::new(label, icon, line, move |_, cx| {
@@ -284,7 +286,7 @@ impl Make {
             Make::Goal => b.open_goal_dialog(None, None, Via::Grid, cx),
             // BOARD-144: the New view dialog (spec 04), centred in view.
             Make::View => b.open_view_dialog(None, Via::Grid, cx),
-            Make::Automation => b.new_automation(None, cx),
+            Make::Button => b.open_button_field_in_view(cx),
         }
     }
 }
@@ -313,7 +315,7 @@ mod tests {
             [
                 vec![Terminal, Coordinator, Consultant],
                 vec![Doc, Rail, Goal],
-                vec![View, Automation]
+                vec![View, Button]
             ]
         );
         assert_eq!(
@@ -323,12 +325,12 @@ mod tests {
         // A server that says it has rails and coordinators.
         assert_eq!(
             new_grid(true, true, Some(Coordinator)),
-            [vec![Terminal, Coordinator], vec![Rail, Goal], vec![View, Automation]]
+            [vec![Terminal, Coordinator], vec![Rail, Goal], vec![View, Button]]
         );
         // One from before, or a read-only board.
         assert_eq!(
             new_grid(true, false, None),
-            [vec![Terminal], vec![Goal], vec![View, Automation]]
+            [vec![Terminal], vec![Goal], vec![View, Button]]
         );
     }
 

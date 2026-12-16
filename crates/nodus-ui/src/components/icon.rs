@@ -87,10 +87,12 @@ pub enum Icon {
     ListChecks,
     /// Lucide `copy`: a pill's `Copy to` (31 BTN-045).
     Copy,
+    /// Lucide `zap`: making a button (31 BTN-030).
+    Zap,
 }
 
 impl Icon {
-    const ALL: [Self; 66] = [
+    const ALL: [Self; 67] = [
         Self::ChevronLeft,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -157,6 +159,7 @@ impl Icon {
         Self::Smartphone,
         Self::ListChecks,
         Self::Copy,
+        Self::Zap,
     ];
 
     pub fn name(self) -> &'static str {
@@ -227,6 +230,7 @@ impl Icon {
             Self::Smartphone => "smartphone",
             Self::ListChecks => "list-checks",
             Self::Copy => "copy",
+            Self::Zap => "zap",
         }
     }
 
@@ -394,6 +398,9 @@ impl Icon {
             }
             Self::Copy => {
                 r#"<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#
+            }
+            Self::Zap => {
+                r#"<path d="M15.914 4a1.5 1.5 0 00-2.474-1.561l-9 9A1.5 1.5 0 005.5 14h4.002a.5.5 0 01.471.666L8.086 20a1.5 1.5 0 002.475 1.56l9-9A1.5 1.5 0 0018.5 10h-3.997a.5.5 0 01-.472-.667z"/>"#
             }
         }
     }

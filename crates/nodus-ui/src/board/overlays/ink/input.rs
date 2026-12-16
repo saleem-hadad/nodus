@@ -110,6 +110,9 @@ impl BoardCanvas {
             cx.notify();
         }
         let on_board = self.overlays.ink.hitbox.as_ref().is_some_and(|h| h.is_hovered(window));
+        // BTN-031: the button field goes on a press anywhere else while it's
+        // empty; the press goes on to what's there.
+        self.button_field_pressed_away(e.position, cx);
         // RAIL-192: the arrow out's menu, and its arrow, go on a press
         // anywhere else; on the board, the press does nothing more.
         if self.grow_pressed_away(e.position, cx) && on_board {

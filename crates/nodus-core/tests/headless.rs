@@ -6075,9 +6075,10 @@ async fn a_comment_that_mentions_claude_gets_its_reply_in_the_thread() {
     world.stop(nodus).await;
 }
 
-/// 29 USAGE-134, USAGE-136: an automation's run and a goal's check-in that
-/// the app's own schedules started count as yours, `via: schedule`, on a
-/// laptop board, once each has gone; nothing counts before they're due.
+/// 29 USAGE-134, USAGE-136: a scheduled button's run and a goal's check-in
+/// that the app's own schedules started count as yours, `via: schedule`
+/// (the only via `automation_run` has, BTN-070), on a laptop board, once
+/// each has gone; nothing counts before they're due.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn usage_134_136_schedules_that_ran_in_the_app_count_as_yours() {
     let world = World::new().await;
@@ -6131,5 +6132,8 @@ async fn usage_134_136_schedules_that_ran_in_the_app_count_as_yours() {
         scheduled(&world.tap),
         [yours(Feature::AutomationRun), yours(Feature::GoalCheckIn)]
     );
+    // BTN-070: a pill's press or its menu's `Run` is a `session_new`, so a
+    // schedule is all that runs one as `automation_run`.
+    assert_eq!(Feature::AutomationRun.vias(), [Via::Schedule]);
     world.stop(nodus).await;
 }

@@ -12,7 +12,7 @@ Sources:
 - `crates/nodus-core/src/actions.rs` (`copy`), `sessions.rs`, `schedules.rs`, `board.rs`
 - `crates/nodus-wire/src/call.rs` (`actions:copy`; `actions:global` goes), `crates/nodus-server/src/dispatch.rs`
 - `crates/nodus-tools/src/schema.rs`, `server.rs`, `handlers.rs` (`create_button`), `drawing.rs` (`list_board`)
-- `crates/nodus-ui/src/board/cards/tile.rs` (the pill), `board/tiles.rs` (its menu, pressing, moving, copying), the field that makes one, `board/scene.rs`, `render.rs`, `edges.rs`, `input.rs`, `menus.rs`, `frames.rs`, `history.rs`, `overlays/ring.rs`, `mod.rs` (the New grid)
+- `crates/nodus-ui/src/board/cards/tile.rs` (the pill), `board/tiles.rs` (its menu, pressing, moving, copying), `board/button_field.rs` (the field that makes one), `board/scene.rs`, `render.rs`, `edges.rs`, `input.rs`, `menus.rs`, `frames.rs`, `history.rs`, `overlays/ring.rs`, `mod.rs` (the New grid)
 - `crates/nodus-ui/src/actions/dialog.rs`, `dialog_view.rs` (the button dialog, opened by the board now); `icons.rs` stays, since git and voice draw its icons. The rail in `actions/mod.rs` goes, and `shell/root.rs` no longer mounts it.
 - `crates/nodus-mobile/src/board.rs`, `crates/nodus-usage/src/values.rs`
 

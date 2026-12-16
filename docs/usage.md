@@ -99,7 +99,7 @@ When you or Claude use a feature. The same values are counted at most once a min
 
 | `feature` | What | `via` | `kind` |
 | --- | --- | --- | --- |
-| `ring_pick` | Something picked on the board ring | `ring` | `session`, `terminal`, `note`, `shape`, `text`, `frame`, `mic` |
+| `ring_pick` | Something picked on the board ring | `ring` | `session`, `terminal`, `note`, `button`, `shape`, `text`, `frame`, `mic` |
 | `note_new` | A sticky note | `menu`, `ring`, `bar`, `paste`, `dock`, `tool` | |
 | `shape_add` | A shape or text | `dock`, `shortcut`, `ring`, `edge`, `tool` | |
 | `link_add` | A link between two things | `dock`, `shortcut`, `edge`, `tool` | |
@@ -143,8 +143,8 @@ When you or Claude use a feature. The same values are counted at most once a min
 | `consultant_review` | A consultant's answer accepted, corrected or skipped | `card` | |
 | `goal_new` | A goal | `menu`, `grid` | |
 | `goal_check_in` | A goal checked in on | `menu`, `schedule` | |
-| `automation_new` | A scheduled action | `menu`, `grid` | |
-| `automation_run` | A scheduled action run | `menu`, `schedule` | |
+| `automation_run` | A scheduled button's run | `schedule` | |
+| `button_new` | A button made on the board | `menu`, `ring`, `grid`, `tool` | |
 
 **Card extras and the app**
 

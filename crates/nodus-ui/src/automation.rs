@@ -109,6 +109,12 @@
 //!                                                  phase | null} | null, RAIL-200…RAIL-202),
 //!                                                  peek: {ticket, lines, waiting, x, y, w} | null
 //!                                                  (RAIL-203's as drawn)}
+//! {"cmd":"buttons-ui"}                            the field that makes a button and the buttons
+//!                                                  being drafted from it (31 BTN-031…BTN-034,
+//!                                                  points): {field: {text, focused, error, via,
+//!                                                  at: {x, y} (board units), box: {x, y, w, h}}
+//!                                                  | null, drafting: [{id, line, saved, x, y, w,
+//!                                                  h}] (Claude's look in each one's place)}
 //! {"cmd":"bar"}                                   the board's prompt bar as last drawn (points):
 //!                                                  {text, target, into, open, focused, sending,
 //!                                                  takes, attached: [chips, BAR-046], pill: {x, y,
@@ -774,6 +780,12 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
             let canvas = window::main_shell(cx).and_then(|s| s.read(cx).board().cloned());
             canvas
                 .map(|c| c.read(cx).bar_report(cx))
+                .ok_or_else(|| "no board".to_owned())
+        })?,
+        "buttons-ui" => with_window(cx, |window, cx| {
+            let canvas = window::main_shell(cx).and_then(|s| s.read(cx).board().cloned());
+            canvas
+                .map(|c| c.read(cx).buttons_report(window, cx))
                 .ok_or_else(|| "no board".to_owned())
         })?,
         "rails-ui" => with_window(cx, |window, cx| {

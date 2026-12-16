@@ -50,6 +50,8 @@ pub(crate) enum Make {
     Session,
     Terminal,
     Note,
+    /// BTN-030: the field that makes a button, on the spot.
+    Button,
     Shape,
     Text,
     Frame,
@@ -64,6 +66,7 @@ impl Make {
             Make::Session => Kind::Session,
             Make::Terminal => Kind::Terminal,
             Make::Note => Kind::Note,
+            Make::Button => Kind::Button,
             Make::Shape => Kind::Shape,
             Make::Text => Kind::Text,
             Make::Frame => Kind::Frame,
@@ -73,10 +76,11 @@ impl Make {
 }
 
 /// RING-003, RING-010: the wedges, clockwise from the top.
-pub(crate) const MAKES: [(Make, &str); 7] = [
+pub(crate) const MAKES: [(Make, &str); 8] = [
     (Make::Session, "Session"),
     (Make::Terminal, "Terminal"),
     (Make::Note, "Note"),
+    (Make::Button, "Button"),
     (Make::Shape, "Shape"),
     (Make::Text, "Text"),
     (Make::Frame, "Frame"),
@@ -303,6 +307,8 @@ impl BoardCanvas {
             Make::Session => self.create_session_centred(p, SessionKind::Claude, Via::Ring, cx),
             Make::Terminal => self.create_session_centred(p, SessionKind::Terminal, Via::Ring, cx),
             Make::Note => self.create_note_at(p, Via::Ring, cx),
+            // BTN-030: the field opens there, as the board menu's does.
+            Make::Button => self.open_button_field(p, Via::Ring, cx),
             // SHAPE-002: the kind last picked, at its usual size, centred.
             Make::Shape => {
                 let kind = self.overlays.ink.shape_kind();
@@ -565,6 +571,7 @@ fn make_icon(make: Make, color: Rgba) -> AnyElement {
         Make::Session => icon(Icon::Plus, 16., 2., color).into_any_element(),
         Make::Terminal => icon(Icon::SquareTerminal, 16., 2., color).into_any_element(),
         Make::Note => icon(Icon::StickyNote, 16., 2., color).into_any_element(),
+        Make::Button => icon(Icon::Zap, 16., 2., color).into_any_element(),
         Make::Shape => ov_icon(OvIcon::Square, 16., 2., color).into_any_element(),
         Make::Text => ov_icon(OvIcon::Type, 16., 2., color).into_any_element(),
         Make::Frame => icon(Icon::Frame, 16., 2., color).into_any_element(),
@@ -584,21 +591,21 @@ mod tests {
 
     #[test]
     fn a_flick_picks_the_wedge_it_points_at() {
-        // Straight up is the first, then clockwise every seventh of a turn.
+        // Straight up is the first, then clockwise every eighth of a turn.
         assert_eq!(wedge_at(0., -40.), Some(0));
         let at = |deg: f32| {
             let (dx, dy) = from_up(deg, 40.);
             wedge_at(dx, dy)
         };
         for i in 0..MAKES.len() {
-            assert_eq!(at(i as f32 * 360. / 7.), Some(i));
+            assert_eq!(at(i as f32 * 360. / 8.), Some(i));
         }
-        // Each owns 360/14 ≈ 25.7° either side of its middle.
-        assert_eq!(at(25.), Some(0));
-        assert_eq!(at(26.), Some(1));
-        assert_eq!(at(-25.), Some(0));
-        assert_eq!(at(335.), Some(0));
-        assert_eq!(at(334.), Some(6));
+        // Each owns 360/16 = 22.5° either side of its middle.
+        assert_eq!(at(22.), Some(0));
+        assert_eq!(at(23.), Some(1));
+        assert_eq!(at(-22.), Some(0));
+        assert_eq!(at(338.), Some(0));
+        assert_eq!(at(337.), Some(7));
     }
 
     #[test]
@@ -609,16 +616,27 @@ mod tests {
     }
 
     #[test]
-    fn the_wedges_are_the_six_things_to_make_and_speak_here() {
+    fn the_wedges_are_the_seven_things_to_make_and_speak_here() {
         let names: Vec<&str> = MAKES.iter().map(|(_, n)| *n).collect();
         assert_eq!(
             names,
-            ["Session", "Terminal", "Note", "Shape", "Text", "Frame", "Speak here"]
+            [
+                "Session",
+                "Terminal",
+                "Note",
+                "Button",
+                "Shape",
+                "Text",
+                "Frame",
+                "Speak here"
+            ]
         );
+        // BTN-030: the Button wedge comes after Note.
+        assert_eq!(MAKES[3].0, Make::Button);
         // The mic is a wedge, last, just left of straight up.
-        assert_eq!(MAKES[6].0, Make::Mic);
+        assert_eq!(MAKES[7].0, Make::Mic);
         let (dx, dy) = from_up(-40., 50.);
-        assert_eq!(wedge_at(dx, dy), Some(6));
+        assert_eq!(wedge_at(dx, dy), Some(7));
     }
 
     #[test]

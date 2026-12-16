@@ -657,6 +657,7 @@ impl Moments {
         ids.extend(board.views.iter().map(|v| v.id.clone()));
         ids.extend(board.docs.iter().map(|d| d.id.clone()));
         ids.extend(board.consultants.iter().map(|c| c.id.clone()));
+        ids.extend(board.tiles.iter().map(|t| t.id.clone()));
         let first = !self.seeded;
         self.seeded = true;
         if !first && !still {
@@ -822,6 +823,8 @@ impl Moments {
         }
         // CONS-055: a consultant's card pops in as a card does.
         pops.extend(board.consultants.iter().filter(|c| is_new(&c.id)).map(|c| c.id.clone()));
+        // BTN-032: so does a button's pill, where its field was.
+        pops.extend(board.tiles.iter().filter(|t| is_new(&t.id)).map(|t| t.id.clone()));
         for (session, mut items) in batches {
             if items.len() > MAX_DRAWN {
                 pops.extend(items.into_iter().filter(|n| n.what != What::Link).map(|n| n.id));
@@ -1406,6 +1409,31 @@ mod tests {
         m.tick(done);
         assert!(!m.active());
         assert_eq!(m.arrival("one", done), None);
+    }
+
+    #[test]
+    fn btn_032_a_new_buttons_pill_pops_in() {
+        let tile = |id: &str| nodus_domain::BoardTile {
+            id: id.into(),
+            x: 0.0,
+            y: 0.0,
+            w: 96.0,
+            h: 32.0,
+            handled: None,
+            last: None,
+            created_at: 0.0,
+            extra: serde_json::Map::new(),
+        };
+        let mut m = Moments::default();
+        let now = Instant::now();
+        let mut first = board(vec![]);
+        first.tiles = vec![tile("old")];
+        m.observe(&first, now, 1000.0, false, &|_| None);
+        let mut next = board(vec![]);
+        next.tiles = vec![tile("old"), tile("new")];
+        m.observe(&next, now, 1002.0, false, &|_| None);
+        assert_eq!(m.arrival("old", now), None);
+        assert_eq!(m.arrival("new", now), Some(Arrival::Pop(0.0)));
     }
 
     #[test]

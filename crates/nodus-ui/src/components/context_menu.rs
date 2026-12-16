@@ -880,14 +880,14 @@ mod tests {
     }
 
     /// The board's New grid on a server's board: Terminal; Goal…; View…,
-    /// Automation…; then a row.
+    /// Button…; then a row.
     fn grid() -> Vec<Spot> {
         spots(&[
             MenuItem::Tiles(vec![tile("Terminal")]),
             MenuItem::Separator,
             MenuItem::Tiles(vec![tile("Goal…")]),
             MenuItem::Separator,
-            MenuItem::Tiles(vec![tile("View…"), tile("Automation…")]),
+            MenuItem::Tiles(vec![tile("View…"), tile("Button…")]),
             MenuItem::Separator,
             row("Add from GitHub"),
         ])
@@ -919,7 +919,7 @@ mod tests {
         let g = grid();
         assert_eq!(step(&g, Some(2), "right"), Some(3));
         assert_eq!(step(&g, Some(3), "left"), Some(2));
-        // Down from Goal… keeps its column; up from Automation… finds the
+        // Down from Goal… keeps its column; up from Button… finds the
         // nearest one on a line of one.
         assert_eq!(step(&g, Some(1), "down"), Some(2));
         assert_eq!(step(&g, Some(3), "up"), Some(1));

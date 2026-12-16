@@ -1573,6 +1573,9 @@ impl Render for BoardCanvas {
         let shape_menu = self.render_shape_menu(window, cx);
         // RAIL-190: `Next after <rail>` at the end of an arrow out of a rail.
         let grow_menu = self.render_grow_menu(window, cx);
+        // BTN-031, BTN-032: the field that makes a button, and Claude's look
+        // where each one being drafted was.
+        let button_fields = self.render_button_fields(window, cx);
         // 28 CHECK-101: a rail's checks menu.
         let checks_menu = self.render_checks_menu(window, cx);
         // SHAPE-070, LINK-030: the bar over the selected shape or link.
@@ -1673,6 +1676,7 @@ impl Render for BoardCanvas {
             .children(add_bar)
             .children(shape_menu)
             .children(grow_menu)
+            .children(button_fields)
             .children(checks_menu)
             .children(read_only_cover)
             .children(following)

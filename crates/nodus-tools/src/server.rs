@@ -230,6 +230,16 @@ pub trait BoardToolHandlers: Send + Sync {
     fn create_ticket(&self, _project_id: &str, _self_id: &str, _args: &Value) -> Result<Value, ToolError> {
         Err(nodus_board::rails::NOT_ON_SERVERS.into())
     }
+    /// 31 BTN-050: `create_button`, a button Claude drafts from what it
+    /// should do, on the board.
+    fn create_button<'a>(
+        &'a self,
+        _project_id: &'a str,
+        _self_id: &'a str,
+        _args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async { Err(crate::handlers::NO_BUTTONS.into()) })
+    }
 }
 
 impl<H: BoardToolHandlers + ?Sized> BoardToolHandlers for Arc<H> {
@@ -400,6 +410,14 @@ impl<H: BoardToolHandlers + ?Sized> BoardToolHandlers for Arc<H> {
     }
     fn create_ticket(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Value, ToolError> {
         (**self).create_ticket(project_id, self_id, args)
+    }
+    fn create_button<'a>(
+        &'a self,
+        project_id: &'a str,
+        self_id: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        (**self).create_button(project_id, self_id, args)
     }
 }
 
@@ -658,6 +676,13 @@ impl<H: BoardToolHandlers> McpServer<H> {
             "create_session" => handlers.create_session(&project_id, session_id, args).await,
             // RAIL-152: and tickets, on a rail or loose.
             "create_ticket" => handlers.create_ticket(&project_id, session_id, args),
+            // BTN-050: and buttons, though not from a button's run.
+            "create_button" => {
+                if handlers.is_run(session_id) {
+                    return Err(crate::handlers::RUNS_MAKE_NO_BUTTONS.into());
+                }
+                handlers.create_button(&project_id, session_id, args).await
+            }
             // RAIL-133
             "finish_ticket" => {
                 if !handlers.is_ticket_session(session_id) {

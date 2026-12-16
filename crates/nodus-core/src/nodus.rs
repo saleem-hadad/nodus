@@ -428,6 +428,7 @@ impl Nodus {
                 starter: Some(Arc::new(crate::coordinator::CoreCoordinatorTools(core.clone()))),
                 rails: Some(Arc::new(crate::rails::CoreRailTools(core.clone()))),
                 docs: Some(Arc::new(crate::docs::CoreDocTools(core.clone()))),
+                buttons: Some(Arc::new(crate::actions::CoreButtons(core.clone()))),
                 clock: nodus_board::real_clock(),
                 home: Some(config.home.clone()),
                 on_server: config.hosting.is_some(),

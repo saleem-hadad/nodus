@@ -55,6 +55,8 @@ pub(crate) fn counts(tool: &str) -> Option<Counts> {
         "create_doc" | "open_doc" => tool_use(F::DocNew),
         "reply_to_comment" => tool_use(F::DocComment),
         "create_rail" => tool_use(F::RailNew),
+        // 31 BTN-070: counted once it's saved, as a call that succeeded is.
+        "create_button" => tool_use(F::ButtonNew),
         "add_tickets" | "create_ticket" => Ticket,
         "split_ticket" => One(F::TicketAdd, Via::Brain, None),
         "retry_ticket" => tool_use(F::TicketRetry),

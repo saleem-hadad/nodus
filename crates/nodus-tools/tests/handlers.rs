@@ -221,6 +221,7 @@ impl Fixture {
             starter: None,
             rails: None,
             docs: Some(Arc::clone(&docs) as Arc<dyn DocTools>),
+            buttons: None,
             views: Arc::new(NoViews),
             clock: Arc::new(|| NOW),
             home: Some(home.path().to_owned()),
@@ -2598,6 +2599,7 @@ impl Fixture {
             starter: starter.map(|s| s as Arc<dyn nodus_tools::SessionStarter>),
             rails: None,
             docs: None,
+            buttons: None,
             views: Arc::new(NoViews),
             clock: Arc::new(|| NOW),
             home: Some(self.home.path().to_owned()),
@@ -2755,6 +2757,7 @@ impl Fixture {
             starter: None,
             rails: Some(rails as Arc<dyn nodus_tools::RailTools>),
             docs: None,
+            buttons: None,
             views: Arc::new(NoViews),
             clock: Arc::new(|| NOW),
             home: Some(self.home.path().to_owned()),
@@ -5068,5 +5071,355 @@ mod change_board {
         let told = tool_changes(&f);
         assert_eq!(told.len(), 1);
         assert_eq!(told[0].0, "s1");
+    }
+}
+
+/// 31 BTN-050: create_button's handler, which has Claude draft a button
+/// and puts its pill on the board.
+mod button_handlers {
+    use nodus_board::drawing::Change;
+    use nodus_domain::{ActionDraft, BoardTile};
+    use nodus_tools::{ButtonMaker, NO_BUTTONS, RUNS_MAKE_NO_BUTTONS};
+
+    use super::*;
+
+    /// The core's side of create_button: a draft by what it's asked for,
+    /// and the save `actions:save` makes of a new button, its place where
+    /// `tileAt` asks (SCHED-048).
+    struct FakeButtons {
+        store: Arc<Store>,
+        board: Arc<Board>,
+        asked: Mutex<Vec<String>>,
+        fail: Option<String>,
+    }
+
+    impl ButtonMaker for FakeButtons {
+        fn draft<'a>(
+            &'a self,
+            _project_id: &'a str,
+            description: &'a str,
+        ) -> BoxFuture<'a, Result<ActionDraft, String>> {
+            self.asked.lock().unwrap().push(description.to_owned());
+            let scheduled = description.starts_with("Every weekday");
+            let draft = ActionDraft {
+                name: if scheduled { "PR sweep" } else { "Run tests" }.into(),
+                icon: "zap".into(),
+                prompt: if scheduled {
+                    "Sum up the open pull requests."
+                } else {
+                    "Run the tests and say what failed."
+                }
+                .into(),
+                when: if scheduled { "every weekday at 9" } else { "" }.into(),
+            };
+            let out = self.fail.clone().map_or(Ok(draft), Err);
+            Box::pin(async move { out })
+        }
+
+        fn save<'a>(&'a self, project_id: &'a str, raw: &'a Value) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async move {
+                nodus_actions::Actions::new(Arc::clone(&self.store))
+                    .save_at(project_id, raw, NOW)
+                    .map_err(|e| e.to_string())?;
+                let id = raw["id"].as_str().unwrap();
+                let at = &raw["tileAt"];
+                self.board.sync_tiles(
+                    project_id,
+                    Some((id, at["x"].as_f64().unwrap(), at["y"].as_f64().unwrap())),
+                );
+                Ok(())
+            })
+        }
+    }
+
+    impl Fixture {
+        fn buttons(&self, fail: Option<&str>) -> Arc<FakeButtons> {
+            Arc::new(FakeButtons {
+                store: Arc::clone(&self.store),
+                board: Arc::clone(&self.board),
+                asked: Mutex::default(),
+                fail: fail.map(str::to_owned),
+            })
+        }
+
+        /// The handlers on this fixture's store and board, with `buttons`
+        /// as the core's side of create_button.
+        fn handlers_with_buttons(&self, buttons: &Arc<FakeButtons>) -> StoreHandlers {
+            StoreHandlers::new(StoreHandlersConfig {
+                store: Arc::clone(&self.store),
+                board: Arc::clone(&self.board),
+                sessions: Arc::clone(&self.sessions) as Arc<dyn BoardSessions>,
+                events: Arc::clone(&self.events) as Arc<dyn EventSink>,
+                projects: Arc::new(Adder(Arc::clone(&self.store))),
+                coordinators: None,
+                starter: None,
+                rails: None,
+                docs: None,
+                buttons: Some(Arc::clone(buttons) as Arc<dyn ButtonMaker>),
+                views: Arc::new(NoViews),
+                clock: Arc::new(|| NOW),
+                home: Some(self.home.path().to_owned()),
+                on_server: false,
+                pictures: Vec::new(),
+            })
+        }
+
+        fn tile(&self, id: &str) -> Option<BoardTile> {
+            self.store
+                .read(|s| s.board("p1").and_then(|b| b.tiles.get(id).cloned()))
+        }
+
+        fn action_count(&self) -> usize {
+            self.store
+                .read(|s| s.project("p1").map_or(0, |p| p.actions.iter().flatten().count()))
+        }
+    }
+
+    /// The box create_button answered with.
+    fn pill(made: &Value) -> Rect {
+        let n = |key: &str| made[key].as_f64().unwrap();
+        Rect {
+            x: n("x"),
+            y: n("y"),
+            w: n("w"),
+            h: n("h"),
+        }
+    }
+
+    /// What a session's board tool told the window it changed (BOARD-196).
+    fn tool_changes(f: &Fixture) -> Vec<(String, Change)> {
+        f.events
+            .take()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::BoardToolChange { session_id, change, .. } => {
+                    Some((session_id, serde_json::from_value(change).unwrap()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// One near a point and one beside the caller's card, drafted from
+    /// what the call said and saved with their places; list_board lists
+    /// both, the scheduled one with its schedule said back.
+    #[tokio::test]
+    async fn a_session_makes_a_button_at_a_point_and_one_beside_its_card_and_list_board_lists_both() {
+        let f = Fixture::new();
+        let buttons = f.buttons(None);
+        let handlers = f.handlers_with_buttons(&buttons);
+
+        let at_point = handlers
+            .create_button(
+                "p1",
+                "s1",
+                &json!({ "description": "  Run the tests  ", "at": { "x": 600.4, "y": 400 } }),
+            )
+            .await
+            .unwrap();
+        let first = at_point["id"].as_str().unwrap().to_owned();
+        // Its pill as the core reckons it (BTN-006), rounded as list_board rounds boxes.
+        let size = |name: &str| {
+            let (w, h) = nodus_domain::pill_size(name, None);
+            (nodus_domain::js::round(w), h)
+        };
+        let (w, h) = size("Run tests");
+        assert_eq!(
+            at_point,
+            json!({ "id": first, "name": "Run tests", "prompt": "Run the tests and say what failed.",
+                    "x": 600.0, "y": 400.0, "w": w, "h": h })
+        );
+        let tile = f.tile(&first).unwrap();
+        assert_eq!((tile.x, tile.y, tile.handled), (600.0, 400.0, None));
+        // Saved as the field saves one: the words as its description.
+        let action = f
+            .store
+            .read(|s| nodus_board::find_action(s.project("p1").unwrap(), &first).cloned())
+            .unwrap();
+        assert_eq!(
+            (action.description.as_str(), action.icon.as_str(), action.schedule),
+            ("Run the tests", "zap", None)
+        );
+        // The window lights it, and ⌘Z takes it back with the turn.
+        let told = tool_changes(&f);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].0, "s1");
+        let (before, after) = &told[0].1.buttons[0];
+        assert!(before.is_none());
+        let after = after.as_ref().unwrap();
+        assert_eq!((after.action.id.as_str(), after.tile.x), (first.as_str(), 600.0));
+
+        let beside = handlers
+            .create_button(
+                "p1",
+                "s1",
+                &json!({ "description": "Every weekday at 9, sum up the open pull requests" }),
+            )
+            .await
+            .unwrap();
+        let second = beside["id"].as_str().unwrap().to_owned();
+        assert_ne!(first, second);
+        let card = f.card_rect("s1");
+        assert_eq!(
+            (&beside["name"], &beside["schedule"]),
+            (&json!("PR sweep"), &json!("Weekdays at 9:00"))
+        );
+        assert_eq!(
+            (pill(&beside).x, pill(&beside).y),
+            (card.x + card.w + GAP, card.y),
+            "right of the caller's card: {beside}"
+        );
+        // Scheduled from now (SCHED-024).
+        assert_eq!(f.tile(&second).unwrap().handled, Some(NOW));
+        assert_eq!(
+            *buttons.asked.lock().unwrap(),
+            ["Run the tests", "Every weekday at 9, sum up the open pull requests"]
+        );
+
+        let listed = f.handlers.list_board("p1", "s1").unwrap();
+        let (w2, h2) = size("PR sweep");
+        assert_eq!(
+            listed["buttons"],
+            json!([
+                { "id": first, "name": "Run tests", "x": 600.0, "y": 400.0, "w": w, "h": h },
+                { "id": second, "name": "PR sweep", "x": card.x + card.w + GAP, "y": card.y, "w": w2, "h": h2,
+                  "schedule": "Weekdays at 9:00" },
+            ])
+        );
+    }
+
+    /// In a frame: its first free slot, the frame grown to hold it when it
+    /// must, and the answer naming the frame.
+    #[tokio::test]
+    async fn a_session_puts_buttons_inside_a_frame_which_grows_to_hold_them() {
+        let f = Fixture::new();
+        let buttons = f.buttons(None);
+        let handlers = f.handlers_with_buttons(&buttons);
+        let framed = handlers
+            .create_frame(
+                "p1",
+                "s1",
+                &json!({ "name": "Tools", "at": { "x": -3000, "y": 2000 }, "w": 200, "h": 120 }),
+            )
+            .unwrap();
+        let frame_id = framed["frame_id"].as_str().unwrap().to_owned();
+        let held = || {
+            let s = frame(&f, &frame_id).unwrap();
+            Rect {
+                x: s.x,
+                y: s.y,
+                w: s.w.unwrap(),
+                h: s.h.unwrap(),
+            }
+        };
+        let inside = |p: Rect, held: Rect| {
+            p.x >= held.x && p.y >= held.y && p.x + p.w <= held.x + held.w && p.y + p.h <= held.y + held.h
+        };
+        let small = held();
+        f.events.take();
+        let at = json!({ "description": "Run the tests", "at": frame_id });
+        // The first fits in the frame's first slot, under its header.
+        let first = handlers.create_button("p1", "s1", &at).await.unwrap();
+        assert_eq!(first["frame"], frame_id);
+        assert_eq!((pill(&first).x, pill(&first).y), (-3000.0 + 24.0, 2000.0 + 44.0));
+        assert_eq!(held(), small);
+        let told = tool_changes(&f);
+        assert_eq!((told[0].1.frames.len(), told[0].1.buttons.len()), (0, 1));
+        // The next goes in the row below, and the frame grows to hold it.
+        let second = handlers.create_button("p1", "s1", &at).await.unwrap();
+        let grown = held();
+        assert!(grown.h > small.h, "{grown:?}");
+        for made in [&first, &second] {
+            let p = pill(made);
+            assert!(inside(p, grown), "{grown:?} {made}");
+            let tile = f.tile(made["id"].as_str().unwrap()).unwrap();
+            assert_eq!((tile.x, tile.y), (p.x, p.y));
+        }
+        assert!(!intersects(pill(&first), pill(&second), 0.0));
+        // Its growing goes back with the turn too.
+        let told = tool_changes(&f);
+        assert_eq!((told[0].1.frames.len(), told[0].1.buttons.len()), (1, 1));
+    }
+
+    /// What it's given is checked before Claude drafts anything, a draft
+    /// that fails says why, and nothing is saved either way.
+    #[tokio::test]
+    async fn create_button_says_what_is_wrong_and_makes_nothing() {
+        let f = Fixture::new();
+        let buttons = f.buttons(None);
+        let handlers = f.handlers_with_buttons(&buttons);
+        let required = "description is required: what pressing the button does, in a sentence";
+        let cases = [
+            (json!({}), required),
+            (json!({ "description": "   " }), required),
+            (json!({ "description": 5 }), "description must be a string"),
+            (
+                json!({ "description": "Run the tests", "at": "nope" }),
+                "at: there’s no frame with the id “nope” on this board; list_board lists the frames",
+            ),
+            (
+                json!({ "description": "Run the tests", "at": { "x": 1 } }),
+                "at must be {\"x\": …, \"y\": …} in board coordinates as list_board gives them, or a frame’s id from list_board",
+            ),
+        ];
+        for (args, why) in cases {
+            assert_eq!(err(handlers.create_button("p1", "s1", &args).await), why, "{args}");
+        }
+        assert!(buttons.asked.lock().unwrap().is_empty());
+        let failing = f.buttons(Some("claude exited with code 1"));
+        let handlers = f.handlers_with_buttons(&failing);
+        assert_eq!(
+            err(handlers
+                .create_button("p1", "s1", &json!({ "description": "Run the tests" }))
+                .await),
+            "Claude couldn’t draft it: claude exited with code 1"
+        );
+        // Where nothing makes buttons, it says so.
+        assert_eq!(
+            err(f
+                .handlers
+                .create_button("p1", "s1", &json!({ "description": "Run the tests" }))
+                .await),
+            NO_BUTTONS
+        );
+        assert_eq!(f.action_count(), 0);
+        assert!(tool_changes(&f).is_empty());
+    }
+
+    /// A button's run can't make buttons, whether it calls the tool or
+    /// the handler, and Claude isn't asked to draft one.
+    #[tokio::test]
+    async fn a_buttons_run_cant_make_buttons() {
+        let f = Fixture::new();
+        let mut run = node("run", 0.0);
+        run.run_of = Some("a1".into());
+        f.add("p1", run);
+        let buttons = f.buttons(None);
+        let handlers = f.handlers_with_buttons(&buttons);
+        let args = json!({ "description": "Run the tests" });
+        assert_eq!(
+            err(handlers.create_button("p1", "run", &args).await),
+            RUNS_MAKE_NO_BUTTONS
+        );
+        let server = McpServer::new("1.0.0", Some(handlers));
+        let call = |session: &str, id: u32| {
+            let message = json!({ "id": id, "method": "tools/call",
+                                  "params": { "name": "create_button", "arguments": args } });
+            let server = &server;
+            let session = session.to_owned();
+            async move { server.answer(&session, &message).await }
+        };
+        let refused = call("run", 1).await;
+        assert_eq!(refused["result"]["isError"], true);
+        assert_eq!(
+            refused["result"]["content"][0]["text"],
+            "A button’s run can’t make buttons"
+        );
+        assert!(buttons.asked.lock().unwrap().is_empty());
+        assert_eq!(f.action_count(), 0);
+        // An ordinary session on the same board can.
+        let made = call("s1", 2).await;
+        assert!(made["result"].get("isError").is_none(), "{made}");
+        assert_eq!(f.action_count(), 1);
     }
 }

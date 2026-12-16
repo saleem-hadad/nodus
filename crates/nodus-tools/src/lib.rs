@@ -19,7 +19,8 @@
 //!
 //! nodus-core builds a [`StoreHandlers`] on the store and the board, with a
 //! [`ProjectAdder`] (its `projects.add`), [`ViewTools`] (nodus-views'
-//! `Views`) and [`DocTools`] (the docs' files it follows, spec 24), and an
+//! `Views`), [`DocTools`] (the docs' files it follows, spec 24) and a
+//! [`ButtonMaker`] (drafting and saving a button, spec 31), and an
 //! [`McpServer`] with the app's version, counting each call that succeeds
 //! through a [`ToolUse`] (29 USAGE-170). How to write a
 //! view's page isn't in the tools: it's nodus-views' `nodus:views` skill,
@@ -38,8 +39,9 @@ mod server;
 mod usage;
 
 pub use handlers::{
-    CoordinatorTools, DocTools, NO_SESSIONS_STARTED, ProjectAdder, RailTools, SERVER_PROJECTS, SessionStarter,
-    StoreHandlers, StoreHandlersConfig, ViewTools, expand_home, find_project, is_absolute,
+    ButtonMaker, CoordinatorTools, DocTools, NO_BUTTONS, NO_SESSIONS_STARTED, ProjectAdder, RUNS_MAKE_NO_BUTTONS,
+    RailTools, SERVER_PROJECTS, SessionStarter, StoreHandlers, StoreHandlersConfig, ViewTools, expand_home,
+    find_project, is_absolute,
 };
 pub use look::Look;
 pub use schema::{

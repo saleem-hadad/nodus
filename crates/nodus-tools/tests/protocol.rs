@@ -263,6 +263,22 @@ impl BoardToolHandlers for Mock {
         }
         Ok(json!({ "id": "t1", "number": "T-7", "title": args["title"], "x": 2352, "y": 0, "w": 124, "h": 44 }))
     }
+    fn create_button<'a>(
+        &'a self,
+        project_id: &'a str,
+        self_id: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        self.record(json!(["createButton", project_id, self_id, args]));
+        Box::pin(async move {
+            if args.get("description").is_none() {
+                return Err("description is required: what pressing the button does, in a sentence".into());
+            }
+            Ok(
+                json!({ "id": "b1", "name": "Run tests", "prompt": "Run the tests.", "x": 2352, "y": 0, "w": 112, "h": 32 }),
+            )
+        })
+    }
     fn look_at_board(&self, project_id: &str, self_id: &str, args: &Value) -> Result<Look, ToolError> {
         self.record(json!(["lookAtBoard", project_id, self_id, args]));
         if args.get("around") == Some(&json!("nope")) {
@@ -377,6 +393,8 @@ async fn protocol_gives_every_session_the_note_and_view_tools_and_action_runs_th
         "create_session",
         // RAIL-152: making a ticket, after sessions.
         "create_ticket",
+        // 31 BTN-050: making a button, after a ticket.
+        "create_button",
         // RAIL-130: rails, after the drawing tools.
         "list_rails",
         "add_tickets",
@@ -560,6 +578,8 @@ fn protocol_allows_every_tool_by_name_and_keeps_the_token_out_of_the_config() {
             "mcp__nodus__create_rail",
             "mcp__nodus__create_session",
             "mcp__nodus__create_ticket",
+            // 31 BTN-050
+            "mcp__nodus__create_button",
             "mcp__nodus__list_rails",
             "mcp__nodus__add_tickets",
             "mcp__nodus__delete_ticket",
@@ -837,7 +857,7 @@ async fn tools_say_the_board_isnt_there_before_handlers_are_given() {
     let reply = call_none(&server).await;
     assert_eq!(reply["result"]["content"][0]["text"], "The board is not available");
     let tools = server.answer(RUN, &json!({ "id": 1, "method": "tools/list" })).await;
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 29);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 30);
 }
 
 async fn call_none(server: &McpServer<Mock>) -> Value {
@@ -950,14 +970,14 @@ async fn tools_change_what_is_on_the_board_and_the_instructions_name_it() {
     ));
     // The sentences tightened for it keep their meaning.
     for kept in [
-        "look_at_board shows the board as a picture, with sketches words can’t describe: look when the user points at something there.",
+        "look_at_board shows it as a picture, with sketches words can’t describe: look when the user points at something there.",
         "when a small sketch, picture or mark says it better: keep it small, near your card.",
         "For a view, dashboard, chart or other custom UI, use create_view",
         "call create_doc instead of replying with it. open_doc puts up a file.",
     ] {
         assert!(instructions.contains(kept), "{kept}");
     }
-    assert_eq!(instructions.encode_utf16().count(), 2047);
+    assert_eq!(instructions.encode_utf16().count(), 2046);
 }
 
 #[tokio::test]
@@ -1010,10 +1030,12 @@ async fn tools_describe_the_doc_tools_and_the_instructions_name_them() {
     let init = server.answer("s1", &json!({ "id": 2, "method": "initialize" })).await;
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(instructions.ends_with(
-        " Rails are work queues (create_rail, list_rails): add_tickets adds tickets, create_ticket one, loose or on a rail. To write a spec, plan or doc, call create_doc instead of replying with it. open_doc puts up a file."
+        " Rails are work queues (create_rail, list_rails): add_tickets adds tickets, create_ticket one, loose or on a rail. For a spec, plan or doc, call create_doc instead of replying with it. open_doc puts up a file."
     ));
-    assert!(instructions.contains("The board also holds shapes, frames (create_frame) and links"));
-    assert_eq!(instructions.encode_utf16().count(), 2047);
+    assert!(
+        instructions.contains("The board also holds shapes, frames (create_frame), buttons (create_button) and links")
+    );
+    assert_eq!(instructions.encode_utf16().count(), 2046);
 }
 
 #[tokio::test]
@@ -1155,8 +1177,8 @@ async fn tools_describe_create_rail_and_the_instructions_name_it() {
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains("Rails are work queues (create_rail, list_rails):"));
     // The sentences tightened for it keep their meaning.
-    assert!(instructions.contains("use create_view, which hands the building to the view’s own session;"));
-    assert!(instructions.contains("look_at_board shows the board as a picture, with sketches"));
+    assert!(instructions.contains("use create_view, which hands the building to its own session;"));
+    assert!(instructions.contains("look_at_board shows it as a picture, with sketches"));
 }
 
 #[tokio::test]
@@ -1286,8 +1308,72 @@ async fn tools_describe_create_ticket_and_the_instructions_name_it() {
         "Rails are work queues (create_rail, list_rails): add_tickets adds tickets, create_ticket one, loose or on a rail."
     ));
     // The sentences tightened for it keep their meaning.
-    assert!(instructions.contains("The board also holds shapes, frames (create_frame) and links; list_board shows"));
+    assert!(instructions.contains(
+        "The board also holds shapes, frames (create_frame), buttons (create_button) and links; list_board shows"
+    ));
     assert!(instructions.contains("update_drawing and erase_from_board drawings; the user’s only when they ask."));
+}
+
+#[tokio::test]
+async fn tools_make_buttons_on_this_sessions_own_board_but_not_from_a_buttons_run() {
+    // 31 BTN-050: no project argument; the handlers check what Claude sent.
+    let server = server(Mock::default());
+    let args = json!({ "description": "Run the tests", "at": { "x": 600, "y": 400 } });
+    let made = call(&server, "s1", "create_button", Some(args.clone())).await;
+    assert_eq!(parsed(&made)["id"], "b1");
+    let failed = call(&server, TICKET, "create_button", Some(json!({}))).await;
+    assert_eq!(failed["result"]["isError"], true);
+    assert_eq!(
+        text(&failed),
+        "description is required: what pressing the button does, in a sentence"
+    );
+    // A button's run is refused before the handlers hear of it.
+    let run = call(&server, RUN, "create_button", Some(args.clone())).await;
+    assert_eq!(run["result"]["isError"], true);
+    assert_eq!(text(&run), "A button’s run can’t make buttons");
+    assert_eq!(
+        mock(&server).calls(),
+        [
+            json!(["createButton", "p1", "s1", args]),
+            json!(["createButton", "p1", TICKET, {}]),
+        ]
+    );
+    let gone = call(&server, "gone", "create_button", Some(json!({ "description": "X" }))).await;
+    assert_eq!(text(&gone), "This session is no longer on a Nodus board");
+}
+
+#[tokio::test]
+async fn tools_describe_create_button_and_the_instructions_name_it() {
+    // 31 BTN-050
+    let server = server(Mock::default());
+    let reply = server.answer("s1", &json!({ "id": 1, "method": "tools/list" })).await;
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let button = tools.iter().find(|t| t["name"] == "create_button").unwrap();
+    let description = button["description"].as_str().unwrap();
+    assert!(description.starts_with("Puts a button on the user’s Nodus board"));
+    assert!(description.contains("runs a prompt in a new session each time the user presses it"));
+    assert!(description.contains("make it run on that schedule"));
+    let schema = &button["inputSchema"];
+    assert_eq!(schema["required"], json!(["description"]));
+    let keys: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["description", "at"]);
+    // at is a point, or a frame's id from list_board, as create_ticket's is.
+    let at = schema["properties"]["at"]["anyOf"].as_array().unwrap();
+    assert_eq!(at[0]["required"], json!(["x", "y"]));
+    assert_eq!(at[1]["type"], "string");
+    let init = server.answer("s1", &json!({ "id": 2, "method": "initialize" })).await;
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("frames (create_frame), buttons (create_button) and links;"));
+    // The sentences tightened for it keep their meaning.
+    for kept in [
+        "For a mockup, comparison or small tool needing HTML, call show_page to put a page beside your card;",
+        "use create_view, which hands the building to its own session;",
+        "look_at_board shows it as a picture, with sketches words can’t describe:",
+        "For a spec, plan or doc, call create_doc instead of replying with it.",
+    ] {
+        assert!(instructions.contains(kept), "{kept}");
+    }
+    assert_eq!(instructions.encode_utf16().count(), 2046);
 }
 
 #[tokio::test]

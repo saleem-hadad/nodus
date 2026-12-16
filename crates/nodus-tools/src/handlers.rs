@@ -9,11 +9,14 @@ use std::sync::Arc;
 use nodus_board::archive::{archive_node, drop_node, is_empty};
 use nodus_board::cards::session_list_items;
 use nodus_board::docs::{DocCard, DocError, NOT_ON_SERVERS, PutDoc};
-use nodus_board::drawing::Change;
+use nodus_board::drawing::{Button, Change};
+use nodus_board::frames::{At, grow_frame, place_by_tool, tool_at};
+use nodus_board::geometry::Size;
 use nodus_board::notes::{self, AwayAuthor, NotePatch};
-use nodus_board::{Board, BoardSessions, Clock, Effects, to_card};
+use nodus_board::{Board, BoardSessions, Clock, Effects, find_action, to_card};
 use nodus_domain::{
-    BoardDoc, CreatedBy, DocBy, DocFace, Event, EventSink, Project, SessionCard, SessionKind, SessionStatus, js,
+    ActionDraft, BoardDoc, CreatedBy, DocBy, DocFace, Event, EventSink, Project, SessionCard, SessionKind,
+    SessionStatus, js,
 };
 use nodus_store::{BoardState, Store};
 use serde_json::{Value, json};
@@ -97,6 +100,22 @@ pub trait SessionStarter: Send + Sync {
 /// TOOL-117: what `create_session` answers where nothing starts sessions.
 pub const NO_SESSIONS_STARTED: &str = "Sessions can’t start other sessions here";
 
+/// What `create_button` asks of nodus-core (31 BTN-050): Claude's draft of
+/// a button from what it should do, in the project's folder, as
+/// `actions:draft` drafts one; and the button saved as `actions:save` saves
+/// one from the board's field, with its place asked for (`tileAt`). Errors
+/// are the messages Claude reads.
+pub trait ButtonMaker: Send + Sync {
+    fn draft<'a>(&'a self, project_id: &'a str, description: &'a str) -> BoxFuture<'a, Result<ActionDraft, String>>;
+    fn save<'a>(&'a self, project_id: &'a str, raw: &'a Value) -> BoxFuture<'a, Result<(), String>>;
+}
+
+/// BTN-050: what `create_button` answers where nothing makes buttons.
+pub const NO_BUTTONS: &str = "Buttons can’t be made here";
+
+/// BTN-050: a button's run doesn't make buttons.
+pub const RUNS_MAKE_NO_BUTTONS: &str = "A button’s run can’t make buttons";
+
 /// What the rail tools ask of nodus-core (RAIL-053): a step of the board's
 /// rails once tickets were put on one or taken off, so the ready ones start
 /// at once; a rail's brain's tools (RAIL-134), which step it too, and
@@ -150,6 +169,7 @@ pub struct StoreHandlers {
     starter: Option<Arc<dyn SessionStarter>>,
     rails: Option<Arc<dyn RailTools>>,
     docs: Option<Arc<dyn DocTools>>,
+    buttons: Option<Arc<dyn ButtonMaker>>,
     clock: Clock,
     home: Option<PathBuf>,
     on_server: bool,
@@ -174,6 +194,9 @@ pub struct StoreHandlersConfig {
     pub rails: Option<Arc<dyn RailTools>>,
     /// What follows docs' files (spec 24); none where nothing does.
     pub docs: Option<Arc<dyn DocTools>>,
+    /// What drafts and saves the buttons sessions make (BTN-050); none
+    /// where nothing does.
+    pub buttons: Option<Arc<dyn ButtonMaker>>,
     /// `Date.now()`, for when a session is archived.
     pub clock: Clock,
     /// `os.homedir()`, for a project path that starts with `~`.
@@ -201,6 +224,7 @@ impl StoreHandlers {
             starter: config.starter,
             rails: config.rails,
             docs: config.docs,
+            buttons: config.buttons,
             clock: config.clock,
             home: config.home,
             on_server: config.on_server,
@@ -999,7 +1023,8 @@ impl BoardToolHandlers for StoreHandlers {
                 .map(|n| to_card(n, disk.get(&n.session_id), self.sessions.as_ref()))
                 .collect();
             let items = session_list_items(&cards, &[], None, false);
-            drawing::list_board(board, self_id, &items, &docs)
+            let actions = project.actions.as_deref().unwrap_or_default();
+            drawing::list_board(board, self_id, &items, &docs, actions)
         }))
     }
 
@@ -1202,5 +1227,93 @@ impl BoardToolHandlers for StoreHandlers {
             rails.tickets_changed(project_id);
         }
         Ok(made)
+    }
+
+    /// BTN-050: a button drafted from what the call says it does, and saved
+    /// as one made on the spot is (BTN-032): near `at`'s point, in its
+    /// frame's first free slot, or beside the caller's card. What's given
+    /// is checked before Claude drafts it. Making it goes to the window as
+    /// the session's change, which ⌘Z takes back with its turn (BOARD-196).
+    fn create_button<'a>(
+        &'a self,
+        project_id: &'a str,
+        self_id: &'a str,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            if self.is_run(self_id) {
+                return Err(RUNS_MAKE_NO_BUTTONS.into());
+            }
+            let Some(buttons) = &self.buttons else {
+                return Err(NO_BUTTONS.into());
+            };
+            let description = match args.get("description") {
+                None | Some(Value::Null) => "",
+                Some(Value::String(text)) => js::trim(text),
+                Some(_) => return Err("description must be a string".into()),
+            };
+            if description.is_empty() {
+                return Err("description is required: what pressing the button does, in a sentence".into());
+            }
+            self.project(project_id)?;
+            let board = || {
+                self.store
+                    .read(|state| state.board(project_id).cloned().unwrap_or_default())
+            };
+            let at = tool_at(&board(), args)?;
+            let drafted = buttons
+                .draft(project_id, description)
+                .await
+                .map_err(|why| ToolError(format!("Claude couldn’t draft it: {why}")))?;
+            let id = nodus_board::shapes::new_id();
+            let now = (self.clock)();
+            let no_prompt = || ToolError::from("Claude couldn’t draft it: it has no prompt");
+            let mut raw = nodus_actions::dialog::spot_button(&id, description, drafted, now).ok_or_else(no_prompt)?;
+            // Sized by its name as it's saved (BTN-006).
+            let name = nodus_actions::normalize_action(&raw, None, now)
+                .map_err(|_| no_prompt())?
+                .name;
+            let (w, h) = nodus_domain::pill_size(&name, None);
+            // Placed on the board as it is once the draft is back.
+            let before = board();
+            let (spot, grows) = place_by_tool(&before, self_id, at.as_ref(), Size { w, h }, "a button")?;
+            raw["tileAt"] = json!({ "x": spot.x, "y": spot.y });
+            buttons.save(project_id, &raw).await.map_err(ToolError)?;
+            // Where it was placed, even where the save's own search for a
+            // free spot (SCHED-048) would have moved it.
+            self.board.move_tile(project_id, &id, spot.x, spot.y);
+            if let Some((frame, grown)) = &grows {
+                self.store
+                    .update(|state| grow_frame(state.board_mut(project_id), frame, *grown));
+            }
+            let after = board();
+            let project = self.project(project_id)?;
+            let (Some(action), Some(tile)) = (find_action(&project, &id), after.tiles.get(&id)) else {
+                return Err("The button was saved, but it isn’t on the board".into());
+            };
+            let mut change = Change::between_states(&before, &after);
+            change.button(
+                None,
+                Some(Button {
+                    action: action.clone(),
+                    tile: tile.clone(),
+                }),
+            );
+            self.events.emit(Event::BoardToolChange {
+                project_id: project_id.to_owned(),
+                session_id: self_id.to_owned(),
+                change: serde_json::to_value(&change).unwrap_or_default(),
+            });
+            self.board_changed(project_id);
+            let mut answer = json!({ "id": action.id, "name": action.name, "prompt": action.prompt });
+            if let Some(schedule) = &action.schedule {
+                answer["schedule"] = json!(nodus_actions::schedule::describe(schedule));
+            }
+            drawing::put_box(&mut answer, tile.rect());
+            if let Some(At::Frame(frame)) = at {
+                answer["frame"] = json!(frame);
+            }
+            Ok(answer)
+        })
     }
 }

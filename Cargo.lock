@@ -4664,6 +4664,7 @@ name = "nodus-tools"
 version = "1.0.67"
 dependencies = [
  "base64 0.22.1",
+ "nodus-actions",
  "nodus-board",
  "nodus-domain",
  "nodus-host-proto",

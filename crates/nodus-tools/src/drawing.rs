@@ -26,7 +26,7 @@ use nodus_board::shapes::{
 };
 use nodus_domain::{
     BoardLink, BoardShape, CreatedBy, DocFace, INK_BY, InkColor, InkKind, InkStroke, LinkEnd, LinkHead, LinkLabel,
-    LinkRoute, LinkStyle, Rect, ShapeEdge, ShapeFill, ShapeKind, ShapeStyle, TextSize, js,
+    LinkRoute, LinkStyle, ProjectAction, Rect, ShapeEdge, ShapeFill, ShapeKind, ShapeStyle, TextSize, js,
 };
 use nodus_store::BoardState;
 use serde_json::{Map, Value, json};
@@ -437,12 +437,14 @@ fn drawn(board: &BoardState, link: &BoardLink) -> bool {
 /// Everything drawn on the board, with each thing's box, and what the
 /// calling session's card is linked to and from, in words (TOOL-102).
 /// `cards` are the board's active cards as `list_sessions` would list them,
-/// and `docs` what the docs' files say, by doc id (DOC-134).
+/// `docs` what the docs' files say, by doc id (DOC-134), and `actions` the
+/// project's buttons (31 BTN-050).
 pub(crate) fn list_board(
     board: &BoardState,
     self_id: &str,
     cards: &[SessionListItem],
     docs: &HashMap<String, DocFace>,
+    actions: &[ProjectAction],
 ) -> Value {
     let names = Names {
         cards: cards.iter().map(|c| (c.id.as_str(), c)).collect(),
@@ -585,6 +587,27 @@ pub(crate) fn list_board(
         .collect();
     if !rail_items.is_empty() {
         listed["rails"] = Value::Array(rail_items);
+    }
+    // BTN-050: buttons with a place, in the project's order, when there
+    // are any: each one's pill as the core reckons it (BTN-006), and its
+    // schedule said back (SCHED-006).
+    let button_items: Vec<Value> = actions
+        .iter()
+        .filter_map(|a| {
+            let tile = board.tiles.get(&a.id)?;
+            let mut item = json!({ "id": a.id, "name": a.name });
+            put_box(&mut item, tile.rect());
+            if let Some(schedule) = &a.schedule {
+                item["schedule"] = json!(nodus_actions::schedule::describe(schedule));
+                if schedule.paused == Some(true) {
+                    item["paused"] = Value::Bool(true);
+                }
+            }
+            Some(item)
+        })
+        .collect();
+    if !button_items.is_empty() {
+        listed["buttons"] = Value::Array(button_items);
     }
     // DOC-134: docs, oldest first, when there are any, each with its box as
     // drawn and how many comment threads it has.

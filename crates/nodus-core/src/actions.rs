@@ -4,12 +4,14 @@
 //! An action runs through `sessions.create` with its `action_id`.
 
 use std::path::PathBuf;
+use std::sync::Weak;
 
 use nodus_domain::{ActionDraft, ActionLists, ActionSchedule, BoardTile, ProjectAction};
 use nodus_remote::Request;
 use serde_json::Value;
 
 use crate::error::OnChannel;
+use crate::nodus::Inner;
 use crate::{CommandResult, Nodus};
 
 /// `window.api.actions`.
@@ -149,9 +151,44 @@ impl ActionsApi<'_> {
     }
 }
 
+/// 31 BTN-050: `create_button`'s draft and save, for the board tools'
+/// handlers, on the paths the board's field takes (BTN-032).
+pub(crate) struct CoreButtons(pub(crate) Weak<Inner>);
+
+impl CoreButtons {
+    fn nodus(&self) -> Result<Nodus, String> {
+        self.0
+            .upgrade()
+            .map(|inner| Nodus { inner })
+            .ok_or_else(|| "Nodus is closing".to_owned())
+    }
+}
+
+impl nodus_tools::ButtonMaker for CoreButtons {
+    fn draft<'a>(
+        &'a self,
+        project_id: &'a str,
+        description: &'a str,
+    ) -> nodus_tools::BoxFuture<'a, Result<ActionDraft, String>> {
+        Box::pin(async move {
+            let nodus = self.nodus()?;
+            let draft = nodus.actions().draft(project_id, description).await;
+            draft.map_err(|e| e.message().to_owned())
+        })
+    }
+
+    fn save<'a>(&'a self, project_id: &'a str, raw: &'a Value) -> nodus_tools::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let nodus = self.nodus()?;
+            let saved = nodus.actions().save(project_id, raw).await;
+            saved.map(|_| ()).map_err(|e| e.message().to_owned())
+        })
+    }
+}
+
 /// The schedule of the project's action that `raw` saves, before the save,
 /// leaving out its words (SCHED-020).
-fn schedule_of(inner: &crate::nodus::Inner, project_id: &str, raw: &Value) -> Option<ActionSchedule> {
+fn schedule_of(inner: &Inner, project_id: &str, raw: &Value) -> Option<ActionSchedule> {
     let id = raw.get("id").and_then(Value::as_str)?;
     inner.store.read(|state| {
         let project = state.project(project_id).ok()?;

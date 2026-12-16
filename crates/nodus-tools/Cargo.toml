@@ -11,6 +11,9 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
+# create_button's draft saved as the board's field saves one, and a
+# button's schedule said back (31 BTN-050).
+nodus-actions.workspace = true
 nodus-board.workspace = true
 nodus-domain.workspace = true
 nodus-sessions.workspace = true

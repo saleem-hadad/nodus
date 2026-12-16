@@ -181,6 +181,9 @@ impl BoardToolHandlers for Board {
     fn create_ticket(&self, _: &str, _: &str, _: &Value) -> Result<Value, ToolError> {
         Ok(json!({ "id": "t1" }))
     }
+    fn create_button<'a>(&'a self, _: &'a str, _: &'a str, _: &'a Value) -> BoxFuture<'a, Result<Value, ToolError>> {
+        ok(json!({ "id": "b1" }))
+    }
 }
 
 fn counted() -> (McpServer<Board>, Arc<Counter>) {
@@ -271,6 +274,13 @@ async fn usage_171_each_tool_that_succeeds_counts_its_feature_once() {
         (SESSION, "create_rail", json!({ "name": "Code" }), one(Feature::RailNew)),
         (SESSION, "add_tickets", json!({}), one(Feature::TicketAdd)),
         (SESSION, "create_ticket", json!({}), one(Feature::TicketAdd)),
+        // 31 BTN-070: once it's saved.
+        (
+            SESSION,
+            "create_button",
+            json!({ "description": "Run the tests" }),
+            one(Feature::ButtonNew),
+        ),
         (
             BRAIN,
             "add_tickets",
@@ -351,6 +361,8 @@ async fn usage_170_a_call_that_fails_counts_nothing() {
     // The tool isn't this session's.
     assert!(call(&server, SESSION, "split_ticket", json!({})).await);
     assert!(call(&server, SESSION, "message_session", json!({})).await);
+    // BTN-050: a button's run makes no buttons.
+    assert!(call(&server, RUN, "create_button", json!({ "description": "Run the tests" })).await);
     // No such tool.
     assert!(call(&server, SESSION, "make_coffee", json!({})).await);
     assert_eq!(counter.take(), []);

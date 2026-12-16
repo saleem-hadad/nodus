@@ -331,6 +331,15 @@ pub(crate) async fn answer(nodus: Nodus, member: Option<String>, request: Reques
         Request::ActionsRemove { project_id, action_id } => {
             done(channel, nodus.actions().remove(&project_id, &action_id).await)
         }
+        // BTN-005, BTN-060: a copy onto another of the server's projects.
+        Request::ActionsCopy {
+            project_id,
+            action_id,
+            to_project_id,
+        } => done(
+            channel,
+            nodus.actions().copy(&project_id, &action_id, &to_project_id).await,
+        ),
         Request::GoalsCreate { project_id, goal } => done(channel, nodus.goals().create(&project_id, &goal).await),
         Request::GoalsChange { project_id, id, patch } => {
             done(channel, nodus.goals().change(&project_id, &id, &patch).await)

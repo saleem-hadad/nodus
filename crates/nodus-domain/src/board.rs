@@ -436,17 +436,27 @@ impl BoardShape {
     }
 }
 
-/// A scheduled action's tile on its project's board (spec 20): where it sits
-/// and how its schedule has gone. Its id is the action's.
+/// A button's place on its project's board (BTN-001): where it sits, the
+/// room its pill takes and, for a scheduled one, how its schedule has gone
+/// (spec 20). Its id is the action's.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardTile {
     pub id: String,
     pub x: f64,
     pub y: f64,
+    /// BTN-006: its pill's reckoned size ([`pill_size`]), kept as its name
+    /// and last run change, so the core keeps clear of it without the
+    /// action. Added after 1.0.67: 0 until its board brings it in line.
+    #[serde(default)]
+    pub w: f64,
+    #[serde(default)]
+    pub h: f64,
     /// SCHED-020: the schedule is handled up to here (ms): the last time it
-    /// ran for, or when the schedule was set or resumed.
-    pub handled: f64,
+    /// ran for, or when the schedule was set or resumed. Only a scheduled
+    /// action's place has it (BTN-001).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handled: Option<f64>,
     /// The last run it started, by its schedule or its button.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<TileRun>,
@@ -457,18 +467,67 @@ pub struct BoardTile {
 }
 
 impl BoardTile {
-    /// SCHED-030: tiles are all one size.
+    /// SCHED-030: the tile card the board draws in a button's place, until
+    /// it draws pills (BTN-010).
     pub const W: f64 = 288.0;
     pub const H: f64 = 136.0;
 
+    /// BTN-006: the room its pill takes; the smallest pill's while it
+    /// hasn't been sized.
     pub fn rect(&self) -> Rect {
+        let or = |v: f64, smallest: f64| if v > 0.0 { v } else { smallest };
         Rect {
             x: self.x,
             y: self.y,
-            w: Self::W,
-            h: Self::H,
+            w: or(self.w, PILL_MIN_W),
+            h: or(self.h, PILL_H),
         }
     }
+
+    /// BTN-006: sizes it as the pill of a button named `name`, with its last
+    /// run. Whether that changed it.
+    pub fn fit(&mut self, name: &str) -> bool {
+        let size = pill_size(name, self.last.as_ref());
+        let changed = size != (self.w, self.h);
+        (self.w, self.h) = size;
+        changed
+    }
+}
+
+/// BTN-006: a pill's height, and its height with the last-run line under it.
+pub const PILL_H: f64 = 32.0;
+pub const PILL_LAST_H: f64 = 52.0;
+/// BTN-006: the narrowest and widest pill, and the widest with its last-run
+/// line.
+pub const PILL_MIN_W: f64 = 96.0;
+pub const PILL_MAX_W: f64 = 240.0;
+pub const PILL_LAST_MAX_W: f64 = 280.0;
+
+/// BTN-006: a pill's size, `(w, h)`, reckoned without measuring text: 7.5
+/// units a character of the name plus BTN-010's fixed parts (paddings of 10
+/// and 12, the 16-unit icon and the 6 after it), 96 to 240 wide and 32
+/// tall. Once a run has ended there's a last-run line (BTN-013): it's 52
+/// tall and at least as wide as the line, which starts level with the name,
+/// up to 280.
+pub fn pill_size(name: &str, last: Option<&TileRun>) -> (f64, f64) {
+    /// Where the name starts, in from the pill's left.
+    const NAME_X: f64 = 10.0 + 16.0 + 6.0;
+    let chars = |s: &str| s.chars().count() as f64;
+    let w = (chars(name) * 7.5 + NAME_X + 12.0).clamp(PILL_MIN_W, PILL_MAX_W);
+    let Some(last) = last.filter(|l| l.done_at.is_some()) else {
+        return (w, PILL_H);
+    };
+    // In 11-unit text: the unread dot and its gap, the words (`Finished`
+    // with none), and ` · ` and when it ran at its longest.
+    let words = last.message.as_deref().map_or(8.0, chars);
+    let when = chars(" · yesterday 23:59")
+        + if last.late == Some(true) {
+            chars(" · ran late")
+        } else {
+            0.0
+        };
+    let line = NAME_X + 10.0 + (words + when) * 6.5;
+    (w.max(line.min(PILL_LAST_MAX_W)), PILL_LAST_H)
 }
 
 string_enum! {
@@ -844,7 +903,7 @@ pub struct BoardSnapshot {
     /// Messages between the board's sessions, oldest first (BOARD-184).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub talks: Vec<BoardTalk>,
-    /// Scheduled actions' tiles, oldest first (spec 20).
+    /// Buttons' places, oldest first (BTN-001; spec 20's tiles).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tiles: Vec<BoardTile>,
     /// Goals, oldest first (spec 21).

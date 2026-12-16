@@ -145,9 +145,9 @@ pub fn card_title(c: &SessionCard) -> String {
         )
 }
 
-/// Whether a card is drawn on its board: not a view's brain, not an
-/// action's run but a scheduled action's, which comes out beside its tile
-/// (ACT-032, SCHED-026), and not one kept off the board, inside the
+/// Whether a card is drawn on its board: not a view's brain, not the run of
+/// a button that has no place (every button has one, BTN-001, so its runs
+/// come out beside it, BTN-021), and not one kept off the board, inside the
 /// coordinator (COORD-004), working for a rail (RAIL-140), a doc's Claude
 /// or behind an answer bubble. Archived cards are on it, in the archive.
 pub fn on_board(card: &SessionCard, tiles: &[BoardTile]) -> bool {

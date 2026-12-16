@@ -324,6 +324,8 @@ calls! {
     },
     /// `ActionLists`, `{ project }`.
     ActionsRemove = "actions:remove" { project_id: String, action_id: String },
+    /// `ProjectAction`, the copy, on the server's `to_project_id` (BTN-005).
+    ActionsCopy = "actions:copy" { project_id: String, action_id: String, to_project_id: String },
     /// `ActionDraft`.
     ActionsDraft = "actions:draft" { project_id: String, description: String },
 

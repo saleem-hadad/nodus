@@ -218,7 +218,12 @@ impl Board {
             if let Some((source, _)) = &fork {
                 forked_node(&mut new.node, source, opts);
             }
-            // SCHED-026: a run of a scheduled action comes out beside its tile.
+            // SCHED-026, BTN-021: a run comes out beside its button, which
+            // has a place even on a board not opened since it was made
+            // (BTN-001).
+            if new.action.is_some() {
+                crate::tiles::sync(board, &project, now, None);
+            }
             if let Some(tile) = new.action.as_ref().and_then(|a| board.tiles.get(&a.id)) {
                 let at = crate::tiles::run_spot(board, tile, &new.node);
                 (new.node.x, new.node.y) = (at.x, at.y);

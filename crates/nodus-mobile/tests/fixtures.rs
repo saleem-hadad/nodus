@@ -516,7 +516,7 @@ fn kept<T: serde::de::DeserializeOwned>(value: Value) -> T {
 /// draws (MOB-202, MOB-203) round the cards and rails: the Checkout frame
 /// round s-1 and s-3, a note linked to s-3, a sticker on s-5, the Basket
 /// sizes view, a small flow of shapes with links and a label, a picture,
-/// ink round the flow, a doc, a goal, a scheduled action's tile and a loose
+/// ink round the flow, a doc, a goal, a scheduled button and a loose
 /// ticket. Below the rails, so a phone held upright fits it.
 fn shop_things(board: &mut BoardSnapshot) {
     let at = DAY - 2.0 * 24.0 * HOUR * MINUTE;
@@ -607,8 +607,14 @@ fn shop_things(board: &mut BoardSnapshot) {
         "sessionId": "s-3", "x": 250, "y": 1290, "status": "active", "progress": 64,
         "every": 86_400_000, "maxCheckIns": 30, "createdAt": at,
     }))];
+    // A scheduled button's place (BTN-001), sized as its pill (BTN-006).
+    board.project.actions = Some(vec![kept(json!({
+        "id": "a-report", "name": "Morning report", "icon": "file-text", "description": "Sum up yesterday's orders",
+        "prompt": "Sum up yesterday's orders in one line.", "createdAt": at,
+        "schedule": { "words": "every weekday at 9", "days": [1, 2, 3, 4, 5], "at": "09:00" },
+    }))]);
     board.tiles = vec![kept(json!({
-        "id": "a-report", "x": 610, "y": 1290, "handled": at, "createdAt": at,
+        "id": "a-report", "x": 610, "y": 1290, "w": 149, "h": 32, "handled": at, "createdAt": at,
     }))];
     board.tickets.push(kept(json!({
         "id": "t-8", "number": 8, "title": "Try Apple Pay at checkout", "brief": "Try Apple Pay at checkout",

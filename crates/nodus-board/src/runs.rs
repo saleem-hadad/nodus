@@ -47,12 +47,13 @@ impl Board {
             let Some(run_of) = node.run_of.clone().filter(|r| !r.is_empty()) else {
                 return;
             };
-            let action_name = state
+            let name = state
                 .project(&project_id)
                 .ok()
                 .and_then(|p| find_action(p, &run_of))
                 .map(|a| a.name.clone());
-            let action_name = action_name
+            let action_name = name
+                .clone()
                 .or_else(|| node.title.clone())
                 .unwrap_or_else(|| "Action".into());
             let board = state.board_mut(&project_id);
@@ -62,16 +63,18 @@ impl Board {
             }
             effects.stop_and_forget.push(session_id.to_owned());
             let message = meta.and_then(|m| m.last_assistant_text);
-            // SCHED-023: its tile keeps what it said, until the user looks.
-            if let Some(last) = board
-                .tiles
-                .get_mut(&run_of)
-                .and_then(|t| t.last.as_mut())
-                .filter(|l| l.session_id == session_id)
-            {
-                last.done_at = Some(now);
-                last.message.clone_from(&message);
-                last.seen = None;
+            // SCHED-023: its place keeps what it said, until the user looks,
+            // and its pill makes room for the line (BTN-006).
+            let tile = board.tiles.get_mut(&run_of);
+            if let Some(tile) = tile.filter(|t| t.last.as_ref().is_some_and(|l| l.session_id == session_id)) {
+                if let Some(last) = tile.last.as_mut() {
+                    last.done_at = Some(now);
+                    last.message.clone_from(&message);
+                    last.seen = None;
+                }
+                if let Some(name) = &name {
+                    tile.fit(name);
+                }
             }
             effects.events.push(Event::RunFinished(ActionRunResult {
                 project_id: project_id.clone(),

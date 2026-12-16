@@ -485,7 +485,7 @@ fn board_191_what_isnt_a_step() {
     b.tickets[1].rail = String::new();
     b.tickets[1].x = Some(5.0);
     // A tile run, a goal checked in, a rail working.
-    b.tiles[0].handled = 3.0;
+    b.tiles[0].handled = Some(3.0);
     b.goals[0].check_ins = 2;
     b.rails[0].pace = 3;
     // The ink: the ink tools keep their own.

@@ -67,10 +67,12 @@ impl Nodus {
         let board = &self.inner.board;
         let now = board.now();
         for s in board.scheduled() {
-            let Some(schedule) = &s.action.schedule else {
+            // A place not brought in line with its schedule yet waits for
+            // its board to be (BTN-001).
+            let (Some(schedule), Some(handled)) = (&s.action.schedule, s.tile.handled) else {
                 continue;
             };
-            let Some((due, late)) = nodus_actions::schedule::due_now(schedule, s.tile.handled, now) else {
+            let Some((due, late)) = nodus_actions::schedule::due_now(schedule, handled, now) else {
                 continue;
             };
             // Handled before it starts, so a slow start isn't started twice.

@@ -66,15 +66,18 @@ pub use ticket_draft::{
     read_ticket_draft, ticket_draft_args, ticket_prompt,
 };
 
-/// Why saving or removing an action failed; the text is 0.9.4's.
+/// Why saving, removing or copying an action failed; the text is 0.9.4's.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ActionError {
     /// ACT-005.
     #[error("An action needs a prompt")]
     NoPrompt,
-    /// `Unknown project <id>` (ACT-014, ACT-015).
+    /// `Unknown project <id>` (ACT-014, ACT-015, BTN-005).
     #[error(transparent)]
     NotFound(#[from] nodus_store::NotFound),
+    /// BTN-005: the button to copy isn't the project's any more.
+    #[error("That button no longer exists")]
+    Gone,
 }
 
 /// ACT-083: how an error from a command reaches the window in 0.9.4, which

@@ -125,8 +125,17 @@ pub fn rightmost_card(board: &BoardState) -> Option<&BoardNode> {
 
 /// What a note or view put up by a session keeps clear of: active cards,
 /// notes not stuck to a card, views but the one called `except`, shapes,
-/// tiles, rails and docs (NOTE-005; views.ts's `obstacles`).
+/// buttons, rails and docs (NOTE-005; views.ts's `obstacles`).
 pub fn obstacles(board: &BoardState, except: Option<&str>) -> Vec<Rect> {
+    let mut out = obstacles_but_buttons(board, except);
+    // And buttons' pills (SCHED-025, BTN-006).
+    out.extend(board.tiles.values().map(nodus_domain::BoardTile::rect));
+    out
+}
+
+/// [`obstacles`] less the buttons, which a new button keeps a column's
+/// spacing from instead (BTN-004).
+pub fn obstacles_but_buttons(board: &BoardState, except: Option<&str>) -> Vec<Rect> {
     let rect = |x: f64, y: f64, size: Size| Rect {
         x,
         y,
@@ -151,8 +160,6 @@ pub fn obstacles(board: &BoardState, except: Option<&str>) -> Vec<Rect> {
         )
         // Shapes too (added after 0.9.4).
         .chain(board.shapes.values().map(nodus_domain::BoardShape::rect))
-        // And scheduled actions' tiles (SCHED-025).
-        .chain(board.tiles.values().map(nodus_domain::BoardTile::rect))
         // And rails, as they're drawn (RAIL-020).
         .chain(crate::rails::rail_rects(board).into_iter().map(|(_, r)| r))
         // And doc cards (DOC-023).

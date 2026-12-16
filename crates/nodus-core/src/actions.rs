@@ -1,10 +1,11 @@
-//! `window.api.actions`: a project's buttons, and Claude drafting one
-//! (`actions:*` in `src/main/ipc.ts`). A button is one project's (BTN-002).
+//! `window.api.actions`: a project's buttons, Claude drafting one, and
+//! copying one to another project (`actions:*` in `src/main/ipc.ts`). A
+//! button is one project's (BTN-002).
 //! An action runs through `sessions.create` with its `action_id`.
 
 use std::path::PathBuf;
 
-use nodus_domain::{ActionDraft, ActionLists, ActionSchedule};
+use nodus_domain::{ActionDraft, ActionLists, ActionSchedule, ProjectAction};
 use nodus_remote::Request;
 use serde_json::Value;
 
@@ -32,12 +33,13 @@ impl ActionsApi<'_> {
                 let before = schedule_of(inner, project_id, raw);
                 let lists = inner.actions.save(project_id, raw).on("actions:save")?;
                 let id = raw.get("id").and_then(Value::as_str).unwrap_or_default();
-                // SCHED-048: where the window asked a new tile to go.
+                // SCHED-048: where the window asked a new button to go.
                 let at = raw
                     .get("tileAt")
                     .and_then(|at| Some((id, at.get("x")?.as_f64()?, at.get("y")?.as_f64()?)));
-                // SCHED-024, SCHED-020: its tile comes or goes with its
-                // schedule, and a schedule changed or resumed starts from now.
+                // BTN-001, SCHED-020: a new button gets its place, which
+                // keeps its schedule's handling only while it has one, and a
+                // schedule changed or resumed starts from now.
                 inner.board.sync_tiles(project_id, at);
                 let after = lists
                     .project
@@ -72,9 +74,37 @@ impl ActionsApi<'_> {
                     .actions
                     .remove(project_id, action_id)
                     .on("actions:remove")?;
-                // SCHED-024
+                // BTN-001: its place goes with it.
                 self.nodus.inner.board.sync_tiles(project_id, None);
                 Ok(lists)
+            })
+            .await
+    }
+
+    /// `actions:copy` (BTN-005): copies one of the project's buttons to
+    /// another project, where it gets a place beside the note pad (BTN-004)
+    /// and its schedule is handled from now. On a server's board both are
+    /// the server's projects. `Unknown project <id>`, `That button no longer
+    /// exists`.
+    pub async fn copy(&self, project_id: &str, action_id: &str, to_project_id: &str) -> CommandResult<ProjectAction> {
+        if let Some(route) = self.nodus.route_project(project_id) {
+            return route
+                .call(Request::ActionsCopy {
+                    project_id: project_id.to_owned(),
+                    action_id: action_id.to_owned(),
+                    to_project_id: to_project_id.to_owned(),
+                })
+                .await;
+        }
+        self.nodus
+            .on_core(async {
+                let inner = &self.nodus.inner;
+                let copy = inner
+                    .actions
+                    .copy(project_id, action_id, to_project_id)
+                    .on("actions:copy")?;
+                inner.board.sync_tiles(to_project_id, None);
+                Ok(copy)
             })
             .await
     }

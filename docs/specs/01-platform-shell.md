@@ -437,7 +437,7 @@ Top level (`State`):
 | `groups` | `ProjectGroup[]` | `[]` | |
 | `boards` | `{ [projectId]: BoardState }` | `{}` | created lazily (PLAT-091) |
 | `settings` | `AppSettings` | all defaults | normalized at load |
-| `actions` | `ProjectAction[]` | absent | global actions; key deleted when the list empties (05) |
+| `actions` | `ProjectAction[]` | absent | global actions; key deleted when the list empties (05). Changed after 1.0.67: see BTN-002 |
 | `voiceKey` | string | absent | base64 `safeStorage` ciphertext (PLAT-115) |
 | `captures` | `CaptureRecord[]` | absent | newest first, at most 20 (07) |
 | `servers` | `ServerRecord[]` | absent | the Nodus servers this app connects to, add order (SRV-161); added after 1.0.12, absent while empty |
@@ -476,7 +476,7 @@ Top level (`State`):
 | `actions` | `ProjectAction[]` | | the project's own actions, deleted when empty (05) |
 | `server` | string | | added after 1.0.12: the id of the server a linked server project lives on (SRV-161). Its `repoPath` is `''`, and its `name`, `color` and `actions` are the server's, refreshed from it; the rest is this app's own |
 
-`ProjectAction` (05): `id` string, `name` string, `icon` string (one of `ACTION_ICONS`, src/shared/actions.ts), `description` string, `prompt` string, `global?` bool, `createdAt` number.
+`ProjectAction` (05): `id` string, `name` string, `icon` string (one of `ACTION_ICONS`, src/shared/actions.ts), `description` string, `prompt` string, `global?` bool, `createdAt` number. Changed after 1.0.67: see BTN-002.
 
 `ProjectGroup`: `id` string, `name` string, `createdAt` number, `collapsed?` `true` (deleted rather than set false).
 
@@ -687,6 +687,7 @@ The bridge is `window.api`. Kind: `invoke` = request/response (async, can reject
 | `actions.global()` | `actions:global` | invoke | — | `ProjectAction[]` | | 05 |
 | `actions.save(projectId, action)` | `actions:save` | invoke | string, `ProjectAction` | `ActionLists` | | 05 |
 | `actions.remove(projectId, actionId)` | `actions:remove` | invoke | string, string | `ActionLists` | | 05 |
+| `actions.copy(projectId, actionId, toProjectId)` | `actions:copy` | invoke | string, string, string | `ProjectAction` | | 31 (BTN-005), added after 1.0.67 |
 | `actions.draft(projectId, description, global)` | `actions:draft` | invoke ⏳env | string, string, boolean | `ActionDraft` | | 05 |
 | `voice.keySource()` | `voice:key-source` | invoke ⏳env | — | `VoiceKeySource` | | 05 |
 | `voice.setKey(key)` | `voice:set-key` | invoke ⏳env | string \| null | `VoiceKeySource` | PLAT-119 messages | 05 |

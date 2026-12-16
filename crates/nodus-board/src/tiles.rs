@@ -1,68 +1,104 @@
-//! Scheduled actions' tiles (spec 20): one on the board for each of the
-//! project's own actions that has a schedule. Its runs come out beside it,
-//! and the last one's result stays on it.
+//! Buttons' places (BTN-001): one on the board for each of the project's
+//! actions, kept in `tiles` as scheduled actions' tiles were (spec 20). Its
+//! runs come out beside it, and the last one's result stays on it.
 
 use nodus_domain::{BoardNode, BoardTile, Event, Project, ProjectAction, Rect, TileRun};
 use nodus_store::BoardState;
 use serde_json::Map;
 
 use crate::board::Board;
-use crate::geometry::{GAP, Point, Size, card_size, dock_rect, find_free_spot, find_spot_beside};
-use crate::notes::{obstacles, rightmost_card};
+use crate::geometry::{GAP, Point, Size, card_size, dock_rect, find_free_spot, find_spot_beside, intersects};
+use crate::notes::{obstacles, obstacles_but_buttons};
 
-const TILE_SIZE: Size = Size {
-    w: BoardTile::W,
-    h: BoardTile::H,
-};
+/// BTN-004: the column a button with no place goes in: this far right of
+/// the dock, its spots this far apart, each this clear of other things.
+const COLUMN_X: f64 = 32.0;
+const COLUMN_STEP: f64 = 44.0;
+const COLUMN_MARGIN: f64 = 16.0;
+/// What the column's step leaves between two pills, which other buttons
+/// keep clear by, so pills stack a step apart.
+const BUTTON_MARGIN: f64 = COLUMN_STEP - nodus_domain::PILL_H;
 
-/// The project's own actions that have a schedule (SCHED-007: global ones
-/// can't).
+/// The project's actions that have a schedule.
 pub fn scheduled(project: &Project) -> impl Iterator<Item = &ProjectAction> {
     project.actions.iter().flatten().filter(|a| a.schedule.is_some())
 }
 
-/// SCHED-025: where a new tile goes: beside the rightmost card, else right of
-/// the dock, in the nearest free spot.
-pub fn place_tile(board: &BoardState) -> Point {
-    let obstacles = obstacles(board, None);
+/// BTN-004: where a button made any way but on the spot goes, beside the
+/// note pad: the first free spot in a column whose top is the dock's top,
+/// 32 units right of it, stepping 44 units down. Free is 16 units clear of
+/// the board's cards, notes, views, shapes, frames and rails (and docs,
+/// loose tickets and consultants), and clear of other buttons by the 12
+/// the step leaves.
+pub fn place_tile(board: &BoardState, size: Size) -> Point {
+    let mut things = obstacles_but_buttons(board, None);
+    things.extend(crate::frames::board_frames(board).into_iter().map(|(_, r)| r));
+    let buttons: Vec<Rect> = board.tiles.values().map(BoardTile::rect).collect();
     let dock = dock_rect(board.archive);
-    match rightmost_card(board) {
-        Some(card) => {
-            let size = card_size(Some(card));
-            let anchor = Rect {
-                x: card.x,
-                y: card.y,
-                w: size.w,
-                h: size.h,
-            };
-            find_spot_beside(anchor, TILE_SIZE, &obstacles, Some(dock), GAP)
-        }
-        None => find_free_spot(
-            Point {
-                x: dock.x + dock.w + 80.0,
-                y: dock.y,
-            },
-            &obstacles,
-            Some(dock),
-            TILE_SIZE,
-        ),
+    let x = dock.x + dock.w + COLUMN_X;
+    let free = |y: &f64| {
+        let r = Rect {
+            x,
+            y: *y,
+            w: size.w,
+            h: size.h,
+        };
+        !things.iter().any(|t| intersects(r, *t, COLUMN_MARGIN))
+            && !buttons.iter().any(|b| intersects(r, *b, BUTTON_MARGIN))
+    };
+    // Each thing is in the way of a run of spots, so one is free by the
+    // time the column has passed them all.
+    let below = things
+        .iter()
+        .chain(&buttons)
+        .map(|t| t.y + t.h + COLUMN_MARGIN)
+        .fold(dock.y, f64::max);
+    let spots = ((below - dock.y) / COLUMN_STEP).ceil() as usize;
+    let y = (0..=spots).map(|i| dock.y + COLUMN_STEP * i as f64).find(free);
+    Point {
+        x,
+        y: y.unwrap_or(dock.y + COLUMN_STEP * spots as f64),
     }
 }
 
-/// SCHED-024: a tile for each scheduled action and none for others. A new
-/// tile's schedule is handled up to now, so nothing due before it runs. A
-/// new tile for `at`'s action goes there (SCHED-048). Whether anything
-/// changed.
+/// BTN-001, SCHED-024: a place for each of the project's actions and none
+/// for an action that's gone. A scheduled action's place has its schedule
+/// handled, a new one's up to now so nothing due before it runs; another's
+/// has none, so removing a schedule keeps the place. Each is sized as its
+/// pill (BTN-006). A new place for `at`'s action goes there, or the nearest
+/// free spot to it (SCHED-048); the others line up beside the note pad in
+/// the actions' order (BTN-004). Whether anything changed.
 pub fn sync(board: &mut BoardState, project: &Project, now: f64, at: Option<(&str, f64, f64)>) -> bool {
-    let wanted: Vec<&str> = scheduled(project).map(|a| a.id.as_str()).collect();
+    let actions: Vec<&ProjectAction> = project.actions.iter().flatten().collect();
     let before = board.tiles.values().count();
-    board.tiles.retain(|t| wanted.contains(&t.id.as_str()));
+    board.tiles.retain(|t| actions.iter().any(|a| a.id == t.id));
     let mut changed = board.tiles.values().count() != before;
-    for id in wanted {
+    for action in actions {
+        let id = action.id.as_str();
+        let scheduled = action.schedule.is_some();
         if board.tiles.contains_key(id) {
+            if let Some(tile) = board.tiles.get_mut(id) {
+                if tile.handled.is_some() != scheduled {
+                    tile.handled = scheduled.then_some(now);
+                    changed = true;
+                }
+                changed |= tile.fit(&action.name);
+            }
             continue;
         }
-        // SCHED-048: where it was asked for, else the nearest free spot to it.
+        let mut tile = BoardTile {
+            id: id.to_owned(),
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+            handled: scheduled.then_some(now),
+            last: None,
+            created_at: now,
+            extra: Map::new(),
+        };
+        tile.fit(&action.name);
+        let size = Size { w: tile.w, h: tile.h };
         let spot = match at {
             Some((wanted, x, y)) if wanted == id && x.is_finite() && y.is_finite() => find_free_spot(
                 Point {
@@ -71,22 +107,12 @@ pub fn sync(board: &mut BoardState, project: &Project, now: f64, at: Option<(&st
                 },
                 &obstacles(board, None),
                 Some(dock_rect(board.archive)),
-                TILE_SIZE,
+                size,
             ),
-            _ => place_tile(board),
+            _ => place_tile(board, size),
         };
-        board.tiles.insert(
-            id.to_owned(),
-            BoardTile {
-                id: id.to_owned(),
-                x: spot.x,
-                y: spot.y,
-                handled: now,
-                last: None,
-                created_at: now,
-                extra: Map::new(),
-            },
-        );
+        (tile.x, tile.y) = (spot.x, spot.y);
+        board.tiles.insert(id.to_owned(), tile);
         changed = true;
     }
     changed
@@ -105,6 +131,12 @@ pub fn run_spot(board: &BoardState, tile: &BoardTile, node: &BoardNode) -> Point
     )
 }
 
+/// SCHED-020: a scheduled button's schedule is handled up to `due`, if it
+/// wasn't already further.
+fn handle(tile: &mut BoardTile, due: f64) {
+    tile.handled = Some(tile.handled.map_or(due, |h| h.max(due)));
+}
+
 /// A scheduled action as the core's ticker sees it: its project, the action,
 /// its tile and whether a run of it is on the board now.
 #[derive(Debug, Clone)]
@@ -116,9 +148,9 @@ pub struct Scheduled {
 }
 
 impl Board {
-    /// SCHED-024: brings the project's tiles in line with its actions, after
-    /// one is saved or removed, and tells the window when that changed them.
-    /// A new tile for `at`'s action goes there (SCHED-048).
+    /// BTN-001: brings the project's places in line with its actions, after
+    /// one is saved, removed or copied in, and tells the window when that
+    /// changed them. A new place for `at`'s action goes there (SCHED-048).
     pub fn sync_tiles(&self, project_id: &str, at: Option<(&str, f64, f64)>) {
         let Ok(project) = self.project(project_id) else {
             return;
@@ -134,12 +166,14 @@ impl Board {
         }
     }
 
-    /// SCHED-020: a schedule that was changed, or resumed, is handled up to now.
+    /// SCHED-020: a schedule that was changed, or resumed, is handled up to
+    /// now. A place without a schedule stays without (BTN-001).
     pub fn reset_tile(&self, project_id: &str, action_id: &str) {
         let now = self.now();
         self.store.update(|state| {
-            if let Some(tile) = state.board_mut(project_id).tiles.get_mut(action_id) {
-                tile.handled = now;
+            let tile = state.board_mut(project_id).tiles.get_mut(action_id);
+            if let Some(handled) = tile.and_then(|t| t.handled.as_mut()) {
+                *handled = now;
             }
         });
     }
@@ -157,17 +191,26 @@ impl Board {
         });
     }
 
-    /// SCHED-023: a run of a tile's action started. A scheduled one hands the
-    /// schedule on to the time it ran for.
+    /// SCHED-023: a run of a button started, by a press or its schedule. A
+    /// scheduled one hands the schedule on to the time it ran for. Its pill
+    /// loses its last-run line while it runs (BTN-006).
     pub fn tile_started(&self, project_id: &str, action_id: &str, run: TileRun) {
         let changed = self.store.update(|state| {
+            let name = state
+                .project(project_id)
+                .ok()
+                .and_then(|p| crate::runs::find_action(p, action_id))
+                .map(|a| a.name.clone());
             let Some(tile) = state.board_mut(project_id).tiles.get_mut(action_id) else {
                 return false;
             };
             if let Some(due) = run.due {
-                tile.handled = tile.handled.max(due);
+                handle(tile, due);
             }
             tile.last = Some(run);
+            if let Some(name) = name {
+                tile.fit(&name);
+            }
             true
         });
         if changed {
@@ -181,7 +224,7 @@ impl Board {
     pub fn tile_skipped(&self, project_id: &str, action_id: &str, due: f64) {
         self.store.update(|state| {
             if let Some(tile) = state.board_mut(project_id).tiles.get_mut(action_id) {
-                tile.handled = tile.handled.max(due);
+                handle(tile, due);
             }
         });
     }
@@ -257,29 +300,133 @@ mod tests {
         a
     }
 
+    fn spots(board: &BoardState) -> Vec<(&str, f64, f64)> {
+        board.tiles.values().map(|t| (t.id.as_str(), t.x, t.y)).collect()
+    }
+
     #[test]
-    fn keeps_a_tile_for_each_scheduled_action() {
+    fn keeps_a_place_for_each_action() {
+        // BTN-001
         let mut board = BoardState::default();
         let p = project(&[action("a", true), action("b", false), action("c", true)]);
         assert!(sync(&mut board, &p, 50.0, None));
         let ids: Vec<&str> = board.tiles.values().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, ["a", "c"]);
-        assert!(board.tiles.values().all(|t| t.handled == 50.0 && t.created_at == 50.0));
-        // Two tiles don't sit on each other.
-        let (a, c) = (
-            board.tiles.get("a").unwrap().rect(),
-            board.tiles.get("c").unwrap().rect(),
-        );
-        assert!(!crate::geometry::intersects(a, c, 0.0));
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert!(board.tiles.values().all(|t| t.created_at == 50.0));
+        // Only a scheduled one's schedule is handled.
+        let handled: Vec<Option<f64>> = board.tiles.values().map(|t| t.handled).collect();
+        assert_eq!(handled, [Some(50.0), None, Some(50.0)]);
+        // No two sit on each other.
+        let rects: Vec<Rect> = board.tiles.values().map(BoardTile::rect).collect();
+        for (i, a) in rects.iter().enumerate() {
+            for b in &rects[i + 1..] {
+                assert!(!intersects(*a, *b, 0.0), "{a:?} {b:?}");
+            }
+        }
         // Unchanged: nothing to do.
         assert!(!sync(&mut board, &p, 60.0, None));
-        // A schedule taken off takes its tile.
-        let p = project(&[action("a", false), action("c", true)]);
+        // A schedule taken off keeps the place, without `handled`; one put on
+        // is handled from now.
+        let p = project(&[action("a", false), action("b", true), action("c", true)]);
         assert!(sync(&mut board, &p, 70.0, None));
+        let handled: Vec<(&str, Option<f64>)> = board.tiles.values().map(|t| (t.id.as_str(), t.handled)).collect();
+        assert_eq!(handled, [("a", None), ("b", Some(70.0)), ("c", Some(50.0))]);
+        let raw = serde_json::to_value(board.tiles.get("a").unwrap()).unwrap();
+        assert!(raw.get("handled").is_none(), "{raw}");
+        // An action that's gone takes its place.
+        let p = project(&[action("b", true), action("c", true)]);
+        assert!(sync(&mut board, &p, 80.0, None));
         let ids: Vec<&str> = board.tiles.values().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, ["c"]);
+        assert_eq!(ids, ["b", "c"]);
         let schedule: ActionSchedule = serde_json::from_value(json!({ "at": "09:00" })).unwrap();
         assert_eq!(schedule.days, Vec::<u8>::new());
+    }
+
+    #[test]
+    fn lines_up_new_buttons_beside_the_note_pad() {
+        // BTN-004: a column 32 right of the dock, from its top, 44 apart, in
+        // the actions' order.
+        let mut board = BoardState::default();
+        let dock = dock_rect(board.archive);
+        let x = dock.x + dock.w + 32.0;
+        let p = project(&[action("a", false), action("b", false), action("c", true)]);
+        sync(&mut board, &p, 1.0, None);
+        assert_eq!(
+            spots(&board),
+            [("a", x, dock.y), ("b", x, dock.y + 44.0), ("c", x, dock.y + 88.0)]
+        );
+        // One moved away leaves its spot free for the next.
+        board.tiles.get_mut("a").unwrap().x = 3000.0;
+        let p = project(&[
+            action("a", false),
+            action("b", false),
+            action("c", true),
+            action("d", false),
+        ]);
+        sync(&mut board, &p, 2.0, None);
+        assert_eq!(
+            (board.tiles.get("d").unwrap().x, board.tiles.get("d").unwrap().y),
+            (x, dock.y)
+        );
+        // A spot 16 or less from something else is taken: a note just under
+        // the column's next spot pushes the button past it.
+        board.notes.insert(
+            "n".into(),
+            serde_json::from_value(json!({
+                "id": "n", "text": "", "color": "yellow", "x": x, "y": dock.y + 132.0 + 32.0 + 10.0, "createdAt": 0
+            }))
+            .unwrap(),
+        );
+        let note = crate::geometry::note_size(board.notes.get("n").unwrap());
+        let p = project(&[
+            action("a", false),
+            action("b", false),
+            action("c", true),
+            action("d", false),
+            action("e", false),
+        ]);
+        sync(&mut board, &p, 3.0, None);
+        let e = board.tiles.get("e").unwrap().rect();
+        assert_eq!(e.x, x);
+        assert!(e.y >= dock.y + 132.0 + 32.0 + 10.0 + note.h + 16.0, "{e:?}");
+        assert_eq!((e.y - dock.y) % 44.0, 0.0, "{e:?}");
+    }
+
+    #[test]
+    fn sizes_a_place_as_its_pill() {
+        // BTN-006
+        let mut board = BoardState::default();
+        let named = |name: &str| {
+            let mut a = action("a", false);
+            a["name"] = json!(name);
+            project(&[a])
+        };
+        sync(&mut board, &named("Tidy"), 1.0, None);
+        let r = board.tiles.get("a").unwrap().rect();
+        assert_eq!((r.w, r.h), (96.0, 32.0));
+        // Renamed: it grows with its name, up to 240.
+        assert!(sync(&mut board, &named("Sum up the open PRs"), 2.0, None));
+        let r = board.tiles.get("a").unwrap().rect();
+        assert_eq!((r.w, r.h), (19.0 * 7.5 + 44.0, 32.0));
+        sync(&mut board, &named(&"x".repeat(40)), 3.0, None);
+        assert_eq!(board.tiles.get("a").unwrap().rect().w, 240.0);
+        // A last run that ended gives it its line: 52 tall, as wide as the
+        // line up to 280.
+        let tile = board.tiles.get_mut("a").unwrap();
+        tile.last = Some(TileRun {
+            session_id: "s".into(),
+            at: 1.0,
+            due: None,
+            late: None,
+            done_at: Some(2.0),
+            message: Some("Three PRs need a review; two are waiting on CI.".into()),
+            seen: None,
+        });
+        assert!(tile.fit("Tidy up"));
+        assert_eq!((tile.rect().w, tile.rect().h), (280.0, 52.0));
+        // A place saved before pills had a size counts as the smallest pill.
+        let old: BoardTile = serde_json::from_value(json!({ "id": "o", "x": 1, "y": 2, "createdAt": 0 })).unwrap();
+        assert_eq!((old.rect().w, old.rect().h, old.handled), (96.0, 32.0, None));
     }
 
     #[test]
@@ -306,7 +453,7 @@ mod tests {
         ]);
         sync(&mut board, &p, 3.0, Some(("d", 0.0, 0.0)));
         let d = board.tiles.get("d").unwrap().rect();
-        assert!(!crate::geometry::intersects(d, dock_rect(board.archive), 0.0), "{d:?}");
+        assert!(!intersects(d, dock_rect(board.archive), 0.0), "{d:?}");
     }
 
     #[test]
@@ -326,8 +473,8 @@ mod tests {
             w: size.w,
             h: size.h,
         };
-        assert!(!crate::geometry::intersects(run, tile.rect(), 0.0));
-        let gap = (run.x - (tile.x + BoardTile::W))
+        assert!(!intersects(run, tile.rect(), 0.0));
+        let gap = (run.x - (tile.x + tile.rect().w))
             .abs()
             .min((tile.x - (run.x + run.w)).abs());
         assert!(gap <= 2.0 * GAP + 1.0, "beside it: {run:?} {tile:?}");

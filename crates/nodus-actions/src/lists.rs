@@ -106,4 +106,34 @@ impl Actions {
             Ok(set_actions(state, project_id, own))
         })
     }
+
+    /// BTN-005: `actions:copy(projectId, actionId, toProjectId)`: the
+    /// button, put on the other project with a new id, made now. Its name,
+    /// icon, description, prompt and schedule are copied as they are.
+    /// Returns the copy. `Unknown project <id>` for either project, `That
+    /// button no longer exists` when the button has gone.
+    pub fn copy(&self, project_id: &str, action_id: &str, to_project_id: &str) -> Result<ProjectAction, ActionError> {
+        self.copy_at(project_id, action_id, to_project_id, now_ms())
+    }
+
+    /// [`Actions::copy`] at a given time, for tests.
+    pub fn copy_at(
+        &self,
+        project_id: &str,
+        action_id: &str,
+        to_project_id: &str,
+        now: f64,
+    ) -> Result<ProjectAction, ActionError> {
+        self.store.update(|state| {
+            let action = find_action(state.project(project_id)?, action_id).ok_or(ActionError::Gone)?;
+            let copy = ProjectAction {
+                id: uuid::Uuid::new_v4().to_string(),
+                created_at: now,
+                ..action.clone()
+            };
+            let own = state.project(to_project_id)?.actions.clone().unwrap_or_default();
+            set_actions(state, to_project_id, put(own, &copy));
+            Ok(copy)
+        })
+    }
 }

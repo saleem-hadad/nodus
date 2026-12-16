@@ -519,6 +519,14 @@ async fn act_001_015_actions_are_saved_and_removed() {
         .unwrap();
     let own = lists.project.actions.clone().unwrap();
     assert_eq!((own[0].id.as_str(), own[0].name.as_str()), ("a1", "Ship"));
+    // BTN-001: it has a place on the board, with no schedule to handle.
+    let place = |nodus: &Nodus| {
+        nodus
+            .inner
+            .store
+            .read(|state| state.board(&project.id).and_then(|b| b.tiles.get("a1").cloned()))
+    };
+    assert_eq!(place(&world.nodus).expect("a place").handled, None);
     // BTN-002: `global` no longer takes it out of the project.
     let lists = actions
         .save(
@@ -532,6 +540,7 @@ async fn act_001_015_actions_are_saved_and_removed() {
     assert!(own[0].extra.is_empty());
     let lists = actions.remove(&project.id, "a1").await.unwrap();
     assert_eq!(lists.project.actions, None);
+    assert_eq!(place(&world.nodus), None);
     let err = actions.remove("nope", "a1").await.unwrap_err();
     assert_eq!(err.message, "Unknown project nope");
     // ACT-016: the project is checked before anything is drafted.
@@ -619,7 +628,7 @@ async fn sched_020_a_scheduled_action_gets_a_tile_and_runs_once_when_due() {
         "schedule": { "words": "every 2 hours", "every": 120 }
     });
     actions.save(&project.id, &raw).await.unwrap();
-    // SCHED-024: its tile is on the board, handled up to now.
+    // SCHED-024: its place is on the board, handled up to now.
     let tile = |nodus: &Nodus| {
         nodus
             .inner
@@ -628,19 +637,22 @@ async fn sched_020_a_scheduled_action_gets_a_tile_and_runs_once_when_due() {
     };
     let first = tile(&world.nodus).expect("a tile");
     assert!(first.last.is_none());
+    let handled = first.handled.expect("handled");
     // Nothing is due yet.
     world.nodus.run_due_schedules().await;
     assert_eq!(tile(&world.nodus).unwrap(), first);
     // Handled up to a day ago: the latest time missed runs, late, once.
     world.nodus.inner.store.update(|state| {
-        state.board_mut(&project.id).tiles.get_mut("a1").unwrap().handled -= 86_400_000.0;
+        state.board_mut(&project.id).tiles.get_mut("a1").unwrap().handled = Some(handled - 86_400_000.0);
     });
     world.nodus.run_due_schedules().await;
     let ran = tile(&world.nodus).unwrap();
     let last = ran.last.clone().expect("it ran");
     let due = last.due.expect("for a time");
-    assert_eq!(ran.handled, due);
-    assert!(due <= world.nodus.inner.board.now() && due > first.handled - 86_400_000.0);
+    assert_eq!(ran.handled, Some(due));
+    assert!(due <= world.nodus.inner.board.now() && due > handled - 86_400_000.0);
+    // BTN-006: a run that ended gives its pill the last-run line.
+    assert_eq!(ran.rect().h, nodus_domain::PILL_LAST_H);
     // No session host here, so it says why it couldn't start, and a run
     // that didn't start isn't counted (29 USAGE-136).
     assert!(
@@ -650,7 +662,8 @@ async fn sched_020_a_scheduled_action_gets_a_tile_and_runs_once_when_due() {
     assert_eq!(world.tap.take(), []);
     world.nodus.run_due_schedules().await;
     assert_eq!(tile(&world.nodus).unwrap(), ran, "not twice");
-    // SCHED-020: a schedule changed starts from now; taken off, the tile goes.
+    // SCHED-020: a schedule changed starts from now; taken off, the place
+    // stays where it was with its last run, but without `handled` (BTN-001).
     actions
         .save(
             &project.id,
@@ -658,12 +671,139 @@ async fn sched_020_a_scheduled_action_gets_a_tile_and_runs_once_when_due() {
         )
         .await
         .unwrap();
-    assert!(tile(&world.nodus).unwrap().handled > due);
+    assert!(tile(&world.nodus).unwrap().handled.unwrap() > due);
     actions
         .save(&project.id, &json!({ "id": "a1", "name": "PR sweep", "prompt": "p" }))
         .await
         .unwrap();
-    assert!(tile(&world.nodus).is_none());
+    let kept = tile(&world.nodus).expect("the place stays");
+    assert_eq!((kept.x, kept.y, kept.handled), (ran.x, ran.y, None));
+    assert_eq!(kept.last, ran.last);
+    // Nothing runs on its own any more.
+    world.nodus.run_due_schedules().await;
+    assert_eq!(tile(&world.nodus).unwrap(), kept);
+}
+
+/// BTN-001, BTN-004, BTN-007: opening a board whose project has buttons
+/// without places, made before this version or dropped by an older one,
+/// lines them up beside the note pad in their order. Only the scheduled
+/// one's schedule is handled, and taking its schedule off keeps its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn btn_001_004_opening_a_board_gives_every_button_a_place() {
+    let world = world();
+    let project = project(&world).await;
+    let action = |id: &str, schedule: Option<serde_json::Value>| {
+        let mut a = json!({ "id": id, "name": id, "icon": "zap", "description": "", "prompt": "p", "createdAt": 1 });
+        if let Some(s) = schedule {
+            a["schedule"] = s;
+        }
+        serde_json::from_value::<ProjectAction>(a).unwrap()
+    };
+    world.nodus.inner.store.update(|state| {
+        state.project_mut(&project.id).unwrap().actions = Some(vec![
+            action("tidy", None),
+            action("sweep", Some(json!({ "every": 120 }))),
+            action("deploy", None),
+        ]);
+    });
+    let board = world.nodus.board().load(&project.id).await.unwrap();
+    let dock = nodus_board::geometry::dock_rect(board.archive);
+    let x = dock.x + dock.w + 32.0;
+    let places: Vec<(&str, f64, f64, bool)> = board
+        .tiles
+        .iter()
+        .map(|t| (t.id.as_str(), t.x, t.y, t.handled.is_some()))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            ("tidy", x, dock.y, false),
+            ("sweep", x, dock.y + 44.0, true),
+            ("deploy", x, dock.y + 88.0, false),
+        ]
+    );
+    assert!(board.tiles.iter().all(|t| t.rect().h == nodus_domain::PILL_H));
+    // Opened again: they stay put.
+    let again = world.nodus.board().load(&project.id).await.unwrap();
+    assert_eq!(again.tiles, board.tiles);
+    // The schedule taken off: the place stays, without `handled`.
+    world
+        .nodus
+        .actions()
+        .save(&project.id, &json!({ "id": "sweep", "name": "sweep", "prompt": "p" }))
+        .await
+        .unwrap();
+    let after = world.nodus.board().load(&project.id).await.unwrap();
+    let sweep = after.tiles.iter().find(|t| t.id == "sweep").expect("still there");
+    assert_eq!((sweep.x, sweep.y, sweep.handled), (x, dock.y + 44.0, None));
+    assert_eq!(after.tiles.len(), 3);
+}
+
+/// BTN-005: `actions:copy` puts a copy of a button on another project, with
+/// a new id, made now, the same prompt and schedule, handled from now, and
+/// a place beside that board's note pad.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn btn_005_copies_a_button_to_another_project() {
+    let world = world();
+    let shop = project(&world).await;
+    let folder = world.dir.path().join("site");
+    std::fs::create_dir_all(&folder).unwrap();
+    let site = world
+        .nodus
+        .projects()
+        .add(Some(folder.to_string_lossy().into_owned()))
+        .await
+        .unwrap()
+        .unwrap();
+    let actions = world.nodus.actions();
+    let raw = json!({
+        "id": "a1", "name": "PR sweep", "icon": "git-pull-request", "description": "Sum up the PRs",
+        "prompt": "Sum up the PRs.", "schedule": { "words": "every 2 hours", "every": 120, "paused": true }
+    });
+    let saved = actions.save(&shop.id, &raw).await.unwrap();
+    let original = saved.project.actions.unwrap()[0].clone();
+    let before = world.nodus.inner.board.now();
+    let copy = actions.copy(&shop.id, "a1", &site.id).await.unwrap();
+    assert_ne!(copy.id, original.id);
+    assert!(copy.created_at >= before, "made now");
+    assert_eq!(
+        (&copy.name, &copy.icon, &copy.description, &copy.prompt, &copy.schedule),
+        (
+            &original.name,
+            &original.icon,
+            &original.description,
+            &original.prompt,
+            &original.schedule
+        )
+    );
+    // It's the other project's, and the original stays.
+    let own = |id: &str| {
+        world
+            .nodus
+            .inner
+            .store
+            .read(|state| state.project(id).unwrap().actions.clone().unwrap_or_default())
+    };
+    assert_eq!(own(&site.id), std::slice::from_ref(&copy));
+    assert_eq!(own(&shop.id), [original]);
+    // Its place on the other board, beside the note pad, handled from now.
+    let board = world.nodus.board().load(&site.id).await.unwrap();
+    let place = board.tiles.iter().find(|t| t.id == copy.id).expect("a place");
+    let dock = nodus_board::geometry::dock_rect(board.archive);
+    assert_eq!((place.x, place.y), (dock.x + dock.w + 32.0, dock.y));
+    assert!(place.handled.is_some_and(|h| h >= before));
+    assert_eq!(place.last, None);
+    // Errors.
+    let err = actions.copy("nope", "a1", &site.id).await.unwrap_err();
+    assert_eq!(
+        err.ipc_message(),
+        "Error invoking remote method 'actions:copy': Error: Unknown project nope"
+    );
+    let err = actions.copy(&shop.id, "a1", "nope").await.unwrap_err();
+    assert_eq!(err.message, "Unknown project nope");
+    let err = actions.copy(&shop.id, "gone", &site.id).await.unwrap_err();
+    assert_eq!(err.message, "That button no longer exists");
+    assert_eq!(own(&site.id).len(), 1, "nothing more was copied");
 }
 
 /// DOC-001, DOC-004, DOC-005, DOC-006, DOC-027, DOC-050, DOC-053: a doc

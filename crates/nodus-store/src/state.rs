@@ -187,7 +187,8 @@ pub struct BoardState {
     /// Things glued together, oldest first (spec 17). Added after 1.0.14.
     #[serde(default, skip_serializing_if = "Records::is_empty")]
     pub groups: Records<BoardGroup>,
-    /// Scheduled actions' tiles, oldest first (spec 20). Added after 1.0.23.
+    /// Buttons' places, oldest first (BTN-001): scheduled actions' tiles
+    /// (spec 20), added after 1.0.23, and every button's after 1.0.67.
     #[serde(default, skip_serializing_if = "Records::is_empty")]
     pub tiles: Records<BoardTile>,
     /// Goals, oldest first (spec 21). Added after 1.0.24.

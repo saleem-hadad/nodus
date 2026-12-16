@@ -198,8 +198,8 @@ struct View {
     status: Option<SessionStatus>,
 }
 
-/// MOB-203: a doc, goal, scheduled action or consultant, as a plain tile
-/// with its glyph (`tile`) and title, in its place.
+/// MOB-203: a doc, goal, button or consultant, as a plain tile with its
+/// glyph (`tile`) and title, in its place.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Tile {
@@ -407,14 +407,27 @@ pub(crate) fn scene(mut board: BoardSnapshot, now: f64) -> Scene {
             }),
         ));
     }
+    // BTN-061: a button as the plain tile the Mac's board draws in its place
+    // too, titled for whether it's scheduled.
     for tile in &board.tiles {
+        let scheduled = board
+            .project
+            .actions
+            .iter()
+            .flatten()
+            .any(|a| a.id == tile.id && a.schedule.is_some());
         nodes.push((
             0,
             Item::Tile(Tile {
                 id: tile.id.clone(),
                 tile: "schedule",
-                rect: tile.rect(),
-                title: "Scheduled action".into(),
+                rect: Rect {
+                    x: tile.x,
+                    y: tile.y,
+                    w: nodus_domain::BoardTile::W,
+                    h: nodus_domain::BoardTile::H,
+                },
+                title: if scheduled { "Scheduled button" } else { "Button" }.into(),
                 detail: None,
                 session_id: None,
             }),

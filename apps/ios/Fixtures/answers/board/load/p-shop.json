@@ -6,6 +6,27 @@
     "color": "orange",
     "createdAt": 1762678800000,
     "openedAt": 1765270500000,
+    "actions": [
+      {
+        "id": "a-report",
+        "name": "Morning report",
+        "icon": "file-text",
+        "description": "Sum up yesterday's orders",
+        "prompt": "Sum up yesterday's orders in one line.",
+        "createdAt": 1765098000000,
+        "schedule": {
+          "words": "every weekday at 9",
+          "days": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "at": "09:00"
+        }
+      }
+    ],
     "worktrees": true
   },
   "cards": [
@@ -457,6 +478,8 @@
       "id": "a-report",
       "x": 610,
       "y": 1290,
+      "w": 149,
+      "h": 32,
       "handled": 1765098000000,
       "createdAt": 1765098000000
     }

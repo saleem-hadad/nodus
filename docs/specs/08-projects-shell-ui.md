@@ -313,7 +313,7 @@ CSS keyword easings used in this domain: `ease` = `cubic-bezier(0.25, 0.1, 0.25,
 - **UI-075 Git result.** A git read that fails yields "no repository" (null); a result is applied only if that board is still open and it differs (deep-equal) from the current value.
 - **UI-076 Terminal vs preview.** Opening a terminal modal closes the transcript preview; opening a preview closes the terminal modal and records its search (or none).
 - **UI-077 Agents and diff flags.** Opening the agent viewer records the session and optional agent; opening/closing the diff modal sets its flag.
-- **UI-078 Action lists.** Saving or removing an action replaces the project's entry in the project list, the open board's project when it is that project, and the global action list, with what the core returns.
+- **UI-078 Action lists.** Saving or removing an action replaces the project's entry in the project list, the open board's project when it is that project, and the global action list, with what the core returns. Changed after 1.0.67: see BTN-002.
 - **UI-079 Optimistic settings.** Updating settings merges the change into the loaded settings at once (if loaded), sends it to the core, and then replaces the settings with the core's returned copy.
 - **UI-080 Settings survive navigation.** The Settings dialog stays open across navigation; only show card (UI-045), its close button, Escape, a backdrop press and ⌘W close it.
 - **UI-081 Duration format.** A duration is rounded to whole seconds (minimum 0): under 60s → `42s`; under 60 minutes → `4m 12s` when minutes < 10 and seconds ≠ 0, else `12m`; otherwise `1h 5m`.

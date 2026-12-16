@@ -24,7 +24,7 @@ Sources:
 - **SCHED-004** Days with no time run at 9:00. Words that say nothing about when (`review the PRs`) are no schedule.
 - **SCHED-005** A schedule with an `every` has no `at`, and the other way round.
 - **SCHED-006** A schedule is said back as `Weekdays at 9:00`, `Every day at 17:30`, `Weekends at 10:00`, `Mondays at 9:00`, `Mon, Wed and Fri at 9:00`, `Every 2 hours`, `Every hour on weekdays`, `Every 90 minutes on Fridays`. Times are `H:MM`. What it says reads back as the same schedule.
-- **SCHED-007** A global action has no schedule: saving one global drops it. A scheduled action belongs to one project's board.
+- **SCHED-007** A global action has no schedule: saving one global drops it. A scheduled action belongs to one project's board. Changed after 1.0.67: see BTN-002.
 - **SCHED-008** The drafter's answer has a `when` too (`"when":{"type":"string"}`, required): the words for when the action should also run on its own if the user's description says so (`every weekday at 9`), else empty, and never in the name or the prompt. The system prompt says so in one more bullet after `prompt`. A `when` that reads as a schedule turns the dialog's schedule on, unless the action is global.
 
 ## When it runs
@@ -41,8 +41,8 @@ Sources:
 
 ## Tiles
 
-- **SCHED-024** A project's board has a tile for each of its scheduled actions and no others (`tiles` in `state.json`, keyed by the action's id, a lenient record map as shapes are, left out while empty). Saving an action, and opening the board, bring them in line: one with a new schedule gets a tile, one whose schedule is taken off (or that is deleted, or turned global) loses it. A schedule that was changed or resumed is handled from now (SCHED-020), so it doesn't run for a time that passed while it was different or paused. The board is told it changed.
-- **SCHED-025** A new tile goes beside the rightmost card, else right of the dock, in the nearest free spot (`findSpotBeside`, `findFreeSpot`). Tiles are obstacles for notes, views and drawings placed from then on (NOTE-005).
+- **SCHED-024** A project's board has a tile for each of its scheduled actions and no others (`tiles` in `state.json`, keyed by the action's id, a lenient record map as shapes are, left out while empty). Saving an action, and opening the board, bring them in line: one with a new schedule gets a tile, one whose schedule is taken off (or that is deleted, or turned global) loses it. A schedule that was changed or resumed is handled from now (SCHED-020), so it doesn't run for a time that passed while it was different or paused. The board is told it changed. Changed after 1.0.67: see BTN-001, BTN-006, BTN-007.
+- **SCHED-025** A new tile goes beside the rightmost card, else right of the dock, in the nearest free spot (`findSpotBeside`, `findFreeSpot`). Tiles are obstacles for notes, views and drawings placed from then on (NOTE-005). Changed after 1.0.67: see BTN-004, BTN-006.
 - **SCHED-026** A run of a scheduled action, by its schedule or its button, comes out beside its tile, clear of the board's things, and, unlike other runs (ACT-032), it's drawn on the board as a card while it runs. Taking it over makes it an ordinary card (ACT-043) that stays where it is.
 - **SCHED-030** A tile is 288×136 board units, a rounded panel (radius 12) on `bg-elevated` with the small card shadow, an accent ring while selected or dragged. Top: a 22-unit clock whose ring fills toward the next run, the action's name (14, semibold), its schedule said back (12, secondary) and a state line (12, tertiary). Under a hairline: its last run.
 - **SCHED-031** The state line: `Running now` (with the run's status dot) while a run of it is on the board, `Paused`, or `Next in 2h 14m` within six hours, else `Next at 17:00` later today, `Next tomorrow at 9:00`, `Next Tue at 9:00`.

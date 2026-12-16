@@ -228,7 +228,8 @@ impl Board {
             // deleted, a card dropped) go too.
             crate::shapes::prune_links(board);
             crate::frames::prune_groups(board);
-            // SCHED-024: and the tiles follow the project's scheduled actions.
+            // BTN-001, BTN-004: and each of the project's buttons has a
+            // place, those without one lined up beside the note pad.
             crate::tiles::sync(board, project, now, None);
             // CONS-050: and consultants' cards the data folder's consultants.
             let consultants = self.sync_consultant_cards(project_id, board);

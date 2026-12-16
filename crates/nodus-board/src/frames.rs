@@ -17,9 +17,10 @@ use crate::geometry::{
 use crate::notes::obstacles;
 use crate::shapes::holds;
 
-/// What a group can hold: anything on the board but a rail (RAIL-020).
+/// What a group can hold: anything on the board but a rail (RAIL-020),
+/// and a button's pill, which links don't hold (BTN-025).
 fn groupable(board: &BoardState, id: &str) -> bool {
-    holds(board, id) && !board.rails.contains_key(id)
+    (holds(board, id) || board.tiles.contains_key(id)) && !board.rails.contains_key(id)
 }
 
 /// A frame's header strip, its handle, and the room left round what it holds.
@@ -687,6 +688,20 @@ mod tests {
         assert_eq!(members(&b, "g"), None);
         assert_eq!(members(&b, "h"), None);
         assert_eq!(members(&b, "i"), Some(vec!["b".into(), "d".into()]));
+    }
+
+    #[test]
+    fn btn_025_a_group_glues_a_button_that_links_dont_hold() {
+        let mut b = board(&["a"]);
+        let tile = serde_json::from_value(serde_json::json!({ "id": "btn", "x": 0, "y": 0, "createdAt": 0 })).unwrap();
+        b.tiles.insert("btn".into(), tile);
+        save_groups(&mut b, &[group("g", &["a", "btn"])], 1.0);
+        assert_eq!(members(&b, "g"), Some(vec!["a".into(), "btn".into()]));
+        assert!(!holds(&b, "btn"), "links don't hold a pill");
+        // Its button deleted, it leaves the group, which goes.
+        b.tiles.shift_remove("btn");
+        prune_groups(&mut b);
+        assert!(b.groups.is_empty());
     }
 
     #[test]

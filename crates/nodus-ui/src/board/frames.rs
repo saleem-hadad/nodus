@@ -32,20 +32,19 @@ const CORNER_PX: f32 = 16.0;
 type Zone = (ResizeEdges, (f32, f32, f32, f32), CursorStyle);
 
 /// GROUP-002: what can be glued into a group or framed: an active card, a
-/// note on the board, a view, a shape or a doc (DOC-023), drawn.
+/// note on the board, a view, a shape, a doc (DOC-023) or a button's pill
+/// (BTN-025), drawn.
 pub(crate) fn groupable(n: &FlowNode) -> bool {
     !n.hidden
         && match n.kind {
             NodeKind::Card { stack, .. } => stack.is_none(),
             NodeKind::Note { index } => index.is_some(),
-            NodeKind::View { .. } | NodeKind::Shape { .. } | NodeKind::Doc { .. } => true,
-            // SCHED-033: a tile stays where it is put. RAIL-020: a rail
-            // isn't glued into groups (a frame holds it, `frameable`), nor
-            // a loose ticket put in either yet.
+            NodeKind::View { .. } | NodeKind::Shape { .. } | NodeKind::Doc { .. } | NodeKind::Tile { .. } => true,
+            // RAIL-020: a rail isn't glued into groups (a frame holds it,
+            // `frameable`), nor a loose ticket put in either yet.
             NodeKind::Archive { .. }
             | NodeKind::Pad
             | NodeKind::Section { .. }
-            | NodeKind::Tile { .. }
             | NodeKind::Goal { .. }
             | NodeKind::Rail { .. }
             | NodeKind::Ticket { .. }

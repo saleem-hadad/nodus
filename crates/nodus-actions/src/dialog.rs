@@ -171,13 +171,13 @@ impl ActionDialog {
         d
     }
 
-    /// ACT-068.
+    /// ACT-068, BTN-003: a button's, as the app calls them.
     pub fn title(&self) -> &'static str {
         match (self.automation, self.action.is_some()) {
             (true, true) => "Edit automation",
             (true, false) => "New automation",
-            (false, true) => "Edit action",
-            (false, false) => "New action",
+            (false, true) => "Edit button",
+            (false, false) => "New button",
         }
     }
 
@@ -529,7 +529,7 @@ mod tests {
     fn starts_where_the_action_is() {
         let new = ActionDialog::new(None);
         assert_eq!((new.step, new.icon.as_str()), (Step::Describe, "zap"));
-        assert_eq!(new.title(), "New action");
+        assert_eq!(new.title(), "New button");
         assert_eq!(
             new.subtitle(),
             "Say what the button should do. Claude writes the prompt each press runs."
@@ -537,7 +537,7 @@ mod tests {
         assert_eq!(new.back_button(), None);
         let edit = ActionDialog::new(Some(existing()));
         assert_eq!(edit.step, Step::Review);
-        assert_eq!(edit.title(), "Edit action");
+        assert_eq!(edit.title(), "Edit button");
         // A stored icon that isn't one of the 26 highlights none.
         assert_eq!(edit.icon, "zap");
         let mut odd = existing();

@@ -482,14 +482,14 @@ fn measure(
 impl Render for ActionRail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.tell_overlay(cx);
-        // SCHED-035, SCHED-045: a tile asked to edit its automation, or the
-        // title bar or the board's menu for a new one.
+        // BTN-040, SCHED-045: a pill asked to edit its button, or the title
+        // bar or the board's menu for a new automation.
         if let Some(request) = self.state.read(cx).action_request.clone() {
             self.state.update(cx, |s, _| s.action_request = None);
             match request {
-                crate::state::ActionRequest::EditAutomation(id) => {
+                crate::state::ActionRequest::EditButton(id) => {
                     if let Some(action) = self.blocks(cx).into_iter().flatten().find(|a| a.id == id) {
-                        self.edit(Some(action), true, None, window, cx);
+                        self.edit(Some(action), false, None, window, cx);
                     }
                 }
                 crate::state::ActionRequest::NewAutomation(at) => self.edit(None, true, at, window, cx),

@@ -73,6 +73,10 @@ pub fn sync(board: &mut BoardState, project: &Project, now: f64, at: Option<(&st
     let before = board.tiles.values().count();
     board.tiles.retain(|t| actions.iter().any(|a| a.id == t.id));
     let mut changed = board.tiles.values().count() != before;
+    // GROUP-032: a button that went leaves its group (BTN-025).
+    if changed {
+        crate::frames::prune_groups(board);
+    }
     for action in actions {
         let id = action.id.as_str();
         let scheduled = action.schedule.is_some();
@@ -178,7 +182,39 @@ impl Board {
         });
     }
 
-    /// `board:move-tile`: a tile dragged to a new spot (SCHED-033).
+    /// BTN-026: a button ⌘Z brought back gets its place as it was: where it
+    /// was, its last run and when it was made. Its schedule, when it has
+    /// one, is handled from now, as a new one's is.
+    pub fn put_back_tile(&self, project_id: &str, back: &BoardTile) {
+        if !back.x.is_finite() || !back.y.is_finite() {
+            return;
+        }
+        let changed = self.store.update(|state| {
+            let name = state
+                .project(project_id)
+                .ok()
+                .and_then(|p| crate::runs::find_action(p, &back.id))
+                .map(|a| a.name.clone());
+            let Some(tile) = state.board_mut(project_id).tiles.get_mut(&back.id) else {
+                return false;
+            };
+            tile.x = nodus_domain::js::round(back.x);
+            tile.y = nodus_domain::js::round(back.y);
+            tile.last.clone_from(&back.last);
+            tile.created_at = back.created_at;
+            if let Some(name) = name {
+                tile.fit(&name);
+            }
+            true
+        });
+        if changed {
+            self.events.emit(Event::BoardChanged {
+                project_id: project_id.to_owned(),
+            });
+        }
+    }
+
+    /// `board:move-tile`: a pill dragged to a new spot (BTN-025).
     pub fn move_tile(&self, project_id: &str, id: &str, x: f64, y: f64) {
         if !x.is_finite() || !y.is_finite() {
             return;

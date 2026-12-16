@@ -10,13 +10,15 @@
 //! each thing goes back, so what a session, or someone else on a server
 //! board, changed in the meantime is left alone (BOARD-193). What a
 //! session's board tools change in one turn is one step too (BOARD-196,
-//! BOARD-197): [`BoardHistory::commit_turn`].
+//! BOARD-197): [`BoardHistory::commit_turn`]. Making and deleting a button
+//! change the project's actions, not only the board, so they're steps of
+//! their own ([`Button`], BTN-026).
 
 use std::collections::HashMap;
 
 use nodus_domain::{
     BoardDoc, BoardGoal, BoardGroup, BoardLink, BoardNode, BoardNote, BoardRail, BoardSection, BoardShape,
-    BoardSnapshot, BoardTicket, BoardTile, BoardView, ConsultantCard, InkStroke, Rect,
+    BoardSnapshot, BoardTicket, BoardTile, BoardView, ConsultantCard, InkStroke, ProjectAction, Rect,
 };
 use nodus_store::BoardState;
 use serde::de::DeserializeOwned;
@@ -56,6 +58,54 @@ things!(
     ConsultantCard => id,
 );
 
+/// A button as a step keeps it (BTN-026): its action and its place, which
+/// come and go together. Moving one is its place's edit (`Change::tiles`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Button {
+    pub action: ProjectAction,
+    pub tile: BoardTile,
+}
+
+impl Thing for Button {
+    fn key(&self) -> &str {
+        &self.action.id
+    }
+}
+
+impl Button {
+    /// The button `id` on a board, with its place; none when it has no
+    /// place yet.
+    pub fn of(board: &BoardSnapshot, id: &str) -> Option<Self> {
+        let action = board.project.actions.iter().flatten().find(|a| a.id == id)?;
+        let tile = board.tiles.iter().find(|t| t.id == id)?;
+        Some(Self {
+            action: action.clone(),
+            tile: tile.clone(),
+        })
+    }
+
+    /// Every button on a board that has a place.
+    pub fn all(board: &BoardSnapshot) -> Vec<Self> {
+        board
+            .project
+            .actions
+            .iter()
+            .flatten()
+            .filter_map(|a| Self::of(board, &a.id))
+            .collect()
+    }
+
+    /// What `actions:save` is sent to bring it back: the action, with its
+    /// place as it was (`tile`).
+    pub fn raw(&self) -> Value {
+        let mut raw = serde_json::to_value(&self.action).unwrap_or(Value::Null);
+        if let (Some(o), Ok(tile)) = (raw.as_object_mut(), serde_json::to_value(&self.tile)) {
+            o.insert("tile".into(), tile);
+        }
+        raw
+    }
+}
+
 /// A thing as a change found it, and as it left it: none where it wasn't,
 /// or went.
 pub type Edit<T> = (Option<T>, Option<T>);
@@ -83,6 +133,9 @@ pub struct Change {
     pub goals: Vec<Edit<BoardGoal>>,
     pub rails: Vec<Edit<BoardRail>>,
     pub consultants: Vec<Edit<ConsultantCard>>,
+    /// Buttons made or deleted (BTN-026), which no snapshot of the board
+    /// shows: they're committed as they're made or deleted.
+    pub buttons: Vec<Edit<Button>>,
     /// The archive frame, moved: where it was, and where it went.
     pub archive: Option<(Rect, Rect)>,
 }
@@ -237,6 +290,7 @@ impl Change {
             && self.goals.is_empty()
             && self.rails.is_empty()
             && self.consultants.is_empty()
+            && self.buttons.is_empty()
             && self.archive.is_none()
     }
 
@@ -256,6 +310,7 @@ impl Change {
             goals: reverse(&self.goals),
             rails: reverse(&self.rails),
             consultants: reverse(&self.consultants),
+            buttons: reverse(&self.buttons),
             archive: self.archive.map(|(a, b)| (b, a)),
         }
     }
@@ -276,6 +331,7 @@ impl Change {
         join(&mut self.goals, later.goals);
         join(&mut self.rails, later.rails);
         join(&mut self.consultants, later.consultants);
+        join(&mut self.buttons, later.buttons);
         self.archive = match (self.archive, later.archive) {
             (Some((from, _)), Some((_, to))) => Some((from, to)).filter(|(a, b)| a != b),
             (a, b) => a.or(b),
@@ -298,6 +354,40 @@ impl Change {
         self
     }
 
+    /// BTN-026: a button made (`None` → it) or deleted (it → `None`).
+    pub fn button(&mut self, before: Option<Button>, after: Option<Button>) -> &mut Self {
+        keep(&mut self.buttons, before, after);
+        self
+    }
+
+    /// BTN-026: the buttons `ids` deleted from `board`, and the groups they
+    /// leave (GROUP-032), so taking it back brings them back into them.
+    pub fn buttons_deleted(board: &BoardSnapshot, ids: &[String]) -> Self {
+        let mut change = Self::default();
+        for id in ids {
+            change.button(Button::of(board, id), None);
+        }
+        let gone: Vec<&str> = change.buttons.iter().filter_map(edit_key).collect();
+        for group in board
+            .groups
+            .iter()
+            .filter(|g| g.members.iter().any(|m| gone.contains(&m.as_str())))
+        {
+            let members: Vec<String> = group
+                .members
+                .iter()
+                .filter(|m| !gone.contains(&m.as_str()))
+                .cloned()
+                .collect();
+            let left = (members.len() >= 2).then(|| BoardGroup {
+                members,
+                ..group.clone()
+            });
+            keep(&mut change.groups, Some(group.clone()), left);
+        }
+        change
+    }
+
     /// What the user changed on the board from `before` to `after`, two
     /// snapshots of it taken around one of their gestures (BOARD-191). Ink
     /// is left out: the ink tools keep their own. Cards only moved,
@@ -305,7 +395,8 @@ impl Change {
     /// views and docs moved, resized, renamed or taken off the board; loose
     /// tickets moved about the board; tiles, goals and consultants' cards
     /// moved, and rails moved, resized or renamed. What came onto the
-    /// board in those, or went from it otherwise, isn't kept.
+    /// board in those, or went from it otherwise, isn't kept: a button
+    /// made or deleted is its own step ([`Change::button`]).
     pub fn between(before: &BoardSnapshot, after: &BoardSnapshot) -> Self {
         Self {
             shapes: differ(&before.shapes, &after.shapes, always),
@@ -334,6 +425,7 @@ impl Change {
             consultants: differ(&before.consultants, &after.consultants, |b, a| {
                 changed(b, a, |c: &ConsultantCard| (c.x, c.y))
             }),
+            buttons: Vec::new(),
             archive: (before.archive != after.archive).then_some((before.archive, after.archive)),
         }
     }
@@ -409,6 +501,7 @@ impl Change {
             goals: settle(&self.goals, &board.goals),
             rails: settle(&self.rails, &board.rails),
             consultants: settle(&self.consultants, &board.consultants),
+            buttons: settle(&self.buttons, &Button::all(board)),
             archive: self
                 .archive
                 .map(|(_, to)| (board.archive, to))

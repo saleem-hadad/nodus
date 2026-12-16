@@ -42,6 +42,13 @@ pub(crate) fn distance(a: GPoint<Pixels>, b: GPoint<Pixels>) -> f32 {
     (dx * dx + dy * dy).sqrt()
 }
 
+/// BOARD-186: whether the pointer, pressed at `start`, has gone past the
+/// drag tolerance at `at`: a press on a node drags it then, and its click
+/// (a pill's press, BTN-020) is off.
+pub(crate) fn drags(start: GPoint<Pixels>, at: GPoint<Pixels>) -> bool {
+    distance(start, at) > DRAG_THRESHOLD
+}
+
 /// What is over the board when a key or a menu command comes: the session
 /// window (`modal`), the transcript preview, the agents viewer, the diff, one
 /// of the board's overlays, or a field (a terminal too) with the keyboard.
@@ -337,7 +344,7 @@ impl BoardCanvas {
                 cx.notify();
             }
             Gesture::PanePress { start, .. } => {
-                if distance(start, e.position) > DRAG_THRESHOLD {
+                if drags(start, e.position) {
                     self.ring_disarm();
                     self.start_marquee(start, e.position, cx);
                 }
@@ -358,14 +365,14 @@ impl BoardCanvas {
                 multi,
                 ..
             } => {
-                let d = distance(start, e.position);
-                if d > DRAG_THRESHOLD
+                let dragged = drags(start, e.position);
+                if dragged
                     && !moved
                     && let Gesture::Press { moved, .. } = &mut self.gesture
                 {
                     *moved = true;
                 }
-                if d > DRAG_THRESHOLD && handle {
+                if dragged && handle {
                     let draggable = node
                         .as_deref()
                         .is_none_or(|id| self.node(id).is_some_and(|n| n.draggable));
@@ -499,6 +506,12 @@ impl BoardCanvas {
             self.close_menu(cx);
             return;
         }
+        // BTN-020: on a pill, it presses the button (a double-click is two
+        // presses); one that adds to the selection only selects.
+        if let NodeKind::Tile { .. } = node.kind {
+            self.press_tile(id, modifier || multi, cx);
+            return;
+        }
         // DOC-024: a click on a doc's card opens it; on an open doc's title
         // bar, it takes the keyboard (as BOARD-042 has a card's terminal).
         if let NodeKind::Doc { .. } = node.kind {
@@ -578,8 +591,6 @@ impl BoardCanvas {
                     self.set_renaming(Some(id.to_owned()), cx);
                 }
             }
-            // SCHED-036: a double-click opens a tile's last run.
-            NodeKind::Tile { .. } => self.open_tile(id, cx),
             // GOAL-034: a double-click opens a goal's session.
             NodeKind::Goal { .. } => self.open_goal(id, cx),
             // CONS-056: a double-click opens a consultant's brain.
@@ -1241,14 +1252,12 @@ impl BoardCanvas {
                 bounced.push((n.id.clone(), Point { x: shape.x, y: shape.y }));
             }
         }
-        // SCHED-033: a tile dropped on the archive or the pad goes back.
+        // BTN-025: a pill dropped on the archive or the pad goes back.
         for n in &moved_tiles {
             let NodeKind::Tile { index } = n.kind else { continue };
             let Some(tile) = board.tiles.get(index) else { continue };
-            let size = nodus_board::geometry::Size {
-                w: nodus_domain::BoardTile::W,
-                h: nodus_domain::BoardTile::H,
-            };
+            let room = tile.rect();
+            let size = nodus_board::geometry::Size { w: room.w, h: room.h };
             if is_in_archive(n.position, zone, size) || is_on_pad(n.position, pad, size) {
                 bounced.push((n.id.clone(), Point { x: tile.x, y: tile.y }));
             }
@@ -1653,13 +1662,15 @@ impl BoardCanvas {
         let doc_sel = self.selected_docs();
         let ticket_sel = self.selected_tickets();
         let rail_sel = self.selected_ids(|k| matches!(k, NodeKind::Rail { .. }));
+        let tile_sel = self.selected_tiles();
         let any = !sel.is_empty()
             || !note_sel.is_empty()
             || !view_sel.is_empty()
             || !shape_sel.is_empty()
             || !doc_sel.is_empty()
             || !ticket_sel.is_empty()
-            || !rail_sel.is_empty();
+            || !rail_sel.is_empty()
+            || !tile_sel.is_empty();
         let plain = !m.platform && !m.control && !m.alt;
         match key.as_str() {
             // BOARD-160.
@@ -1741,6 +1752,11 @@ impl BoardCanvas {
                                 // TICKET-031: as `Delete ticket` takes them.
                                 if !ticket_sel.is_empty() {
                                     c.delete_tickets(&ticket_sel, cx);
+                                }
+                                // BTN-027: buttons go without asking; ⌘Z
+                                // brings them back (BTN-026).
+                                if !tile_sel.is_empty() && !c.read_only() {
+                                    c.delete_tiles(&tile_sel, cx);
                                 }
                             },
                             cx,

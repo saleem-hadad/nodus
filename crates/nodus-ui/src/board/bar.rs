@@ -229,7 +229,8 @@ fn first_prompt(
 
 /// ASK-020: a thing the selection bar is over when it's selected: a card
 /// (archived ones in the open stack too), a note, view, shape or picture,
-/// doc, rail or loose ticket; not a frame, tile, goal or consultant.
+/// doc, rail or loose ticket; not a frame, button's pill, goal or
+/// consultant.
 fn pickable(n: &FlowNode) -> bool {
     n.selected
         && !n.hidden
@@ -1232,15 +1233,15 @@ mod tests {
 
     #[test]
     fn ask_020_nothing_picked_no_bar() {
-        let tile = node("t", NodeKind::Tile { index: 0 }, (0.0, 0.0, 200.0, 100.0), true);
+        let pill = node("t", NodeKind::Tile { index: 0 }, (0.0, 0.0, 96.0, 32.0), true);
         let pad = node("p", NodeKind::Note { index: None }, (0.0, 0.0, 216.0, 216.0), true);
         let mut hidden = note("h", 0.0, 0.0, true);
         hidden.hidden = true;
         assert_eq!(picked_box(&[note("a", 0.0, 0.0, false)], None), None);
         assert_eq!(
-            picked_box(&[tile, pad, hidden], None),
+            picked_box(&[pill, pad, hidden], None),
             None,
-            "a tile, the pad, a hidden note"
+            "a button's pill, the pad, a hidden note"
         );
     }
 

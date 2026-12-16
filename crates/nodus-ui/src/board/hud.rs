@@ -542,7 +542,18 @@ fn paint_minimap(
                 }
             }
         };
-        let b = quad(n.rect());
+        // BTN-010: a button is its pill, without its last-run line.
+        let (b, radius) = match n.kind {
+            NodeKind::Tile { .. } => {
+                let r = n.rect();
+                let pill = Rect {
+                    h: r.h.min(nodus_domain::PILL_H),
+                    ..r
+                };
+                (quad(pill), px((pill.h / 2.0 * s) as f32))
+            }
+            _ => (quad(n.rect()), radius),
+        };
         let mut q = fill(b, fill_color).corner_radii(radius);
         if let Some(stroke) = stroke {
             q = q.border_widths(px((3.0 * s) as f32)).border_color(stroke);

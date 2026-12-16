@@ -326,9 +326,12 @@ pub struct BoardCanvas {
     pub(crate) stack_scroll_timer: Option<Task<()>>,
     pub(crate) flights: HashMap<String, scene::Flight>,
     flight_timer: Option<Task<()>>,
-    /// SCHED-032: redraws the board now and then while it has tiles, so their
-    /// rings and `Next in …` keep up with the clock.
+    /// SCHED-032, BTN-011: redraws the board now and then while it has
+    /// buttons, so scheduled ones' rings and next runs keep up with the clock.
     pub(crate) tile_tick: Option<Task<()>>,
+    /// BTN-020: the buttons whose run is being started, which a second
+    /// press doesn't start again.
+    pub(crate) runs_starting: HashSet<String>,
     /// SCHED-048: a node to show once it's on the board, and when that was asked.
     show_when_there: Option<(String, Instant)>,
     /// CHAT-054: the sessions a fork is being started from.
@@ -478,6 +481,7 @@ impl BoardCanvas {
             flights: HashMap::new(),
             flight_timer: None,
             tile_tick: None,
+            runs_starting: HashSet::new(),
             show_when_there: None,
             forking: HashSet::new(),
             draft_id: uuid::Uuid::new_v4().to_string(),

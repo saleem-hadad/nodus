@@ -684,6 +684,67 @@ async fn sched_020_a_scheduled_action_gets_a_tile_and_runs_once_when_due() {
     assert_eq!(tile(&world.nodus).unwrap(), kept);
 }
 
+/// BTN-026: ⌘Z after deleting a button saves it again with its place as
+/// it was (`tile`): it comes back where it was, with its prompt, schedule
+/// and last run, and its schedule handled from now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn btn_026_a_deleted_button_comes_back_with_its_place() {
+    let world = world();
+    let project = project(&world).await;
+    let actions = world.nodus.actions();
+    let raw = json!({
+        "id": "a1", "name": "PR sweep", "icon": "zap", "prompt": "Sum up the open PRs",
+        "schedule": { "words": "every weekday at 9", "days": [1, 2, 3, 4, 5], "at": "09:00" }
+    });
+    actions.save(&project.id, &raw).await.unwrap();
+    let tile = |nodus: &Nodus| {
+        nodus
+            .inner
+            .store
+            .read(|state| state.board(&project.id).and_then(|b| b.tiles.get("a1").cloned()))
+    };
+    // Moved, and run once.
+    world.nodus.inner.board.move_tile(&project.id, "a1", 1200.0, -300.0);
+    world.nodus.inner.store.update(|state| {
+        let tile = state.board_mut(&project.id).tiles.get_mut("a1").unwrap();
+        tile.last = Some(nodus_domain::TileRun {
+            session_id: "s1".into(),
+            at: 5.0,
+            due: Some(4.0),
+            late: None,
+            done_at: Some(9.0),
+            message: Some("3 PRs wait for review".into()),
+            seen: None,
+        });
+        tile.fit("PR sweep");
+    });
+    let was = tile(&world.nodus).unwrap();
+    let action = world
+        .nodus
+        .inner
+        .store
+        .read(|state| state.project(&project.id).unwrap().actions.clone().unwrap()[0].clone());
+    actions.remove(&project.id, "a1").await.unwrap();
+    assert_eq!(tile(&world.nodus), None);
+    let button = nodus_board::drawing::Button {
+        action: action.clone(),
+        tile: was.clone(),
+    };
+    let lists = actions.save(&project.id, &button.raw()).await.unwrap();
+    let back = lists.project.actions.unwrap();
+    assert_eq!(back.len(), 1);
+    assert_eq!(
+        (back[0].id.as_str(), back[0].prompt.as_str()),
+        ("a1", "Sum up the open PRs")
+    );
+    assert_eq!(back[0].schedule, action.schedule);
+    assert!(back[0].extra.is_empty(), "the place isn't kept on the action");
+    let now = tile(&world.nodus).expect("its place");
+    assert_eq!((now.x, now.y, now.w, now.h), (was.x, was.y, was.w, was.h));
+    assert_eq!((&now.last, now.created_at), (&was.last, was.created_at));
+    assert!(now.handled.unwrap() >= was.handled.unwrap());
+}
+
 /// BTN-001, BTN-004, BTN-007: opening a board whose project has buttons
 /// without places, made before this version or dropped by an older one,
 /// lines them up beside the note pad in their order. Only the scheduled

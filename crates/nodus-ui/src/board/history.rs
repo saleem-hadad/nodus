@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, Context};
 use nodus_board::docs::DocPatch;
-use nodus_board::drawing::{Change, Edit, Step, rebase_ink};
+use nodus_board::drawing::{Button, Change, Edit, Step, rebase_ink};
 use nodus_board::geometry::{EXPANDED_H, EXPANDED_W, Point, VIEW_H, VIEW_W};
 use nodus_board::rails::RailPatch;
 use nodus_board::rails::setup::{rail_patch, settle_step};
@@ -91,7 +91,7 @@ fn doc_patch(now: &BoardDoc, next: &BoardDoc) -> DocPatch {
 
 impl BoardCanvas {
     /// The board as the store has it, while it's this one.
-    fn stored<'a>(&self, cx: &'a App) -> Option<&'a BoardSnapshot> {
+    pub(super) fn stored<'a>(&self, cx: &'a App) -> Option<&'a BoardSnapshot> {
         self.state
             .read(cx)
             .board
@@ -331,9 +331,10 @@ impl BoardCanvas {
     /// BOARD-194: a change settled on the board as it is (each thing from
     /// how it is now to how it's to be) made at once, and saved, each kind
     /// as the user's own gesture saves it. Views, docs and rails coming
-    /// back come from the core (VIEW-181, DOC-139, 23 RAIL-186); the links
-    /// and groups that hold them wait for them, since the core keeps none
-    /// to things not there.
+    /// back come from the core (VIEW-181, DOC-139, 23 RAIL-186), and
+    /// buttons are saved again with their places (BTN-026); the links and
+    /// groups that hold them wait for them, since the core keeps none to
+    /// things not there.
     fn put_change(&mut self, mut change: Change, cx: &mut Context<'_, Self>) {
         let views: Vec<String> = change
             .views
@@ -359,7 +360,15 @@ impl BoardCanvas {
                 _ => None,
             })
             .collect();
-        if views.is_empty() && docs.is_empty() && rails.is_empty() {
+        let buttons: Vec<Button> = change
+            .buttons
+            .iter()
+            .filter_map(|edit| match edit {
+                (None, Some(button)) => Some(button.clone()),
+                _ => None,
+            })
+            .collect();
+        if views.is_empty() && docs.is_empty() && rails.is_empty() && buttons.is_empty() {
             self.put_now(&change, cx);
             return;
         }
@@ -392,7 +401,20 @@ impl BoardCanvas {
                     crate::board::on_core(&rt, async move { nodus.rails().restore(&project_id, &rail).await }).await,
                 );
             }
+            let mut back_buttons = Vec::new();
+            for button in buttons {
+                let (nodus, project_id, raw) = (nodus.clone(), project_id.clone(), button.raw());
+                back_buttons.push(
+                    crate::board::on_core(&rt, async move { nodus.actions().save(&project_id, &raw).await }).await,
+                );
+            }
             let _ = this.update(cx, |c, cx| {
+                for back in back_buttons {
+                    match back {
+                        Ok(lists) => c.state.update(cx, |s, cx| crate::actions::set_actions(s, lists, cx)),
+                        Err(err) => c.show_toast(format!("Couldn’t bring the button back: {}", err.ipc_message()), cx),
+                    }
+                }
                 for back in back_rails {
                     if let Err(err) = back {
                         c.show_toast(format!("Couldn’t bring the rail back: {}", err.ipc_message()), cx);
@@ -473,6 +495,19 @@ impl BoardCanvas {
             if let Some((_, to)) = change.archive {
                 s.set_archive(to, cx);
             }
+            // BTN-026: buttons coming back show at once (`put_change` saves
+            // them); those the step takes off go.
+            let (back, gone) = split(&change.buttons, |b| b.action.id.clone());
+            let back: Vec<Button> = back
+                .into_iter()
+                .filter(|b| {
+                    !s.board
+                        .as_ref()
+                        .is_some_and(|board| board.tiles.iter().any(|t| t.id == b.tile.id))
+                })
+                .collect();
+            s.show_buttons(&back, cx);
+            s.remove_buttons(gone, cx);
         });
         let shapes = Change {
             shapes: change.shapes.clone(),

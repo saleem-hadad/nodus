@@ -409,6 +409,53 @@ impl AppState {
         .detach();
     }
 
+    /// BTN-026: buttons deleted: off the board at once, then out of their
+    /// project (`actions:remove`), each place with it. A run already going
+    /// keeps going.
+    pub fn remove_buttons(&mut self, ids: Vec<String>, cx: &mut Context<'_, Self>) {
+        let Some(board) = self.board.as_mut() else { return };
+        if ids.is_empty() {
+            return;
+        }
+        board.tiles.retain(|t| !ids.contains(&t.id));
+        if let Some(actions) = board.project.actions.as_mut() {
+            actions.retain(|a| !ids.contains(&a.id));
+        }
+        let project_id = board.project.id.clone();
+        cx.notify();
+        let nodus = self.nodus.clone();
+        let rt = crate::board::core_rt(cx);
+        cx.spawn(async move |this, cx| {
+            let mut left = None;
+            for id in ids {
+                let (nodus, project_id) = (nodus.clone(), project_id.clone());
+                let removed =
+                    crate::board::on_core(&rt, async move { nodus.actions().remove(&project_id, &id).await }).await;
+                left = removed.ok().or(left);
+            }
+            if let Some(lists) = left {
+                let _ = this.update(cx, |s, cx| crate::actions::set_actions(s, lists, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// BTN-026: buttons coming back, on the board at once as they were; the
+    /// caller saves them (`Button::raw`).
+    pub fn show_buttons(&mut self, buttons: &[nodus_board::drawing::Button], cx: &mut Context<'_, Self>) {
+        let Some(board) = self.board.as_mut() else { return };
+        for button in buttons {
+            let actions = board.project.actions.get_or_insert_with(Vec::new);
+            if !actions.iter().any(|a| a.id == button.action.id) {
+                actions.push(button.action.clone());
+            }
+            if !board.tiles.iter().any(|t| t.id == button.tile.id) {
+                board.tiles.push(button.tile.clone());
+            }
+        }
+        cx.notify();
+    }
+
     /// `upsertView`.
     pub fn upsert_view(&mut self, view: nodus_domain::BoardView, cx: &mut Context<'_, Self>) {
         let Some(board) = self.board.as_mut() else { return };

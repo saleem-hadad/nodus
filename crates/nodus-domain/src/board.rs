@@ -467,8 +467,8 @@ pub struct BoardTile {
 }
 
 impl BoardTile {
-    /// SCHED-030: the tile card the board draws in a button's place, until
-    /// it draws pills (BTN-010).
+    /// SCHED-030: the tile card phones draw in a button's place (BTN-061);
+    /// the Mac's board draws its pill (BTN-010) in [`BoardTile::rect`].
     pub const W: f64 = 288.0;
     pub const H: f64 = 136.0;
 

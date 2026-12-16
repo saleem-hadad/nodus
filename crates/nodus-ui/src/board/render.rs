@@ -738,8 +738,12 @@ impl BoardCanvas {
             .top(px(top))
             .w(px(w))
             .h(px(h))
-            // `grabbing` while dragged; otherwise `default` (board.css).
+            // `grabbing` while dragged; otherwise `default` (board.css), but
+            // a hand over a button's pill, which presses it (BTN-014).
             .when(node.dragging, |d| d.cursor(CursorStyle::ClosedHand))
+            .when(!node.dragging && matches!(node.kind, NodeKind::Tile { .. }), |d| {
+                d.cursor(CursorStyle::PointingHand)
+            })
             .children(moment.ring.map(|t| done_ring(t, w, h, z)))
             .children(moment.news.map(|t| news_glow(t, w, h, z)))
             .children(glow)

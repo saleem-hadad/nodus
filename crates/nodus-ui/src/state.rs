@@ -51,11 +51,11 @@ pub const TOAST_FOR: Duration = Duration::from_millis(3500);
 /// The trailing debounce on stats refreshes after status events (UI-033).
 pub const STATS_DEBOUNCE: Duration = Duration::from_millis(250);
 
-/// What the actions rail is asked to open (SCHED-035, SCHED-045).
+/// What the actions rail is asked to open (BTN-040, SCHED-045).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActionRequest {
-    /// A tile's `Edit automation…`.
-    EditAutomation(String),
+    /// A pill's `Edit…` (BTN-027): the button dialog on its review step.
+    EditButton(String),
     /// `New` › `New automation…`, or `New automation here` with where on the board.
     NewAutomation(Option<(f64, f64)>),
 }

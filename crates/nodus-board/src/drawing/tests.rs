@@ -81,6 +81,13 @@ fn tile(id: &str, x: f64) -> BoardTile {
     from(json!({ "id": id, "x": x, "y": 0, "handled": 0, "createdAt": 1 }))
 }
 
+fn action(id: &str) -> ProjectAction {
+    from(json!({
+        "id": id, "name": "PR sweep", "icon": "zap", "description": "", "prompt": "Sum up the open PRs",
+        "createdAt": 1, "schedule": { "days": [1, 2, 3, 4, 5], "at": "09:00" },
+    }))
+}
+
 fn goal(id: &str, x: f64) -> BoardGoal {
     from(
         json!({ "id": id, "title": "g", "mission": "m", "sessionId": "gs", "x": x, "y": 0,
@@ -113,6 +120,7 @@ fn board() -> BoardSnapshot {
     b.shapes = vec![shape("a", 0.0)];
     b.sections = vec![frame("f1", -50.0)];
     b.tickets = vec![ticket("t1", "", Some((0.0, 900.0))), ticket("t2", "r1", None)];
+    b.project.actions = Some(vec![action("tile")]);
     b.tiles = vec![tile("tile", 0.0)];
     b.goals = vec![goal("goal", 0.0)];
     b.rails = vec![rail("r1", 0.0)];
@@ -147,6 +155,17 @@ fn apply(board: &mut BoardSnapshot, change: &Change) {
     put(&mut board.goals, &change.goals);
     put(&mut board.rails, &change.rails);
     put(&mut board.consultants, &change.consultants);
+    // BTN-026: a button and its place come and go together.
+    for edit in &change.buttons {
+        let key = edit_key(edit).unwrap().to_owned();
+        let actions = board.project.actions.get_or_insert_with(Vec::new);
+        actions.retain(|a| a.id != key);
+        board.tiles.retain(|t| t.id != key);
+        if let Some(button) = &edit.1 {
+            actions.push(button.action.clone());
+            board.tiles.push(button.tile.clone());
+        }
+    }
     for (_, node) in &change.cards {
         let node = node.clone().expect("cards neither come nor go");
         let c = board
@@ -179,6 +198,9 @@ fn sorted(mut b: BoardSnapshot) -> BoardSnapshot {
     by_key(&mut b.goals);
     by_key(&mut b.rails);
     by_key(&mut b.consultants);
+    if let Some(actions) = b.project.actions.as_mut() {
+        actions.sort_by(|a, b| a.id.cmp(&b.id));
+    }
     b.cards.sort_by(|a, b| a.node.session_id.cmp(&b.node.session_id));
     b
 }
@@ -491,6 +513,80 @@ fn board_191_what_isnt_a_step() {
     // The ink: the ink tools keep their own.
     b.ink.push(pen("p"));
     assert_eq!(Change::between(&before, &b), Change::default());
+}
+
+// ---- buttons (BTN-026) ---------------------------------------------------------------
+
+#[test]
+fn btn_026_a_deleted_button_comes_back_with_its_place_prompt_and_schedule() {
+    let mut history = BoardHistory::default();
+    let mut b = board();
+    // It was moved, ran, and is glued to a note.
+    gesture(&mut history, &mut b, |b| (b.tiles[0].x, b.tiles[0].y) = (640.0, 120.0));
+    b.tiles[0].last = Some(from(
+        json!({ "sessionId": "run", "at": 5, "doneAt": 9, "message": "3 PRs wait" }),
+    ));
+    b.groups = vec![group("g", &["n1", "tile"])];
+    let start = b.clone();
+    // ⌫ on the selected pill: one step, which the window makes as the core
+    // does, the group going with the button.
+    history.begin();
+    let delete = Change::buttons_deleted(&b, &["tile".to_owned()]);
+    assert_eq!(delete.buttons.len(), 1);
+    assert_eq!(delete.groups, vec![(Some(group("g", &["n1", "tile"])), None)]);
+    history.commit(None, delete.clone());
+    history.end();
+    apply(&mut b, &delete);
+    assert!(b.tiles.is_empty() && b.project.actions.as_ref().is_none_or(Vec::is_empty));
+    assert!(b.groups.is_empty());
+    let gone = b.clone();
+    // ⌘Z brings it back where it was, with its prompt, schedule and last
+    // run, and into its group.
+    undo(&mut history, &mut b);
+    assert_eq!(sorted(b.clone()), sorted(start.clone()), "⌘Z");
+    let back = Button::of(&b, "tile").expect("the button is back");
+    assert_eq!((back.tile.x, back.tile.y), (640.0, 120.0));
+    assert_eq!(back.action.prompt, "Sum up the open PRs");
+    assert_eq!(back.action.schedule, action("tile").schedule);
+    assert_eq!(back.tile.last, start.tiles[0].last);
+    // ⇧⌘Z deletes it again; ⌘Z again, and then its move back too.
+    redo(&mut history, &mut b);
+    assert_eq!(sorted(b.clone()), sorted(gone));
+    undo(&mut history, &mut b);
+    undo(&mut history, &mut b);
+    assert_eq!((b.tiles[0].x, b.tiles[0].y), (0.0, 0.0));
+    // What `actions:save` is sent to bring it back: the action, with its
+    // place as `tile`.
+    let raw = back.raw();
+    assert_eq!(raw["prompt"], "Sum up the open PRs");
+    assert_eq!(raw["tile"]["x"], 640.0);
+    assert_eq!(raw["tile"]["last"]["message"], "3 PRs wait");
+}
+
+#[test]
+fn btn_026_btn_033_a_new_button_goes_again_with_undo() {
+    let mut history = BoardHistory::default();
+    let mut b = board();
+    let start = b.clone();
+    let new = Button {
+        action: action("new"),
+        tile: tile("new", 900.0),
+    };
+    let mut made = Change::default();
+    made.button(None, Some(new.clone()));
+    history.commit(None, made.clone());
+    apply(&mut b, &made);
+    let done = b.clone();
+    undo(&mut history, &mut b);
+    assert_eq!(sorted(b.clone()), sorted(start), "⌘Z takes it away");
+    redo(&mut history, &mut b);
+    assert_eq!(sorted(b), sorted(done), "⇧⌘Z brings it back");
+    // A snapshot of the board doesn't make a button's step: it's committed
+    // as it's made or deleted.
+    let mut after = board();
+    after.project.actions = None;
+    after.tiles.clear();
+    assert!(Change::between(&board(), &after).buttons.is_empty());
 }
 
 // ---- one gesture, one step (BOARD-192, BOARD-195) -------------------------------------

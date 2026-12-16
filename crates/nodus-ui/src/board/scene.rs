@@ -322,7 +322,7 @@ pub fn build_nodes(input: BuildInput<'_>) -> Vec<FlowNode> {
         let held_here = p.is_some_and(|p| p.dragging || busy.contains(&id));
         let status = section_status(view.members.iter().map(|&i| &board.cards[i]));
         // FRAME-011: everything in it, cards with notes, views, shapes,
-        // docs and rails.
+        // docs, rails and buttons' pills (BTN-025).
         let inside = |r: Rect| super::layout::holds_centre(view.frame, r);
         let count = view.members.len()
             + free_notes
@@ -336,7 +336,8 @@ pub fn build_nodes(input: BuildInput<'_>) -> Vec<FlowNode> {
                 .count()
             + board.shapes.iter().filter(|s| inside(s.rect())).count()
             + board.docs.iter().filter(|d| inside(d.rect())).count()
-            + rails.iter().filter(|r| inside(**r)).count();
+            + rails.iter().filter(|r| inside(**r)).count()
+            + board.tiles.iter().filter(|t| inside(t.rect())).count();
         out.push(FlowNode {
             kind: NodeKind::Section { index, count, status },
             position: match (live, p) {
@@ -576,10 +577,12 @@ pub fn build_nodes(input: BuildInput<'_>) -> Vec<FlowNode> {
             clip: None,
         });
     }
-    // SCHED-030: scheduled actions' tiles, with the views.
+    // BTN-010: buttons' pills, with the views, in the room the core
+    // reckons for them (BTN-006), which they're hit-tested by.
     for (index, tile) in board.tiles.iter().enumerate() {
         let p = prev_by_id.get(tile.id.as_str());
         let held_here = p.is_some_and(|p| p.dragging || busy.contains(&tile.id));
+        let room = tile.rect();
         out.push(FlowNode {
             id: tile.id.clone(),
             kind: NodeKind::Tile { index },
@@ -587,10 +590,7 @@ pub fn build_nodes(input: BuildInput<'_>) -> Vec<FlowNode> {
                 Some(p) if held_here => p.position,
                 _ => Point { x: tile.x, y: tile.y },
             },
-            size: Size {
-                w: nodus_domain::BoardTile::W,
-                h: nodus_domain::BoardTile::H,
-            },
+            size: Size { w: room.w, h: room.h },
             hidden: false,
             z: 0,
             draggable: true,
@@ -988,6 +988,35 @@ mod tests {
     }
 
     #[test]
+    fn btn_006_btn_025_a_button_is_its_pill_on_the_board() {
+        let mut b = board(vec![card("a", 500.0, 0.0, false, 0.0)]);
+        let tile = |id: &str, w: f64, h: f64| -> nodus_domain::BoardTile {
+            serde_json::from_value(serde_json::json!({ "id": id, "x": 900, "y": 40, "w": w, "h": h, "createdAt": 0 }))
+                .unwrap()
+        };
+        // Sized by the core (BTN-006), with its last-run line; and one from
+        // before pills, which is the smallest pill.
+        b.tiles = vec![tile("p", 142.0, 52.0), tile("old", 0.0, 0.0)];
+        let stack = closed_stack(&b);
+        let nodes = build(&b, &[], &stack, &mut HashMap::new(), 0.0);
+        let p = get(&nodes, "p");
+        assert_eq!(p.kind, NodeKind::Tile { index: 0 });
+        assert_eq!(p.position, Point { x: 900.0, y: 40.0 });
+        assert_eq!(p.size, Size { w: 142.0, h: 52.0 });
+        assert_eq!(
+            get(&nodes, "old").size,
+            Size {
+                w: nodus_domain::PILL_MIN_W,
+                h: nodus_domain::PILL_H
+            }
+        );
+        assert!(p.draggable && p.selectable);
+        // Frames and groups take it; links don't hold it (BTN-025).
+        assert!(crate::board::frames::groupable(p) && crate::board::frames::frameable(p));
+        assert!(!crate::board::shapes::attachable(p));
+    }
+
+    #[test]
     fn ticket_030_a_loose_ticket_is_its_chip_on_the_board() {
         let mut b = board(vec![card("a", 500.0, 0.0, false, 0.0)]);
         let ticket = |id: &str, rail: &str, at: Option<(f64, f64)>| -> nodus_domain::BoardTicket {
@@ -1263,7 +1292,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_011_frames_count_the_rails_in_them() {
+    fn frame_011_frames_count_the_rails_and_buttons_in_them() {
         let mut b = board(vec![card("a", 1300.0, 100.0, false, 0.0)]);
         b.sections.push(BoardSection {
             id: "s".into(),
@@ -1278,9 +1307,14 @@ mod tests {
         });
         b.rails.push(BoardRail::new("in", "Build", 1050.0, 300.0, 0.0));
         b.rails.push(BoardRail::new("out", "Ship", 2000.0, 300.0, 0.0));
+        // BTN-025: and a button's pill in it.
+        let pill = |id: &str, x: f64| -> nodus_domain::BoardTile {
+            serde_json::from_value(serde_json::json!({ "id": id, "x": x, "y": 700, "createdAt": 0 })).unwrap()
+        };
+        b.tiles = vec![pill("in-pill", 1100.0), pill("out-pill", 2000.0)];
         let stack = closed_stack(&b);
         let nodes = build(&b, &[], &stack, &mut HashMap::new(), 0.0);
-        assert!(matches!(get(&nodes, "s").kind, NodeKind::Section { count: 2, .. }));
+        assert!(matches!(get(&nodes, "s").kind, NodeKind::Section { count: 3, .. }));
     }
 
     #[test]

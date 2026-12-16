@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use nodus_domain::{ActionDraft, ActionLists, ActionSchedule, ProjectAction};
+use nodus_domain::{ActionDraft, ActionLists, ActionSchedule, BoardTile, ProjectAction};
 use nodus_remote::Request;
 use serde_json::Value;
 
@@ -21,7 +21,8 @@ impl ActionsApi<'_> {
     /// `actions:save` (ACT-001…ACT-015): adds an action to the project, or
     /// replaces the one with its id. `raw` is what the window sent, checked
     /// and trimmed as 0.9.4 does: `An action needs a prompt`, `Unknown
-    /// project <id>`.
+    /// project <id>`. A button ⌘Z brings back comes with its place as it
+    /// was, `tile` (BTN-026).
     pub async fn save(&self, project_id: &str, raw: &Value) -> CommandResult<ActionLists> {
         if let Some(route) = self.nodus.route_project(project_id) {
             let (project_id, action) = (project_id.to_owned(), raw.clone());
@@ -33,14 +34,23 @@ impl ActionsApi<'_> {
                 let before = schedule_of(inner, project_id, raw);
                 let lists = inner.actions.save(project_id, raw).on("actions:save")?;
                 let id = raw.get("id").and_then(Value::as_str).unwrap_or_default();
+                // BTN-026: a button brought back, with its place.
+                let back = raw
+                    .get("tile")
+                    .and_then(|t| serde_json::from_value::<BoardTile>(t.clone()).ok())
+                    .filter(|t| t.id == id);
                 // SCHED-048: where the window asked a new button to go.
-                let at = raw
-                    .get("tileAt")
-                    .and_then(|at| Some((id, at.get("x")?.as_f64()?, at.get("y")?.as_f64()?)));
+                let at = back.as_ref().map(|t| (id, t.x, t.y)).or_else(|| {
+                    raw.get("tileAt")
+                        .and_then(|at| Some((id, at.get("x")?.as_f64()?, at.get("y")?.as_f64()?)))
+                });
                 // BTN-001, SCHED-020: a new button gets its place, which
                 // keeps its schedule's handling only while it has one, and a
                 // schedule changed or resumed starts from now.
                 inner.board.sync_tiles(project_id, at);
+                if let Some(back) = &back {
+                    inner.board.put_back_tile(project_id, back);
+                }
                 let after = lists
                     .project
                     .actions

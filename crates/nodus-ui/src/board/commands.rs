@@ -1437,16 +1437,21 @@ impl BoardCanvas {
 
     // ---- runs and notifications ----------------------------------------------------------
 
-    /// BOARD-104: a run of an action, at the new-session spot for a card.
-    /// An automation's run from its tile counts once it has started, `via`
-    /// the tile's menu (29 USAGE-136); the actions rail's (`None`) counts as
-    /// a new session where its button is pressed (USAGE-060).
+    /// BOARD-104, BTN-021: a run of a button, which the core puts beside
+    /// it (the new-session spot for a card is where it goes otherwise). A
+    /// press of its pill or its menu's `Run` counts once it has started, as
+    /// a new Claude session `via` the button or the menu (31 BTN-070); the
+    /// actions rail's (`None`) counts where its button is pressed (29
+    /// USAGE-060). One being started isn't started again (BTN-020).
     pub fn run_action(&mut self, action_id: String, action_name: String, via: Option<Via>, cx: &mut Context<'_, Self>) {
+        if !self.runs_starting.insert(action_id.clone()) {
+            return;
+        }
         let spot = spot_for_new_session(self.dock(), self.cards(), CARD_SIZE, &self.notes_in_the_way());
         let opts = CreateSessionOptions {
             x: js::round(spot.x),
             y: js::round(spot.y),
-            action_id: Some(action_id),
+            action_id: Some(action_id.clone()),
             ..CreateSessionOptions::default()
         };
         let nodus = self.nodus(cx);
@@ -1458,14 +1463,17 @@ impl BoardCanvas {
                 async move { nodus.sessions().create(&project_id, &opts).await }
             })
             .await;
-            let _ = this.update(cx, |c, cx| match created {
-                Ok(card) => {
-                    c.state.update(cx, |s, cx| s.upsert_card(card, cx));
-                    if let Some(via) = via {
-                        c.used(Feature::AutomationRun, via, None, cx);
+            let _ = this.update(cx, |c, cx| {
+                c.runs_starting.remove(&action_id);
+                match created {
+                    Ok(card) => {
+                        c.state.update(cx, |s, cx| s.upsert_card(card, cx));
+                        if let Some(via) = via {
+                            c.used(Feature::SessionNew, via, Some(Kind::Claude), cx);
+                        }
                     }
+                    Err(err) => c.show_toast(format!("Couldn't run {action_name}: {}", message(&err)), cx),
                 }
-                Err(err) => c.show_toast(format!("Couldn't run {action_name}: {}", message(&err)), cx),
             });
         })
         .detach();
@@ -1521,7 +1529,8 @@ impl BoardCanvas {
     }
 
     /// BOARD-106. MODAL-029: the run's terminal is disposed, and its window
-    /// closes if it shows the run.
+    /// closes if it shows the run. BTN-022: its last words land under its
+    /// pill, so ACT-039's toast shows only while the pill is out of view.
     pub fn run_finished(&mut self, run: &ActionRunResult, cx: &mut Context<'_, Self>) {
         if run.project_id != self.project_id {
             return;
@@ -1529,6 +1538,9 @@ impl BoardCanvas {
         let id = run.session_id.clone();
         crate::terminal::store::dispose(&id, cx);
         self.state.update(cx, |s, cx| s.drop_pane(&id, cx));
+        if self.pill_in_view(&id) {
+            return;
+        }
         let text = match run.message.as_deref() {
             Some(m) if !m.is_empty() => format!("{}: {}", run.action_name, layout::truncate(m, 180)),
             _ => format!("{} finished", run.action_name),

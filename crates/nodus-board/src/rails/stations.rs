@@ -370,7 +370,10 @@ struct Column {
     /// Up next's prepared chips, after its tickets (TICKET-066).
     preparing: usize,
     top: f64,
-    first_col: usize,
+    /// Where its first column of chips starts, and how wide its well is
+    /// inside the 8 it keeps at its sides.
+    left: f64,
+    span: f64,
     cols: usize,
     chips: Vec<Rect>,
 }
@@ -382,7 +385,8 @@ impl Column {
             ids: tickets.iter().map(|t| t.id.clone()).collect(),
             preparing,
             top: HEADER_H,
-            first_col: 0,
+            left: PAD,
+            span: CHIP_W,
             cols: 1,
             chips: Vec::new(),
         }
@@ -394,7 +398,7 @@ impl Column {
         let (h, gap) = (self.station.chip_h(), self.station.chip_gap());
         self.chips = (0..self.ids.len() + self.preparing)
             .map(|i| Rect {
-                x: PAD + (self.first_col + i % self.cols) as f64 * COL_STEP,
+                x: self.left + (i % self.cols) as f64 * COL_STEP,
                 y: self.top + CHIPS_TOP + (i / self.cols) as f64 * (h + gap),
                 w: CHIP_W,
                 h,
@@ -476,6 +480,7 @@ pub fn layout_with(rail: &BoardRail, tickets: &Tickets<'_>, extras: Extras) -> L
     let n = columns_of.len();
     let stacked = width < stations_width(n);
     let cols = columns(width);
+    let inner = width - 2.0 * PAD;
     let mut wells_bottom;
     if stacked {
         // RAIL-205: full-width wells, top to bottom, each with as many
@@ -484,18 +489,30 @@ pub fn layout_with(rail: &BoardRail, tickets: &Tickets<'_>, extras: Extras) -> L
         for c in &mut columns_of {
             c.top = top;
             c.cols = cols;
+            c.span = inner;
             c.place();
             top = c.end() + WELL_END + WELL_GAP;
         }
         wells_bottom = top - WELL_GAP;
     } else {
         // RAIL-042: side by side, Up next taking the width to spare as more
-        // columns; all the wells run down to the fullest one's end.
+        // columns. The wells share what's left under a column evenly, in
+        // whole units, so the last one ends at the panel's right padding.
+        // All of them run down to the fullest one's end.
         let up_cols = cols - (n - 1);
+        let spare = (inner - (cols as f64 * COL_STEP - COL_GAP)).max(0.0);
+        let shared = |i: usize| {
+            if i == n {
+                spare
+            } else {
+                (spare * i as f64 / n as f64).round()
+            }
+        };
         let mut first_col = 0;
-        for c in &mut columns_of {
-            c.first_col = first_col;
+        for (i, c) in columns_of.iter_mut().enumerate() {
             c.cols = if c.station == Station::UpNext { up_cols } else { 1 };
+            c.left = PAD + first_col as f64 * COL_STEP + shared(i);
+            c.span = c.cols as f64 * COL_STEP - COL_GAP + shared(i + 1) - shared(i);
             first_col += c.cols;
             c.place();
         }
@@ -531,17 +548,11 @@ pub fn layout_with(rail: &BoardRail, tickets: &Tickets<'_>, extras: Extras) -> L
     let height = rail.h.max(wells_bottom + foot);
     wells_bottom = height - foot;
 
-    let inner = width - 2.0 * PAD;
     let wells: Vec<Well> = columns_of
         .iter()
         .enumerate()
         .map(|(i, c)| {
-            let x = PAD + c.first_col as f64 * COL_STEP - WELL_PAD;
-            let w = if stacked {
-                inner + 2.0 * WELL_PAD
-            } else {
-                c.cols as f64 * COL_STEP - COL_GAP + 2.0 * WELL_PAD
-            };
+            let (x, w) = (c.left - WELL_PAD, c.span + 2.0 * WELL_PAD);
             let bottom = if !stacked || i == n - 1 {
                 wells_bottom
             } else {
@@ -909,6 +920,88 @@ mod tests {
         // With Checking, 628 is just its three stations.
         let checked = at(&with_checks(rail_at(628.0, 470.0)));
         assert_eq!((checked.0, checked.1), (1, rect(20.0, 284.0, 180.0, 44.0)));
+    }
+
+    #[test]
+    fn rail_042_the_wells_share_what_is_left_under_a_column() {
+        let a = ticket("a", 1, "code");
+        let w = in_status("w", 2, TicketStatus::Working);
+        let c = in_status("c", 3, TicketStatus::Checking);
+        let tickets = Tickets::new([&a, &w, &c]);
+        let boxes = |l: &Layout| l.wells.iter().map(|w| w.rect).collect::<Vec<_>>();
+        // 900 wide: Up next has 3 columns and Working 1, 68 left under a
+        // fifth; each well takes 34, so Working's chip moves 34 right.
+        let l = layout(&rail_at(900.0, 470.0), &Tickets::new([&a, &w]));
+        let h = l.wells[0].rect.h;
+        assert_eq!(boxes(&l), [rect(12.0, 40.0, 638.0, h), rect(658.0, 40.0, 230.0, h)]);
+        assert_eq!(l.slot("w").unwrap().rect, rect(666.0, 68.0, 180.0, 84.0));
+        assert_eq!(l.wells[1].label, rect(666.0, 48.0, 214.0, 14.0));
+        // With Checking, 2 + 1 + 1 columns and 68 in whole units: 23, 22, 23.
+        let l = layout(&with_checks(rail_at(900.0, 470.0)), &tickets);
+        let h = l.wells[0].rect.h;
+        assert_eq!(
+            boxes(&l),
+            [
+                rect(12.0, 40.0, 423.0, h),
+                rect(443.0, 40.0, 218.0, h),
+                rect(669.0, 40.0, 219.0, h)
+            ]
+        );
+        assert_eq!(l.slot("c").unwrap().rect, rect(677.0, 68.0, 180.0, 44.0));
+
+        // At every width from the stations' own to 1200, with and without
+        // Checking: the wells start 12 in from the left, 8 apart, and the
+        // last ends at the panel's right padding (its chips' room ending 20
+        // in, the well 8 out from them, as on the left and when stacked).
+        // What's left under a column is shared in whole units, each well's
+        // share within 1 of the others', so wells with as many columns are
+        // as wide, give or take 1. Chips keep 180 wide, 8 in from their
+        // well's left, and labels run across their wells.
+        let spread =
+            |xs: &[f64]| xs.iter().copied().fold(f64::MIN, f64::max) - xs.iter().copied().fold(f64::MAX, f64::min);
+        let plain = Tickets::new([&a, &w]);
+        for (checked, tickets) in [(false, &plain), (true, &tickets)] {
+            let at = |w: f64| {
+                let r = rail_at(w, 470.0);
+                if checked { with_checks(r) } else { r }
+            };
+            let ideal = ideal_width(&at(424.0), tickets);
+            for width in (ideal as u32..=1200).map(f64::from) {
+                let l = layout(&at(width), tickets);
+                let name = format!("{width} wide, checks {checked}");
+                assert!(!l.stacked, "{name}");
+                assert_eq!(l.wells.len(), if checked { 3 } else { 2 }, "{name}");
+                let first = l.wells[0].rect;
+                let last = l.wells[l.wells.len() - 1].rect;
+                assert_eq!(first.x, PAD - WELL_PAD, "{name}");
+                assert_eq!(
+                    last.x + last.w - WELL_PAD,
+                    width - PAD,
+                    "{name}: a blank strip on the right"
+                );
+                for pair in l.wells.windows(2) {
+                    let (l, r) = (pair[0].rect, pair[1].rect);
+                    assert_eq!(r.x - (l.x + l.w), COL_GAP - 2.0 * WELL_PAD, "{name}");
+                }
+                let share = |w: &Well| w.rect.w - (w.cols as f64 * COL_STEP - COL_GAP + 2.0 * WELL_PAD);
+                let shares: Vec<f64> = l.wells.iter().map(share).collect();
+                assert!(
+                    shares.iter().all(|&s| s >= 0.0) && spread(&shares) <= 1.0,
+                    "{name}: shares {shares:?}"
+                );
+                assert!(shares.iter().sum::<f64>() < COL_STEP, "{name}: room for another column");
+                let alike: Vec<f64> = l.wells.iter().filter(|w| w.cols == 1).map(|w| w.rect.w).collect();
+                assert!(spread(&alike) <= 1.0, "{name}: one-column wells {alike:?}");
+                for well in &l.wells {
+                    assert_eq!((well.rect.x.fract(), well.rect.w.fract()), (0.0, 0.0), "{name}");
+                    assert_eq!(well.label.w, well.rect.w - 2.0 * LABEL_INSET, "{name}");
+                }
+                for s in &l.slots {
+                    let well = l.well(s.station).unwrap().rect;
+                    assert_eq!((s.rect.x, s.rect.w), (well.x + WELL_PAD, CHIP_W), "{name}: {}", s.id);
+                }
+            }
+        }
     }
 
     #[test]
@@ -1321,6 +1414,16 @@ mod tests {
             }
             boxes.push((format!("{:?} label", a.station), a.label));
         }
+        // Side by side or stacked, the wells fill the panel inside its
+        // padding: the last ends as far in from the right as the first
+        // starts from the left, with no blank strip after it.
+        let right = l.wells.iter().map(|w| w.rect.x + w.rect.w).fold(0.0, f64::max);
+        assert_eq!(l.wells[0].rect.x, PAD - WELL_PAD, "case {case}");
+        assert!(
+            (right - (l.width - PAD + WELL_PAD)).abs() < 1e-9,
+            "case {case}: the wells end at {right} in a panel {} wide",
+            l.width
+        );
         let chips = l.slots.iter().map(|s| (s.id.clone(), s.station, s.rect)).chain(
             l.preparing
                 .iter()

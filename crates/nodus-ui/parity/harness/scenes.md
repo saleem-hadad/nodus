@@ -4,7 +4,7 @@ Every screen and state of Nodus 0.9.4 that has a golden screenshot, in light and
 
 Each scene starts from the same seeded world (`seed/`, `README.md` § The world) and a fresh launch of the app, 1440×900 CSS px at 2x, clock frozen at 2026-10-20 15:00 UTC. Its shot is `golden/<id>.<light|dark>.png`. "Live" means the session's stand-in process is running; statuses come from hooks posted to the session host, as Claude Code's would be.
 
-93 scenes × 2 themes = 186 shots.
+88 scenes × 2 themes = 176 shots.
 
 ## Projects grid, title bar, Settings, project rail
 
@@ -96,16 +96,6 @@ Each scene starts from the same seeded world (`seed/`, `README.md` § The world)
 | `views-large` | A view opened large | VIEW-133, VIEW-147 | 1. As views-board.<br>2. Point at Docs build status and click Open large. |
 | `views-change` | Asking Claude to change a view (✎) | VIEW-130, VIEW-131 | 1. As views-board.<br>2. Point at Docs build status, click Change view and type a request. |
 | `views-new` | The New view dialog | VIEW-151, VIEW-152, VIEW-153, BOARD-144 | 1. As views-board.<br>2. Right-click the empty board and choose New view here…<br>3. Type a description. |
-
-## Actions rail
-
-| Scene | Shows | Specs | Steps |
-| --- | --- | --- | --- |
-| `actions-rail` | The actions rail slid out, an action pointed at | ACT-046, ACT-047, ACT-049, ACT-054, ACT-055, ACT-058 | 1. As board-populated.<br>2. Move the pointer to the window’s right edge, then onto Open a PR. |
-| `actions-run` | An action running, fanned out beside the rail | ACT-056, ACT-057, ACT-063, ACT-064, ACT-065 | 1. As board-populated.<br>2. Slide the actions rail out and click Run tests (its run starts on the action’s prompt, so it reads as working).<br>3. Move the pointer away until the rail hides, then slide it out again and point at the running action. |
-| `actions-new` | New action: describing it | ACT-061, ACT-067, ACT-068, ACT-069, ACT-070, ACT-071 | 1. As board-populated.<br>2. Slide the actions rail out and click +.<br>3. Type what the button should do. |
-| `actions-drafting` | New action: Claude drafting it | ACT-072 | 1. As actions-new, with the stand-in slow to answer.<br>2. Click Draft with Claude. |
-| `actions-review` | New action: reviewing Claude’s draft | ACT-074, ACT-076, ACT-077 | 1. As actions-drafting, with the stand-in answering at once (Check bundle size, gauge icon). |
 
 ## Git
 

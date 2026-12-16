@@ -323,7 +323,7 @@ crates/
                       webview loads, with window.nodus
   nodus-tools/        the board tools' MCP server: notes, views and projects for every session,
                       listing and archiving sessions for action runs
-  nodus-actions/      the actions rail's buttons: drafting them with Claude, and each run's options
+  nodus-actions/      the board's buttons: drafting them with Claude, and each run's options
   nodus-voice/        the mics: recording, and speech to text through xAI
   nodus-capture/      floating capture: the double tap, the key hook, what comes from the screen,
                       Claude's guess, and making what's captured on the board

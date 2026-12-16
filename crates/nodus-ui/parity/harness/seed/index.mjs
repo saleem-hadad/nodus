@@ -435,13 +435,12 @@ function boardNode(n) {
 }
 
 function buildState(work, repos, theme) {
-  const action = (a, global) => ({
+  const action = (a) => ({
     id: uuid(`action:${a.key}`),
     name: a.name,
     icon: a.icon,
     description: a.description,
     prompt: a.prompt,
-    ...(global ? { global: true } : {}),
     createdAt: ago(7 * DAY)
   })
   const projects = PROJECTS.map((p) => ({
@@ -535,7 +534,6 @@ function buildState(work, repos, theme) {
     groups,
     boards,
     settings: { ...DEFAULT_SETTINGS, theme },
-    actions: ACTIONS.global.map((a) => action(a, true)),
     captures
   }
 }

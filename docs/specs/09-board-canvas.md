@@ -274,7 +274,7 @@ Connections (`nodesConnectable={false}`), edge selection/focus, React Flow's del
 - **BOARD-101** Creating a session calls `sessions.create(projectId, {x, y, kind, autoMode: true})`, adds the card, joins the section, pans to show the reserved 720×750 rect, and opens the terminal modal.
 - **BOARD-102** A failed create shows the toast `Couldn't start a session: <message>` (or `Couldn't start a terminal: <message>` for a terminal).
 - **BOARD-103** When the terminal modal closes or switches away from a session whose card is on the board, active and not expanded, that card is expanded on the board and the board pans to show it at its expanded size.
-- **BOARD-104** Running an action (from the actions rail) creates a session with `actionId` at the new-session spot for a 288×216 card; it is not drawn on the board; a failure toasts `Couldn't run <action name>: <message>`.
+- **BOARD-104** Running an action (from the actions rail) creates a session with `actionId` at the new-session spot for a 288×216 card; it is not drawn on the board; a failure toasts `Couldn't run <action name>: <message>`. Changed after 1.0.67: a button is pressed on its pill and its run comes out beside it, see BTN-020, BTN-021.
 - **BOARD-105** When a run is taken over (its card stops having `runOf`), the card is moved to the nearest free spot to where it is (clear of other active cards, notes, views; avoiding the dock) if that differs, and saved.
 - **BOARD-106** When a run of this project finishes (`ev:run-finished`), its terminal is disposed, the terminal modal closes if it shows that run, and a toast shows `<action name>: <message truncated to 180>` or `<action name> finished` when there is no message.
 - **BOARD-107** A notification/open request for this project and a session: the request is consumed; if the card is on the board the board pans to show it (its size) and opens it; else if it is a run on this board, its terminal modal opens; else nothing.
@@ -327,7 +327,7 @@ Connections (`nodesConnectable={false}`), edge selection/focus, React Flow's del
 - **BOARD-139** One toast shows at a time; a new message replaces the current one; each message clears itself after 4200ms unless a newer message replaced it.
 - **BOARD-140** Confirms are one at a time, shown in the confirm dialog; the board awaits the answer (true = confirm).
 - **BOARD-141** The confirm dialog focuses its confirm button when it opens, so Enter (or Space) confirms; Escape, a pointer-down on the backdrop or `Cancel` resolve false.
-- **BOARD-142** "Overlay open" (which blocks board shortcuts and menu commands) = a context menu, confirm, merge dialog, actions-rail dialog/menu, New view dialog, or ⌘K search is up.
+- **BOARD-142** "Overlay open" (which blocks board shortcuts and menu commands) = a context menu, confirm, merge dialog, actions-rail dialog/menu, New view dialog, or ⌘K search is up. Changed after 1.0.67: the actions rail is gone; the button dialog counts, see BTN-040.
 - **BOARD-143** The selection bar shows over what's picked, one thing too, while the merge dialog is closed (11 SEL-001, 26 ASK-020); disabled rules and actions per § UI details › Selection bar wiring. Until 1.0.46 it showed while at least one card was selected.
 - **BOARD-144** The New view dialog (04) opens from the pane menu with a point (the view is centred there) or from the title bar's New grid with none (centred in view); it closes via its own close.
 - **BOARD-145** ⌘K search (11) receives the non-terminal cards (active and archived) and a query that persists between openings; `onStart(ids)` closes search and starts a merge with the query as focus.
@@ -785,7 +785,7 @@ New Rust tests to add in `nodus-board` (pure functions, ported from layout.ts/se
 2. Transformed world layer: nodes and edges sorted by (z, document order); edges at z 0 painted before z-0 nodes. Node rects animate via per-node position tweens (spring-free cubic-bezier / `linear()` easings above).
 3. Selection rectangle (when active), then marquee.
 4. Ink layer (11) — above the world, below HUD (verify z with 11).
-5. HUD: zoom pill, minimap, hint, actions rail (05), prompt bar column with toasts, and the selection bar over what's picked (11).
+5. HUD: zoom pill, minimap, hint, prompt bar column with toasts, and the selection bar over what’s picked (11). The actions rail (05) that sat here is gone after 1.0.67: buttons are pills on the board (31).
 6. Context menu, then modals (confirm, merge, search, view dialog).
 
 ### Plug-in seams for 10/11/04

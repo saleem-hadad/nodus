@@ -1,8 +1,7 @@
-// Views, actions, git, terminals, transcript preview, agent viewer.
+// Views, git, terminals, transcript preview, agent viewer.
 import { card, node, rest, sleep, storefront, viewId } from './helpers.mjs'
 
 const views = 'Views'
-const actions = 'Actions rail'
 const git = 'Git'
 const terminals = 'Terminal modal, transcript preview, agent viewer'
 
@@ -34,12 +33,6 @@ async function docsSite(app, { brain = 'working' } = {}) {
   await app.openProject('docs-site')
   await pageDrawn(app.page, 'ds-build', '#rows tr')
   await pageDrawn(app.page, 'ds-search-size', '#fill')
-}
-
-/** Shows the actions rail: the pointer at the window's right edge, then on the rail. */
-async function actionsRail(page) {
-  await page.mouse.move(1438, 450)
-  await page.waitForSelector('.rail.is-right.is-open')
 }
 
 export default [
@@ -121,94 +114,6 @@ export default [
       await page.click('.ctx-item:has-text("New view here")')
       await page.waitForSelector('.modal-panel textarea')
       await page.keyboard.type('Open issues labelled docs, grouped by page')
-      await rest(page)
-    }
-  },
-
-  // ---------------------------------------------------------------- actions
-  {
-    id: 'actions-rail',
-    area: actions,
-    title: 'The actions rail slid out, an action pointed at',
-    specs: ['ACT-046', 'ACT-047', 'ACT-049', 'ACT-054', 'ACT-055', 'ACT-058'],
-    steps: ['As board-populated.', 'Move the pointer to the window’s right edge, then onto Open a PR.'],
-    async run({ app, page }) {
-      await storefront(app)
-      await actionsRail(page)
-      await page.hover('.rail.is-right button.rail-item[aria-label="Open a PR"]')
-      await page.waitForSelector('.rail-hint.is-right')
-    }
-  },
-  {
-    id: 'actions-run',
-    area: actions,
-    title: 'An action running, fanned out beside the rail',
-    specs: ['ACT-056', 'ACT-057', 'ACT-063', 'ACT-064', 'ACT-065'],
-    steps: [
-      'As board-populated.',
-      'Slide the actions rail out and click Run tests (its run starts on the action’s prompt, so it reads as working).',
-      'Move the pointer away until the rail hides, then slide it out again and point at the running action.'
-    ],
-    async run({ app, page }) {
-      await storefront(app)
-      await actionsRail(page)
-      await page.click('.rail.is-right button.rail-item[aria-label="Run tests"]')
-      await page.waitForSelector('.rail.is-right .rail-item.is-running')
-      await rest(page)
-      await page.waitForSelector('.rail.is-right:not(.is-open)')
-      await actionsRail(page)
-      await page.hover('.rail.is-right .rail-item.is-running')
-      await page.waitForSelector('.action-fan .fan-card')
-      await sleep(600)
-    }
-  },
-  {
-    id: 'actions-new',
-    area: actions,
-    title: 'New action: describing it',
-    specs: ['ACT-061', 'ACT-067', 'ACT-068', 'ACT-069', 'ACT-070', 'ACT-071'],
-    steps: ['As board-populated.', 'Slide the actions rail out and click +.', 'Type what the button should do.'],
-    async run({ app, page }) {
-      await storefront(app)
-      await actionsRail(page)
-      await page.click('.rail.is-right .rail-add')
-      await page.waitForSelector('.action-description')
-      await page.keyboard.type('Check the bundle size of each route against main')
-      await rest(page)
-    }
-  },
-  {
-    id: 'actions-drafting',
-    area: actions,
-    title: 'New action: Claude drafting it',
-    specs: ['ACT-072'],
-    steps: ['As actions-new, with the stand-in slow to answer.', 'Click Draft with Claude.'],
-    responses: { delayMs: 120_000 },
-    async run({ app, page }) {
-      await storefront(app)
-      await actionsRail(page)
-      await page.click('.rail.is-right .rail-add')
-      await page.waitForSelector('.action-description')
-      await page.keyboard.type('Check the bundle size of each route against main')
-      await page.click('.action-dialog button:has-text("Draft with Claude")')
-      await page.waitForSelector('.action-dialog button:has-text("Drafting")')
-      await rest(page)
-    }
-  },
-  {
-    id: 'actions-review',
-    area: actions,
-    title: 'New action: reviewing Claude’s draft',
-    specs: ['ACT-074', 'ACT-076', 'ACT-077'],
-    steps: ['As actions-drafting, with the stand-in answering at once (Check bundle size, gauge icon).'],
-    async run({ app, page }) {
-      await storefront(app)
-      await actionsRail(page)
-      await page.click('.rail.is-right .rail-add')
-      await page.waitForSelector('.action-description')
-      await page.keyboard.type('Check the bundle size of each route against main')
-      await page.click('.action-dialog button:has-text("Draft with Claude")')
-      await page.waitForSelector('.action-name')
       await rest(page)
     }
   },

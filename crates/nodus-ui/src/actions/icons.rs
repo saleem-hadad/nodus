@@ -1,4 +1,4 @@
-//! The lucide icons the actions rail and dialog, the git controls and the
+//! The lucide icons the button pills and dialog, the git controls and the
 //! Changes window, and the mics draw (lucide-react 1.49.0, ISC licence; spec
 //! 05's "Icons used"), served beside the shared ones in `components::icon`
 //! under their own asset prefix, at the stroke width each place asks for.

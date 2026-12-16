@@ -10,7 +10,7 @@ When you change a behavior, change its entry in the same commit, and say what 0.
 | `02-session-host-status.md` | session host and its protocol, terminals, the status machine, agents, usage, notifications |
 | `03-sessions-transcripts.md` | creating, opening and stopping sessions, claude's arguments, transcripts, search, summaries, naming |
 | `04-board-tools-views.md` | the board tools' MCP server, where notes go, views, ink storage |
-| `05-actions-voice-git.md` | the actions rail, voice prompts, git status, diff and log |
+| `05-actions-voice-git.md` | actions (buttons, on the board since 31), voice prompts, git status, diff and log |
 | `06-updater-release.md` | updates, packaging, signing, CI, releases, the smoke test, the 0.9.4 handoff |
 | `07-capture.md` | floating capture: the panel, the double tap, screen context, the guess, submitting |
 | `08-projects-shell-ui.md` | title bar, settings, projects grid, project rail, theme tokens, menus, modals |

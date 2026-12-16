@@ -107,7 +107,7 @@ Each change marks the old entries `Changed after 1.0.67: see BTN-…` in the sam
 
 ## Copying
 
-- **BTN-045** `Copy to` lists the other projects by name, in the projects grid's order: on a board in the app, the projects on this Mac; on a server's board, the other projects on that server. With no other projects, the item is off. Picking one copies the button (BTN-005), and the board's toast says `Copied “<name>” to <project>`.
+- **BTN-045** `Copy to` lists the other projects by name, in the projects grid's order: on a board in the app, the projects on this Mac; on a server's board, the other projects on that server. Archived projects aren't listed. With no other projects, the item is off. It's a submenu: its rows show beside it while the pointer rests on it. Picking one copies the button (BTN-005), and the board's toast says `Copied “<name>” to <project>`.
 
 ## Sessions
 
@@ -115,7 +115,7 @@ Each change marks the old entries `Changed after 1.0.67: see BTN-…` in the sam
 
 ## Server boards and phones
 
-- **BTN-060** A server's board (spec 18) has buttons as a board in the app does. The server keeps them, places them and runs them, scheduled ones by its own ticker, and answers `actions:copy` for its own projects. Every member sees a press, its run and its result as they happen. A read-only member sees the pills and their last runs and can open a run, but can't press, move, edit, copy or delete a button, and gets no way to make one.
+- **BTN-060** A server's board (spec 18) has buttons as a board in the app does. The server keeps them, places them and runs them, scheduled ones by its own ticker, and answers `actions:copy` for its own projects. Every member sees a press, its run and its result as they happen. A read-only member sees the pills and their last runs and can open a run, but can't press, move, edit, copy or delete a button, and gets no way to make one: a press on a pill opens its last run, and its menu has only `Open last run` (none before its first run). A board read-only because its server is away (SRV-028) is the same.
 - **BTN-061** Phones (`nodus-mobile`) draw a button as they draw a tile now, titled `Button`, or `Scheduled button` for a scheduled one, where it said `Scheduled action` (MOB-203). Its runs show beside it, as they do on the Mac.
 
 ## Usage

@@ -360,9 +360,6 @@ export const ACTIONS = {
     { key: 'run-tests', name: 'Run tests', icon: 'test-tube', description: 'Run the unit tests and fix what broke', prompt: 'Run the unit tests and fix anything that broke.' },
     { key: 'open-pr', name: 'Open a PR', icon: 'git-pull-request', description: 'Open a pull request for this branch', prompt: 'Open a pull request for the current branch with a short summary of the changes.' },
     { key: 'bump-deps', name: 'Bump dependencies', icon: 'package', description: 'Update dependencies and run the tests', prompt: 'Update the dependencies to their latest minor versions and run the tests.' }
-  ],
-  global: [
-    { key: 'daily-summary', name: 'Daily summary', icon: 'file-text', description: 'Summarise what changed today', prompt: 'Summarise what changed in this repository today, in five bullet points.' }
   ]
 }
 

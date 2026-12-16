@@ -1,9 +1,9 @@
-//! Project actions, the buttons in the board's actions rail: Claude drafting
-//! one from what the user describes, and running it as a session that shows
-//! beside its button and goes when its turn ends.
+//! Project actions, the buttons on a project's board (spec 31): Claude
+//! drafting one from what the user describes, and running it as a session
+//! that shows beside its button and goes when its turn ends.
 //!
 //! Ports `src/main/actions.ts`, the `actions:*` handlers in `src/main/ipc.ts`
-//! and the logic of `ActionRail.tsx` and `ActionDialog.tsx`. The icons are
+//! and the logic of `ActionDialog.tsx`. The icons are
 //! `nodus_domain::ActionIcon`.
 //!
 //! - [`normalize_action`] checks and trims what the window saves (ACT-001…012);
@@ -20,7 +20,7 @@
 //!   finishing and taking over a run are nodus-board's (`create_session`,
 //!   `finish_run`, `on_done`, `claim_run`) and nodus-sessions'
 //!   (`launch::for_create`, `launch::is_takeover`);
-//! - [`rail`] and [`dialog`] are the rail's and the dialog's logic, for nodus-ui.
+//! - [`dialog`] is the button dialog's logic, for nodus-ui.
 
 mod check_agent;
 mod checks_draft;
@@ -28,7 +28,6 @@ pub mod dialog;
 mod draft;
 mod lists;
 mod normalize;
-pub mod rail;
 mod rail_draft;
 mod rail_suggest;
 mod run;

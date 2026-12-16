@@ -231,7 +231,14 @@ impl BoardCanvas {
                 }
             }
             NodeKind::Shape { index } => self.shape_menu(&board.shapes[*index], &me),
-            NodeKind::Tile { index } => self.tile_menu(&board.tiles[*index], &me),
+            // BTN-060: a read-only board's pill with no run has none.
+            NodeKind::Tile { index } => {
+                let items = self.tile_menu(&board.tiles[*index], &me, cx);
+                if items.is_empty() {
+                    return;
+                }
+                items
+            }
             NodeKind::Goal { index } => self.goal_menu(&board.goals[*index], &me),
             // CONS-056…CONS-058: a consultant's menu; a read-only board's has none.
             NodeKind::Consultant { index } => {

@@ -113,7 +113,8 @@
 //!                                                  {text, target, into, open, focused, sending,
 //!                                                  takes, attached: [chips, BAR-046], pill: {x, y,
 //!                                                  w, h}, toast}
-//! {"cmd":"pick","label":"Restore to board"}       the open context menu's row or tile, chosen
+//! {"cmd":"pick","label":"Restore to board"}       the open context menu's row or tile, chosen;
+//!                                                  a submenu's row as "Copy to › docs-site"
 //! {"cmd":"wait","ms":300}
 //! {"cmd":"idle"}                                    until the window stops drawing
 //! {"cmd":"screenshot","path":"/…/scene.light.rust.png"}
@@ -906,6 +907,18 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
                         ..
                     } => vec![(label, (!disabled).then_some(on_select))],
                     MenuItem::Tiles(tiles) => tiles.into_iter().map(|t| (t.label, Some(t.on_select))).collect(),
+                    MenuItem::Submenu { label, items, .. } => items
+                        .into_iter()
+                        .filter_map(|item| match item {
+                            MenuItem::Item {
+                                label: row,
+                                disabled,
+                                on_select,
+                                ..
+                            } => Some((format!("{label} › {row}").into(), (!disabled).then_some(on_select))),
+                            _ => None,
+                        })
+                        .collect(),
                     MenuItem::Separator | MenuItem::Custom(_) => Vec::new(),
                 });
                 let mut labels = Vec::new();

@@ -1,18 +1,114 @@
 //! Buttons' pills on the canvas (spec 31): pressing one, its menu, opening
-//! its last run, pausing and taking off its schedule, moving it, and
-//! deleting it and bringing it back (BTN-020…BTN-027).
+//! its last run, pausing and taking off its schedule, moving it, copying it
+//! to another project, and deleting it and bringing it back (BTN-020…BTN-027,
+//! BTN-045, BTN-060); and the button dialog its `Edit…` opens (BTN-040).
 
-use gpui::{Context, WeakEntity};
+use std::rc::Rc;
+
+use gpui::{AnyElement, App, AppContext as _, Context, IntoElement, WeakEntity, Window};
 use nodus_board::drawing::Change;
-use nodus_domain::{BoardTile, ProjectAction};
+use nodus_domain::{BoardTile, Project, ProjectAction, ProjectGroup};
 use serde_json::Value;
 
 use super::canvas::BoardCanvas;
 use super::scene::NodeKind;
+use crate::actions::dialog::{ActionDialogView, OnClose};
 use crate::components::context_menu::MenuItem;
 use crate::components::icon::Icon;
 use crate::usage::Via;
 use nodus_board::geometry::Point;
+
+/// What the button dialog is asked to open as (BTN-040, SCHED-045). The
+/// canvas makes the dialog when it next draws, as that needs the window.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum DialogAsk {
+    /// A pill's `Edit…` (BTN-027): the button dialog on its review step.
+    Edit(String),
+    /// `New` › `Automation…`, or `New automation here…` with where on the board.
+    NewAutomation(Option<(f64, f64)>),
+}
+
+/// BTN-027: a row of a pill's menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PillItem {
+    Run,
+    ShowRun,
+    OpenLastRun,
+    Separator,
+    Edit,
+    PauseSchedule,
+    ResumeSchedule,
+    RemoveSchedule,
+    /// `Copy to`, off when there's no other project (BTN-045).
+    CopyTo {
+        off: bool,
+    },
+    Delete,
+}
+
+/// What a pill's menu goes by.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PillMenu {
+    /// The board can't be changed from here (SRV-028, BTN-060).
+    pub read_only: bool,
+    /// A run of it is on the board.
+    pub running: bool,
+    /// It has a last run to open.
+    pub last: bool,
+    /// `Some(paused)` for a scheduled button.
+    pub schedule: Option<bool>,
+    /// There are other projects to copy it to (BTN-045).
+    pub others: bool,
+}
+
+/// BTN-027, BTN-045, BTN-060: a pill's menu, in order. A read-only board's
+/// offers only `Open last run`, which is its run on the board while one is
+/// (a tile's `last` is the run it started).
+pub(crate) fn pill_menu(m: PillMenu) -> Vec<PillItem> {
+    use PillItem::*;
+    if m.read_only {
+        return if m.last { vec![OpenLastRun] } else { Vec::new() };
+    }
+    let mut items = vec![if m.running { ShowRun } else { Run }];
+    if m.last {
+        items.push(OpenLastRun);
+    }
+    items.extend([Separator, Edit]);
+    match m.schedule {
+        Some(true) => items.extend([ResumeSchedule, RemoveSchedule]),
+        Some(false) => items.extend([PauseSchedule, RemoveSchedule]),
+        None => {}
+    }
+    items.extend([CopyTo { off: !m.others }, Separator, Delete]);
+    items
+}
+
+/// BTN-045: the projects a button of `from` can be copied to, by id and
+/// name, in the projects grid's order (ungrouped, then each group's): the
+/// others in the same place as it, this Mac's (`server` none) or that
+/// server's. Archived ones aren't offered.
+pub(crate) fn copy_targets(
+    projects: &[Project],
+    groups: &[ProjectGroup],
+    from: &str,
+    server: Option<&str>,
+) -> Vec<(String, String)> {
+    let mates: Vec<Project> = crate::state::sort_projects(projects)
+        .into_iter()
+        .filter(|p| p.id != from && p.archived != Some(true) && p.server.as_deref() == server)
+        .collect();
+    let (ungrouped, by_group) = crate::state::group_projects(&mates, groups);
+    ungrouped
+        .into_iter()
+        .chain(by_group.into_iter().flat_map(|(_, members)| members))
+        .map(|p| (p.id, p.name))
+        .collect()
+}
+
+/// BTN-045: the toast once a button is copied.
+fn copied_toast(name: &str, project: &str) -> String {
+    format!("Copied “{name}” to {project}")
+}
 
 /// 29 USAGE-135: where a new automation's dialog was opened from, by where
 /// its tile goes: the board menu's spot, or none from the New grid.
@@ -80,7 +176,7 @@ impl BoardCanvas {
         match pill_press(adds, self.read_only(), self.tile_run(id)) {
             PillPress::Run => {
                 if let Some(action) = self.tile_action(id) {
-                    self.run_action(action.id, action.name, Some(Via::Button), cx);
+                    self.run_action(action.id, action.name, Via::Button, cx);
                 }
             }
             PillPress::Show(run) => self.show_run(&run, cx),
@@ -88,9 +184,9 @@ impl BoardCanvas {
         }
     }
 
-    /// BTN-027: a pill's menu. A read-only board's has only what opens a
-    /// run (BTN-060).
-    pub(crate) fn tile_menu(&self, tile: &BoardTile, me: &WeakEntity<BoardCanvas>) -> Vec<MenuItem> {
+    /// BTN-027: a pill's menu ([`pill_menu`]). A read-only board's has only
+    /// `Open last run` (BTN-060).
+    pub(crate) fn tile_menu(&self, tile: &BoardTile, me: &WeakEntity<BoardCanvas>, cx: &App) -> Vec<MenuItem> {
         let item = |label: &'static str, icon: Icon, run: Command| {
             let me = me.clone();
             MenuItem::item(label, icon, move |_, cx| {
@@ -102,74 +198,130 @@ impl BoardCanvas {
         let Some(action) = self.tile_action(&tile.id) else {
             return Vec::new();
         };
-        let read_only = self.read_only();
         let id = tile.id.clone();
-        let mut items = Vec::new();
-        match self.tile_run(&id) {
-            Some(run) => items.push(item("Show run", Icon::Eye, Box::new(move |c, cx| c.show_run(&run, cx)))),
-            None if read_only => {}
-            None => {
-                let (id, name) = (id.clone(), action.name.clone());
-                items.push(item(
-                    "Run",
-                    Icon::Play,
-                    Box::new(move |c, cx| c.run_action(id.clone(), name.clone(), Some(Via::Menu), cx)),
-                ));
-            }
-        }
-        if tile.last.as_ref().is_some_and(|l| !l.session_id.is_empty()) {
-            let id = id.clone();
-            items.push(item(
-                "Open last run",
-                Icon::ExternalLink,
-                Box::new(move |c, cx| c.open_tile(&id, cx)),
-            ));
-        }
-        if read_only {
-            return items;
-        }
-        items.push(MenuItem::Separator);
-        {
-            let id = id.clone();
-            items.push(item(
-                "Edit…",
-                Icon::PencilLine,
-                Box::new(move |c, cx| c.edit_tile_action(&id, cx)),
-            ));
-        }
-        if let Some(schedule) = &action.schedule {
-            let paused = schedule.paused == Some(true);
-            let (label, icon) = if paused {
-                ("Resume schedule", Icon::Play)
-            } else {
-                ("Pause schedule", Icon::Square)
+        let run = self.tile_run(&id);
+        let targets = self.copy_targets(cx);
+        let menu = PillMenu {
+            read_only: self.read_only(),
+            running: run.is_some(),
+            last: tile.last.as_ref().is_some_and(|l| !l.session_id.is_empty()),
+            schedule: action.schedule.as_ref().map(|s| s.paused == Some(true)),
+            others: !targets.is_empty(),
+        };
+        pill_menu(menu)
+            .into_iter()
+            .map(|row| {
+                let id = id.clone();
+                match row {
+                    PillItem::Run => {
+                        let name = action.name.clone();
+                        item(
+                            "Run",
+                            Icon::Play,
+                            Box::new(move |c, cx| c.run_action(id.clone(), name.clone(), Via::Menu, cx)),
+                        )
+                    }
+                    PillItem::ShowRun => {
+                        let run = run.clone().unwrap_or_default();
+                        item("Show run", Icon::Eye, Box::new(move |c, cx| c.show_run(&run, cx)))
+                    }
+                    PillItem::OpenLastRun => item(
+                        "Open last run",
+                        Icon::ExternalLink,
+                        Box::new(move |c, cx| c.open_tile(&id, cx)),
+                    ),
+                    PillItem::Separator => MenuItem::Separator,
+                    PillItem::Edit => item(
+                        "Edit…",
+                        Icon::PencilLine,
+                        Box::new(move |c, cx| c.edit_tile_action(&id, cx)),
+                    ),
+                    PillItem::PauseSchedule => item(
+                        "Pause schedule",
+                        Icon::Square,
+                        Box::new(move |c, cx| c.set_schedule(&id, Some(true), cx)),
+                    ),
+                    PillItem::ResumeSchedule => item(
+                        "Resume schedule",
+                        Icon::Play,
+                        Box::new(move |c, cx| c.set_schedule(&id, Some(false), cx)),
+                    ),
+                    PillItem::RemoveSchedule => item(
+                        "Remove schedule",
+                        Icon::Trash2,
+                        Box::new(move |c, cx| c.set_schedule(&id, None, cx)),
+                    )
+                    .danger(),
+                    // BTN-045: a submenu of the other projects.
+                    PillItem::CopyTo { .. } => {
+                        let rows = targets
+                            .iter()
+                            .map(|(to, name)| {
+                                let (id, to, name) = (id.clone(), to.clone(), name.clone());
+                                let me = me.clone();
+                                MenuItem::Item {
+                                    label: name.clone().into(),
+                                    icon: None,
+                                    hint: None,
+                                    danger: false,
+                                    disabled: false,
+                                    on_select: Rc::new(move |_, cx| {
+                                        if let Some(canvas) = me.upgrade() {
+                                            canvas.update(cx, |c, cx| c.copy_tile(&id, &to, &name, cx));
+                                        }
+                                    }),
+                                }
+                            })
+                            .collect();
+                        MenuItem::submenu("Copy to", Icon::Copy, rows)
+                    }
+                    PillItem::Delete => item(
+                        "Delete…",
+                        Icon::Trash2,
+                        Box::new(move |c, cx| c.ask_delete_tile(&id, cx)),
+                    )
+                    .danger(),
+                }
+            })
+            .collect()
+    }
+
+    /// BTN-045: the projects this board's buttons can be copied to, by id
+    /// and name ([`copy_targets`]).
+    pub(crate) fn copy_targets(&self, cx: &App) -> Vec<(String, String)> {
+        let s = self.state.read(cx);
+        let server = self.board.as_ref().and_then(|b| b.project.server.as_deref());
+        copy_targets(&s.projects, &s.groups, &self.project_id, server)
+    }
+
+    /// BTN-045: `Copy to` › a project (`actions:copy`): the copy goes beside
+    /// that board's note pad, and the toast says so.
+    fn copy_tile(&mut self, id: &str, to: &str, to_name: &str, cx: &mut Context<'_, Self>) {
+        let Some(action) = self.tile_action(id) else { return };
+        let (nodus, rt) = (self.nodus(cx), crate::board::core_rt(cx));
+        let (project_id, id, to) = (self.project_id.clone(), id.to_owned(), to.to_owned());
+        let toast = copied_toast(&action.name, to_name);
+        let state = self.state.clone();
+        cx.spawn(async move |this, cx| {
+            let copy = {
+                let to = to.clone();
+                crate::board::on_core(&rt, async move { nodus.actions().copy(&project_id, &id, &to).await }).await
             };
-            let resume = id.clone();
-            items.push(item(
-                label,
-                icon,
-                Box::new(move |c, cx| c.set_schedule(&resume, Some(!paused), cx)),
-            ));
-            let remove = id.clone();
-            items.push(
-                item(
-                    "Remove schedule",
-                    Icon::Trash2,
-                    Box::new(move |c, cx| c.set_schedule(&remove, None, cx)),
-                )
-                .danger(),
-            );
-        }
-        items.push(MenuItem::Separator);
-        items.push(
-            item(
-                "Delete…",
-                Icon::Trash2,
-                Box::new(move |c, cx| c.ask_delete_tile(&id, cx)),
-            )
-            .danger(),
-        );
-        items
+            let _ = this.update(cx, |c, cx| match copy {
+                Ok(copy) => {
+                    // The grid's copy of that project has it too.
+                    state.update(cx, |s, cx| {
+                        if let Some(p) = s.projects.iter_mut().find(|p| p.id == to) {
+                            p.actions.get_or_insert_with(Vec::new).push(copy);
+                        }
+                        cx.notify();
+                    });
+                    c.show_toast(toast, cx);
+                }
+                Err(err) => c.show_toast(err.ipc_message(), cx),
+            });
+        })
+        .detach();
     }
 
     /// BTN-023, SCHED-036: a button's last run: its card while it's on the
@@ -230,13 +382,46 @@ impl BoardCanvas {
             .any(|n| super::render::overlaps(n.rect(), view))
     }
 
-    /// BTN-027, BTN-040: `Edit…` opens the button dialog on its review step,
-    /// which the rail owns for now.
+    /// BTN-027, BTN-040: `Edit…` opens the button dialog on its review step.
     fn edit_tile_action(&mut self, id: &str, cx: &mut Context<'_, Self>) {
-        self.state.update(cx, |s, cx| {
-            s.action_request = Some(crate::state::ActionRequest::EditButton(id.to_owned()));
-            cx.notify();
-        });
+        self.dialog_ask = Some(DialogAsk::Edit(id.to_owned()));
+        cx.notify();
+    }
+
+    /// BTN-040, SCHED-045: the button dialog over the board, made from what
+    /// was asked for (it needs the window), then drawn until it closes.
+    pub(crate) fn render_button_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        if let Some(ask) = self.dialog_ask.take() {
+            let made = match ask {
+                DialogAsk::Edit(id) => self.tile_action(&id).map(|action| (Some(action), false, None)),
+                DialogAsk::NewAutomation(at) => Some((None, true, at)),
+            };
+            if let Some((action, automation, tile_at)) = made {
+                let me = cx.entity().downgrade();
+                let on_close: OnClose = Rc::new(move |_, cx| {
+                    if let Some(canvas) = me.upgrade() {
+                        canvas.update(cx, BoardCanvas::close_button_dialog);
+                    }
+                });
+                let (state, project) = (self.state.clone(), self.project_id.clone());
+                self.button_dialog = Some(cx.new(|cx| {
+                    ActionDialogView::new(state, project, action, automation, tile_at, on_close, window, cx)
+                }));
+            }
+        }
+        self.button_dialog.clone().map(IntoElement::into_any_element)
+    }
+
+    /// The button dialog closed (ACT-079), or saved.
+    fn close_button_dialog(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(dialog) = self.button_dialog.take() {
+            dialog.update(cx, ActionDialogView::closed);
+        }
+        cx.notify();
     }
 
     /// BTN-027: pauses or resumes a button's schedule (`Some(paused)`), or
@@ -265,7 +450,7 @@ impl BoardCanvas {
         cx.spawn(async move |this, cx| {
             let saved = crate::board::on_core(&rt, async move { nodus.actions().save(&project_id, &raw).await }).await;
             let _ = this.update(cx, |c, cx| match saved {
-                Ok(lists) => state.update(cx, |s, cx| crate::actions::set_actions(s, lists, cx)),
+                Ok(lists) => state.update(cx, |s, cx| s.set_actions(lists, cx)),
                 Err(err) => c.show_toast(err.ipc_message(), cx),
             });
         })
@@ -356,10 +541,8 @@ impl BoardCanvas {
                 nodus_domain::js::round(p.y - BoardTile::H / 2.0),
             )
         });
-        self.state.update(cx, |s, cx| {
-            s.action_request = Some(crate::state::ActionRequest::NewAutomation(at));
-            cx.notify();
-        });
+        self.dialog_ask = Some(DialogAsk::NewAutomation(at));
+        cx.notify();
     }
 
     /// BTN-025: pills dragged to new spots, there at once, then saved.
@@ -432,5 +615,129 @@ mod tests {
             body,
             "The button and its prompt are deleted. A run already going keeps going."
         );
+    }
+
+    #[test]
+    fn btn_027_the_menu_in_order() {
+        use PillItem::*;
+        let menu = |m: PillMenu| pill_menu(m);
+        let plain = PillMenu {
+            others: true,
+            ..PillMenu::default()
+        };
+        assert_eq!(
+            menu(plain),
+            [Run, Separator, Edit, CopyTo { off: false }, Separator, Delete]
+        );
+        // Its run on the board, and a last run to open.
+        assert_eq!(
+            menu(PillMenu {
+                running: true,
+                last: true,
+                ..plain
+            }),
+            [
+                ShowRun,
+                OpenLastRun,
+                Separator,
+                Edit,
+                CopyTo { off: false },
+                Separator,
+                Delete
+            ]
+        );
+        // A scheduled button's schedule rows come after Edit…
+        assert_eq!(
+            menu(PillMenu {
+                schedule: Some(false),
+                ..plain
+            }),
+            [
+                Run,
+                Separator,
+                Edit,
+                PauseSchedule,
+                RemoveSchedule,
+                CopyTo { off: false },
+                Separator,
+                Delete
+            ]
+        );
+        assert_eq!(
+            menu(PillMenu {
+                schedule: Some(true),
+                ..plain
+            })[3],
+            ResumeSchedule
+        );
+        // BTN-045: with no other project, Copy to is off.
+        assert!(menu(PillMenu::default()).contains(&CopyTo { off: true }));
+    }
+
+    #[test]
+    fn btn_060_a_read_only_pill_offers_only_its_last_run() {
+        use PillItem::*;
+        let read_only = PillMenu {
+            read_only: true,
+            running: true,
+            last: true,
+            schedule: Some(false),
+            others: true,
+        };
+        assert_eq!(pill_menu(read_only), [OpenLastRun]);
+        // Before its first run there's nothing to open, so no menu.
+        assert!(
+            pill_menu(PillMenu {
+                last: false,
+                ..read_only
+            })
+            .is_empty()
+        );
+        // And a press on it doesn't run it.
+        assert_eq!(pill_press(false, true, None), PillPress::Nothing);
+    }
+
+    #[test]
+    fn btn_045_copies_to_the_other_projects_in_the_grids_order() {
+        let project = |id: &str, created: f64, extra: Value| -> Project {
+            let mut v = serde_json::json!({
+                "id": id, "name": format!("{id} name"), "repoPath": format!("/r/{id}"),
+                "color": "blue", "createdAt": created,
+            });
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().cloned().unwrap_or_default());
+            serde_json::from_value(v).unwrap()
+        };
+        let none = Value::Null;
+        let projects = vec![
+            project("shop", 1.0, none.clone()),
+            project("docs", 2.0, none.clone()),
+            project("api", 3.0, serde_json::json!({ "groupId": "g" })),
+            project("old", 4.0, serde_json::json!({ "archived": true })),
+            project("blog", 5.0, none.clone()),
+            project("team-a", 6.0, serde_json::json!({ "server": "srv" })),
+            project("team-b", 7.0, serde_json::json!({ "server": "srv" })),
+        ];
+        let groups: Vec<ProjectGroup> =
+            vec![serde_json::from_value(serde_json::json!({ "id": "g", "name": "G", "createdAt": 0 })).unwrap()];
+        let ids = |from: &str, server: Option<&str>| -> Vec<String> {
+            copy_targets(&projects, &groups, from, server)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect()
+        };
+        // On a Mac's board: this Mac's others, newest first, the group's
+        // after; not archived ones, nor a server's.
+        assert_eq!(ids("shop", None), ["blog", "docs", "api"]);
+        // On a server's board: the others on that server.
+        assert_eq!(ids("team-a", Some("srv")), ["team-b"]);
+        assert_eq!(
+            copy_targets(&projects, &groups, "team-a", Some("srv"))[0].1,
+            "team-b name"
+        );
+        // None left: Copy to is off.
+        assert!(ids("team-a", Some("other")).is_empty());
+        assert_eq!(copied_toast("PR sweep", "docs-site"), "Copied “PR sweep” to docs-site");
     }
 }

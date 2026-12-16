@@ -1440,10 +1440,9 @@ impl BoardCanvas {
     /// BOARD-104, BTN-021: a run of a button, which the core puts beside
     /// it (the new-session spot for a card is where it goes otherwise). A
     /// press of its pill or its menu's `Run` counts once it has started, as
-    /// a new Claude session `via` the button or the menu (31 BTN-070); the
-    /// actions rail's (`None`) counts where its button is pressed (29
-    /// USAGE-060). One being started isn't started again (BTN-020).
-    pub fn run_action(&mut self, action_id: String, action_name: String, via: Option<Via>, cx: &mut Context<'_, Self>) {
+    /// a new Claude session `via` the button or the menu (31 BTN-070). One
+    /// being started isn't started again (BTN-020).
+    pub fn run_action(&mut self, action_id: String, action_name: String, via: Via, cx: &mut Context<'_, Self>) {
         if !self.runs_starting.insert(action_id.clone()) {
             return;
         }
@@ -1468,9 +1467,7 @@ impl BoardCanvas {
                 match created {
                     Ok(card) => {
                         c.state.update(cx, |s, cx| s.upsert_card(card, cx));
-                        if let Some(via) = via {
-                            c.used(Feature::SessionNew, via, Some(Kind::Claude), cx);
-                        }
+                        c.used(Feature::SessionNew, via, Some(Kind::Claude), cx);
                     }
                     Err(err) => c.show_toast(format!("Couldn't run {action_name}: {}", message(&err)), cx),
                 }

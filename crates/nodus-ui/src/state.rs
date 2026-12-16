@@ -51,15 +51,6 @@ pub const TOAST_FOR: Duration = Duration::from_millis(3500);
 /// The trailing debounce on stats refreshes after status events (UI-033).
 pub const STATS_DEBOUNCE: Duration = Duration::from_millis(250);
 
-/// What the actions rail is asked to open (BTN-040, SCHED-045).
-#[derive(Debug, Clone, PartialEq)]
-pub enum ActionRequest {
-    /// A pill's `Edit…` (BTN-027): the button dialog on its review step.
-    EditButton(String),
-    /// `New` › `New automation…`, or `New automation here` with where on the board.
-    NewAutomation(Option<(f64, f64)>),
-}
-
 /// Something the window should do that the state can't do itself.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StateEvent {
@@ -104,8 +95,6 @@ pub struct AppState {
     pub projects: Vec<Project>,
     pub groups: Vec<ProjectGroup>,
     pub stats: IndexMap<String, ProjectStats>,
-    /// SCHED-035, SCHED-045: what the actions rail is asked to open.
-    pub action_request: Option<ActionRequest>,
     /// Whether the first projects refresh has come back.
     pub projects_loaded: bool,
     /// The Nodus servers this app connects to, with how each is doing
@@ -223,7 +212,6 @@ impl AppState {
             diff_session: None,
             session_window: Default::default(),
             preview_session_id: None,
-            action_request: None,
             agent_view: None,
             selection: Vec::new(),
             queues: std::collections::HashMap::new(),

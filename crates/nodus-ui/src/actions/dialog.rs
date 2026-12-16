@@ -324,7 +324,7 @@ impl ActionDialogView {
                                 crate::usage::used(nodus, Some(&v.project_id), feature, via, None);
                             }
                             v.state.update(cx, |s, cx| {
-                                super::set_actions(s, lists, cx);
+                                s.set_actions(lists, cx);
                                 // SCHED-048: the board shows the automation's tile.
                                 if let (true, Some(id)) = (reveal, shown) {
                                     s.show_node(id, cx);

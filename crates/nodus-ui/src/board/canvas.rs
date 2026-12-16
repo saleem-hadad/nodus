@@ -295,6 +295,10 @@ pub struct BoardCanvas {
     pub goal_dialog: Option<super::goals::GoalAsk>,
     /// DOC-062: the New doc dialog, while it's up.
     pub doc_dialog: Option<super::docs::NewDocAsk>,
+    /// BTN-040, SCHED-045: the button dialog, asked for (it's made when the
+    /// canvas next draws) and while it's up.
+    pub(crate) dialog_ask: Option<super::tiles::DialogAsk>,
+    pub(crate) button_dialog: Option<Entity<crate::actions::dialog::ActionDialogView>>,
     /// The New coordinator dialog is up (spec 22).
     pub coordinator_dialog: bool,
     /// The New consultant dialog is up (CONS-051).
@@ -458,6 +462,8 @@ impl BoardCanvas {
             view_dialog: None,
             goal_dialog: None,
             doc_dialog: None,
+            dialog_ask: None,
+            button_dialog: None,
             coordinator_dialog: false,
             consultant_dialog: false,
             consultant_review: None,
@@ -1319,8 +1325,8 @@ impl BoardCanvas {
     }
 
     /// BOARD-142: an overlay that blocks board shortcuts and menu commands:
-    /// a context menu, the confirm, the merge dialog, the New view dialog or
-    /// search (the actions rail's dialogs and menu join with spec 05's UI).
+    /// a context menu, the confirm, the merge dialog, the New view dialog,
+    /// the button dialog or search.
     pub fn overlay_open(&self, cx: &App) -> bool {
         self.menus.read(cx).is_open()
             || self.confirm.is_some()
@@ -1333,8 +1339,9 @@ impl BoardCanvas {
             || self.consultant_review.is_some()
             || self.rails.dialog_open()
             || self.search_open
-            // ACT-053: the actions rail's dialog, menu or delete confirmation.
-            || crate::actions::overlay_open(cx)
+            // ACT-053, BTN-040: the button dialog, asked for or up.
+            || self.dialog_ask.is_some()
+            || self.button_dialog.is_some()
             // SRV-028: a read-only board takes no shortcut or menu command.
             || self.read_only()
     }

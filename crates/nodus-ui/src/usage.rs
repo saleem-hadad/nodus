@@ -133,7 +133,7 @@ mod tests {
             },
         ];
         let mut places: Vec<(F, V, Option<Kind>)> = vec![
-            // USAGE-060: each caller of start_session, the bar, the actions rail.
+            // USAGE-060: each caller of start_session, the bar, a pill (BTN-070).
             (F::SessionNew, V::Button, claude),
             (F::SessionNew, V::Grid, terminal),
             (F::SessionNew, V::Shortcut, claude),

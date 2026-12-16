@@ -1605,6 +1605,8 @@ impl Render for BoardCanvas {
         views_layer.extend(super::consultant_review::render(self, window, cx));
         // Spec 23: rails' dialogs.
         views_layer.extend(super::rail_dialogs::render(self, window, cx));
+        // BTN-040: and the button dialog.
+        views_layer.extend(self.render_button_dialog(window, cx));
 
         div()
             .id("board-canvas")

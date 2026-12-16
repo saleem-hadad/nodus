@@ -411,7 +411,7 @@ impl BoardCanvas {
             let _ = this.update(cx, |c, cx| {
                 for back in back_buttons {
                     match back {
-                        Ok(lists) => c.state.update(cx, |s, cx| crate::actions::set_actions(s, lists, cx)),
+                        Ok(lists) => c.state.update(cx, |s, cx| s.set_actions(lists, cx)),
                         Err(err) => c.show_toast(format!("Couldn’t bring the button back: {}", err.ipc_message()), cx),
                     }
                 }

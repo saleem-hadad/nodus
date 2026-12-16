@@ -85,10 +85,12 @@ pub enum Icon {
     Smartphone,
     /// Lucide `list-checks`: a rail's `Add checks` (28 CHECK-106).
     ListChecks,
+    /// Lucide `copy`: a pill's `Copy to` (31 BTN-045).
+    Copy,
 }
 
 impl Icon {
-    const ALL: [Self; 65] = [
+    const ALL: [Self; 66] = [
         Self::ChevronLeft,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -154,6 +156,7 @@ impl Icon {
         Self::PhoneOff,
         Self::Smartphone,
         Self::ListChecks,
+        Self::Copy,
     ];
 
     pub fn name(self) -> &'static str {
@@ -223,6 +226,7 @@ impl Icon {
             Self::PhoneOff => "phone-off",
             Self::Smartphone => "smartphone",
             Self::ListChecks => "list-checks",
+            Self::Copy => "copy",
         }
     }
 
@@ -387,6 +391,9 @@ impl Icon {
             Self::Smartphone => r#"<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>"#,
             Self::ListChecks => {
                 r#"<path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/>"#
+            }
+            Self::Copy => {
+                r#"<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#
             }
         }
     }

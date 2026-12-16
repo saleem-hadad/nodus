@@ -409,6 +409,21 @@ impl AppState {
         .detach();
     }
 
+    /// ACT-017 (`setActions`): the project the core changed replaces the
+    /// list's and the open board's copy.
+    pub fn set_actions(&mut self, lists: nodus_domain::ActionLists, cx: &mut Context<'_, Self>) {
+        let project = lists.project;
+        if let Some(p) = self.projects.iter_mut().find(|p| p.id == project.id) {
+            *p = project.clone();
+        }
+        if let Some(board) = self.board.as_mut()
+            && board.project.id == project.id
+        {
+            board.project = project;
+        }
+        cx.notify();
+    }
+
     /// BTN-026: buttons deleted: off the board at once, then out of their
     /// project (`actions:remove`), each place with it. A run already going
     /// keeps going.
@@ -434,7 +449,7 @@ impl AppState {
                 left = removed.ok().or(left);
             }
             if let Some(lists) = left {
-                let _ = this.update(cx, |s, cx| crate::actions::set_actions(s, lists, cx));
+                let _ = this.update(cx, |s, cx| s.set_actions(lists, cx));
             }
         })
         .detach();

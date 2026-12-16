@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Renders spec 05's parity scenes (actions, git, voice) with the Rust app.
+"""Renders spec 05's parity scenes (git) with the Rust app. The actions
+rail's scenes went with the rail (spec 31).
 
 usage: scenes05.py [scene-prefix ...] [--theme light|dark]
                    [--harness <dir, default harness/>] [--out <dir>]
@@ -40,33 +41,15 @@ def W(ms):
     return {"cmd": "wait", "ms": ms}
 
 
-def typed(text):
-    keys = {" ": "space", "-": "minus", ".": "period", ",": "comma"}
-    return [{"cmd": "key", "keystroke": keys.get(c, c)} for c in text]
-
-
 AWAY = M("move", 720, 26)  # the title bar's empty middle
 STOREFRONT = (104, 220)
 OPEN_STOREFRONT = [W(600), M("click", *STOREFRONT), W(300), {"cmd": "key", "keystroke": "cmd-o"}, W(1200)]
-# The actions rail's items, where 0.9.4 has them (x is the rail's middle).
-RAIL_X = 1406
-RUN_TESTS, OPEN_PR, PLUS = 380, 423.5, 572.5
-SLIDE_OUT = [M("move", 1438, 450), W(200), M("move", 1437, 450), W(500)]
-DESCRIBE = typed("Check the bundle size of each route against main")
 
 # scene: (seed answers, steps)
 SCENES = {
     "git-log": ({}, OPEN_STOREFRONT + [W(800), M("move", 380, 26), W(400), M("move", 381, 26), W(600)]),
     # The pointer comes to the Changes button before it presses, as Playwright's click does.
     "git-diff": ({}, OPEN_STOREFRONT + [W(2000), M("move", 528, 26), W(200), M("click", 528, 26), W(1200), AWAY]),
-    "actions-rail": ({}, OPEN_STOREFRONT + SLIDE_OUT + [M("move", RAIL_X, OPEN_PR), W(300)]),
-    "actions-run": ({}, OPEN_STOREFRONT + SLIDE_OUT + [M("click", RAIL_X, RUN_TESTS), W(1500), M("move", 900, 600),
-                                                     W(900)] + SLIDE_OUT + [M("move", RAIL_X, RUN_TESTS), W(900)]),
-    "actions-new": ({}, OPEN_STOREFRONT + SLIDE_OUT + [M("click", RAIL_X, PLUS), W(400)] + DESCRIBE),
-    "actions-drafting": ({"delayMs": 120000}, OPEN_STOREFRONT + SLIDE_OUT + [M("click", RAIL_X, PLUS), W(400)]
-                         + DESCRIBE + [{"cmd": "key", "keystroke": "cmd-enter"}, W(400), AWAY]),
-    "actions-review": ({}, OPEN_STOREFRONT + SLIDE_OUT + [M("click", RAIL_X, PLUS), W(400)] + DESCRIBE
-                       + [{"cmd": "key", "keystroke": "cmd-enter"}, W(2500), AWAY]),
 }
 
 

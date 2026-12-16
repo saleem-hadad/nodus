@@ -217,7 +217,9 @@ impl BoardCanvas {
     /// clear cover over it takes every press, so nothing on it can be
     /// picked, moved, typed into or dropped on, and views show as pictures
     /// (D3); pressing and dragging pans, and the wheel and pinch pan and
-    /// zoom, since the viewport is this person's own (SRV-164).
+    /// zoom, since the viewport is this person's own (SRV-164). BTN-060:
+    /// a button's last run can still be opened, by a press on its pill or
+    /// its menu's `Open last run`.
     pub(crate) fn render_read_only_cover(&self, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
         if !self.read_only() {
             return None;
@@ -227,6 +229,11 @@ impl BoardCanvas {
             this.gesture = super::canvas::Gesture::Pan { last: e.position };
             this.move_started(cx);
             cx.notify();
+        };
+        let pill = |this: &Self, at: gpui::Point<Pixels>| {
+            this.node_at(this.to_flow(at))
+                .filter(|n| matches!(n.kind, NodeKind::Tile { .. }))
+                .map(|n| n.id.clone())
         };
         Some(
             div()
@@ -238,13 +245,26 @@ impl BoardCanvas {
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| pan(this, e, cx)),
+                    cx.listener(
+                        move |this, e: &gpui::MouseDownEvent, _, cx| match pill(this, e.position) {
+                            Some(id) => this.open_tile(&id, cx),
+                            None => pan(this, e, cx),
+                        },
+                    ),
                 )
                 .on_mouse_down(
                     MouseButton::Middle,
                     cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| pan(this, e, cx)),
                 )
-                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(id) = pill(this, e.position) {
+                            this.node_menu(&id, e.position, cx);
+                        }
+                    }),
+                )
                 .on_scroll(cx.listener(|this, e, _, cx| this.wheel(e, cx)))
                 .on_pinch(cx.listener(|this, e, _, cx| this.pinch(e, cx)))
                 .into_any_element(),

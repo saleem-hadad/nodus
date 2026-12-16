@@ -1,15 +1,18 @@
 //! The macOS-style context menu (`ContextMenu.tsx`, `ContextMenu.css`;
-//! UI-158…UI-167), and its tiles in two columns (UI-341, UI-342). One window
+//! UI-158…UI-167), its tiles in two columns (UI-341, UI-342) and its rows
+//! that open more beside them (a pill's `Copy to`, 31 BTN-045). One window
 //! has at most one open, in the [`MenuLayer`], drawn above everything (z 1000).
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred,
-    div, point, px,
+    Anchor, AnyElement, App, Bounds, Context, Div, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Point, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, anchored, canvas, deferred, div, point, px,
 };
 
 use crate::components::frosted::frosted;
@@ -39,6 +42,14 @@ pub enum MenuItem {
     Custom(Custom),
     /// Tiles in two columns, each with a line saying what it makes (UI-341).
     Tiles(Vec<Tile>),
+    /// A row whose rows open beside it while the pointer is on it, and stay
+    /// while the pointer goes over to them (31 BTN-045's `Copy to`). It's
+    /// off with none. Its rows are plain rows and separators.
+    Submenu {
+        label: SharedString,
+        icon: Option<Icon>,
+        items: Vec<MenuItem>,
+    },
 }
 
 /// One of a menu's tiles (UI-341).
@@ -106,6 +117,15 @@ impl MenuItem {
             *danger = true;
         }
         self
+    }
+
+    /// A row that opens `items` beside it (off when there are none).
+    pub fn submenu(label: impl Into<SharedString>, icon: Icon, items: Vec<MenuItem>) -> Self {
+        Self::Submenu {
+            label: label.into(),
+            icon: Some(icon),
+            items,
+        }
     }
 
     /// Shown, but off: it can't be picked.
@@ -182,6 +202,15 @@ fn spots(items: &[MenuItem]) -> Vec<Spot> {
                 }));
                 line += tiles.len().div_ceil(COLUMNS);
             }
+            // Its rows are the pointer's; the keys pass over it.
+            MenuItem::Submenu { .. } => {
+                spots.push(Spot {
+                    line,
+                    col: 0,
+                    pick: None,
+                });
+                line += 1;
+            }
             MenuItem::Separator | MenuItem::Custom(_) => {}
         }
     }
@@ -241,6 +270,14 @@ pub struct MenuLayer {
     /// What had the keyboard before, given back when the menu closes (none
     /// when nothing had it); unset while no menu has taken it.
     gave: Option<Option<FocusHandle>>,
+    /// The submenu row (by its choice, as `hot` counts) whose rows show
+    /// beside it, and the one of those under the pointer.
+    sub: Option<usize>,
+    sub_hot: Option<usize>,
+    /// Where each submenu row was last drawn, by its choice, and where its
+    /// open rows are: a press there isn't a press outside the menu.
+    sub_rows: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
+    sub_panel: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl MenuLayer {
@@ -249,6 +286,7 @@ impl MenuLayer {
         menu.serial = self.serial;
         self.menu = Some(menu);
         self.hot = None;
+        self.shut_sub();
         cx.set_global(MenuOpen(true));
         cx.notify();
     }
@@ -283,6 +321,7 @@ impl MenuLayer {
                 None => window.blur(cx),
             }
         }
+        self.shut_sub();
         if let Some(menu) = self.menu.take() {
             cx.set_global(MenuOpen(false));
             cx.notify();
@@ -332,16 +371,46 @@ impl MenuLayer {
     }
 
     /// The pointer coming onto choice `i` of menu `serial`, or leaving it.
+    /// Coming onto another row puts an open submenu away.
     fn hover(&mut self, serial: u64, i: usize, on: bool, cx: &mut Context<'_, Self>) {
         if self.menu.as_ref().is_none_or(|m| m.serial != serial) {
             return;
         }
         if on {
             self.hot = Some(i);
+            if self.sub != Some(i) {
+                self.shut_sub();
+            }
         } else if self.hot == Some(i) {
             self.hot = None;
         }
         cx.notify();
+    }
+
+    /// The pointer resting on submenu row `i` of menu `serial` opens its rows.
+    fn open_sub(&mut self, serial: u64, i: usize, cx: &mut Context<'_, Self>) {
+        if self.menu.as_ref().is_none_or(|m| m.serial != serial) || self.sub == Some(i) {
+            return;
+        }
+        self.sub = Some(i);
+        self.sub_hot = None;
+        cx.notify();
+    }
+
+    /// The pointer coming onto row `j` of the open submenu, or leaving it.
+    fn hover_sub(&mut self, j: usize, on: bool, cx: &mut Context<'_, Self>) {
+        if on {
+            self.sub_hot = Some(j);
+        } else if self.sub_hot == Some(j) {
+            self.sub_hot = None;
+        }
+        cx.notify();
+    }
+
+    fn shut_sub(&mut self) {
+        self.sub = None;
+        self.sub_hot = None;
+        self.sub_panel.set(None);
     }
 }
 
@@ -386,6 +455,8 @@ impl MenuLayer {
         // Counts the rows and tiles, as `spots` does.
         let mut choice = 0;
         let mut rows: Vec<AnyElement> = Vec::new();
+        // The open submenu's rows.
+        let mut sub = None;
         for (i, item) in menu.items.iter().enumerate() {
             rows.push(match item {
                 MenuItem::Separator => div().h(px(1.)).mx(px(8.)).my(px(4.)).bg(t.separator).into_any_element(),
@@ -405,34 +476,18 @@ impl MenuLayer {
                 } => {
                     let me = choice;
                     choice += 1;
-                    let on = hot == Some(me) && !disabled;
-                    let color = if on {
-                        t.text_on_accent
-                    } else if *danger {
-                        t.status_waiting
-                    } else {
-                        t.text_primary
-                    };
-                    let hint_color = if on {
-                        Rgba8::with_alpha(color, 0.8)
-                    } else {
-                        t.text_tertiary
-                    };
                     let on_select = on_select.clone();
                     let (layer, hover) = (this.clone(), this.clone());
-                    div()
-                        .id(("ctx-item", i))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .w_full()
-                        .h(px(26.))
-                        .pl(px(6.))
-                        .pr(px(10.))
-                        .rounded(px(5.))
-                        .text_color(color)
-                        .when(on, |d| d.bg(t.accent))
-                        .when(*disabled, |d| d.opacity(0.4))
+                    let look = RowLook {
+                        label: label.clone(),
+                        icon: *item_icon,
+                        hint: hint.clone(),
+                        danger: *danger,
+                        disabled: *disabled,
+                        on: hot == Some(me) && !disabled,
+                        more: false,
+                    };
+                    row(("ctx-item", i).into(), look, &t)
                         .when(!disabled, |d| {
                             d.on_hover(move |h, _, cx| hover.update(cx, |l, cx| l.hover(serial, me, *h, cx)))
                                 // UI-162: closes, then runs the item.
@@ -441,25 +496,62 @@ impl MenuLayer {
                                     on_select(window, cx);
                                 })
                         })
-                        .child(
-                            div()
-                                .flex()
-                                .justify_center()
-                                .w(px(16.))
-                                .flex_none()
-                                .opacity(0.85)
-                                .when_some(*item_icon, |d, i| d.child(icon(i, 14., 2., color))),
-                        )
-                        .child(div().flex_1().child(label.clone()))
-                        .when_some(hint.clone(), |d, hint| {
-                            d.child(div().text_size(TEXT_SM).text_color(hint_color).child(hint))
+                        .into_any_element()
+                }
+                MenuItem::Submenu {
+                    label,
+                    icon: item_icon,
+                    items,
+                } => {
+                    let me = choice;
+                    choice += 1;
+                    let disabled = items.is_empty();
+                    let open = live && self.sub == Some(me) && !disabled;
+                    if open {
+                        sub = Some(items.clone());
+                    }
+                    let (hover, press) = (this.clone(), this.clone());
+                    let rows = self.sub_rows.clone();
+                    let look = RowLook {
+                        label: label.clone(),
+                        icon: *item_icon,
+                        hint: None,
+                        danger: false,
+                        disabled,
+                        // Lit while its rows show, as macOS keeps it.
+                        on: (hot == Some(me) || open) && !disabled,
+                        more: true,
+                    };
+                    row(("ctx-item", i).into(), look, &t)
+                        .relative()
+                        .when(!disabled, |d| {
+                            d.on_hover(move |h, _, cx| {
+                                hover.update(cx, |l, cx| {
+                                    l.hover(serial, me, *h, cx);
+                                    if *h {
+                                        l.open_sub(serial, me, cx);
+                                    }
+                                });
+                            })
+                            .on_click(move |_, _, cx| press.update(cx, |l, cx| l.open_sub(serial, me, cx)))
                         })
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    rows.borrow_mut().insert(me, bounds);
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
                         .into_any_element()
                 }
             });
         }
         let layer = this.clone();
         let close_out = this.clone();
+        let sub_panel = self.sub_panel.clone();
         // UI-342: where the keyboard is while a menu with tiles is open.
         let keyboard = self.focus.clone().filter(|_| live && menu.takes_keys());
 
@@ -484,7 +576,9 @@ impl MenuLayer {
                     // UI-160: a press anywhere else closes it; a press on the
                     // button that opened it is left to that button (UI-161).
                     .on_mouse_down_out(move |e, window, cx| {
-                        if anchor.is_some_and(|a| a.contains(&e.position)) {
+                        if anchor.is_some_and(|a| a.contains(&e.position))
+                            || sub_panel.get().is_some_and(|b| b.contains(&e.position))
+                        {
                             return;
                         }
                         close_out.update(cx, |l, cx| l.close(window, cx));
@@ -498,7 +592,8 @@ impl MenuLayer {
             inert(panel).into_any_element()
         };
 
-        deferred(
+        let sub = sub.and_then(|items| self.render_sub(items, cx));
+        let menu = deferred(
             anchored()
                 .position(menu.at)
                 .anchor(if menu.align_right {
@@ -509,9 +604,150 @@ impl MenuLayer {
                 .snap_to_window_with_margin(px(8.))
                 .child(panel),
         )
-        .with_priority(1000)
-        .into_any_element()
+        .with_priority(1000);
+        div().child(menu).children(sub).into_any_element()
     }
+
+    /// The open submenu's rows, beside its row: its first row level with
+    /// it. A row picked closes the whole menu, then runs.
+    fn render_sub(&mut self, items: Vec<MenuItem>, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
+        let row_at = self.sub.and_then(|i| self.sub_rows.borrow().get(&i).copied())?;
+        let t = theme::tokens(cx);
+        let this = cx.entity();
+        let mut j = 0;
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (k, item) in items.into_iter().enumerate() {
+            match item {
+                MenuItem::Separator => {
+                    rows.push(div().h(px(1.)).mx(px(8.)).my(px(4.)).bg(t.separator).into_any_element());
+                }
+                MenuItem::Item {
+                    label,
+                    icon: item_icon,
+                    hint,
+                    danger,
+                    disabled,
+                    on_select,
+                } => {
+                    let me = j;
+                    j += 1;
+                    let (layer, hover) = (this.clone(), this.clone());
+                    let look = RowLook {
+                        label,
+                        icon: item_icon,
+                        hint,
+                        danger,
+                        disabled,
+                        on: self.sub_hot == Some(me) && !disabled,
+                        more: false,
+                    };
+                    rows.push(
+                        row(("ctx-sub-item", k).into(), look, &t)
+                            .when(!disabled, |d| {
+                                d.on_hover(move |h, _, cx| hover.update(cx, |l, cx| l.hover_sub(me, *h, cx)))
+                                    // UI-162: closes, then runs the item.
+                                    .on_click(move |_, window, cx| {
+                                        layer.update(cx, |l, cx| l.close(window, cx));
+                                        on_select(window, cx);
+                                    })
+                            })
+                            .into_any_element(),
+                    );
+                }
+                MenuItem::Custom(_) | MenuItem::Tiles(_) | MenuItem::Submenu { .. } => {}
+            }
+        }
+        let measured = self.sub_panel.clone();
+        let panel = div()
+            .id("ctx-sub-menu")
+            .occlude()
+            .flex()
+            .flex_col()
+            .min_w(px(200.))
+            .p(px(5.))
+            .rounded(RADIUS_MD)
+            .map(|d| frosted(d, t.menu_surface, 30., 1.8))
+            .shadow(t.lg())
+            .text_size(TEXT_MD)
+            .font_weight(FontWeight::NORMAL)
+            .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .children(rows)
+            .child(
+                canvas(move |bounds, _, _| measured.set(Some(bounds)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            );
+        // Its 5 px padding puts its first row level with the submenu row.
+        let at = point(row_at.right() + px(5.), row_at.top() - px(5.));
+        Some(
+            deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(panel))
+                .with_priority(1001)
+                .into_any_element(),
+        )
+    }
+}
+
+/// How a row looks (UI-159): its icon, label and hint; red when `danger`,
+/// faded when `disabled`, lit while `on`, and a chevron when it opens more.
+struct RowLook {
+    label: SharedString,
+    icon: Option<Icon>,
+    hint: Option<SharedString>,
+    danger: bool,
+    disabled: bool,
+    on: bool,
+    more: bool,
+}
+
+/// A row of a menu or a submenu, as [`RowLook`] says; the caller adds what
+/// the pointer does to it.
+fn row(id: ElementId, look: RowLook, t: &Tokens) -> Stateful<Div> {
+    let color = if look.on {
+        t.text_on_accent
+    } else if look.danger {
+        t.status_waiting
+    } else {
+        t.text_primary
+    };
+    let hint_color = if look.on {
+        Rgba8::with_alpha(color, 0.8)
+    } else {
+        t.text_tertiary
+    };
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .w_full()
+        .h(px(26.))
+        .pl(px(6.))
+        .pr(px(if look.more { 6. } else { 10. }))
+        .rounded(px(5.))
+        .text_color(color)
+        .when(look.on, |d| d.bg(t.accent))
+        .when(look.disabled, |d| d.opacity(0.4))
+        .child(
+            div()
+                .flex()
+                .justify_center()
+                .w(px(16.))
+                .flex_none()
+                .opacity(0.85)
+                .when_some(look.icon, |d, i| d.child(icon(i, 14., 2., color))),
+        )
+        .child(div().flex_1().child(look.label))
+        .when_some(look.hint, |d, hint| {
+            d.child(div().text_size(TEXT_SM).text_color(hint_color).child(hint))
+        })
+        .when(look.more, |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .opacity(0.7)
+                    .child(icon(Icon::ChevronRight, 12., 2., hint_color)),
+            )
+        })
 }
 
 /// UI-341: tiles two to a line, the first of them choice `first`. Each is
@@ -619,7 +855,7 @@ pub fn menu_height(items: &[MenuItem]) -> f32 {
     10.0 + items
         .iter()
         .map(|item| match item {
-            MenuItem::Item { .. } => 26.0,
+            MenuItem::Item { .. } | MenuItem::Submenu { .. } => 26.0,
             MenuItem::Separator => 9.0,
             _ => 0.0,
         })

@@ -303,7 +303,7 @@ code { font-family: var(--font-mono); font-size: 0.92em; }
 }
 .window-bar .changes { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; font-size: 12px; white-space: nowrap; }
 .window-bar .changes b { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; line-height: 16px; text-align: center; }
-/* The app's one New menu: a session, a terminal, a view, an automation, a goal or a coordinator. */
+/* The app's one New menu: a session, a terminal, a view, a button, a goal or a coordinator. */
 .window-bar .tool .chevron { margin: 0 -3px 0 -1px; color: var(--text-2); }
 @media (max-width: 900px) { .hide-md { display: none !important; } }
 
@@ -954,11 +954,20 @@ code { font-family: var(--font-mono); font-size: 0.92em; }
 .c-report b i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
 @container (max-width: 460px) { .members span, .coord-visual .xtools { display: none; } }
 
-/* Goals and automations: their tiles on the board, a ring for how far along, a clock to the next run. */
+/* Goals and scheduled buttons: a goal's tile with a ring for how far along, and a button's pill with a clock
+   ring to its next run and its last run's words under it. */
 .goals-visual { position: relative; aspect-ratio: 7 / 5.2; container-type: inline-size; }
 .gtile { position: absolute; display: flex; flex-direction: column; gap: 1.6cqw; padding: 3cqw 3.2cqw 2.8cqw; border-radius: 14px; background: var(--elevated); box-shadow: var(--shadow-md); font-size: max(11px, 2cqw); line-height: 1.4; }
 .gtile.is-goal { left: 0; top: 0; width: 60%; z-index: 1; }
-.gtile.is-auto { right: 0; bottom: 0; width: 52%; z-index: 2; box-shadow: var(--shadow-lg); }
+.gpill { position: absolute; left: 34%; top: 67%; z-index: 2; display: flex; flex-direction: column; align-items: flex-start; gap: 1cqw; font-size: max(11px, 2cqw); line-height: 1.4; }
+.gpill-body { display: inline-flex; align-items: center; gap: 1.3cqw; height: max(32px, 6.6cqw); padding: 0 2.6cqw 0 1.6cqw; border-radius: 999px; background: var(--elevated); box-shadow: inset 0 0 0 0.5px var(--border-strong), var(--shadow-md); white-space: nowrap; }
+.gpill-body .g-ring { width: max(22px, 4.4cqw); }
+.gpill-body .g-ring circle { stroke-width: 3.5; }
+.gpill-body b { font-size: max(13px, 2.6cqw); font-weight: 500; }
+.gpill-body small { color: var(--text-3); font-size: max(11px, 2.1cqw); font-variant-numeric: tabular-nums; }
+.gpill-run { display: flex; align-items: baseline; gap: 1cqw; margin: 0 0 0 7cqw; color: var(--text); white-space: nowrap; }
+.gpill-run i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); transform: translateY(-0.1em); }
+.gpill-run small { color: var(--text-3); font-size: 1em; white-space: nowrap; }
 .g-head { display: flex; align-items: center; gap: 2.2cqw; }
 .g-head h4 { margin: 0; font-family: var(--font-display); font-size: max(13px, 2.7cqw); font-weight: 600; letter-spacing: -0.01em; }
 .g-head p { margin: 0.3cqw 0 0; color: var(--text-2); }
@@ -976,9 +985,6 @@ code { font-family: var(--font-mono); font-size: 0.92em; }
 .g-chart text { fill: var(--text-3); font-family: var(--font-ui); font-size: 10px; }
 .g-next { margin: 0; color: var(--text); }
 .g-log { margin: 0; padding-top: 1.6cqw; border-top: 0.5px solid var(--separator); color: var(--text-3); }
-.g-run { display: flex; gap: 1.4cqw; margin: 0; padding-top: 1.6cqw; border-top: 0.5px solid var(--separator); color: var(--text); }
-.g-run i { flex: none; width: 7px; height: 7px; margin-top: 0.55em; border-radius: 50%; background: var(--done); }
-.g-run small { display: block; color: var(--text-3); font-size: 0.92em; }
 .goals-visual.anim .g-ring .fill { stroke-dashoffset: 100; }
 .goals-visual.anim .g-chart .line { stroke-dasharray: 1; stroke-dashoffset: 1; }
 .goals-visual.anim .g-chart .now { opacity: 0; }
@@ -989,11 +995,11 @@ code { font-family: var(--font-mono); font-size: 0.92em; }
 @media (max-width: 600px) {
   .goals-visual { display: flex; flex-direction: column; gap: 14px; aspect-ratio: auto; }
   .gtile { position: relative; gap: 8px; padding: 14px 16px 13px; }
-  .gtile.is-goal, .gtile.is-auto { inset: auto; width: auto; }
-  .gtile.is-goal { margin-right: 8%; }
-  .gtile.is-auto { margin-left: 8%; }
+  .gtile.is-goal { inset: auto; width: auto; margin-right: 8%; }
+  .gpill { position: relative; inset: auto; gap: 6px; margin-left: 8%; }
+  .gpill-body { gap: 8px; padding: 0 14px 0 8px; }
+  .gpill-run { margin-left: 38px; gap: 6px; white-space: normal; }
   .g-head { gap: 12px; }
-  .g-run { gap: 8px; padding-top: 8px; }
   .g-log { padding-top: 8px; }
 }
 
@@ -1597,11 +1603,11 @@ code { font-family: var(--font-mono); font-size: 0.92em; }
 
       <section class="feature-row">
         <div class="feature-copy">
-          <p class="feature-label"><i style="background: #30b0c7" aria-hidden="true"></i>Goals and automations</p>
+          <p class="feature-label"><i style="background: #30b0c7" aria-hidden="true"></i>Goals and schedules</p>
           <h2 class="display">Give Claude an outcome, not just a task.</h2>
-          <p class="body">Say where you want to get to, like signup conversion from 3.1% to 4% this month. One session works toward it over days, picks when to check in next, remembers what it tried, and asks you only when it isn't sure. Chores run on a schedule too, with each run beside its tile.</p>
+          <p class="body">Say where you want to get to, like signup conversion from 3.1% to 4% this month. One session works toward it over days, picks when to check in next, remembers what it tried, and asks you only when it isn't sure. Chores run on a schedule too: a button on the board with a clock ring, its last run's words under it.</p>
           <ul class="feature-keys">
-            <li><kbd class="kbd">New</kbd>a goal or an automation</li>
+            <li><kbd class="kbd">New</kbd>a goal or a button</li>
             <li><kbd class="kbd">Right-click</kbd>Make this a goal…</li>
           </ul>
         </div>
@@ -1620,12 +1626,12 @@ code { font-family: var(--font-mono); font-size: 0.92em; }
             <p class="g-next">Next check-in Mon 9:00</p>
             <p class="g-log">Shorter form copy: +0.3 points. Kept it. Next: a clearer error on taken emails.</p>
           </div>
-          <div class="gtile is-auto">
-            <div class="g-head">
-              <span class="g-ring" style="--off: 62"><svg viewBox="0 0 36 36"><circle class="track" cx="18" cy="18" r="16" pathLength="100"/><circle class="fill" cx="18" cy="18" r="16" pathLength="100"/></svg><svg class="icon" width="18" height="18"><use href="#i-clock"/></svg></span>
-              <div><h4>Release notes</h4><p>Weekdays at 9:00 · next tomorrow</p></div>
-            </div>
-            <p class="g-run"><i></i><span>Drafted the notes for 1.4.0 in CHANGELOG.md.<small>Today 9:02</small></span></p>
+          <div class="gpill">
+            <span class="gpill-body">
+              <span class="g-ring" style="--off: 62"><svg viewBox="0 0 36 36"><circle class="track" cx="18" cy="18" r="16" pathLength="100"/><circle class="fill" cx="18" cy="18" r="16" pathLength="100"/></svg><svg class="icon" width="12" height="12"><use href="#i-clock"/></svg></span>
+              <b>Release notes</b><small>tomorrow 9:00</small>
+            </span>
+            <p class="gpill-run"><i></i><span>Drafted the notes for 1.4.0 in CHANGELOG.md. <small>· 9:02</small></span></p>
           </div>
         </div>
       </section>
@@ -1982,8 +1988,8 @@ code { font-family: var(--font-mono); font-size: 0.92em; }
         </div>
         <div>
           <span class="extra-icon" aria-hidden="true"><svg class="icon" width="20" height="20"><use href="#i-zap"/></svg></span>
-          <h3>Action buttons</h3>
-          <p>Describe a chore once, like “pull and push, resolving conflicts”. Claude writes the button, and a press runs it in the background.</p>
+          <h3>Buttons on the board</h3>
+          <p>Right-click the board and describe a chore once, like “pull and push, resolving conflicts”. Claude makes it a button right there, and each press runs it beside it.</p>
         </div>
         <div>
           <span class="extra-icon" aria-hidden="true"><svg class="icon" width="20" height="20"><use href="#i-note"/></svg></span>

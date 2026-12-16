@@ -55,7 +55,7 @@ Sources:
 
 ## The action dialog
 
-- **SCHED-040** The review step has a **When** row between the prompt and `Use in every project`: the label and a two-way switch, `When I press it` | `On a schedule`. Turning the schedule on turns the global switch off, and the other way round (SCHED-007). Turned on with no schedule yet, it starts as `every weekday at 9`.
+- **SCHED-040** The review step has a **When** row between the prompt and `Use in every project`: the label and a two-way switch, `When I press it` | `On a schedule`. Turning the schedule on turns the global switch off, and the other way round (SCHED-007). Turned on with no schedule yet, it starts as `every weekday at 9`. Changed after 1.0.67: there's no `Use in every project`, see BTN-040.
 - **SCHED-041** On a schedule, a field holds the schedule in words (placeholder `every weekday at 9`). As the user types, words that say when replace the schedule; words that don't leave it as it was, and the line under the row says `Not sure when that is. Try “every weekday at 9” or “every 2 hours”.`
 - **SCHED-042** Under the field, seven day chips, Monday first (`M T W T F S S`; on: accent outline and letter), then `at` and a time field. A chip turns its day on or off (the last day stays on); a time typed in (`9`, `9:30`, `17:05`) makes it run once a day at that time. Either way the words field then says the schedule back (SCHED-006), so the two agree. The time field shows the schedule's time once the user leaves it.
 - **SCHED-043** Saved, the action has the schedule as Nodus read it, with the words. Off, it has none.

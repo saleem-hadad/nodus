@@ -45,6 +45,20 @@ pub const PAIR_A_PHONE: Slide = Slide {
 };
 
 pub const SLIDES: &[Slide] = &[
+    Slide {
+        version: "1.0.68",
+        title: "Buttons on the board",
+        text: "Your buttons are pills on the board now. Press one and its run comes out beside it.",
+        light: shot!("1.0.68-buttons-light"),
+        dark: shot!("1.0.68-buttons-dark"),
+    },
+    Slide {
+        version: "1.0.68",
+        title: "Make a button anywhere",
+        text: "Right-click the board, pick New button here… and say what it should do. Claude writes it.",
+        light: shot!("1.0.68-button-field-light"),
+        dark: shot!("1.0.68-button-field-dark"),
+    },
     PAIR_A_PHONE,
     Slide {
         version: "1.0.64",

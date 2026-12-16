@@ -41,7 +41,7 @@ You need [Claude Code](https://code.claude.com/docs/en/overview) installed, with
 - Up to four sessions side by side, and **Fork from here** on any reply to try another way
 - Start a session from what other sessions already did
 - Goals: one session works toward an outcome over days, with how far along it is on a tile
-- Action buttons, and automations that run on a schedule
+- Buttons on the board: say what one does in a line, and it runs when pressed or on a schedule
 - A coordinator that every session on the board reports to
 - A worktree per session, with the pull requests and servers it started under its card
 - A whiteboard Claude can see and draw on: ink, shapes, sticky notes, frames and links

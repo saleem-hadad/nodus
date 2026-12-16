@@ -884,7 +884,6 @@ async fn tokens_are_tried_kept_renamed_and_removed_and_background_claude_uses_th
         .ok(Request::ActionsDraft {
             project_id: project.id.clone(),
             description: "Run the tests".into(),
-            global: false,
         })
         .await;
     assert_eq!(draft["name"], "Run Tests");

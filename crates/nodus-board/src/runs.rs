@@ -8,18 +8,10 @@ use crate::board::Board;
 use crate::cards::set;
 use crate::{Effects, PoisonFree};
 
-/// One of the project's own actions, or a global one (SESS-115, SESS-155).
-pub fn find_action<'a>(
-    project: &'a Project,
-    global: Option<&'a [ProjectAction]>,
-    action_id: &str,
-) -> Option<&'a ProjectAction> {
-    project
-        .actions
-        .iter()
-        .flatten()
-        .chain(global.into_iter().flatten())
-        .find(|a| a.id == action_id)
+/// One of the project's actions, the only ones there are (SESS-115,
+/// SESS-155, BTN-002).
+pub fn find_action<'a>(project: &'a Project, action_id: &str) -> Option<&'a ProjectAction> {
+    project.actions.iter().flatten().find(|a| a.id == action_id)
 }
 
 impl Board {
@@ -58,7 +50,7 @@ impl Board {
             let action_name = state
                 .project(&project_id)
                 .ok()
-                .and_then(|p| find_action(p, state.actions.as_deref(), &run_of))
+                .and_then(|p| find_action(p, &run_of))
                 .map(|a| a.name.clone());
             let action_name = action_name
                 .or_else(|| node.title.clone())

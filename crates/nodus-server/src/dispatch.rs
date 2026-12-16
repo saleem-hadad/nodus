@@ -327,7 +327,6 @@ pub(crate) async fn answer(nodus: Nodus, member: Option<String>, request: Reques
             nodus.git_for(session_id.as_deref()).log(&project_id, limit).await,
         ),
 
-        Request::ActionsGlobal {} => give(channel, nodus.actions().global().await),
         Request::ActionsSave { project_id, action } => done(channel, nodus.actions().save(&project_id, &action).await),
         Request::ActionsRemove { project_id, action_id } => {
             done(channel, nodus.actions().remove(&project_id, &action_id).await)
@@ -538,8 +537,7 @@ pub(crate) async fn answer(nodus: Nodus, member: Option<String>, request: Reques
         Request::ActionsDraft {
             project_id,
             description,
-            global,
-        } => done(channel, nodus.actions().draft(&project_id, &description, global).await),
+        } => done(channel, nodus.actions().draft(&project_id, &description).await),
 
         // MOB-060, MOB-067: what needs the member, on every project here.
         Request::NeedsList {} => give(channel, by.needs()),

@@ -7,8 +7,8 @@
 //! `nodus_domain::ActionIcon`.
 //!
 //! - [`normalize_action`] checks and trims what the window saves (ACT-001…012);
-//! - [`Actions`] keeps the project's own and the global lists in state.json
-//!   (ACT-002, ACT-013…015);
+//! - [`Actions`] keeps each project's list in state.json (ACT-002,
+//!   ACT-014, ACT-015);
 //! - [`draft_action`] asks `claude -p` for a draft (ACT-016, ACT-019…027),
 //!   [`draft_ticket`] for a rail's ticket the same way (spec 23,
 //!   TICKET-011), [`draft_rail`] for a rail's setup (RAIL-182),

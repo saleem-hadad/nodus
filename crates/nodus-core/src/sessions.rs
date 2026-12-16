@@ -70,7 +70,7 @@ pub struct SessionsApi<'a> {
 impl SessionsApi<'_> {
     /// `session:create` (SESS-114…120, SESS-146): a new card on the board and
     /// its process started, once the login shell's environment is in. Fails
-    /// with `That action no longer exists`, the `claude` not found message,
+    /// with `That button no longer exists`, the `claude` not found message,
     /// or the session host's error; the card is taken off again then.
     pub async fn create(&self, project_id: &str, opts: &CreateSessionOptions) -> CommandResult<SessionCard> {
         if let Some(route) = self.nodus.route_project(project_id) {

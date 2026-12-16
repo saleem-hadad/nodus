@@ -207,7 +207,6 @@ async fn host_220_sess_154_the_window_hears_first_then_notifications_then_the_ru
             icon: "rocket".into(),
             description: String::new(),
             prompt: "Ship it".into(),
-            global: None,
             created_at: 1.0,
             schedule: None,
             extra: Map::new(),
@@ -502,11 +501,10 @@ async fn commands_can_be_awaited_from_another_executor() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn act_001_015_actions_are_saved_moved_and_removed() {
+async fn act_001_015_actions_are_saved_and_removed() {
     let world = world();
     let project = project(&world).await;
     let actions = world.nodus.actions();
-    assert!(actions.global().await.is_empty());
     let err = actions.save(&project.id, &json!({ "name": "Ship" })).await.unwrap_err();
     assert_eq!(
         err.ipc_message(),
@@ -521,8 +519,7 @@ async fn act_001_015_actions_are_saved_moved_and_removed() {
         .unwrap();
     let own = lists.project.actions.clone().unwrap();
     assert_eq!((own[0].id.as_str(), own[0].name.as_str()), ("a1", "Ship"));
-    assert!(lists.global.is_empty());
-    // Made global, it moves out of the project's list.
+    // BTN-002: `global` no longer takes it out of the project.
     let lists = actions
         .save(
             &project.id,
@@ -530,14 +527,15 @@ async fn act_001_015_actions_are_saved_moved_and_removed() {
         )
         .await
         .unwrap();
-    assert_eq!(lists.project.actions, None);
-    assert_eq!(actions.global().await.len(), 1);
+    let own = lists.project.actions.clone().unwrap();
+    assert_eq!(own.len(), 1);
+    assert!(own[0].extra.is_empty());
     let lists = actions.remove(&project.id, "a1").await.unwrap();
-    assert!(lists.global.is_empty());
+    assert_eq!(lists.project.actions, None);
     let err = actions.remove("nope", "a1").await.unwrap_err();
     assert_eq!(err.message, "Unknown project nope");
     // ACT-016: the project is checked before anything is drafted.
-    let err = actions.draft("nope", "deploy", false).await.unwrap_err();
+    let err = actions.draft("nope", "deploy").await.unwrap_err();
     assert_eq!(
         (err.channel, err.message.as_str()),
         ("actions:draft", "Unknown project nope")

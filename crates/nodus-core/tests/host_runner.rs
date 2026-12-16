@@ -205,11 +205,7 @@ async fn the_core_starts_no_process_of_its_own() {
     }
     let name = nodus.board().name_section(&project.id, &ids).await.unwrap();
     assert_eq!(name, "Auth Work");
-    let draft = nodus
-        .actions()
-        .draft(&project.id, "run the tests", false)
-        .await
-        .unwrap();
+    let draft = nodus.actions().draft(&project.id, "run the tests").await.unwrap();
     assert_eq!((draft.name.as_str(), draft.prompt.as_str()), ("Run Tests", "Run them."));
     let parents = std::fs::read_to_string(log.join("quick.parents")).unwrap();
     let host_pid = host.0.id().to_string();

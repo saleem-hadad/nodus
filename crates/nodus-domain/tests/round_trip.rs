@@ -79,16 +79,23 @@ fn project_patch_tells_null_from_absent() {
 #[test]
 fn actions() {
     let action: ProjectAction = round_trip(
-        r#"{"id":"a","name":"Tidy","icon":"brush-cleaning","description":"Clean up","prompt":"Tidy the repo.","global":true,"createdAt":5}"#,
+        r#"{"id":"a","name":"Tidy","icon":"brush-cleaning","description":"Clean up","prompt":"Tidy the repo.","createdAt":5,"pinned":true}"#,
     );
     assert_eq!(ActionIcon::parse(&action.icon), Some(ActionIcon::BrushCleaning));
+    // BTN-002: spec 05's `global` is dropped when it's read, and never written.
+    let old: ProjectAction = json::from_str(
+        r#"{"id":"g","name":"Commit","icon":"git-commit-horizontal","description":"","prompt":"Commit.","global":true,"createdAt":2}"#,
+    )
+    .unwrap();
+    assert!(old.extra.is_empty());
+    assert_eq!(
+        json::to_string(&old).unwrap(),
+        r#"{"id":"g","name":"Commit","icon":"git-commit-horizontal","description":"","prompt":"Commit.","createdAt":2}"#
+    );
     round_trip::<ActionDraft>(r#"{"name":"Test","icon":"test-tube","prompt":"Run the tests."}"#);
     round_trip::<ActionRunResult>(r#"{"projectId":"p","sessionId":"s","actionName":"Test","message":"All green."}"#);
     round_trip::<ActionRunResult>(r#"{"projectId":"p","sessionId":"s","actionName":"Test"}"#);
-    round_trip::<ActionLists>(concat!(
-        r#"{"project":{"id":"p","name":"p","repoPath":"/tmp/p","color":"red","createdAt":1},"#,
-        r#""global":[{"id":"g","name":"Commit","icon":"git-commit-horizontal","description":"","prompt":"Commit.","global":true,"createdAt":2}]}"#
-    ));
+    round_trip::<ActionLists>(r#"{"project":{"id":"p","name":"p","repoPath":"/tmp/p","color":"red","createdAt":1}}"#);
 }
 
 #[test]

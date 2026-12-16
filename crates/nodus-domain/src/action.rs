@@ -58,17 +58,22 @@ pub struct ProjectAction {
     pub description: String,
     /// The run's first prompt.
     pub prompt: String,
-    /// In every project's rail, and kept app-wide rather than with one project.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub global: Option<bool>,
     pub created_at: f64,
-    /// When it runs on its own, besides its button (SCHED-001). Only a
-    /// project's own actions have one.
+    /// When it runs on its own, besides its button (SCHED-001).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<ActionSchedule>,
     /// Fields this version doesn't know, written back as they were read.
-    #[serde(flatten)]
+    /// Spec 05's `global` isn't one of them: it's dropped (BTN-002).
+    #[serde(flatten, deserialize_with = "without_global")]
     pub extra: Map<String, Value>,
+}
+
+/// BTN-002: an action's other fields, less the `global` that buttons in
+/// every project had.
+fn without_global<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Map<String, Value>, D::Error> {
+    let mut extra = Map::deserialize(deserializer)?;
+    extra.remove("global");
+    Ok(extra)
 }
 
 /// When a scheduled action runs (SCHED-001): on some days of the week, at a
@@ -95,12 +100,12 @@ pub struct ActionSchedule {
     pub paused: Option<bool>,
 }
 
-/// A project's own actions, and the global ones every project shares.
+/// The project whose actions changed, as `actions:save` and `actions:remove`
+/// return it (BTN-002).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionLists {
     pub project: Project,
-    pub global: Vec<ProjectAction>,
 }
 
 /// Claude's draft of an action, for the user to review before saving.

@@ -315,18 +315,17 @@ calls! {
 
     // ---- actions (ACT-001…027)
 
-    /// `ProjectAction[]`.
-    ActionsGlobal = "actions:global" {},
-    /// `ActionLists`. `action` is checked and trimmed as 0.9.4 does.
+    /// `ActionLists`, `{ project }`. `action` is checked and trimmed as 0.9.4
+    /// does. There are no global actions any more (BTN-002).
     ActionsSave = "actions:save" {
         project_id: String,
         #[serde(default)]
         action: Value,
     },
-    /// `ActionLists`.
+    /// `ActionLists`, `{ project }`.
     ActionsRemove = "actions:remove" { project_id: String, action_id: String },
     /// `ActionDraft`.
-    ActionsDraft = "actions:draft" { project_id: String, description: String, global: bool },
+    ActionsDraft = "actions:draft" { project_id: String, description: String },
 
     // ---- goals (spec 21)
 

@@ -4,7 +4,7 @@ use indexmap::IndexMap;
 use nodus_domain::{
     AppSettings, BoardConsultant, BoardCoordinator, BoardDoc, BoardGoal, BoardGroup, BoardLink, BoardNode, BoardNote,
     BoardRail, BoardSection, BoardShape, BoardTicket, BoardTile, BoardView, CaptureKind, EdgeBuilds, InkStroke,
-    Project, ProjectAction, ProjectGroup, Rect, ThemePreference, Viewport,
+    Project, ProjectGroup, Rect, ThemePreference, Viewport,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -26,9 +26,6 @@ pub struct State {
     pub groups: Vec<ProjectGroup>,
     pub boards: IndexMap<String, BoardState>,
     pub settings: AppSettings,
-    /// Global actions, in every project's actions rail. A project's own are on the project.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub actions: Option<Vec<ProjectAction>>,
     /// The xAI API key for voice prompts, encrypted with Electron's safeStorage (base64). Never shown in the UI.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice_key: Option<String>,
@@ -264,7 +261,6 @@ impl Default for State {
             groups: Vec::new(),
             boards: IndexMap::new(),
             settings: AppSettings::default(),
-            actions: None,
             voice_key: None,
             captures: None,
             servers: Vec::new(),
@@ -327,7 +323,9 @@ impl State {
             _ => IndexMap::new(),
         };
         let settings = normalize_settings(raw.shift_remove("settings").as_ref().unwrap_or(&Value::Null));
-        let actions = take_array(&mut raw, "actions")?;
+        // BTN-002: the buttons every project had are gone, and the next save
+        // leaves them out.
+        raw.shift_remove("actions");
         let voice_key = match raw.shift_remove("voiceKey") {
             Some(Value::String(key)) if !key.is_empty() => Some(key),
             _ => None,
@@ -354,7 +352,6 @@ impl State {
             groups,
             boards,
             settings,
-            actions,
             voice_key,
             captures,
             servers,

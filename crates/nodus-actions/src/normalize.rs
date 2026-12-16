@@ -1,5 +1,5 @@
 //! An action from the window, checked and trimmed (`normalizeAction`,
-//! ACT-001…ACT-012).
+//! ACT-001…ACT-012). A button is one project's (BTN-002).
 
 use nodus_domain::js::{slice_utf16, trim};
 use nodus_domain::{ActionIcon, ProjectAction};
@@ -56,8 +56,6 @@ pub fn normalize_action(raw: &Value, existing: Option<&ProjectAction>, now: f64)
     let name = Some(clip(field("name"), MAX_NAME_CHARS))
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "Action".to_owned());
-    // ACT-010
-    let global = (field("global") == Some(&Value::Bool(true))).then_some(true);
     // ACT-012: the fields are written in this order, and nothing else is kept.
     Ok(ProjectAction {
         id,
@@ -67,15 +65,10 @@ pub fn normalize_action(raw: &Value, existing: Option<&ProjectAction>, now: f64)
         // ACT-009
         description: clip(field("description"), MAX_DESCRIPTION_CHARS),
         prompt,
-        // ACT-010: only `true` itself.
-        global,
         // ACT-011
         created_at: existing.map_or(now, |e| e.created_at),
-        // SCHED-001, SCHED-007: a global action has none.
-        schedule: global
-            .is_none()
-            .then(|| field("schedule").and_then(crate::schedule::normalize))
-            .flatten(),
+        // SCHED-001
+        schedule: field("schedule").and_then(crate::schedule::normalize),
         extra: Map::new(),
     })
 }
@@ -128,7 +121,7 @@ mod tests {
                 "prompt": "p".repeat(25_000),
                 "description": "d".repeat(5000),
                 "icon": "not-an-icon",
-                "global": "yes",
+                "pinned": "yes",
             }),
             None,
             NOW,
@@ -138,14 +131,15 @@ mod tests {
         assert_eq!(action.prompt.len(), 20_000);
         assert_eq!(action.description.len(), 4000);
         assert_eq!(action.icon, "zap");
-        assert_eq!(action.global, None);
+        // ACT-012: nothing else is kept.
+        assert!(action.extra.is_empty());
     }
 
     #[test]
     fn keeps_an_existing_actions_id_and_creation_time() {
-        let existing = normalize_action(&json!({ "prompt": "Old", "icon": "bug", "global": true }), None, NOW).unwrap();
+        let existing = normalize_action(&json!({ "prompt": "Old", "icon": "bug" }), None, NOW).unwrap();
         let edited = normalize_action(
-            &json!({ "id": "other", "prompt": "New", "icon": "rocket", "global": true }),
+            &json!({ "id": "other", "prompt": "New", "icon": "rocket" }),
             Some(&existing),
             NOW + 5.0,
         )
@@ -154,7 +148,6 @@ mod tests {
         assert_eq!(edited.created_at, existing.created_at);
         assert_eq!(edited.prompt, "New");
         assert_eq!(edited.icon, "rocket");
-        assert_eq!(edited.global, Some(true));
     }
 
     // Beyond actions.test.ts.

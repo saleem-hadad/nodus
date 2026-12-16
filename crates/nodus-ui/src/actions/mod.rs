@@ -4,7 +4,7 @@
 //!
 //! The rail is the project rail's twin: it slides in from the right edge
 //! 100 ms after the pointer reaches it and out 300 ms after it leaves. It
-//! lists the project's own actions, then the global ones, and `+`. A running
+//! lists the project's actions and `+`. A running
 //! action's session fans out beside it; while the rail is hidden a sliver on
 //! the edge says something runs, red when it needs the user.
 //!
@@ -151,13 +151,13 @@ impl ActionRail {
         }
     }
 
-    /// ACT-047: the project's own actions, then the global ones.
+    /// ACT-047: the project's actions (BTN-002).
     fn blocks(&self, cx: &App) -> Vec<Vec<ProjectAction>> {
         let s = self.state.read(cx);
         let Some(board) = s.board.as_ref().filter(|b| b.project.id == self.project_id) else {
             return Vec::new();
         };
-        logic::blocks(board.project.actions.as_deref(), &s.global_actions)
+        logic::blocks(board.project.actions.as_deref())
             .into_iter()
             .map(<[ProjectAction]>::to_vec)
             .collect()
@@ -387,7 +387,7 @@ impl ActionRail {
 }
 
 /// ACT-017 (`setActions`): the project the core changed replaces the list's
-/// and the open board's copy; the global list is replaced.
+/// and the open board's copy.
 pub fn set_actions(s: &mut AppState, lists: nodus_domain::ActionLists, cx: &mut Context<'_, AppState>) {
     let project = lists.project;
     if let Some(p) = s.projects.iter_mut().find(|p| p.id == project.id) {
@@ -398,7 +398,6 @@ pub fn set_actions(s: &mut AppState, lists: nodus_domain::ActionLists, cx: &mut 
     {
         board.project = project;
     }
-    s.global_actions = lists.global;
     cx.notify();
 }
 
@@ -703,23 +702,7 @@ impl ActionRail {
             .size(px(32.))
             .rounded(px(9.))
             .bg(tile_bg)
-            .child(glyph(Glyph::action(&action.icon), 17., 2., icon_color))
-            .when(action.global == Some(true), |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .right(px(-3.))
-                        .bottom(px(-3.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(14.))
-                        .rounded_full()
-                        .bg(t.bg_elevated)
-                        .shadow(vec![ring(0.5, t.border_strong)])
-                        .child(glyph(Glyph::Globe, 9., 2.4, t.text_secondary)),
-                )
-            });
+            .child(glyph(Glyph::action(&action.icon), 17., 2., icon_color));
         div()
             .id(id.clone())
             .relative()

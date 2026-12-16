@@ -29,12 +29,10 @@ fn ids(list: &[nodus_domain::ProjectAction]) -> Vec<&str> {
 }
 
 #[test]
-fn saves_actions_in_their_scope_and_moves_them_when_it_changes() {
+fn saves_and_removes_a_projects_actions() {
     let dir = TempDir::new().unwrap();
     let store = store_with(&dir, vec![project("p1", Value::Null), project("p2", Value::Null)]);
     let actions = Actions::new(store.clone());
-    // ACT-013
-    assert!(actions.global().is_empty());
 
     // ACT-014: a project action, appended.
     let lists = actions
@@ -44,8 +42,8 @@ fn saves_actions_in_their_scope_and_moves_them_when_it_changes() {
             10.0,
         )
         .unwrap();
+    assert_eq!(lists.project.id, "p1");
     assert_eq!(ids(lists.project.actions.as_deref().unwrap()), ["a"]);
-    assert!(lists.global.is_empty());
     actions
         .save_at("p1", &json!({ "id": "b", "prompt": "B." }), 11.0)
         .unwrap();
@@ -62,40 +60,38 @@ fn saves_actions_in_their_scope_and_moves_them_when_it_changes() {
     assert_eq!(ids(&own), ["a", "b"]);
     assert_eq!((own[0].name.as_str(), own[0].created_at), ("Run Tests", 10.0));
 
-    // Turned global: out of the project, into the global list.
+    // BTN-002: a button is one project's. Saved from another project, the
+    // same id is that project's own, new there, and the first is left alone.
     let lists = actions
-        .save_at("p1", &json!({ "id": "a", "prompt": "Again.", "global": true }), 30.0)
+        .save_at(
+            "p2",
+            &json!({ "id": "a", "prompt": "Elsewhere.", "global": true }),
+            30.0,
+        )
         .unwrap();
-    assert_eq!(ids(lists.project.actions.as_deref().unwrap()), ["b"]);
-    assert_eq!(ids(&lists.global), ["a"]);
-    assert_eq!(lists.global[0].created_at, 10.0);
-    assert_eq!(ids(&actions.global()), ["a"]);
-
-    // Turned off from another project: it moves into that one.
-    let lists = actions
-        .save_at("p2", &json!({ "id": "a", "prompt": "Again." }), 40.0)
-        .unwrap();
-    assert_eq!(ids(lists.project.actions.as_deref().unwrap()), ["a"]);
-    // ACT-002: an empty list is left out, not written as [].
-    assert_eq!(lists.global, []);
+    assert_eq!(lists.project.id, "p2");
+    let theirs = lists.project.actions.unwrap();
+    assert_eq!(ids(&theirs), ["a"]);
+    assert_eq!(theirs[0].created_at, 30.0);
+    assert!(theirs[0].extra.is_empty());
     store.read(|state| {
-        assert_eq!(state.actions, None);
-        assert_eq!(ids(state.project("p1").unwrap().actions.as_deref().unwrap()), ["b"]);
+        let own = state.project("p1").unwrap().actions.as_deref().unwrap();
+        assert_eq!(ids(own), ["a", "b"]);
+        assert_eq!(own[0].prompt, "Again.");
     });
 
-    // ACT-015: removing takes it from both lists.
-    actions
-        .save_at("p1", &json!({ "id": "g", "prompt": "G.", "global": true }), 50.0)
-        .unwrap();
-    let lists = actions.remove("p2", "g").unwrap();
-    assert_eq!(lists.global, []);
-    let lists = actions.remove("p1", "b").unwrap();
+    // ACT-015: removing takes it from the project it's asked of.
+    let lists = actions.remove("p2", "a").unwrap();
     assert_eq!(lists.project.actions, None);
+    let lists = actions.remove("p1", "b").unwrap();
+    assert_eq!(ids(lists.project.actions.as_deref().unwrap()), ["a"]);
     store.flush();
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(store.file()).unwrap()).unwrap();
     assert!(saved.get("actions").is_none());
-    assert!(saved["projects"][0].get("actions").is_none());
-    assert_eq!(saved["projects"][1]["actions"][0]["id"], "a");
+    assert_eq!(saved["projects"][0]["actions"][0]["id"], "a");
+    // ACT-002: an empty list is left out, not written as [].
+    assert!(saved["projects"][1].get("actions").is_none());
+    assert!(!saved.to_string().contains("global"));
 }
 
 #[test]
@@ -178,11 +174,11 @@ fn tells_a_takeover_from_the_terminal_talking() {
 #[tokio::test]
 async fn asks_for_a_description_before_looking_for_claude() {
     let dir = TempDir::new().unwrap();
-    let err = draft_with(&LocalRunner, None, Default::default(), dir.path(), " \n ", false)
+    let err = draft_with(&LocalRunner, None, Default::default(), dir.path(), " \n ")
         .await
         .unwrap_err();
     assert_eq!(err.to_string(), "Describe what the button should do");
-    let err = draft_with(&LocalRunner, None, Default::default(), dir.path(), "x", false)
+    let err = draft_with(&LocalRunner, None, Default::default(), dir.path(), "x")
         .await
         .unwrap_err();
     assert!(matches!(err, DraftError::NoClaude(_)));
@@ -199,7 +195,6 @@ async fn says_when_claude_cant_start() {
         Default::default(),
         dir.path(),
         "x",
-        false,
     )
     .await
     .unwrap_err();
@@ -243,7 +238,6 @@ mod stand_in {
             env(dir.path()),
             repo.path(),
             "  run the tests  ",
-            true,
         )
         .await
         .unwrap();
@@ -253,7 +247,7 @@ mod stand_in {
         );
         let args = std::fs::read_to_string(dir.path().join("log.args")).unwrap();
         let args: Vec<&str> = args.trim_end_matches('\0').split('\0').collect();
-        assert_eq!(args, nodus_actions::draft_args("run the tests", true));
+        assert_eq!(args, nodus_actions::draft_args("run the tests"));
         let cwd = std::fs::read_to_string(dir.path().join("log.cwd")).unwrap();
         assert_eq!(
             std::fs::canonicalize(cwd.trim()).unwrap(),
@@ -273,28 +267,14 @@ mod stand_in {
             dir.path(),
             "echo 'Error: one' >&2; echo two >&2; echo three >&2; echo four >&2; exit 1",
         );
-        let err = draft_with(
-            &LocalRunner,
-            Some(noisy.into()),
-            env(dir.path()),
-            dir.path(),
-            "x",
-            false,
-        )
-        .await
-        .unwrap_err();
+        let err = draft_with(&LocalRunner, Some(noisy.into()), env(dir.path()), dir.path(), "x")
+            .await
+            .unwrap_err();
         assert_eq!(err.to_string(), "two three four");
         let quiet = claude(dir.path(), "exit 3");
-        let err = draft_with(
-            &LocalRunner,
-            Some(quiet.into()),
-            env(dir.path()),
-            dir.path(),
-            "x",
-            false,
-        )
-        .await
-        .unwrap_err();
+        let err = draft_with(&LocalRunner, Some(quiet.into()), env(dir.path()), dir.path(), "x")
+            .await
+            .unwrap_err();
         assert_eq!(err.to_string(), "claude exited with code 3");
     }
 
@@ -303,16 +283,9 @@ mod stand_in {
         // ACT-024: the paused clock runs ahead to the timeout.
         let dir = TempDir::new().unwrap();
         let claude = claude(dir.path(), "sleep 30");
-        let err = draft_with(
-            &LocalRunner,
-            Some(claude.into()),
-            env(dir.path()),
-            dir.path(),
-            "x",
-            false,
-        )
-        .await
-        .unwrap_err();
+        let err = draft_with(&LocalRunner, Some(claude.into()), env(dir.path()), dir.path(), "x")
+            .await
+            .unwrap_err();
         assert_eq!(err.to_string(), "Drafting the button took too long");
     }
 

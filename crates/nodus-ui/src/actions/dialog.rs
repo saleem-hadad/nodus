@@ -241,13 +241,6 @@ impl ActionDialogView {
         cx.notify();
     }
 
-    /// ACT-071: the scope switch (no redraft on review). SCHED-007: on, it
-    /// turns the schedule off.
-    pub(super) fn set_global(&mut self, global: bool, cx: &mut Context<'_, Self>) {
-        self.model.set_global(global);
-        cx.notify();
-    }
-
     /// SCHED-040: `When I press it` or `On a schedule`.
     pub(super) fn set_scheduled(&mut self, on: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.model.set_scheduled(on);
@@ -301,7 +294,7 @@ impl ActionDialogView {
                 cx.spawn_in(window, async move |this, cx| {
                     let drafted = nodus
                         .actions()
-                        .draft(&project, &request.description, request.global)
+                        .draft(&project, &request.description)
                         .await
                         .map_err(|e| e.ipc_message());
                     let _ = this.update_in(cx, |v, window, cx| v.drafted(request.id, drafted, window, cx));

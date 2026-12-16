@@ -1,10 +1,10 @@
-//! `window.api.actions`: the actions rail's buttons, a project's own and the
-//! global ones, and Claude drafting one (`actions:*` in `src/main/ipc.ts`).
+//! `window.api.actions`: a project's buttons, and Claude drafting one
+//! (`actions:*` in `src/main/ipc.ts`). A button is one project's (BTN-002).
 //! An action runs through `sessions.create` with its `action_id`.
 
 use std::path::PathBuf;
 
-use nodus_domain::{ActionDraft, ActionLists, ActionSchedule, ProjectAction};
+use nodus_domain::{ActionDraft, ActionLists, ActionSchedule};
 use nodus_remote::Request;
 use serde_json::Value;
 
@@ -17,15 +17,10 @@ pub struct ActionsApi<'a> {
 }
 
 impl ActionsApi<'_> {
-    /// `actions:global` (ACT-013): the actions shown in every project.
-    pub async fn global(&self) -> Vec<ProjectAction> {
-        self.nodus.on_core(async { self.nodus.inner.actions.global() }).await
-    }
-
-    /// `actions:save` (ACT-001…ACT-015): adds an action, or replaces the one
-    /// with its id, to the project or app-wide when it's global, moving it
-    /// out of the other list. `raw` is what the window sent, checked and
-    /// trimmed as 0.9.4 does: `An action needs a prompt`, `Unknown project <id>`.
+    /// `actions:save` (ACT-001…ACT-015): adds an action to the project, or
+    /// replaces the one with its id. `raw` is what the window sent, checked
+    /// and trimmed as 0.9.4 does: `An action needs a prompt`, `Unknown
+    /// project <id>`.
     pub async fn save(&self, project_id: &str, raw: &Value) -> CommandResult<ActionLists> {
         if let Some(route) = self.nodus.route_project(project_id) {
             let (project_id, action) = (project_id.to_owned(), raw.clone());
@@ -63,8 +58,7 @@ impl ActionsApi<'_> {
             .await
     }
 
-    /// `actions:remove` (ACT-015): deletes one of the project's actions, or a
-    /// global one from every project.
+    /// `actions:remove` (ACT-015): deletes one of the project's actions.
     pub async fn remove(&self, project_id: &str, action_id: &str) -> CommandResult<ActionLists> {
         if let Some(route) = self.nodus.route_project(project_id) {
             let (project_id, action_id) = (project_id.to_owned(), action_id.to_owned());
@@ -87,14 +81,13 @@ impl ActionsApi<'_> {
 
     /// `actions:draft` (ACT-016…ACT-027): Claude turns a description into a
     /// name, icon and prompt, in the project's folder, once the login
-    /// shell's environment is in. A global one fits any repository.
-    pub async fn draft(&self, project_id: &str, description: &str, global: bool) -> CommandResult<ActionDraft> {
+    /// shell's environment is in.
+    pub async fn draft(&self, project_id: &str, description: &str) -> CommandResult<ActionDraft> {
         if let Some(route) = self.nodus.route_project(project_id) {
             return route
                 .call(Request::ActionsDraft {
                     project_id: project_id.to_owned(),
                     description: description.to_owned(),
-                    global,
                 })
                 .await;
         }
@@ -108,7 +101,7 @@ impl ActionsApi<'_> {
                     .store
                     .read(|state| state.project(project_id).map(|p| PathBuf::from(&p.repo_path)))
                     .on(CHANNEL)?;
-                nodus_actions::draft_action(&*self.nodus.inner.runner, &env, &repo, description, global)
+                nodus_actions::draft_action(&*self.nodus.inner.runner, &env, &repo, description)
                     .await
                     .on(CHANNEL)
             })

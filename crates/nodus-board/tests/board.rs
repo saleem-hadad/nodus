@@ -850,13 +850,12 @@ fn uuid_v4(id: &str) -> bool {
 #[tokio::test]
 async fn runs_an_action_by_its_name() {
     let f = Fixture::new();
-    f.store.update(|s| {
-        s.projects[0].actions = Some(vec![action("a1", "Own")]);
-        s.actions = Some(vec![action("a1", "Global twin"), action("g1", "Global")]);
-    });
+    f.store
+        .update(|s| s.projects[0].actions = Some(vec![action("a1", "Own"), action("a2", "Other")]));
     let launcher = FakeLauncher::new(&f.store, None);
-    // SESS-115, SESS-117: the project's own action first, then the global ones.
-    for (id, name) in [("a1", "Own"), ("g1", "Global")] {
+    // SESS-115, SESS-117: one of the project's actions, the only ones there
+    // are (BTN-002).
+    for (id, name) in [("a1", "Own"), ("a2", "Other")] {
         let card = f
             .board
             .create_session(
@@ -885,6 +884,7 @@ async fn runs_an_action_by_its_name() {
             name
         );
     }
+    // BTN-002: a button that's gone, as the ones every project had are.
     for o in [
         json!({ "x": 0, "y": 0, "actionId": "gone" }),
         json!({ "x": 0, "y": 0, "actionId": "a1", "kind": "terminal" }),
@@ -894,7 +894,7 @@ async fn runs_an_action_by_its_name() {
             .create_session("p", &opts(o), None, &launcher)
             .await
             .unwrap_err();
-        assert_eq!(err.to_string(), "That action no longer exists");
+        assert_eq!(err.to_string(), "That button no longer exists");
     }
     assert_eq!(f.board_json()["nodes"].as_object().unwrap().len(), 2);
 }

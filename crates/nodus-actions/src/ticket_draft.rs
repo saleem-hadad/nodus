@@ -223,7 +223,7 @@ mod tests {
     fn ticket_011_runs_as_an_actions_draft_does() {
         // ACT-021: the same arguments, with the ticket's schema and prompts.
         let args = ticket_draft_args("Code", "Add an export", Some("Ship it"));
-        let action = crate::draft_args("x", false);
+        let action = crate::draft_args("x");
         assert_eq!(args[..14], action[..14]);
         assert_eq!(args[14], TICKET_SCHEMA);
         assert_eq!(&args[15..18], ["--output-format", "json", "--append-system-prompt"]);

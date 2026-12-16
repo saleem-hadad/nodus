@@ -35,9 +35,6 @@ From the user's description, write:
 
 You can read the repository to fit the prompt to it (for example, to find the real test command), but be quick about it.";
 
-/// The global button's note to the drafter (ACT-022).
-const GLOBAL_NOTE: &str = "The button is global: it shows in every project, so the prompt has to work in any repository. Don't rely on this one's commands, paths or tools; tell the run how to find them.";
-
 /// `JSON.stringify(DRAFT_SCHEMA)`: the shape of the answer, with the icons to
 /// pick from in `ACTION_ICONS` order.
 pub fn draft_schema_json() -> String {
@@ -48,22 +45,15 @@ pub fn draft_schema_json() -> String {
     )
 }
 
-/// ACT-022: the drafter's prompt, for a description already clipped.
-pub fn draft_prompt(description: &str, global: bool) -> String {
-    if global {
-        format!("Draft a button that does this:\n\n{description}\n\n{GLOBAL_NOTE}")
-    } else {
-        format!("Draft a button that does this:\n\n{description}")
-    }
+/// ACT-022: the drafter's prompt, for a description already clipped. A
+/// button is one project's (BTN-002).
+pub fn draft_prompt(description: &str) -> String {
+    format!("Draft a button that does this:\n\n{description}")
 }
 
 /// ACT-021: `claude`'s arguments, each its own argv element.
-pub fn draft_args(description: &str, global: bool) -> Vec<String> {
-    headless_args(
-        &draft_schema_json(),
-        DRAFT_SYSTEM_PROMPT,
-        &draft_prompt(description, global),
-    )
+pub fn draft_args(description: &str) -> Vec<String> {
+    headless_args(&draft_schema_json(), DRAFT_SYSTEM_PROMPT, &draft_prompt(description))
 }
 
 /// ACT-021, TICKET-011: a quick headless `claude -p` on Sonnet that may read
@@ -201,17 +191,8 @@ pub async fn draft_action(
     env: &Env,
     repo_path: &Path,
     description: &str,
-    global: bool,
 ) -> Result<ActionDraft, DraftError> {
-    draft_with(
-        runner,
-        runner.claude(env).ok(),
-        env.spawn_env(),
-        repo_path,
-        description,
-        global,
-    )
-    .await
+    draft_with(runner, runner.claude(env).ok(), env.spawn_env(), repo_path, description).await
 }
 
 /// [`draft_action`] with the `claude` program and `spawnEnv()` given, for
@@ -222,7 +203,6 @@ pub async fn draft_with(
     spawn_env: EnvMap,
     repo_path: &Path,
     description: &str,
-    global: bool,
 ) -> Result<ActionDraft, DraftError> {
     // ACT-019, before looking for Claude.
     let what = clip(Some(&Value::String(description.to_owned())), MAX_DESCRIPTION_CHARS);
@@ -234,7 +214,7 @@ pub async fn draft_with(
     // ACT-023: stdin closed, otherwise claude -p waits for piped input; no
     // console window on Windows. ACT-024: SIGKILL at the timeout.
     let request = RunRequest::new(claude)
-        .args(draft_args(&what, global))
+        .args(draft_args(&what))
         .cwd(repo_path)
         .env(spawn_env)
         .timeout(DRAFT_TIMEOUT)
@@ -265,7 +245,7 @@ mod tests {
     #[test]
     fn builds_the_draft_command_line() {
         // ACT-021, ACT-022
-        let args = draft_args("Run the tests", false);
+        let args = draft_args("Run the tests");
         let head: Vec<&str> = args.iter().take(14).map(String::as_str).collect();
         assert_eq!(
             head,
@@ -291,10 +271,6 @@ mod tests {
         assert_eq!(args[18], DRAFT_SYSTEM_PROMPT);
         assert_eq!(args[19], "Draft a button that does this:\n\nRun the tests");
         assert_eq!(args.len(), 20);
-        assert_eq!(
-            draft_args("x", true)[19],
-            "Draft a button that does this:\n\nx\n\nThe button is global: it shows in every project, so the prompt has to work in any repository. Don't rely on this one's commands, paths or tools; tell the run how to find them."
-        );
         assert!(DRAFT_SYSTEM_PROMPT.starts_with("You design action buttons for Nodus,"));
         assert!(DRAFT_SYSTEM_PROMPT.ends_with("but be quick about it."));
         assert_eq!(DRAFT_SYSTEM_PROMPT.matches("\n\n").count(), 3);

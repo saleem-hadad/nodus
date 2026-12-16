@@ -16,7 +16,6 @@ use super::icons::{Glyph, glyph};
 use crate::components::modal::Modal;
 use crate::components::native_tooltip;
 use crate::components::spellcheck;
-use crate::components::switch::switch;
 use crate::components::{Kind, button, child_id};
 use crate::theme::tokens::*;
 use crate::theme::{self, Tokens};
@@ -102,7 +101,7 @@ impl ActionDialogView {
             )
     }
 
-    /// ACT-069, ACT-070: the description, the example chips and the scope.
+    /// ACT-069, ACT-070: the description and the example chips.
     fn describe(&self, t: &Tokens, window: &mut Window, cx: &mut Context<'_, Self>) -> Vec<AnyElement> {
         let drafting = self.model.drafting;
         let focused = !drafting && self.description.read(cx).focus_handle(cx).is_focused(window);
@@ -155,9 +154,6 @@ impl ActionDialogView {
             body.push(self.when_row(t, window, cx).into_any_element());
         }
         body.push(examples.into_any_element());
-        if self.model.shows_scope() {
-            body.push(self.scope(t, cx).into_any_element());
-        }
         body
     }
 
@@ -209,49 +205,10 @@ impl ActionDialogView {
             .child(name)
             .into_any_element()
     }
-
-    /// ACT-071: `Use in every project`, its hint and the switch.
-    fn scope(&self, t: &Tokens, cx: &mut Context<'_, Self>) -> Div {
-        let view = cx.entity();
-        div()
-            .flex()
-            .items_start()
-            .justify_between()
-            .gap(px(16.))
-            .flex_none()
-            .pt(px(12.))
-            .border_t(px(0.5))
-            .border_color(t.separator)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .text_size(TEXT_MD)
-                            .line_height(px(18.2))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child("Use in every project"),
-                    )
-                    .child(
-                        div()
-                            .text_size(TEXT_SM)
-                            .line_height(px(16.8))
-                            .text_color(t.text_secondary)
-                            .child(self.model.scope_hint()),
-                    ),
-            )
-            .child(
-                switch("act-scope", self.model.global)
-                    .disabled(!self.model.scope_enabled())
-                    .on_change(move |on, _, cx| view.update(cx, |v, cx| v.set_global(on, cx))),
-            )
-    }
 }
 
 impl ActionDialogView {
-    /// ACT-074: the name, the 26 icons, the prompt and the scope.
+    /// ACT-074: the name, the 26 icons, the prompt and when it runs.
     fn review(&self, t: &Tokens, window: &mut Window, cx: &mut Context<'_, Self>) -> Vec<AnyElement> {
         let name_focused = self.name.read(cx).focus_handle(cx).is_focused(window);
         let name = div().flex().flex_col().gap(px(6.)).child(label(t, "Name")).child(
@@ -314,16 +271,12 @@ impl ActionDialogView {
                     )
                     .child(spellcheck::underlines(&self.spell[2], &self.prompt, TEXT_SM, 1.)),
             );
-        let mut body = vec![
+        vec![
             name.into_any_element(),
             icon.into_any_element(),
             prompt.into_any_element(),
             self.when_row(t, window, cx).into_any_element(),
-        ];
-        if self.model.shows_scope() {
-            body.push(self.scope(t, cx).into_any_element());
-        }
-        body
+        ]
     }
 
     /// SCHED-040…SCHED-044: when it runs: when its button is pressed, or on a

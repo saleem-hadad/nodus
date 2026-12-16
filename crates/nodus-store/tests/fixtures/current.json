@@ -267,17 +267,6 @@
     "focusMode": false,
     "capture": true
   },
-  "actions": [
-    {
-      "id": "a1b2c3d4-0000-4000-8000-000000000002",
-      "name": "Commit",
-      "icon": "git-commit-horizontal",
-      "description": "Commit what changed with a good message",
-      "prompt": "Commit the changes with a clear message.",
-      "global": true,
-      "createdAt": 1790000550000
-    }
-  ],
   "voiceKey": "djEwAAAAAAAAAAAAAAAAAAAAAAAA",
   "captures": [
     {

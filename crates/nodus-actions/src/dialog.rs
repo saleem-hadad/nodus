@@ -70,13 +70,12 @@ pub enum Step {
     Review,
 }
 
-/// A draft to ask Claude for (`actions.draft(projectId, description, global)`).
+/// A draft to ask Claude for (`actions.draft(projectId, description)`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftRequest {
     /// Hand it back with the answer.
     pub id: i64,
     pub description: String,
-    pub global: bool,
 }
 
 /// A footer button: its label and whether it can be pressed.
@@ -104,7 +103,6 @@ pub struct ActionDialog {
     pub name: String,
     pub icon: String,
     pub prompt: String,
-    pub global: bool,
     pub drafting: bool,
     pub saving: bool,
     /// ACT-080: shown between the body and the footer until the next draft or save.
@@ -118,7 +116,7 @@ pub struct ActionDialog {
     /// SCHED-041: the When field says something that isn't a time.
     pub when_unclear: bool,
     /// SCHED-045: opened as an automation (`New automation…`, or a tile's
-    /// `Edit automation…`): always on a schedule, never global.
+    /// `Edit automation…`): always on a schedule.
     pub automation: bool,
     request: i64,
 }
@@ -139,7 +137,6 @@ impl ActionDialog {
             name: a.map(|a| a.name.clone()).unwrap_or_default(),
             icon: a.map_or_else(|| ActionIcon::DEFAULT.as_str().to_owned(), |a| a.icon.clone()),
             prompt: a.map(|a| a.prompt.clone()).unwrap_or_default(),
-            global: a.and_then(|a| a.global).unwrap_or(false),
             drafting: false,
             saving: false,
             error: None,
@@ -168,7 +165,6 @@ impl ActionDialog {
         let mut d = Self::new(action);
         d.automation = true;
         d.scheduled = true;
-        d.global = false;
         if d.schedule.is_none() {
             d.schedule = schedule::parse(DEFAULT_WHEN);
         }
@@ -200,13 +196,8 @@ impl ActionDialog {
         }
     }
 
-    /// SCHED-045: an automation has no `Use in every project`.
-    pub fn shows_scope(&self) -> bool {
-        !self.automation
-    }
-
-    /// SCHED-045: nor the `When I press it` | `On a schedule` switch: it's
-    /// always on a schedule.
+    /// SCHED-045: an automation has no `When I press it` | `On a schedule`
+    /// switch: it's always on a schedule.
     pub fn shows_when_switch(&self) -> bool {
         !self.automation
     }
@@ -227,20 +218,6 @@ impl ActionDialog {
         } else {
             DESCRIPTION_PLACEHOLDER
         }
-    }
-
-    /// ACT-071.
-    pub fn scope_hint(&self) -> &'static str {
-        if self.global {
-            "A global button, in the actions bar of all your projects. Claude writes its prompt to work in any repository."
-        } else {
-            "Only this project has it."
-        }
-    }
-
-    /// ACT-071: the switch is off-limits while drafting or saving.
-    pub fn scope_enabled(&self) -> bool {
-        !self.drafting && !self.saving
     }
 
     /// ACT-070: a chip is highlighted while the description is its text.
@@ -294,7 +271,6 @@ impl ActionDialog {
         Some(DraftRequest {
             id: self.request,
             description,
-            global: self.global,
         })
     }
 
@@ -312,7 +288,7 @@ impl ActionDialog {
                 self.step = Step::Review;
                 // SCHED-008: a time in the description becomes the schedule;
                 // an automation keeps the one the user set (SCHED-047).
-                if let (false, false, Some(found)) = (self.global, self.automation, schedule::parse(&draft.when)) {
+                if let (false, Some(found)) = (self.automation, schedule::parse(&draft.when)) {
                     self.scheduled = true;
                     self.when = draft.when;
                     self.when_unclear = false;
@@ -351,38 +327,24 @@ impl ActionDialog {
         raw.insert("icon".into(), json!(self.icon));
         raw.insert("description".into(), json!(trim(&self.description)));
         raw.insert("prompt".into(), json!(trim(&self.prompt)));
-        if self.global {
-            raw.insert("global".into(), json!(true));
-        }
         raw.insert(
             "createdAt".into(),
             json!(self.action.as_ref().map_or(now, |a| a.created_at)),
         );
         // SCHED-043
-        if let (true, false, Some(s)) = (self.scheduled, self.global, &self.schedule) {
+        if let (true, Some(s)) = (self.scheduled, &self.schedule) {
             raw.insert("schedule".into(), serde_json::to_value(s).unwrap_or(Value::Null));
         }
         Some(Value::Object(raw))
     }
 
-    /// SCHED-007, SCHED-040: the global switch. A global action can't have a
-    /// schedule, so turning it on turns the schedule off.
-    pub fn set_global(&mut self, on: bool) {
-        self.global = on;
-        if on {
-            self.scheduled = false;
-        }
-    }
-
     /// SCHED-040: `When I press it` or `On a schedule`. A schedule turned on
-    /// with nothing typed yet starts as every weekday at 9; it turns the global
-    /// switch off.
+    /// with nothing typed yet starts as every weekday at 9.
     pub fn set_scheduled(&mut self, on: bool) {
         self.scheduled = on;
         if !on {
             return;
         }
-        self.global = false;
         if self.schedule.is_none() {
             self.schedule = schedule::parse(DEFAULT_WHEN);
             self.when = DEFAULT_WHEN.to_owned();
@@ -556,7 +518,7 @@ mod tests {
 
     fn existing() -> ProjectAction {
         crate::normalize_action(
-            &json!({ "id": "a1", "name": "Tidy", "icon": "broom", "description": "d", "prompt": "Tidy.", "global": true }),
+            &json!({ "id": "a1", "name": "Tidy", "icon": "broom", "description": "d", "prompt": "Tidy." }),
             None,
             5.0,
         )
@@ -566,10 +528,7 @@ mod tests {
     #[test]
     fn starts_where_the_action_is() {
         let new = ActionDialog::new(None);
-        assert_eq!(
-            (new.step, new.icon.as_str(), new.global),
-            (Step::Describe, "zap", false)
-        );
+        assert_eq!((new.step, new.icon.as_str()), (Step::Describe, "zap"));
         assert_eq!(new.title(), "New action");
         assert_eq!(
             new.subtitle(),
@@ -577,17 +536,13 @@ mod tests {
         );
         assert_eq!(new.back_button(), None);
         let edit = ActionDialog::new(Some(existing()));
-        assert_eq!((edit.step, edit.global), (Step::Review, true));
+        assert_eq!(edit.step, Step::Review);
         assert_eq!(edit.title(), "Edit action");
         // A stored icon that isn't one of the 26 highlights none.
         assert_eq!(edit.icon, "zap");
         let mut odd = existing();
         odd.icon = "broom".into();
         assert_eq!(ActionDialog::new(Some(odd)).selected_icon(), None);
-        assert_eq!(
-            edit.scope_hint(),
-            "A global button, in the actions bar of all your projects. Claude writes its prompt to work in any repository."
-        );
         assert_eq!(
             edit.back_button(),
             Some(Button {
@@ -604,10 +559,8 @@ mod tests {
         assert!(!d.primary_button().enabled);
         d.pick_chip(2);
         assert!(d.chip_selected(2) && !d.chip_selected(0));
-        d.global = true;
         let req = d.begin_draft().unwrap();
         assert_eq!(req.description, EXAMPLES[2].1);
-        assert!(req.global);
         assert_eq!(
             d.primary_button(),
             Button {
@@ -615,7 +568,6 @@ mod tests {
                 enabled: false
             }
         );
-        assert!(!d.scope_enabled());
         // Chips and a second draft wait.
         d.pick_chip(0);
         assert!(d.chip_selected(2));
@@ -699,10 +651,7 @@ mod tests {
         let mut e = ActionDialog::new(Some(existing()));
         assert_eq!(e.primary_button().label, "Save");
         let raw = e.begin_save("unused", 1.0).unwrap();
-        assert_eq!(
-            (raw["id"].clone(), raw["createdAt"].clone(), raw["global"].clone()),
-            (json!("a1"), json!(5.0), json!(true))
-        );
+        assert_eq!((raw["id"].clone(), raw["createdAt"].clone()), (json!("a1"), json!(5.0)));
     }
 
     #[test]
@@ -710,13 +659,9 @@ mod tests {
         let mut d = ActionDialog::new(None);
         d.step = Step::Review;
         d.prompt = "Sum up the PRs.".into();
-        d.global = true;
-        // SCHED-040: on, it starts as every weekday at 9 and isn't global.
+        // SCHED-040: on, it starts as every weekday at 9.
         d.set_scheduled(true);
-        assert_eq!(
-            (d.global, d.when.as_str(), d.time_text().as_str()),
-            (false, DEFAULT_WHEN, "9:00")
-        );
+        assert_eq!((d.when.as_str(), d.time_text().as_str()), (DEFAULT_WHEN, "9:00"));
         assert!((1..=5).all(|day| d.day_on(day)) && !d.day_on(0) && !d.day_on(6));
         // SCHED-041
         d.set_when("mondays at 5pm");
@@ -739,18 +684,16 @@ mod tests {
         // SCHED-043
         let raw = d.begin_save("id", 1.0).unwrap();
         assert_eq!(raw["schedule"], json!({ "words": "Every day at 9:00", "at": "09:00" }));
-        assert_eq!(raw.get("global"), None);
         let saved = crate::normalize_action(&raw, None, 1.0).unwrap();
         assert_eq!(
             schedule::describe(saved.schedule.as_ref().unwrap()),
             "Every day at 9:00"
         );
-        // Editing it starts on a schedule; turning global on turns it off.
+        // Editing it starts on a schedule; `When I press it` turns it off.
         let mut e = ActionDialog::new(Some(saved));
         assert!(e.scheduled);
         assert_eq!(e.when, "Every day at 9:00");
-        e.set_global(true);
-        assert!(!e.scheduled);
+        e.set_scheduled(false);
         assert_eq!(e.begin_save("x", 1.0).unwrap().get("schedule"), None);
     }
 
@@ -765,29 +708,19 @@ mod tests {
             prompt: "Sum up the open PRs.".into(),
             when: "every weekday at 9".into(),
         };
-        d.draft_done(request.id, Ok(draft.clone()));
+        d.draft_done(request.id, Ok(draft));
         assert!(d.scheduled);
         assert_eq!(schedule::describe(d.schedule.as_ref().unwrap()), "Weekdays at 9:00");
-        // Not for a global action.
-        let mut g = ActionDialog::new(None);
-        g.description = "x".into();
-        g.global = true;
-        let request = g.begin_draft().unwrap();
-        g.draft_done(request.id, Ok(draft));
-        assert!(!g.scheduled);
     }
 
     #[test]
     fn opens_as_an_automation() {
         // SCHED-045
         let mut d = ActionDialog::automation(None);
-        assert_eq!(
-            (d.title(), d.shows_scope(), d.shows_when_switch()),
-            ("New automation", false, false)
-        );
+        assert_eq!((d.title(), d.shows_when_switch()), ("New automation", false));
         assert!(d.subtitle().starts_with("Say what it should do and when."));
         assert_eq!(d.description_placeholder(), AUTOMATION_PLACEHOLDER);
-        assert!(d.scheduled && !d.global);
+        assert!(d.scheduled);
         assert_eq!(schedule::describe(d.schedule.as_ref().unwrap()), "Weekdays at 9:00");
         assert_eq!(d.when, "", "the field shows its placeholder");
         // SCHED-046: a chip says what and when.

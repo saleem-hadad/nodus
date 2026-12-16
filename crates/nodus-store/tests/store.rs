@@ -70,6 +70,48 @@ fn writes_the_file_back_exactly_as_it_read_it() {
 }
 
 #[test]
+fn btn_002_global_buttons_are_dropped() {
+    // What 1.0.67 wrote: buttons in every project at the top, and spec 05's
+    // `global` on an action.
+    let current = fixture("current.json");
+    let global = r#"  "actions": [
+    {
+      "id": "a1b2c3d4-0000-4000-8000-000000000002",
+      "name": "Commit",
+      "icon": "git-commit-horizontal",
+      "description": "Commit what changed with a good message",
+      "prompt": "Commit the changes with a clear message.",
+      "global": true,
+      "createdAt": 1790000550000
+    }
+  ],
+"#;
+    let older = current
+        .replacen("  \"voiceKey\"", &format!("{global}  \"voiceKey\""), 1)
+        .replacen(
+            "          \"createdAt\": 1790000500000",
+            "          \"global\": true,\n          \"createdAt\": 1790000500000",
+            1,
+        );
+    assert_eq!(older.matches("\"global\": true").count(), 2);
+    let dir = data_folder(&older);
+    let store = Store::open(dir.path()).unwrap();
+    store.read(|state| {
+        assert!(!state.extra.contains_key("actions"));
+        let own = state.projects[0].actions.as_deref().unwrap();
+        assert_eq!(own.len(), 1);
+        assert!(own[0].extra.is_empty());
+    });
+    store.update(|_| {});
+    store.flush();
+    let saved = saved(&dir);
+    assert!(!saved.contains("\"global\""));
+    let top: Value = serde_json::from_str(&saved).unwrap();
+    assert!(top.get("actions").is_none());
+    assert_eq!(saved, current);
+}
+
+#[test]
 fn keeps_what_a_newer_version_wrote() {
     let dir = data_folder(&fixture("newer.json"));
     let store = Store::open(dir.path()).unwrap();
@@ -93,7 +135,6 @@ fn reads_an_older_state() {
     let store = Store::open(dir.path()).unwrap();
     store.read(|state| {
         assert!(state.groups.is_empty());
-        assert_eq!(state.actions, None);
         assert_eq!(state.captures, None);
         // An empty key is no key.
         assert_eq!(state.voice_key, None);

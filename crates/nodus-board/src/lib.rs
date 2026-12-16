@@ -137,7 +137,8 @@ pub enum BoardError {
     /// A transcript that's there but can't be opened.
     #[error(transparent)]
     Read(#[from] nodus_transcripts::ReadError),
-    #[error("That action no longer exists")]
+    /// BTN-002, BTN-003.
+    #[error("That button no longer exists")]
     NoAction,
     #[error("That session is no longer on the board")]
     NotOnBoard,

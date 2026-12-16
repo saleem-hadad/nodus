@@ -69,7 +69,6 @@ pub trait Launcher: Send + Sync {
 pub fn new_session(
     board: &BoardState,
     project: &Project,
-    global_actions: Option<&[ProjectAction]>,
     opts: &CreateSessionOptions,
     session_id: &str,
     now: f64,
@@ -78,7 +77,7 @@ pub fn new_session(
     // SESS-115
     let action_id = opts.action_id.as_deref().filter(|a| !a.is_empty());
     let action = match action_id {
-        Some(id) if !terminal => find_action(project, global_actions, id).cloned(),
+        Some(id) if !terminal => find_action(project, id).cloned(),
         _ => None,
     };
     if action_id.is_some() && action.is_none() {
@@ -213,9 +212,8 @@ impl Board {
             None => None,
         };
         let created = self.store.update(|state| {
-            let globals = state.actions.clone();
             let board = state.board_mut(project_id);
-            let mut new = new_session(board, &project, globals.as_deref(), opts, &session_id, now)?;
+            let mut new = new_session(board, &project, opts, &session_id, now)?;
             new.node.set_created_by(created_by);
             if let Some((source, _)) = &fork {
                 forked_node(&mut new.node, source, opts);

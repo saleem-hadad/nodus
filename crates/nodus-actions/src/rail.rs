@@ -23,13 +23,10 @@ pub fn truncate(text: &str, max: usize) -> String {
     format!("{}…", trim_end(&slice_utf16(text, 0, max.saturating_sub(1))))
 }
 
-/// ACT-047: the project's own actions, then the global ones; each non-empty
-/// block is followed by a separator, and `+` comes last.
-pub fn blocks<'a>(own: Option<&'a [ProjectAction]>, global: &'a [ProjectAction]) -> Vec<&'a [ProjectAction]> {
-    [own.unwrap_or_default(), global]
-        .into_iter()
-        .filter(|b| !b.is_empty())
-        .collect()
+/// ACT-047: the project's actions, the one block there is now (BTN-002). A
+/// block that isn't empty is followed by a separator, and `+` comes last.
+pub fn blocks(own: Option<&[ProjectAction]>) -> Vec<&[ProjectAction]> {
+    own.filter(|b| !b.is_empty()).into_iter().collect()
 }
 
 /// ACT-048: an action's run: the last card that runs it and isn't archived.
@@ -83,13 +80,7 @@ pub fn hint(action: Option<&ProjectAction>) -> (String, String) {
     } else {
         &action.description
     };
-    let desc = truncate(description, 80);
-    let detail = if action.global == Some(true) {
-        format!("Every project · {desc}")
-    } else {
-        desc
-    };
-    (action.name.clone(), detail)
+    (action.name.clone(), truncate(description, 80))
 }
 
 /// ACT-057: a running tile's dot: red while the run waits on the user,
@@ -122,12 +113,10 @@ pub fn menu_run_label(running: bool) -> &'static str {
 
 /// ACT-062: the delete confirmation's title and message; the button says `Delete`.
 pub fn delete_confirm(action: &ProjectAction) -> (String, &'static str) {
-    let message = if action.global == Some(true) {
-        "It’s a global button, so it goes from every project. A run already going keeps going."
-    } else {
-        "The button and its prompt are deleted. A run already going keeps going."
-    };
-    (format!("Delete “{}”?", action.name), message)
+    (
+        format!("Delete “{}”?", action.name),
+        "The button and its prompt are deleted. A run already going keeps going.",
+    )
 }
 
 /// ACT-064: the fan's top, level with the first running button (`anchor_top`
@@ -291,14 +280,13 @@ mod tests {
     use nodus_domain::{BoardNode, SessionMeta};
     use serde_json::{Map, json};
 
-    fn action(id: &str, global: bool, description: &str) -> ProjectAction {
+    fn action(id: &str, description: &str) -> ProjectAction {
         ProjectAction {
             id: id.into(),
             name: format!("Action {id}"),
             icon: "zap".into(),
             description: description.into(),
             prompt: "p".into(),
-            global: global.then_some(true),
             created_at: 0.0,
             schedule: None,
             extra: Map::new(),
@@ -324,14 +312,13 @@ mod tests {
     }
 
     #[test]
-    fn lists_own_actions_then_global_ones() {
-        let own = [action("a", false, "")];
-        let global = [action("g", true, "")];
-        let b = blocks(Some(&own), &global);
-        assert_eq!(b.len(), 2);
+    fn lists_the_projects_actions() {
+        let own = [action("a", "")];
+        let b = blocks(Some(&own));
+        assert_eq!(b.len(), 1);
         assert_eq!(b[0][0].id, "a");
-        assert_eq!(blocks(None, &global).len(), 1);
-        assert!(blocks(Some(&[]), &[]).is_empty());
+        assert!(blocks(None).is_empty());
+        assert!(blocks(Some(&[])).is_empty());
     }
 
     #[test]
@@ -345,15 +332,15 @@ mod tests {
         ];
         assert_eq!(run_for(&cards, "a").unwrap().node.session_id, "s2");
         assert!(run_for(&cards, "b").is_none());
-        let a = action("a", false, "");
+        let a = action("a", "");
         assert_eq!(
             press(&cards, &a),
             Press::ShowRun {
                 session_id: "s2".into()
             }
         );
-        assert_eq!(press(&cards, &action("b", false, "")), Press::Run);
-        let actions = [action("b", false, ""), a.clone()];
+        assert_eq!(press(&cards, &action("b", "")), Press::Run);
+        let actions = [action("b", ""), a.clone()];
         let runs = running(&actions, &cards);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].0.id, "a");
@@ -371,21 +358,17 @@ mod tests {
             hint(None),
             ("New Action".into(), "Describe a button, and Claude makes it".into())
         );
-        assert_eq!(hint(Some(&action("a", false, ""))).1, "Right-click to edit");
-        assert_eq!(hint(Some(&action("g", true, "Tidy"))).1, "Every project · Tidy");
-        let long = hint(Some(&action("a", false, &"word ".repeat(30)))).1;
+        assert_eq!(hint(Some(&action("a", ""))).1, "Right-click to edit");
+        assert_eq!(hint(Some(&action("a", "Tidy"))).1, "Tidy");
+        let long = hint(Some(&action("a", &"word ".repeat(30)))).1;
         assert_eq!(utf16_len(&long), 80);
         assert!(long.ends_with("word…"));
         assert_eq!(
-            delete_confirm(&action("g", true, "")),
+            delete_confirm(&action("a", "")),
             (
-                "Delete “Action g”?".into(),
-                "It’s a global button, so it goes from every project. A run already going keeps going."
+                "Delete “Action a”?".into(),
+                "The button and its prompt are deleted. A run already going keeps going."
             )
-        );
-        assert_eq!(
-            delete_confirm(&action("a", false, "")).1,
-            "The button and its prompt are deleted. A run already going keeps going."
         );
     }
 
@@ -416,7 +399,7 @@ mod tests {
         assert_eq!(fan_step(&run), "It needs you. Open it to answer");
         assert_eq!(fan_status(SessionStatus::Done), "Finishing");
         assert_eq!(fan_status(SessionStatus::Waiting), "Needs you");
-        assert_eq!(fan_title(&action("a", false, "")), "Open Action a");
+        assert_eq!(fan_title(&action("a", "")), "Open Action a");
     }
 
     #[test]
@@ -431,9 +414,9 @@ mod tests {
         assert_eq!(
             run_failed_toast(
                 "Tidy",
-                "Error invoking remote method 'session:create': Error: That action no longer exists"
+                "Error invoking remote method 'session:create': Error: That button no longer exists"
             ),
-            "Couldn't run Tidy: Error invoking remote method 'session:create': Error: That action no longer exists"
+            "Couldn't run Tidy: Error invoking remote method 'session:create': Error: That button no longer exists"
         );
     }
 

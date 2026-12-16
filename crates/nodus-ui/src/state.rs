@@ -10,8 +10,8 @@ use indexmap::IndexMap;
 use nodus_core::Nodus;
 use nodus_domain::focus::is_focusing;
 use nodus_domain::{
-    AppSettings, BoardSnapshot, EdgeStatus, Event, GroupPatch, MenuCommand, OpenCardRequest, Project, ProjectAction,
-    ProjectGroup, ProjectPatch, ProjectStats, ServerInfo, ServerState, ServerUpdateStatus, SettingsPatch, UpdateStatus,
+    AppSettings, BoardSnapshot, EdgeStatus, Event, GroupPatch, MenuCommand, OpenCardRequest, Project, ProjectGroup,
+    ProjectPatch, ProjectStats, ServerInfo, ServerState, ServerUpdateStatus, SettingsPatch, UpdateStatus,
 };
 
 use crate::settings::Section as SettingsSection;
@@ -104,8 +104,6 @@ pub struct AppState {
     pub projects: Vec<Project>,
     pub groups: Vec<ProjectGroup>,
     pub stats: IndexMap<String, ProjectStats>,
-    /// Actions in every project's rail. The actions API comes with its track.
-    pub global_actions: Vec<ProjectAction>,
     /// SCHED-035, SCHED-045: what the actions rail is asked to open.
     pub action_request: Option<ActionRequest>,
     /// Whether the first projects refresh has come back.
@@ -212,7 +210,6 @@ impl AppState {
             projects: Vec::new(),
             groups: Vec::new(),
             stats: IndexMap::new(),
-            global_actions: Vec::new(),
             projects_loaded: false,
             servers: Vec::new(),
             accounts_changed: std::collections::HashMap::new(),
@@ -458,22 +455,19 @@ impl AppState {
         cx.notify();
     }
 
-    /// UI-049: projects, groups, stats and global actions, replaced together.
+    /// UI-049: projects, groups and stats, replaced together.
     pub fn refresh_projects(&mut self, cx: &mut Context<'_, Self>) -> Task<()> {
         let nodus = self.nodus.clone();
         cx.spawn(async move |this, cx| {
             let projects = nodus.projects().list().await;
             let groups = nodus.groups().list().await;
             let stats = nodus.projects().stats().await;
-            // ACT-018: the global actions come with every refresh.
-            let global_actions = nodus.actions().global().await;
             let servers = nodus.servers().list().await;
             let _ = this.update(cx, |state, cx| {
                 state.servers = servers;
                 state.projects = projects;
                 state.groups = groups;
                 state.stats = stats;
-                state.global_actions = global_actions;
                 state.projects_loaded = true;
                 // UI-205: a selection whose project left goes with it.
                 if let Some(id) = &state.selected_id

@@ -159,6 +159,15 @@ gpui-pre-macos = { path = "third_party/gpui/gpui-pre-macos" }
 gpui-pre-wgpu = { path = "third_party/gpui/gpui-pre-wgpu" }
 gpui-pre-windows = { path = "third_party/gpui/gpui-pre-windows" }
 
+# Dev and test builds keep line tables, so panics and backtraces still give
+# file and line, but skip full debug info, which is much of their codegen,
+# link time and target/ size. Dependencies get none. Release is unchanged.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [workspace.lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }
 unsafe_op_in_unsafe_fn = "deny"

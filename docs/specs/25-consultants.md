@@ -12,14 +12,14 @@ Sources (new files marked so):
 - `crates/nodus-core/src/nodus.rs`: `spawn_session`, `project_plugin`.
 - `crates/nodus-domain/src/consult.rs` (new): a consultation's rounds, its state, the closing block read apart, an answer's points and their sources (part 2); `chat.rs`: `ChatEntry::Consult`.
 - `crates/nodus-transcripts/src/consult.rs` (new): a copy's transcript followed as it grows; `chat.rs`: the consultation read from the asker's transcript.
-- `crates/nodus-ui/src/chat/consult.rs` (new): the block in the chat; `view.rs`: what's open, folding and arriving.
+- `crates/nodus-ui-base/src/chat/consult.rs` (new): the block in the chat; `view.rs`: what's open, folding and arriving.
 - `crates/nodus-domain/src/consultant.rs` (new): a consultant's card as `state.json` keeps it and as the board draws it, the consultations going on now, and the mark on a chat with one (part 3). `crates/nodus-store/src/state.rs`: the board's `consultants`.
 - `crates/nodus-transcripts/src/consulting.rs` (new): the consultations a running session has going on now, read with its chat's parsing.
 - `crates/nodus-core/src/consultants.rs` (new): `window.api.consultants`; `nodus.rs`: the board reads the data folder, and a chat with a consultant starts as its agent.
-- `crates/nodus-ui/src/board/consultants.rs`, `consultant_dialog.rs`, `cards/consultant.rs` (new): the card's menu and requests, New › Consultant…, and the card. `edges.rs` and `render.rs`: the line and its light.
+- `crates/nodus-ui-board/src/board/consultants.rs`, `consultant_dialog.rs`, `cards/consultant.rs` (new): the card's menu and requests, New › Consultant…, and the card. `edges.rs` and `render.rs`: the line and its light.
 - `crates/nodus-board/src/consult_review.rs` (new): the consultations' log, the To review list, Accept, Correct and Skip, the fix ticket, the week's numbers (part 4). `consultants.rs`: answered consultations passed on with their askers; `nodus-transcripts/src/consulting.rs`: the answers read once each.
 - `crates/nodus-core/src/consultants.rs`: `consultants:review`, which writes the project's plugin again. `crates/nodus-views/src/consultants.rs`: the agent with its lessons.
-- `crates/nodus-ui/src/board/consultant_review.rs` (new): the review. `cards/consultant.rs`: `2 to review`.
+- `crates/nodus-ui-board/src/board/consultant_review.rs` (new): the review. `cards/consultant.rs`: `2 to review`.
 
 ## Part 1 · Consultants run as plugin agents
 

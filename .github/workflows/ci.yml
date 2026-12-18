@@ -73,5 +73,5 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - run: cargo clippy --workspace --exclude nodus-ui --exclude nodus --all-targets -- -D warnings
-      - run: cargo test --workspace --exclude nodus-ui --exclude nodus
+      - run: cargo clippy --workspace --exclude nodus-ui --exclude nodus-ui-base --exclude nodus-ui-board --exclude nodus --all-targets -- -D warnings
+      - run: cargo test --workspace --exclude nodus-ui --exclude nodus-ui-base --exclude nodus-ui-board --exclude nodus

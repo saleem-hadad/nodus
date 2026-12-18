@@ -31,7 +31,7 @@ func colour(_ text: Substring) -> RGBA? {
 
 /// `Tokens::LIGHT` and `Tokens::DARK`'s colours by field.
 func tokens() throws -> (light: [String: RGBA], dark: [String: RGBA]) {
-    let rust = try source("crates/nodus-ui/src/theme/tokens.rs")
+    let rust = try source("crates/nodus-ui-base/src/theme/tokens.rs")
     func fields(between start: String, and end: String) -> [String: RGBA] {
         guard let from = rust.range(of: start), let to = rust.range(of: end, range: from.upperBound..<rust.endIndex)
         else { return [:] }
@@ -52,7 +52,7 @@ func tokens() throws -> (light: [String: RGBA], dark: [String: RGBA]) {
 /// `Tokens::LIGHT` and `Tokens::DARK`'s lists of colours, such as
 /// `shape_fill: [hex(…), …]`, by field.
 func tokenLists() throws -> (light: [String: [RGBA]], dark: [String: [RGBA]]) {
-    let rust = try source("crates/nodus-ui/src/theme/tokens.rs")
+    let rust = try source("crates/nodus-ui-base/src/theme/tokens.rs")
     func lists(between start: String, and end: String) -> [String: [RGBA]] {
         guard let from = rust.range(of: start), let to = rust.range(of: end, range: from.upperBound..<rust.endIndex)
         else { return [:] }
@@ -150,7 +150,7 @@ struct ThemeTests {
 
     /// A project's colour is the front of its folder on the Mac.
     @Test func projectColoursAreTheFolders() throws {
-        let rust = try source("crates/nodus-ui/src/components/folder_icon.rs")
+        let rust = try source("crates/nodus-ui-base/src/components/folder_icon.rs")
         var found = 0
         for hues in rust.matches(of: /FolderColor::(\w+) => hues\(0x\w{6}, 0x\w{6}, 0x\w{6}, 0x(\w{6}), 0x\w{6}\)/) {
             let name = FolderColor(rawValue: hues.1.lowercased())
@@ -166,7 +166,7 @@ struct ThemeTests {
     /// top over the paper, as the Mac mixes it (spec 10's list), and a
     /// shape's colours follow `InkColor.all`.
     @Test func theBoardsColoursAreTheMacs() throws {
-        let rust = try source("crates/nodus-ui/src/components/folder_icon.rs")
+        let rust = try source("crates/nodus-ui-base/src/components/folder_icon.rs")
         var found = 0
         for hues in rust.matches(of: /FolderColor::(\w+) => hues\(0x\w{6}, 0x(\w{6}), 0x(\w{6}), 0x\w{6}, 0x\w{6}\)/) {
             let name = FolderColor(rawValue: hues.1.lowercased())
@@ -175,7 +175,7 @@ struct ThemeTests {
             found += 1
         }
         #expect(found == 8)
-        let papers = try source("crates/nodus-ui/src/board/cards/paper.rs")
+        let papers = try source("crates/nodus-ui-board/src/board/cards/paper.rs")
         var mixed = 0
         for paper in papers.matches(of: /\(FolderColor::(\w+), 0x(\w{6}), 0x(\w{6})\)/) {
             let name = FolderColor(rawValue: paper.1.lowercased())

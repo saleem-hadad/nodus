@@ -1,40 +1,34 @@
-//! The native UI, drawn with GPUI: theme tokens in light and dark, the shared
-//! components, the title bar, the projects grid and rail, the board canvas
-//! with its cards, notes and overlays, the terminal element, settings, and the
-//! floating capture panel. It reaches the rest of the app only through
-//! `nodus-core`.
+//! The native UI's top, drawn with GPUI: the window shell and title bar, the
+//! projects grid and rail, settings, servers, the floating capture panel,
+//! feedback and the test driver. It builds on `nodus-ui-board` and
+//! `nodus-ui-base`, whose modules it re-exports, so `nodus_ui::board` and
+//! `crate::theme` read as they did when the UI was one crate. It reaches the
+//! rest of the app only through `nodus-core`.
 //!
 //! Ports `src/renderer/`.
 
 extern crate gpui_kit as gpui;
 
-pub mod actions;
+#[cfg(target_os = "macos")]
+pub use nodus_ui_base::mac;
+pub use nodus_ui_base::{
+    actions, board_layout, card_present, chat, components, doc_editor, format, git, model_menu, overlay_icons, parity,
+    platform, runtime, state, terminal, theme, units, usage, voice, window,
+};
+pub use nodus_ui_board::{board, views};
+
 pub mod app;
 pub mod automation;
-pub mod board;
 pub mod capture;
-pub mod chat;
-pub mod components;
-pub mod doc_editor;
 pub mod feedback;
-pub mod format;
-pub mod git;
-#[cfg(target_os = "macos")]
-pub mod mac;
-pub mod model_menu;
-pub mod parity;
 #[cfg(target_os = "macos")]
 pub mod phones;
-pub mod platform;
 pub mod projects;
 pub mod servers;
 pub mod settings;
 pub mod shell;
-pub mod state;
-pub mod terminal;
-pub mod theme;
-pub mod usage;
-pub mod views;
-pub mod voice;
+pub mod terminal_driver;
+#[cfg(test)]
+mod usage_tests;
 
 pub use app::run;

@@ -295,14 +295,19 @@ In the terminal, Esc goes to Claude (it interrupts a turn), so it never closes t
 
 ## Project layout
 
-Nodus is one Cargo workspace. Each domain is a crate of its own with no UI in it, so the same core runs without a window on a server; only `nodus-ui` and the `nodus` binary know about GPUI.
+Nodus is one Cargo workspace. Each domain is a crate of its own with no UI in it, so the same core runs without a window on a server; only the three UI crates (`nodus-ui-base`, `nodus-ui-board`, `nodus-ui`) and the `nodus` binary know about GPUI.
 
 ```
 crates/
   nodus/              the binary: the app, and the session host as `Nodus host <socket> <key>`
-  nodus-ui/           everything on screen, in GPUI: title bar, projects grid and rail, the board,
-                      cards, notes, overlays, terminals, views' webviews, the capture panel;
-                      the test driver (NODUS_AUTOMATION)
+  nodus-ui/           the window shell, in GPUI: title bar, projects grid and rail, settings,
+                      servers, the capture panel; the test driver (NODUS_AUTOMATION). It
+                      re-exports the two crates below, so `nodus_ui::board` still works
+  nodus-ui-board/     the board, in GPUI: the canvas, cards, notes, rails, overlays, and views'
+                      webviews
+  nodus-ui-base/      what the board and the shell build on, in GPUI: theme, components, the
+                      app state, terminals and the session window, chat, the doc editor, git,
+                      voice. It reaches the shell only through `window`'s parts and hooks
   nodus-core/         composes the domains into one service: the commands the UI calls and the
                       events it hears
   nodus-domain/       the shared types, read and written as state.json has them
@@ -358,7 +363,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 ```
 
-On Linux only the core builds, which is every crate but the app's UI and binary: `cargo test --workspace --exclude nodus-ui --exclude nodus`. CI lints and tests it on Ubuntu.
+On Linux only the core builds, which is every crate but the app's UI and binary: `cargo test --workspace --exclude nodus-ui --exclude nodus-ui-base --exclude nodus-ui-board --exclude nodus`. CI lints and tests it on Ubuntu.
 
 Before pushing, `sh scripts/prepush.sh` runs gitleaks on the new commits and refuses added lines with personal paths.
 

@@ -12,9 +12,9 @@ Sources:
 - `crates/nodus-core/src/sessions.rs` (`transcript_file`, `command_places`, `queue`, `set_queue`, `enqueue`, `deliver`, `cancel_continue`), `continuing.rs` (going on after a dropped connection, QUEUE-015…QUEUE-018)
 - `crates/nodus-tools/src/chat.rs`, `schema.rs` (`show_visual`, `ask`, `show_page`)
 - `crates/nodus-views/src/views.rs` (`nodus.submit`), `page/bridge.js`
-- `crates/nodus-ui/src/chat/` (the view, its rows, the composer, visuals and forms; `look.rs`, the chat's look and arrivals; `slash.rs`, the `/` menu; `attach.rs`, pictures and files)
+- `crates/nodus-ui-base/src/chat/` (the view, its rows, the composer, visuals and forms; `look.rs`, the chat's look and arrivals; `slash.rs`, the `/` menu; `attach.rs`, pictures and files)
 - `crates/nodus-domain/src/attach.rs` (a message's attachments, CHAT-067), `crates/nodus-capture/src/screen.rs` (`attach_dropped`, `attach_pasted`)
-- `crates/nodus-domain/src/session.rs` (`SessionModel`, `SessionEffort`, `ModelSwitch`), `crates/nodus-core/src/{sessions,nodus}.rs` (`set_model`, the restart), `crates/nodus-ui/src/model_menu.rs` (the chip and the menu)
+- `crates/nodus-domain/src/session.rs` (`SessionModel`, `SessionEffort`, `ModelSwitch`), `crates/nodus-core/src/{sessions,nodus}.rs` (`set_model`, the restart), `crates/nodus-ui-base/src/model_menu.rs` (the chip and the menu)
 
 ## Summary
 

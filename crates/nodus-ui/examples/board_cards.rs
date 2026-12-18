@@ -19,11 +19,11 @@ use std::time::Duration;
 
 use gpui_kit::*;
 use nodus_domain::{AgentInfo, BoardNote, Project, SessionCard, ThemePreference};
+use nodus_ui::app::Assets;
 use nodus_ui::board::cards::present::{self, StackLook};
 use nodus_ui::board::cards::{
     BoardEnv, CardActions, Resized, StackView, Z, archive_zone, note, note_pad, session_card::SessionNode,
 };
-use nodus_ui::components::icon::Assets;
 use nodus_ui::parity::Parity;
 use nodus_ui::platform::Platform;
 use nodus_ui::theme;

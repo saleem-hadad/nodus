@@ -3,12 +3,12 @@
 Added after 1.0.12; 0.9.4 had none of this. Things on the board arrive and leave rather than appear and vanish, statuses change with a little movement, and whatever Claude does wears one look that nothing the user does shares.
 
 Sources:
-- `crates/nodus-ui/src/theme/ai.rs` (Claude's colours, ring, light through words, sparkle, letters)
-- `crates/nodus-ui/src/board/moments.rs` (what just happened on the board, and when), `pen.rs`, `render.rs` (§ moments), `shapes.rs` (outlines and curves drawn in part), `cards/shape.rs`, `cards/session_card.rs`, `cards/status_dot.rs`, `cards/para.rs`, `overlays/ink/links.rs`
-- `crates/nodus-ui/src/views/building.rs`, `reveal.rs`, `card.rs`, `frames.rs`, `swap.rs`; `crates/nodus-views/src/page/theme.css` and `guide-2.txt` (a view's page)
+- `crates/nodus-ui-base/src/theme/ai.rs` (Claude's colours, ring, light through words, sparkle, letters)
+- `crates/nodus-ui-board/src/board/moments.rs` (what just happened on the board, and when), `pen.rs`, `render.rs` (§ moments), `shapes.rs` (outlines and curves drawn in part), `cards/shape.rs`, `cards/session_card.rs`, `cards/status_dot.rs`, `cards/para.rs`, `overlays/ink/links.rs`
+- `crates/nodus-ui-board/src/views/building.rs`, `reveal.rs`, `card.rs`, `frames.rs`, `swap.rs`; `crates/nodus-views/src/page/theme.css` and `guide-2.txt` (a view's page)
 - `crates/nodus-ui/src/capture/render.rs`
-- `crates/nodus-ui/src/components/presence.rs` and the overlays that leave
-- `crates/nodus-ui/src/chat/look.rs`, `entries.rs`, `composer.rs` (the chat's motion)
+- `crates/nodus-ui-base/src/components/presence.rs` and the overlays that leave
+- `crates/nodus-ui-base/src/chat/look.rs`, `entries.rs`, `composer.rs` (the chat's motion)
 
 ## Claude's signature
 

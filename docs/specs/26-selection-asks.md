@@ -20,8 +20,8 @@ The plan has seven parts, one pull request each:
 
 Sources:
 - `crates/nodus-board/src/compose.rs`: the context items, each thing's kind and id, and the template a session reads first.
-- `crates/nodus-ui/src/board/bar.rs`: the selection as context (`bar_context`), what goes into a session with its reply (`context_sent_into`), the area of shapes, pictures and ink (`selected_area`).
-- `crates/nodus-ui/src/board/frames.rs`: the frames picked whole (`picked_frames`).
+- `crates/nodus-ui-board/src/board/bar.rs`: the selection as context (`bar_context`), what goes into a session with its reply (`context_sent_into`), the area of shapes, pictures and ink (`selected_area`).
+- `crates/nodus-ui-board/src/board/frames.rs`: the frames picked whole (`picked_frames`).
 
 ## Part 1 · Context with ids
 
@@ -68,7 +68,7 @@ Before this, the bottom bar's context (BAR-025, BOARD-133) carried no ids, so a 
 
 Before this, the selection bar (spec 11 SEL) sat in the prompt bar's column at the foot of the window and showed only for a card or two or more things: `N selected`, its actions and a ×. Now it's over what's picked, for one thing too, and opens with a field to ask Claude about them. The approved mocks are scenes 1 and 6 of "Selection asks: design".
 
-Sources: `crates/nodus-ui/src/board/overlays/selection.rs` (the bar: `bar_origin`, `placeholder`, its field and keys), `crates/nodus-ui/src/board/bar.rs` (`selection_bar`, what's picked and the box round it, `ask_outcome`, `submit_ask`), `crates/nodus-ui/src/board/overlays/ink/toolbar.rs` (the ✦ on a lone shape's style bar).
+Sources: `crates/nodus-ui-board/src/board/overlays/selection.rs` (the bar: `bar_origin`, `placeholder`, its field and keys), `crates/nodus-ui-board/src/board/bar.rs` (`selection_bar`, what's picked and the box round it, `ask_outcome`, `submit_ask`), `crates/nodus-ui-board/src/board/overlays/ink/toolbar.rs` (the ✦ on a lone shape's style bar).
 
 ### Where it shows
 
@@ -109,7 +109,7 @@ Sources: `crates/nodus-ui/src/board/overlays/selection.rs` (the bar: `bar_origin
 
 A quick question gets a quick answer beside what's picked, instead of a new session card. On send, a quick Haiku call picks what the ask becomes, Answer or Session, and a chip in the bar shows the pick and runs the ask again the other way. An answer comes from a Claude session kept off the board, in a bubble beside the selection, with a reply line, `Keep as note` and `Open as session`. The approved mocks are scenes 1, 2, 4 and 5 of "Selection asks: design". Part 6 adds Change, the pick's third outcome (ASK-080).
 
-Sources: `crates/nodus-capture/src/ask.rs` (the pick: its prompt, schema and reading, beside the bubble's route in `bubble.rs`, whose run it shares), `crates/nodus-domain/src/ask.rs` (`AskKind`, `AskPick`, the node's `answerBubble`, the session's note, `turn_answers`), `crates/nodus-board/src/answers.rs` (`start_answer`, `show_answer`), `crates/nodus-ui/src/board/answer.rs` (the ask's run, `resolve_pick`, `switch`, `bubble_turns`, what the bubble does), `crates/nodus-ui/src/board/overlays/answer.rs` (the bubble, `bubble_origin`), `crates/nodus-ui/src/board/overlays/selection.rs` (the chip).
+Sources: `crates/nodus-capture/src/ask.rs` (the pick: its prompt, schema and reading, beside the bubble's route in `bubble.rs`, whose run it shares), `crates/nodus-domain/src/ask.rs` (`AskKind`, `AskPick`, the node's `answerBubble`, the session's note, `turn_answers`), `crates/nodus-board/src/answers.rs` (`start_answer`, `show_answer`), `crates/nodus-ui-board/src/board/answer.rs` (the ask's run, `resolve_pick`, `switch`, `bubble_turns`, what the bubble does), `crates/nodus-ui-board/src/board/overlays/answer.rs` (the bubble, `bubble_origin`), `crates/nodus-ui-board/src/board/overlays/selection.rs` (the chip).
 
 ### Claude's pick
 
@@ -153,7 +153,7 @@ Sources: `crates/nodus-capture/src/ask.rs` (the pick: its prompt, schema and rea
 
 Before this, Claude's pick made an ask an answer or a session, so an ask to rearrange what's on the board started a session card. Now the pick can make it a Change: Claude changes the board at once with the board tools (04 TOOL-122…TOOL-128), what it changes glows (09 BOARD-196), the whole ask is one ⌘Z step (BOARD-197), and a pill over the board says what changed. The approved mocks are scenes 3 and 5 of "Selection asks: design".
 
-Sources: `crates/nodus-capture/src/ask.rs` (the pick), `crates/nodus-domain/src/ask.rs` (`AskKind::Change`, the node's `askChange`, `CHANGE_NOTE`), `crates/nodus-board/src/change_words.rs` (the pill's line), `crates/nodus-board/src/drawing.rs` (`turn_of`, `turn_change`, `take_back`, `version`), `crates/nodus-ui/src/board/ask_change.rs` (the change's run, `change_turn`, the pills), `crates/nodus-ui/src/board/answer.rs` (`switch`), `crates/nodus-ui/src/board/overlays/selection.rs` (the chip and the pill).
+Sources: `crates/nodus-capture/src/ask.rs` (the pick), `crates/nodus-domain/src/ask.rs` (`AskKind::Change`, the node's `askChange`, `CHANGE_NOTE`), `crates/nodus-board/src/change_words.rs` (the pill's line), `crates/nodus-board/src/drawing.rs` (`turn_of`, `turn_change`, `take_back`, `version`), `crates/nodus-ui-board/src/board/ask_change.rs` (the change's run, `change_turn`, the pills), `crates/nodus-ui-board/src/board/answer.rs` (`switch`), `crates/nodus-ui-board/src/board/overlays/selection.rs` (the chip and the pill).
 
 ### Claude's pick
 

@@ -9,7 +9,7 @@ Sources:
 - `crates/nodus-board/src/shapes.rs` (checks, saving, pruning), `drawing.rs` (the undo history)
 - `crates/nodus-core/src/board.rs` (`save_shapes`, `remove_shapes`, `save_links`, `remove_links`, `save_image`, `import_image`)
 - `crates/nodus-board/src/shapes.rs` also has the outlines (`outline`, `words_box`, `fitted_height`) and where a shape made from an edge goes (`place_beside`, `place_at`)
-- `crates/nodus-ui/src/board/shapes.rs` (the canvas's side), `images.rs`, `cards/shape.rs` (drawing a shape), `overlays/ink/links.rs` (drawing links), `overlays/ink/{input,dock,ops,draw}.rs` (the tools), `overlays/ink/edges.rs` (making things from an edge), `overlays/ink/toolbar.rs` (the bar), `theme/tokens.rs` (the shapes' palette)
+- `crates/nodus-ui-board/src/board/shapes.rs` (the canvas's side), `images.rs`, `cards/shape.rs` (drawing a shape), `overlays/ink/links.rs` (drawing links), `overlays/ink/{input,dock,ops,draw}.rs` (the tools), `overlays/ink/edges.rs` (making things from an edge), `overlays/ink/toolbar.rs` (the bar), `theme/tokens.rs` (the shapes' palette)
 
 ## Summary
 

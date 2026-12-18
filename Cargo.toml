@@ -38,6 +38,8 @@ nodus-terminal = { path = "crates/nodus-terminal" }
 nodus-tools = { path = "crates/nodus-tools" }
 nodus-transcripts = { path = "crates/nodus-transcripts" }
 nodus-ui = { path = "crates/nodus-ui" }
+nodus-ui-base = { path = "crates/nodus-ui-base" }
+nodus-ui-board = { path = "crates/nodus-ui-board" }
 nodus-updater = { path = "crates/nodus-updater" }
 nodus-usage = { path = "crates/nodus-usage" }
 nodus-views = { path = "crates/nodus-views" }

@@ -4,7 +4,7 @@ import UIKit
 
 /// Draws a board's scene into a `Canvas` (27 MOB-202), in board units: the
 /// context is already moved and scaled to the viewport. Sizes, radii and
-/// fonts are the Mac's (crates/nodus-ui/src/board/cards), and colour shows
+/// fonts are the Mac's (crates/nodus-ui-board/src/board/cards), and colour shows
 /// only where it means something: a status, a project's or a note's
 /// colour, ink. It's a plain board, with no motion (MOB-204).
 struct BoardPainter {

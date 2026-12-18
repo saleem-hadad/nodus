@@ -1,49 +1,46 @@
 //! The main window (`createWindow`, `showWindow`; spec 01 PLAT-014…PLAT-023).
 
 use gpui::{
-    App, AppContext as _, Bounds, Global, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+    App, AppContext as _, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowHandle,
     WindowOptions, point, px, size,
 };
 use std::sync::Arc;
 
-use nodus_core::Nodus;
-
 use crate::shell::core_shell::Flags;
 use crate::shell::root::Shell;
 
-/// The core, for whoever opens a window.
-#[derive(Clone)]
-pub struct Core(pub Nodus);
-
-impl Global for Core {}
-
-/// The main window, while it's open (there's at most one, PLAT-022).
-#[derive(Default)]
-pub struct MainWindow {
-    pub handle: Option<WindowHandle<gpui::base::Root>>,
-    pub shell: Option<gpui::Entity<Shell>>,
-}
-
-impl Global for MainWindow {}
-
-/// The main window, if it's open.
-pub fn main_window(cx: &App) -> Option<WindowHandle<gpui::base::Root>> {
-    let handle = cx.try_global::<MainWindow>()?.handle?;
-    cx.windows()
-        .iter()
-        .any(|w| w.window_id() == handle.window_id())
-        .then_some(handle)
-}
+pub use crate::runtime::Core;
+pub use crate::window::{MainWindow, ShellParts, main_window, quiet};
 
 /// The main window's shell view, if it's open.
 pub fn main_shell(cx: &App) -> Option<gpui::Entity<Shell>> {
-    main_window(cx)?;
-    cx.try_global::<MainWindow>()?.shell.clone()
+    crate::window::main_parts(cx)?.shell.downcast::<Shell>().ok()
 }
 
-/// Whether windows open without taking focus (the automation driver).
-pub fn quiet() -> bool {
-    std::env::var_os("NODUS_AUTOMATION").is_some_and(|v| !v.is_empty())
+/// Answers what the lower crates ask of the window shell
+/// (`crate::window::ShellHooks`).
+pub fn install_hooks(cx: &mut App) {
+    cx.set_global(crate::window::ShellHooks {
+        shows_board: |cx| main_shell(cx).is_some_and(|shell| shell.read(cx).board().is_some()),
+        session_beside: |beside, kind, cx| {
+            if let Some(board) = main_shell(cx).and_then(|shell| shell.read(cx).board().cloned()) {
+                board.update(cx, |b, cx| {
+                    b.create_session_beside(beside, kind, crate::usage::Via::Menu, cx);
+                });
+            }
+        },
+    });
+}
+
+/// The parts of `shell` the lower crates reach (`crate::window`).
+fn parts(shell: &gpui::Entity<Shell>, cx: &App) -> ShellParts {
+    let s = shell.read(cx);
+    ShellParts {
+        state: s.state.clone(),
+        menus: s.menus.clone(),
+        terminal_layers: s.terminal_layers.clone(),
+        shell: shell.clone().into_any(),
+    }
 }
 
 /// `createWindow`: 1440×920 centred, at least 960×620, titled Nodus, with
@@ -125,9 +122,10 @@ pub fn open_main_window(cx: &mut App) -> Option<WindowHandle<gpui::base::Root>> 
             crate::mac::ignore_real_mouse(window);
         }
     });
+    let parts = shell.map(|shell| parts(&shell, cx));
     cx.set_global(MainWindow {
         handle: Some(handle),
-        shell,
+        parts,
     });
     Some(handle)
 }
@@ -178,6 +176,7 @@ pub fn reload(cx: &mut App) {
         cx.notify();
     });
     if let Some(shell) = shell {
-        cx.global_mut::<MainWindow>().shell = Some(shell);
+        let parts = parts(&shell, cx);
+        cx.global_mut::<MainWindow>().parts = Some(parts);
     }
 }

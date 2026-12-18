@@ -2,7 +2,7 @@ import NodusKit
 import SwiftUI
 
 /// The board's colours, light and dark, as the Mac has them (27 MOB-195):
-/// `Tokens::LIGHT` and `Tokens::DARK` in crates/nodus-ui/src/theme/tokens.rs,
+/// `Tokens::LIGHT` and `Tokens::DARK` in crates/nodus-ui-base/src/theme/tokens.rs,
 /// and the views' crates/nodus-views/src/page/theme.css. Surfaces and words
 /// are neutral; colour is for what means something (a project's colour, a
 /// session's status, Claude). NodusTests read both files and check every
@@ -92,7 +92,7 @@ enum Theme {
 
     /// A project's colour, the same in both appearances: the front of its
     /// folder on the Mac (`folder_hues(…).front_bottom` in
-    /// crates/nodus-ui/src/components/folder_icon.rs). A colour this version
+    /// crates/nodus-ui-base/src/components/folder_icon.rs). A colour this version
     /// doesn't know is graphite.
     static func folder(_ color: FolderColor) -> RGBA {
         folders[color] ?? folders[.graphite]!
@@ -141,7 +141,7 @@ enum Theme {
         frameHues[color] ?? frameHues[.graphite]!
     }
 
-    /// A note's paper (`paper()` in crates/nodus-ui/src/board/cards/paper.rs):
+    /// A note's paper (`paper()` in crates/nodus-ui-board/src/board/cards/paper.rs):
     /// its folder's top, 72 % of it over the paper, in 8-bit channels.
     static func paper(_ color: FolderColor) -> ThemeColor {
         let top = folderTops[color] ?? folderTops[.graphite]!
@@ -193,7 +193,7 @@ enum Theme {
     }
 
     /// A link in `color`: graphite is the link line, and the others their
-    /// shape edge (crates/nodus-ui/src/board/overlays/ink/mod.rs).
+    /// shape edge (crates/nodus-ui-board/src/board/overlays/ink/mod.rs).
     static func linkLine(_ color: InkColor) -> ThemeColor {
         color == .graphite ? link : shapeEdges[shapeIndex(color)]
     }

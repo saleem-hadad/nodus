@@ -17,7 +17,7 @@ Sources:
 - `crates/nodus-core/src/coordinator.rs`: `window.api.coordinator`, events in from status and pull requests, the 5 s report loop, and the tools' work. Also `nodus.rs` (`spawn_session`, `follow_status`) and `drawer.rs`.
 - `crates/nodus-tools/src/schema.rs`, `server.rs`, `handlers.rs`: `start_session` and `message_session`, and `list_sessions` and `archive_sessions` for a coordinator.
 - `crates/nodus-capture/src/targets.rs`, `submit.rs`.
-- `crates/nodus-ui/src/board/coordinator.rs`, `coordinator_dialog.rs`, `cards/coordinator.rs`, `cards/install.rs`, `cards/session_card.rs`, `cards/expanded_card.rs`, `canvas.rs`, `menus.rs`, `mod.rs` (the New grid), `chat/entries.rs` (quiet rows).
+- `crates/nodus-ui-board/src/board/coordinator.rs`, `coordinator_dialog.rs`, `cards/coordinator.rs`, `cards/install.rs`, `cards/session_card.rs`, `cards/expanded_card.rs`, `canvas.rs`, `menus.rs`, `mod.rs` (the New grid), `chat/entries.rs` (quiet rows).
 - On a Nodus server's board (COORD-060…COORD-066): `crates/nodus-wire/src/call.rs` (`coordinator:*`), `crates/nodus-server/src/dispatch.rs`, `crates/nodus-core/src/coordinator.rs` (routing, `Held`), `prompts.rs` (`first_prompt_by`), `crates/nodus-tools/src/handlers.rs` (`create_session`); tests in `crates/nodus-server/tests/coordinator.rs`.
 
 ## Data

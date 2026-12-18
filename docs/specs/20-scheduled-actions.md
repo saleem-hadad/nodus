@@ -9,7 +9,7 @@ Sources:
 - `crates/nodus-board/src/tiles.rs` (keeping, placing and updating tiles), `create.rs` (a run beside its tile), `runs.rs` (the result on the tile), `notes.rs` (tiles as obstacles)
 - `crates/nodus-core/src/schedules.rs` (the ticker), `actions.rs` (tiles follow saves), `sessions.rs` (a press shows on the tile), `board.rs` (`move_tile`, `see_tile`)
 - `crates/nodus-wire/src/call.rs` (`board:move-tile`, `board:see-tile`), `crates/nodus-server/src/dispatch.rs`
-- `crates/nodus-ui/src/actions/dialog.rs`, `dialog_view.rs` (the When row), `components/clock_ring.rs`, `board/cards/tile.rs` (drawing a tile), `board/tiles.rs` (its menu, opening, moving), `board/scene.rs`, `render.rs`, `edges.rs`, `moments.rs`, `input.rs`, `canvas.rs`
+- `crates/nodus-ui-base/src/actions/dialog.rs`, `dialog_view.rs` (the When row), `components/clock_ring.rs`, `board/cards/tile.rs` (drawing a tile), `board/tiles.rs` (its menu, opening, moving), `board/scene.rs`, `render.rs`, `edges.rs`, `moments.rs`, `input.rs`, `canvas.rs`
 
 ## Schedules
 

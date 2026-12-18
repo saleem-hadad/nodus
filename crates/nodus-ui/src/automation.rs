@@ -728,7 +728,7 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
             });
             Ok(Value::Null)
         }
-        "terminal" => crate::terminal::driver::run(command, cx).await,
+        "terminal" => crate::terminal_driver::run(command, cx).await,
         // The step New doc, drops and the session tools share (spec 24).
         "doc" => {
             let path = command

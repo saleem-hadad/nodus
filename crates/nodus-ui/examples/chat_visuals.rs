@@ -19,9 +19,9 @@ use std::time::Duration;
 
 use gpui_kit::*;
 use nodus_domain::ThemePreference;
+use nodus_ui::app::Assets;
 use nodus_ui::chat::form::FormView;
 use nodus_ui::chat::visual::visual_element;
-use nodus_ui::components::icon::Assets;
 use nodus_ui::theme;
 use nodus_visual::{Visual, parse_form, parse_visual};
 use serde_json::{Value, json};

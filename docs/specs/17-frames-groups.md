@@ -10,7 +10,7 @@ Sources:
 - `crates/nodus-board/src/frames.rs` (frame geometry, framing and in-frame slots shared with the board tools, checking and saving groups), `handlers.rs` (`save_section`, `name_section`, `save_groups`, `remove_groups`), `cards.rs` (a card's frame for the board tools)
 - `crates/nodus-transcripts/src/naming.rs` (the naming prompt)
 - `crates/nodus-tools/src/drawing.rs` (`list_board`), `frames.rs` (`create_frame`)
-- `crates/nodus-ui/src/board/frames.rs` (the canvas's side, growing a frame round what's let go of in it), `layout.rs` (`section_views`, `section_at`, `layout_frame`, `spot_in_section`, `new_section_corner`), `section.rs` (drawing a frame), `input.rs`, `commands.rs`, `menus.rs`, `overlays/selection.rs`
+- `crates/nodus-ui-board/src/board/frames.rs` (the canvas's side, growing a frame round what's let go of in it), `layout.rs` (`section_views`, `section_at`, `layout_frame`, `spot_in_section`, `new_section_corner`), `section.rs` (drawing a frame), `input.rs`, `commands.rs`, `menus.rs`, `overlays/selection.rs`
 
 ## Data
 

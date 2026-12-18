@@ -15,9 +15,9 @@ use std::path::PathBuf;
 use gpui::component::input::{Escape, IndentInline, InputEvent, InputState, OutdentInline};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, Corners, Entity, FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement,
-    IntoElement, KeyBinding, KeyDownEvent, ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, StyledImage as _, Window, actions, div, img, px,
+    AnyElement, App, Context, Corners, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement,
+    IntoElement, KeyBinding, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Window, actions, div, px,
 };
 use nodus_core::GithubRepo;
 use nodus_core::hosted::{Member, ServerVersion, server_version};
@@ -26,7 +26,6 @@ use nodus_domain::{Project, ServerInfo, ServerState, ServerUpdateStatus};
 use connect::Step;
 
 use crate::components::button::button;
-use crate::components::context_menu::MenuItem;
 use crate::components::focus_ring::focus_ring;
 use crate::components::folder_icon::folder_icon;
 use crate::components::icon::{Icon, icon};
@@ -36,6 +35,10 @@ use crate::state::{AppState, ServerDialog};
 use crate::theme::tokens::*;
 use crate::theme::{self};
 use crate::usage::{Feature, Kind, Via};
+
+pub use crate::components::avatar::avatar;
+pub use crate::platform::{OpenedUrls, open_url};
+pub use crate::state::{add_from_github, server_updating as updating};
 
 actions!(servers, [NextField, PreviousField]);
 
@@ -72,18 +75,6 @@ pub fn status_text(server: &ServerInfo) -> String {
     }
 }
 
-/// SRV-200: whether an update of the server is under way.
-pub fn updating(status: Option<&ServerUpdateStatus>) -> bool {
-    matches!(
-        status,
-        Some(
-            ServerUpdateStatus::Checking
-                | ServerUpdateStatus::Downloading { .. }
-                | ServerUpdateStatus::Restarting { .. }
-        )
-    )
-}
-
 /// SRV-200: how updating the server reads, in the app's updater's words
 /// where they fit (UI-148).
 pub fn update_text(status: &ServerUpdateStatus) -> String {
@@ -114,25 +105,6 @@ pub fn tile_update_label(status: Option<&ServerUpdateStatus>) -> String {
         Some(ServerUpdateStatus::Restarting { .. }) => "Restarting…".into(),
         _ => "Update Server".into(),
     }
-}
-
-/// SRV-120: `Add from GitHub on <server>…`, which opens the server's Add
-/// from GitHub dialog (UI-329); none while the server isn't connected. In
-/// the grid's New Project menu (UI-308) and a server board's New grid
-/// (BOARD-147).
-pub fn add_from_github(state: &Entity<AppState>, server: &ServerInfo) -> Option<MenuItem> {
-    if server.state != ServerState::Connected {
-        return None;
-    }
-    let (state, server_id) = (state.clone(), server.id.clone());
-    Some(MenuItem::item(
-        format!("Add from GitHub on {}…", server.name),
-        Icon::FolderPlus,
-        move |_, cx| {
-            let server_id = server_id.clone();
-            state.update(cx, |s, cx| s.open_server_dialog(ServerDialog::Github { server_id }, cx));
-        },
-    ))
 }
 
 /// A server's projects, as the picker has them.
@@ -1066,48 +1038,6 @@ pub(crate) fn checkbox(ticked: bool, busy: bool, t: Tokens) -> gpui::Div {
         })
         .when(busy, |d| d.opacity(0.5))
         .when(ticked, |d| d.child(icon(Icon::Check, 12., 3., t.text_on_accent)))
-}
-
-/// A member's avatar, round: GitHub's picture once the core has fetched it
-/// (SRV-045), their login's first letter until then.
-pub fn avatar(login: &str, file: Option<PathBuf>, size: f32, t: Tokens) -> gpui::Div {
-    let initial = login
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_default();
-    div()
-        .size(px(size))
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(t.bg_selected)
-        .text_size(px(size * 0.45))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(t.text_secondary)
-        .map(|d| match file {
-            Some(file) => d.child(img(file).size(px(size)).rounded_full().object_fit(ObjectFit::Cover)),
-            None => d.child(initial),
-        })
-}
-
-/// The pages a driven app was asked to open, in order (D11).
-#[derive(Default)]
-pub struct OpenedUrls(pub Vec<String>);
-
-impl Global for OpenedUrls {}
-
-/// Opens a page in the browser: GitHub's App and sign-in pages. A driven
-/// app (D11) only notes it, for the driver's `opened`, so a test never
-/// opens the person's browser.
-pub fn open_url(url: &str, cx: &mut App) {
-    if crate::shell::window::quiet() {
-        cx.default_global::<OpenedUrls>().0.push(url.to_owned());
-        return;
-    }
-    nodus_platform::shell::open_external(url);
 }
 
 #[cfg(test)]

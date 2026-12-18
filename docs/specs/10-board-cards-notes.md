@@ -653,7 +653,7 @@ No Vitest exists for the components in this spec. New Rust tests required (pure 
 
 ## Rust mapping
 
-Module: `crates/nodus-ui/src/board/cards/` (UI) with pure presentation logic in `crates/nodus-board/src/present.rs` (headless-testable: `strip_markdown`, `highlight_runs`, `preview`, `time_ago`, `card_title`, `tilde_path`, `format_duration`, `by_urgency`, `agent_step`, `agent_status_label`, `fan_pick`, `split_notes`, stack geometry).
+Module: `crates/nodus-ui-board/src/board/cards/` (UI) with pure presentation logic in `crates/nodus-board/src/present.rs` (headless-testable: `strip_markdown`, `highlight_runs`, `preview`, `time_ago`, `card_title`, `tilde_path`, `format_duration`, `by_urgency`, `agent_step`, `agent_status_label`, `fan_pick`, `split_notes`, stack geometry).
 
 Suggested files:
 - `session_card.rs` — compact card (`SessionCard` view), header, chip, preview, footer, corner buttons, rename field.

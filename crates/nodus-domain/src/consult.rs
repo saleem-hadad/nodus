@@ -537,7 +537,7 @@ mod tests {
 
     #[test]
     fn cons_039_an_answer_comes_apart_into_points() {
-        let answer = "**1. Colour: none of its own.**\n- Use the toast the board has (docs/specs/11-board-overlays.md, Toast visual spec).\n- Keep it free of accent (brain.md, Colour; MOTION-001).\n  - Words say who replied,\n    in sentence case (brain.md).\n2. Stays 4200ms (BOARD-139, BAR-032; `TOAST_MS` in crates/nodus-ui/src/board/canvas.rs).\n\nAssumption: a reply is everyday UI (no source).\n\n```rust\nlet x = (1);\n```\n\n---\n\n## Check\n| a | b |\n|---|---|\n\nPlain words (as I said).";
+        let answer = "**1. Colour: none of its own.**\n- Use the toast the board has (docs/specs/11-board-overlays.md, Toast visual spec).\n- Keep it free of accent (brain.md, Colour; MOTION-001).\n  - Words say who replied,\n    in sentence case (brain.md).\n2. Stays 4200ms (BOARD-139, BAR-032; `TOAST_MS` in crates/nodus-ui-board/src/board/canvas.rs).\n\nAssumption: a reply is everyday UI (no source).\n\n```rust\nlet x = (1);\n```\n\n---\n\n## Check\n| a | b |\n|---|---|\n\nPlain words (as I said).";
         /// A point as depth, marker, words, source and whether it's an assumption.
         type Shown<'a> = (usize, Option<&'a str>, &'a str, Option<&'a str>, bool);
         let points = answer_points(answer);
@@ -582,7 +582,7 @@ mod tests {
                     0,
                     Some("2."),
                     "Stays 4200ms.",
-                    Some("BOARD-139, BAR-032; `TOAST_MS` in crates/nodus-ui/src/board/canvas.rs"),
+                    Some("BOARD-139, BAR-032; `TOAST_MS` in crates/nodus-ui-board/src/board/canvas.rs"),
                     false
                 ),
                 (0, None, "a reply is everyday UI (no source).", None, true),

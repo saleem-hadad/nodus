@@ -17,7 +17,7 @@ Every slice is one ticket, one session and one pull request. Every step in a sli
 General rules for every slice:
 
 - **Driving the Mac app.** Use only the repo's automation harness: the `NODUS_AUTOMATION` driver and `crates/nodus-ui/parity/e2e.py`. Never run a built `nodus` binary outside it, not even `--version`. A bare binary opens your real userData and your real servers.
-- **Disk.** Every worktree builds its own `target/`. Build with `CARGO_INCREMENTAL=0`, and for iOS build only `nodus-mobile`.
+- **Disk.** Worktrees under `.claude/worktrees/` build into one shared, warm target folder with incremental builds on (that folder's `.cargo/config.toml`). Don't set `CARGO_INCREMENTAL=0` or delete it, and for iOS build only `nodus-mobile`.
 - **Simulators.** iOS 27.2 and iOS 18.5 are installed. `xcrun simctl list devices available` gives the device names. Take screenshots with `xcrun simctl io booted screenshot <file>`.
 - **Test data.** Use the fake machine from S5 (canned answers, events and chats on `127.0.0.1:7420`, token `dev`), or `nodus-server serve --dev-token`, which only takes loopback (SRV-041).
 
@@ -41,7 +41,7 @@ Facts this rests on (checked 2026-12-09):
 
 - `nodus-server` answers every call by calling the same core (`nodus_core::Nodus`) that the Mac app runs (`crates/nodus-server/src/dispatch.rs`). So the Mac can run the server's socket and dispatch code around its own core.
 - The client crates are plain Rust on tokio, with no GPUI. `nodus-wire` (frames, client, proof SRV-030, call socket), `nodus-remote` (connecting and reconnecting), `nodus-transcripts` (turns transcript JSONL into `nodus_domain::ChatEntry` rows), and `nodus-terminal` (alacritty_terminal, for reading a screen).
-- Claude's dialogs (permission asks, questions, pickers) live only in the terminal. The Mac spots them on the screen (CHAT-033, in `crates/nodus-ui/src/chat/view.rs`) and docks the terminal.
+- Claude's dialogs (permission asks, questions, pickers) live only in the terminal. The Mac spots them on the screen (CHAT-033, in `crates/nodus-ui-base/src/chat/view.rs`) and docks the terminal.
 - Voice prompts and floating capture are the app's own: `voice:transcribe` and `capture:submit` aren't on the wire, and no server answers them (SRV-025; `nodus-wire`'s call list leaves them out on purpose). The Mac transcribes with its own key (VOICE-011), and a server has none.
 - Floating capture starts something in a server project with that server's own calls: `session:create`, with the words as its first prompt (CAP-126, CAP-179). The project guess runs only on the Mac (spec 07, T-180).
 - `session:open` takes `cols` and `rows`, and can't keep the terminal's size as it is.
@@ -147,7 +147,7 @@ All of these get `MOB-` IDs in spec 27. The ranges are a guide for S1.
 - **Web content:**
   - Pages and pictures load through a `WKURLSchemeHandler` (`nodus-page://`), backed by the Rust client.
   - The Rust sockets don't go through App Transport Security, so the app needs no `NSAllowsArbitraryLoads`.
-- **Look.** The board's theme tokens (`crates/nodus-views/src/page/theme.css`, `crates/nodus-ui/src/theme/tokens.rs`) become SwiftUI colours for light and dark. Colour appears only where it means something.
+- **Look.** The board's theme tokens (`crates/nodus-views/src/page/theme.css`, `crates/nodus-ui-base/src/theme/tokens.rs`) become SwiftUI colours for light and dark. Colour appears only where it means something.
 
 ## Risks
 
@@ -243,7 +243,7 @@ No change in behaviour. `crates/nodus-server/src/socket.rs`, `http.rs` and `disp
 5. Check: `cargo test -p nodus-visual -p nodus-mobile`, `cargo clippy -p nodus-visual -p nodus-mobile --all-targets -- -D warnings` (and with `--features bindgen`), `cargo fmt --all --check`, `swift test --package-path apps/ios/NodusKit`, and `xcodebuild test` on iPhone 27.2 and iPad 27.2.
 
 ### S14 · iOS: Claude's dialogs. Needs: S13
-1. Move the CHAT-033 dialog rule from `crates/nodus-ui/src/chat/view.rs` into `nodus-terminal` as a function both apps use, and add option parsing (`❯ 1. Yes` …). Check: `cargo test -p nodus-terminal`, and the Mac's chat tests still pass.
+1. Move the CHAT-033 dialog rule from `crates/nodus-ui-base/src/chat/view.rs` into `nodus-terminal` as a function both apps use, and add option parsing (`❯ 1. Yes` …). Check: `cargo test -p nodus-terminal`, and the Mac's chat tests still pass.
 2. `Screen` in `nodus-mobile`: `session:open` at the session's own size, a headless terminal, and the dialog with its options. Add "take the current size" to `session:open`, which can't say it today (MOB-075). Check: a Rust test feeds a recorded permission-prompt screen and gets the options back.
 3. The "Claude needs you" sheet, with option buttons that send the keys, and a read-only Show terminal. Check: a UI test against a fake machine that streams a permission prompt, and the keys the fake machine receives.
 4. Check: `cargo test -p nodus-terminal -p nodus-mobile -p nodus-wire --features nodus-wire/client`, `cargo test -p nodus-server --no-fail-fast`, `cargo test -p nodus-core --lib`, the Mac's chat tests (`cargo test -p nodus-ui --lib chat::`), `cargo clippy -p nodus-terminal -p nodus-mobile -p nodus-server -p nodus-wire -p nodus-core -p nodus-ui --all-targets -- -D warnings` (and `-p nodus-mobile --features bindgen`), `cargo fmt --all --check`, `swift test --package-path apps/ios/NodusKit`, and `xcodebuild test` on iPhone 27.2 and iPad 27.2.

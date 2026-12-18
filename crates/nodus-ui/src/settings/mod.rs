@@ -37,7 +37,6 @@ use crate::platform::Platform;
 use crate::state::AppState;
 use crate::theme::tokens::*;
 use crate::theme::{self, fonts};
-use crate::usage::Kind;
 
 /// Saves a settings change.
 type UpdateSettings = Rc<dyn Fn(SettingsPatch, &mut App)>;
@@ -65,88 +64,7 @@ const SIDEBAR_W: f32 = 188.;
 /// The sidebar's title row and the pane's header.
 const HEADER_H: f32 = 54.;
 
-/// The sections, down the sidebar.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Section {
-    #[default]
-    Appearance,
-    CaptureVoice,
-    Notifications,
-    Updates,
-    /// The Nodus servers this app connects to (SRV-165).
-    Servers,
-    /// Counting which features get used (29 USAGE-200).
-    Privacy,
-    /// The phones paired with this Mac, and the pairing QR (27 MOB-050).
-    Phones,
-}
-
-impl Section {
-    pub const ALL: [Self; 7] = [
-        Self::Appearance,
-        Self::CaptureVoice,
-        Self::Notifications,
-        Self::Updates,
-        Self::Servers,
-        Self::Privacy,
-        Self::Phones,
-    ];
-
-    /// The sections down the sidebar: Phones is a Mac's, in every Mac
-    /// build (27 MOB-050).
-    pub fn shown() -> &'static [Self] {
-        #[cfg(target_os = "macos")]
-        let phones = crate::phones::offered();
-        #[cfg(not(target_os = "macos"))]
-        let phones = false;
-        if phones { &Self::ALL } else { &Self::ALL[..6] }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Appearance => "Appearance",
-            Self::CaptureVoice => "Capture & Voice",
-            Self::Notifications => "Notifications",
-            Self::Updates => "Updates",
-            Self::Servers => "Servers",
-            Self::Privacy => "Privacy",
-            Self::Phones => "Phones",
-        }
-    }
-
-    /// 29 USAGE-154: what a setting changed here counts as; Phones
-    /// changes no settings.
-    pub fn usage_kind(self) -> Option<Kind> {
-        match self {
-            Self::Appearance => Some(Kind::Appearance),
-            Self::CaptureVoice => Some(Kind::CaptureVoice),
-            Self::Notifications => Some(Kind::Notifications),
-            Self::Updates => Some(Kind::Updates),
-            Self::Servers => Some(Kind::Servers),
-            Self::Privacy => Some(Kind::Privacy),
-            Self::Phones => None,
-        }
-    }
-
-    fn icon(self) -> Icon {
-        match self {
-            Self::Appearance => Icon::SunMoon,
-            Self::CaptureVoice => Icon::Mic,
-            Self::Notifications => Icon::Bell,
-            Self::Updates => Icon::Download,
-            Self::Servers => Icon::Server,
-            Self::Privacy => Icon::Shield,
-            Self::Phones => Icon::Smartphone,
-        }
-    }
-
-    /// The section `by` places down the sidebar, stopping at its ends.
-    fn step(self, by: isize) -> Self {
-        let shown = Self::shown();
-        let at = shown.iter().position(|s| *s == self).unwrap_or(0) as isize;
-        shown[(at + by).clamp(0, shown.len() as isize - 1) as usize]
-    }
-}
+pub use crate::state::SettingsSection as Section;
 
 /// The theme tiles, in order.
 const THEMES: [(ThemePreference, &str); 3] = [

@@ -732,7 +732,7 @@ struct NoAnswer: Decodable {
 }
 
 /// How the Mac's projects grid orders projects (`sort_projects` in
-/// crates/nodus-ui/src/state.rs): the most recently opened first, then the
+/// crates/nodus-ui-base/src/state.rs): the most recently opened first, then the
 /// newest. The phone leaves archived ones out.
 enum ProjectOrder {
     static func listed(_ projects: [Project]) -> [Project] {

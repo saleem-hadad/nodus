@@ -8,7 +8,7 @@ Sources:
 - `crates/nodus-platform/src/listeners.rs` (servers by their environment, libproc on macOS, Stop)
 - `crates/nodus-core/src/drawer.rs` (the server watch, the pull request watch through `gh`), `sessions.rs` (`stop_server`)
 - `crates/nodus-board/src/board.rs` (`keep_opened_prs`), `cards.rs` (`servers` on the card)
-- `crates/nodus-ui/src/board/cards/drawer.rs` (the drawer), `present.rs` (`drawer_items`, `pr_look`, `uptime`, `drawer_summary`), `session_card.rs`, `agent_deck.rs` (`rest_peek`)
+- `crates/nodus-ui-board/src/board/cards/drawer.rs` (the drawer), `present.rs` (`drawer_items`, `pr_look`, `uptime`, `drawer_summary`), `session_card.rs`, `agent_deck.rs` (`rest_peek`)
 
 ## Pull requests
 

@@ -9,7 +9,7 @@ Sources:
 - `crates/nodus-tools/src/schema.rs`, `server.rs`, `handlers.rs` (`goal_update`, `goal_finish`)
 - `crates/nodus-core/src/goals.rs` (`window.api.goals`), `schedules.rs` (the ticker)
 - `crates/nodus-wire/src/call.rs` (`goals:*`), `crates/nodus-server/src/dispatch.rs`
-- `crates/nodus-ui/src/board/cards/goal.rs` (the tile), `goals.rs` (its menu, opening, moving), `goal_dialog.rs`, `mod.rs` (the title bar's New grid), `menus.rs`, `scene.rs`, `render.rs`, `edges.rs`, `moments.rs`, `input.rs`
+- `crates/nodus-ui-board/src/board/cards/goal.rs` (the tile), `goals.rs` (its menu, opening, moving), `goal_dialog.rs`, `mod.rs` (the title bar's New grid), `menus.rs`, `scene.rs`, `render.rs`, `edges.rs`, `moments.rs`, `input.rs`
 
 ## Data
 

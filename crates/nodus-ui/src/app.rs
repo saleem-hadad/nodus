@@ -8,7 +8,6 @@ use std::sync::Arc;
 use gpui::App;
 use nodus_core::{Dialogs, Nodus, NodusConfig, Notifications, PickFolder};
 
-use crate::components::icon::Assets;
 use crate::shell::core_shell::{self, Flags, UiShell, WindowFlags};
 use crate::shell::{menus, window};
 use crate::theme;
@@ -106,6 +105,7 @@ pub fn run(user_data: PathBuf) -> anyhow::Result<()> {
         cx.set_global(crate::board::CoreRuntime(core_runtime));
         crate::board::init(cx);
         cx.set_global(window::Core(nodus.clone()));
+        window::install_hooks(cx);
         #[cfg(target_os = "macos")]
         if let Some(phones) = phones {
             cx.set_global(crate::phones::AppPhones(phones));
@@ -244,5 +244,33 @@ fn pick_folder(reply: tokio::sync::oneshot::Sender<Option<PathBuf>>, cx: &mut Ap
                 let _ = reply.send(path);
             })
             .detach();
+    }
+}
+
+/// The app's assets: views', the board's cards' and overlays' and the
+/// capture panel's icons, then the lower crates' (`components::icon::Assets`:
+/// lucide's, the terminal's, the actions' and gpui-kit's own).
+pub struct Assets;
+
+impl gpui::AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        use std::borrow::Cow;
+        if let Some(svg) = crate::views::icons::load(path) {
+            return Ok(Some(Cow::Owned(svg)));
+        }
+        if let Some(rest) = path.strip_prefix("icons/cards/") {
+            return Ok(crate::board::cards::icons::load(rest));
+        }
+        if let Some(svg) = crate::capture::icons::load(path) {
+            return Ok(Some(Cow::Owned(svg)));
+        }
+        if let Some(svg) = crate::board::overlays::icons::load(path) {
+            return Ok(Some(Cow::Owned(svg)));
+        }
+        crate::components::icon::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<gpui::SharedString>> {
+        crate::components::icon::Assets.list(path)
     }
 }

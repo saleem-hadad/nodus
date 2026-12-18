@@ -10,8 +10,8 @@ on:
     paths:
       - apps/ios/**
       - crates/nodus-mobile/**
-      - crates/nodus-ui/src/theme/tokens.rs
-      - crates/nodus-ui/src/components/folder_icon.rs
+      - crates/nodus-ui-base/src/theme/tokens.rs
+      - crates/nodus-ui-base/src/components/folder_icon.rs
       - crates/nodus-views/src/page/theme.css
       - .github/workflows/ios.yml
   push:
@@ -19,8 +19,8 @@ on:
     paths:
       - apps/ios/**
       - crates/nodus-mobile/**
-      - crates/nodus-ui/src/theme/tokens.rs
-      - crates/nodus-ui/src/components/folder_icon.rs
+      - crates/nodus-ui-base/src/theme/tokens.rs
+      - crates/nodus-ui-base/src/components/folder_icon.rs
       - crates/nodus-views/src/page/theme.css
       - .github/workflows/ios.yml
 

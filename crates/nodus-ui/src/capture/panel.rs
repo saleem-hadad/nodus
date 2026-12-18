@@ -31,6 +31,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::bridge::PanelSlot;
 use super::stubs::Stubs;
+use crate::components::attach::decode_thumb;
 use crate::usage::{Feature, Via};
 
 /// A guess in flight: `None` until it answers.
@@ -1026,53 +1027,9 @@ fn end_position(text: &str) -> gpui::component::input::Position {
     gpui::component::input::Position::new(line, js::utf16_len(last) as u32)
 }
 
-/// A thumbnail's `data:image/png;base64,…`, ready to draw (BGRA).
-pub(crate) fn decode_thumb(url: &str) -> Option<Arc<RenderImage>> {
-    let data = url.split_once("base64,")?.1;
-    let bytes = base64_decode(data)?;
-    let mut image = image::load_from_memory(&bytes).ok()?.to_rgba8();
-    for pixel in image.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])))
-}
-
-/// Standard base64, padding optional.
-fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
-    let (mut acc, mut bits) = (0u32, 0u32);
-    for c in text.bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => break,
-            b'\r' | b'\n' | b' ' => continue,
-            _ => return None,
-        };
-        acc = (acc << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-        }
-    }
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn decodes_base64_as_data_urls_hold_it() {
-        assert_eq!(base64_decode("aGVsbG8=").unwrap(), b"hello");
-        assert_eq!(base64_decode("aGVsbG8").unwrap(), b"hello");
-        assert_eq!(base64_decode("").unwrap(), b"");
-        assert_eq!(base64_decode("a$"), None);
-    }
 
     #[test]
     fn puts_the_caret_at_the_end() {

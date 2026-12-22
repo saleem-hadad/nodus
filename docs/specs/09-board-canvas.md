@@ -415,7 +415,7 @@ Added after 1.0.46 (feedback #22, `Selection asks`): ⌘Z takes back what the us
 | `--focus-ring` | `rgba(0,122,255,0.5)` | `rgba(10,132,255,0.55)` |
 | `--status-working` | `#ff9500` | `#ff9f0a` |
 | `--status-waiting` | `#ff3b30` | `#ff453a` |
-| `--status-done` | `#007aff` | `#0a84ff` |
+| `--status-done` | `#28cd41` | `#32d74b`. Changed after 1.0.68: done is green |
 | `--archive-bg` | `rgba(120,120,128,0.07)` | `rgba(160,160,170,0.06)` |
 | `--archive-border` | `rgba(120,120,128,0.35)` | `rgba(160,160,170,0.3)` |
 | marquee / selection rect fill (accent 8%) | `rgba(0,122,255,0.08)` | `rgba(10,132,255,0.08)` |

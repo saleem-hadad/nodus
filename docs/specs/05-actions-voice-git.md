@@ -545,7 +545,7 @@ Store state (renderer today; UI model in Rust): `globalActions: ProjectAction[]`
 | `--focus-ring` | `rgba(0,122,255,0.5)` | `rgba(10,132,255,0.55)` |
 | `--status-working` | `#ff9500` | `#ff9f0a` |
 | `--status-waiting` | `#ff3b30` | `#ff453a` |
-| `--status-done` | `#007aff` | `#0a84ff` |
+| `--status-done` | `#28cd41` | `#32d74b`. Changed after 1.0.68: done is green |
 | `--diff-add` | `#2da44e` | `#3fb950` |
 | `--diff-del` | `#cf222e` | `#f85149` |
 | `--shadow-sm` | `0 1px 2px rgba(0,0,0,0.06), 0 0 0 0.5px rgba(0,0,0,0.08)` | `0 1px 2px rgba(0,0,0,0.3), 0 0 0 0.5px rgba(255,255,255,0.08)` |
@@ -569,7 +569,7 @@ Theme-independent: `--text-xs` 11px, `--text-sm` 12px, `--text-md` 13px, `--text
 - **Separator** `.rail-sep`: 24×0.5px, margin 2px 0, `--border-strong`.
 - **Add button** `.rail-add`: lucide `plus` 18px stroke 2; colour `--text-secondary`, hover `--text-primary` (L `rgba(0,0,0,0.88)` / D `rgba(255,255,255,0.9)`).
 - **Hint** `.rail-hint.is-right`: fixed, z-index 60; right `8 + 52 + 6 = 66px`; top = button centre with translateY(−50%); column; max-width 260px; padding 5px 9px; radius 6px; background `--bg-elevated`; shadow `--shadow-md`; no pointer events; animation `action-hint-in` 120ms `--ease-out` (from opacity 0, translate(3px, −50%)). Name: 12px, 600, `--text-primary`, one line with ellipsis. Detail: 11px, `--text-secondary`, wraps.
-- **Run fan** `.action-fan`: fixed, z-index 45; right `8 + 52 + 10 = 70px`; column, gap 8px; width 260px; `--deal-x` 46px. Cards use 10's `.fan-card` (board.css): full width, padding 10px 12px 11px, radius 10px, background `--bg-elevated`, shadow `inset 3px 0 0 <edge>, --shadow-md` with edge = `--status-working` (working) / `--status-waiting` (waiting) / `--status-done` (done; L `#007aff` / D `#0a84ff`); text `--text-secondary`, left aligned; hover adds `0 0 0 1px --border-strong` and swaps to `--shadow-lg`; entrance `fan-deal` 520ms `--ease-stack` (the damped-spring `linear()` easing in tokens.css, 08), delay `i × 45ms + 30ms`, from opacity 0, translate(46px, 10px) scale(0.92) rotate(−2.5deg). Head: small status dot (7px, 08) + name 13px/600 `--text-primary` one line ellipsis, gap 7px. Step and meta: 11px, indented 14px; step clamps to 2 lines; meta `--text-tertiary` (L `rgba(0,0,0,0.36)` / D `rgba(255,255,255,0.36)`), tabular numbers, gap 0 8px; status label coloured `--status-working` / `--status-waiting` (done label tertiary).
+- **Run fan** `.action-fan`: fixed, z-index 45; right `8 + 52 + 10 = 70px`; column, gap 8px; width 260px; `--deal-x` 46px. Cards use 10's `.fan-card` (board.css): full width, padding 10px 12px 11px, radius 10px, background `--bg-elevated`, shadow `inset 3px 0 0 <edge>, --shadow-md` with edge = `--status-working` (working) / `--status-waiting` (waiting) / `--status-done` (done; L `#28cd41` / D `#32d74b`; Changed after 1.0.68: done is green); text `--text-secondary`, left aligned; hover adds `0 0 0 1px --border-strong` and swaps to `--shadow-lg`; entrance `fan-deal` 520ms `--ease-stack` (the damped-spring `linear()` easing in tokens.css, 08), delay `i × 45ms + 30ms`, from opacity 0, translate(46px, 10px) scale(0.92) rotate(−2.5deg). Head: small status dot (7px, 08) + name 13px/600 `--text-primary` one line ellipsis, gap 7px. Step and meta: 11px, indented 14px; step clamps to 2 lines; meta `--text-tertiary` (L `rgba(0,0,0,0.36)` / D `rgba(255,255,255,0.36)`), tabular numbers, gap 0 8px; status label coloured `--status-working` / `--status-waiting` (done label tertiary).
 
 ### Action dialog
 

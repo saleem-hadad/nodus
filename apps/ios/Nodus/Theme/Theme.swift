@@ -36,7 +36,7 @@ enum Theme {
     // A session's status.
     static let working = ThemeColor(.tokens("status_working"), light: 0xff9500, dark: 0xff9f0a)
     static let waiting = ThemeColor(.tokens("status_waiting"), light: 0xff3b30, dark: 0xff453a)
-    static let done = ThemeColor(.tokens("status_done"), light: 0x007aff, dark: 0x0a84ff)
+    static let done = ThemeColor(.tokens("status_done"), light: 0x28cd41, dark: 0x32d74b)
 
     // Diffs
     static let added = ThemeColor(.tokens("diff_add"), light: 0x2da44e, dark: 0x3fb950)

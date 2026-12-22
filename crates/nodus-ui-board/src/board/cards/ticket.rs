@@ -1505,7 +1505,7 @@ mod tests {
     fn check_109_a_checking_tickets_bar() {
         let tk = Tokens::LIGHT;
         assert_eq!(segment_color(CheckState::Pending, 1.0, &tk), tk.border_strong);
-        // Running is the ring's colour, not `status_done`'s blue.
+        // Running is the ring's colour, not `status_done`'s green.
         assert_eq!(segment_color(CheckState::Running, 1.0, &tk), tk.status_working);
         assert_ne!(segment_color(CheckState::Running, 1.0, &tk), tk.status_done);
         assert_eq!(segment_color(CheckState::Passed, 1.0, &tk), tk.status_done);

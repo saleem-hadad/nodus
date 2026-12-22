@@ -117,7 +117,7 @@ fn status_color(status: &str) -> &'static str {
     match status {
         "working" => "#ff9500",
         "waiting for the user" => "#ff3b30",
-        "done" => "#007aff",
+        "done" => "#28cd41",
         _ => "#8e8e93",
     }
 }

@@ -75,7 +75,7 @@ Letter-spacing used in this domain: `-0.01em` (title bar project name 15px → �
 | `--accent-hover` | `#0068d9` | `#3396ff` | `.btn-primary:hover`; capture, search, sidekick |
 | `--focus-ring` | `rgba(0, 122, 255, 0.5)` | `rgba(10, 132, 255, 0.55)` | keyboard focus outline everywhere, rename-field outer ring, picker input focus ring, settings input focus outline |
 | `--status-working` | `#ff9500` | `#ff9f0a` | working status dots, usage context ≥75%, mini-window working dot |
-| `--status-done` | `#007aff` | `#0a84ff` | done status dots, mini-window done dot |
+| `--status-done` | `#28cd41` | `#32d74b` | done status dots, mini-window done dot. Changed after 1.0.68: done is green |
 | `--status-waiting` | `#ff3b30` | `#ff453a` | waiting status dots, danger menu items, danger button, usage context ≥90%, settings error text |
 | `--mark` | `rgba(255, 196, 0, 0.32)` | `rgba(255, 214, 10, 0.26)` | search highlights (11, 12) |
 | `--mark-strong` | `rgba(255, 170, 0, 0.75)` | `rgba(255, 214, 10, 0.7)` | current search match (11, 12) |

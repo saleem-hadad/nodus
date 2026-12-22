@@ -39,7 +39,7 @@ All values below are resolved for **light** and **dark**. The theme follows `nat
 - **CARD-010** The header row is a horizontal flex, items aligned to the top, 9px gap, minimum height 20px.
 - **CARD-011** A Claude card (`kind` absent or `'claude'`) shows a 10×10 status dot as the first header item, offset 5px from the top of the header; its tooltip is the status label: `Working`, `Needs you` or `Done`. A status's colour fades into the next (MOTION-012); a card stopping to ask raises its hand (MOTION-013), and one finishing a long run is ringed (MOTION-031).
 - **CARD-012** Status `working`: dot fill `--status-working` (light `#ff9500`, dark `#ff9f0a`) with a 3px spread ring of the same colour at 22% alpha, breathing: at 50% of a 1.6s cycle the ring is 5px at 10% alpha; easing `ease-in-out` per half; infinite.
-- **CARD-013** Status `done`: dot fill `--status-done` (light `#007aff`, dark `#0a84ff`), no ring, no animation.
+- **CARD-013** Status `done`: dot fill `--status-done` (light `#28cd41`, dark `#32d74b`), no ring, no animation. Changed after 1.0.68: done is green.
 - **CARD-014** Status `waiting`: dot fill `--status-waiting` (light `#ff3b30`, dark `#ff453a`), pulsing: a ring grows from 0px spread at 55% alpha to 8px spread at 0 alpha over 1.1s, `ease-out`, infinite (restarts at 0 each cycle).
 - **CARD-015** The small dot variant (agent rows, footer running badge) is 7×7; small `working` has a 2px ring at 22% breathing to 3.5px at 10% (1.6s ease-in-out infinite); small `waiting` and `done` are as CARD-013/014 (the waiting pulse still reaches 8px).
 - **CARD-016** A terminal card (`kind === 'terminal'`) shows a lucide `SquareTerminal` icon (14px, stroke 2) instead of the dot, 3px from the top of the header, coloured `--text-tertiary` when the shell is not live and `--text-primary` when live; tooltip `Terminal · Running` or `Terminal · Exited`.
@@ -277,7 +277,7 @@ All values below are resolved for **light** and **dark**. The theme follows `nat
 | `--accent-hover` | `#0068d9` | `#3396ff` |
 | `--focus-ring` | `rgba(0,122,255,0.5)` | `rgba(10,132,255,0.55)` |
 | `--status-working` | `#ff9500` | `#ff9f0a` |
-| `--status-done` | `#007aff` | `#0a84ff` |
+| `--status-done` | `#28cd41` | `#32d74b`. Changed after 1.0.68: done is green |
 | `--status-waiting` | `#ff3b30` | `#ff453a` |
 | `--archive-bg` | `rgba(120,120,128,0.07)` | `rgba(160,160,170,0.06)` |
 | `--archive-border` | `rgba(120,120,128,0.35)` | `rgba(160,160,170,0.3)` |
@@ -362,7 +362,7 @@ Title rename field: see CARD-045 (height 24, margin −2px 0, padding 0 5px, rad
 | Variant | Size | Fill | Ring (box-shadow spread) | Animation |
 | --- | --- | --- | --- | --- |
 | working | 10 | `#ff9500` / `#ff9f0a` | 3px `rgba(255,149,0,0.22)` / `rgba(255,159,10,0.22)` | `status-breathe` 1.6s ease-in-out infinite: 50% → 5px at 0.10 alpha |
-| done | 10 | `#007aff` / `#0a84ff` | none | none |
+| done | 10 | `#28cd41` / `#32d74b` (Changed after 1.0.68: done is green) | none | none |
 | waiting | 10 | `#ff3b30` / `#ff453a` | (animated) | `status-pulse` 1.1s ease-out infinite: 0% `0 0 0 0` at 0.55 alpha → 100% `0 0 0 8px` transparent |
 | small working | 7 | as working | 2px at 0.22 | `status-breathe-small` 1.6s ease-in-out infinite: 50% → 3.5px at 0.10 |
 | small waiting / done | 7 | as above | as above | as above (pulse still 8px) |
@@ -410,7 +410,7 @@ Grip (`::after`): absolute right 4 bottom 4, 11×11, z 1, `linear-gradient(135de
 Session node wrapper (`.session-node`): relative, 100%×100% of the node; children in paint order: deck layers, fan (z 5), card body, stickers (z 2).
 
 Deck (`.agent-deck`): absolute inset 0, pointer-events none (layers re-enable).
-Layer (`.agent-deck-layer`): absolute inset 0, radius 14, bg `--bg-elevated`, shadow `inset 0 -3px 0 <edge>, --shadow-sm`, `transform-origin: 50% 100%`, transitions `transform 420ms ease-stack, filter 220ms ease`. Edge: working `#ff9500`/`#ff9f0a`, waiting `#ff3b30`/`#ff453a`, done `#007aff`/`#0a84ff`.
+Layer (`.agent-deck-layer`): absolute inset 0, radius 14, bg `--bg-elevated`, shadow `inset 0 -3px 0 <edge>, --shadow-sm`, `transform-origin: 50% 100%`, transitions `transform 420ms ease-stack, filter 220ms ease`. Edge: working `#ff9500`/`#ff9f0a`, waiting `#ff3b30`/`#ff453a`, done `#28cd41`/`#32d74b` (Changed after 1.0.68: done is green).
 
 | Depth | Rest transform | Lifted transform | brightness | Resolved layer fill (light / dark) |
 | --- | --- | --- | --- | --- |

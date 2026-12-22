@@ -588,7 +588,7 @@ Values are CSS px at 1×. Token values are given as `light / dark`. The panel fo
 ### Status marks
 
 - Mark square: 9 × 9, radius 2; note `#ffcc00`, view `#af52de` (both themes).
-- Dot: 8 × 8 circle; done `--status-done` `#007aff` / `#0a84ff`; working `--status-working` `#ff9500` / `#ff9f0a` with a 3 px ring of the same at 28 % (`rgba(255,149,0,0.28)` / `rgba(255,159,10,0.28)`); waiting `--status-waiting` `#ff3b30` / `#ff453a` with a 3 px ring at 28 % (`rgba(255,59,48,0.28)` / `rgba(255,69,58,0.28)`). No animation.
+- Dot: 8 × 8 circle; done `--status-done` `#28cd41` / `#32d74b` (Changed after 1.0.68: done is green); working `--status-working` `#ff9500` / `#ff9f0a` with a 3 px ring of the same at 28 % (`rgba(255,149,0,0.28)` / `rgba(255,159,10,0.28)`); waiting `--status-waiting` `#ff3b30` / `#ff453a` with a 3 px ring at 28 % (`rgba(255,59,48,0.28)` / `rgba(255,69,58,0.28)`). No animation.
 
 ### Banner (under the card)
 

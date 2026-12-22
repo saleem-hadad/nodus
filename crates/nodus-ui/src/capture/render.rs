@@ -1117,7 +1117,7 @@ pub(super) fn kind_icon(kind: CaptureKind, size: f32, t: Tokens, ink: Inks) -> A
     }
 }
 
-/// `.cap-dot`: done blue, working orange and waiting red with a 3px ring.
+/// `.cap-dot`: done green, working orange and waiting red with a 3px ring.
 pub(super) fn dot(status: Option<SessionStatus>, t: Tokens) -> Div {
     let status = status.unwrap_or(SessionStatus::Done);
     let color = t.status(status);

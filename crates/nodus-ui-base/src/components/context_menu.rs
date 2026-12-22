@@ -1,5 +1,5 @@
 //! The macOS-style context menu (`ContextMenu.tsx`, `ContextMenu.css`;
-//! UI-158…UI-167), its tiles in two columns (UI-341, UI-342) and its rows
+//! UI-158…UI-167), its palette of tiles (UI-341, UI-342) and its rows
 //! that open more beside them (a pill's `Copy to`, 31 BTN-045). One window
 //! has at most one open, in the [`MenuLayer`], drawn above everything (z 1000).
 
@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Context, Div, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Point, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, anchored, canvas, deferred, div, point, px,
+    Anchor, AnyElement, App, Bounds, Context, Div, ElementId, Entity, FocusHandle, Font, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, TextRun, Window, anchored, canvas, deferred, div, point, px,
 };
 
 use crate::components::frosted::frosted;
@@ -20,7 +20,7 @@ use crate::components::icon::{Icon, icon};
 use crate::components::presence::{self, Leaving, inert};
 use crate::components::tween::enter;
 use crate::theme::tokens::*;
-use crate::theme::{self, motion};
+use crate::theme::{self, fonts, motion};
 
 pub type Action = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type Custom = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -40,8 +40,12 @@ pub enum MenuItem {
     },
     /// A row drawn as given (the colour swatches).
     Custom(Custom),
-    /// Tiles in two columns, each with a line saying what it makes (UI-341).
+    /// A palette of tiles in as many columns as keep its rows full, each
+    /// an icon over its name (UI-341).
     Tiles(Vec<Tile>),
+    /// The palette's foot line (UI-341): the lit tile's name, what it
+    /// makes and its hint, or these words while none is lit.
+    Foot(SharedString),
     /// A row whose rows open beside it while the pointer is on it, and stay
     /// while the pointer goes over to them (31 BTN-045's `Copy to`). It's
     /// off with none. Its rows are plain rows and separators.
@@ -57,9 +61,9 @@ pub enum MenuItem {
 pub struct Tile {
     pub label: SharedString,
     pub icon: Icon,
-    /// One line in `--text-tertiary` under the label, cut with `…`.
+    /// What it makes, said on the foot line while it's lit.
     pub line: SharedString,
-    /// Right-aligned after the label, as a row's hint is.
+    /// Right-aligned on the foot line while it's lit, as a row's hint is.
     pub hint: Option<SharedString>,
     pub on_select: Action,
 }
@@ -86,8 +90,29 @@ impl Tile {
     }
 }
 
-/// Tiles in a row (UI-341).
-const COLUMNS: usize = 2;
+/// A tile's size, and the room between tiles (UI-341).
+const TILE_W: f32 = 86.;
+const TILE_H: f32 = 60.;
+const TILE_GAP: f32 = 2.;
+/// The foot line's height under its hairline, and its words' inset (UI-341).
+const FOOT_H: f32 = 28.;
+const FOOT_X: f32 = 8.;
+
+/// UI-341: the columns `n` tiles are drawn in, so their rows stay full:
+/// one row of up to four, else two rows, the second one short by one when
+/// `n` is odd.
+pub fn columns(n: usize) -> usize {
+    if n <= 4 { n.max(1) } else { n.div_ceil(2) }
+}
+
+/// UI-341, UI-342: where tile `i` of `n` is drawn across, in half tiles
+/// from the left edge of the full rows: a short last row is centred, so
+/// its tiles sit between theirs.
+fn across(i: usize, n: usize) -> usize {
+    let cols = columns(n);
+    let in_row = (n - i / cols * cols).min(cols);
+    2 * (i % cols) + (cols - in_row)
+}
 
 impl MenuItem {
     pub fn item(
@@ -171,8 +196,8 @@ impl Menu {
 }
 
 /// One of a menu's choices, a row or a tile, in the order they're drawn:
-/// its line and column for the arrow keys, and what it does (none when it's
-/// disabled).
+/// its line and where it's drawn across, in half tiles (a row's is 0), for
+/// the arrow keys, and what it does (none when it's disabled).
 struct Spot {
     line: usize,
     col: usize,
@@ -195,12 +220,13 @@ fn spots(items: &[MenuItem]) -> Vec<Spot> {
                 line += 1;
             }
             MenuItem::Tiles(tiles) => {
+                let cols = columns(tiles.len());
                 spots.extend(tiles.iter().enumerate().map(|(i, tile)| Spot {
-                    line: line + i / COLUMNS,
-                    col: i % COLUMNS,
+                    line: line + i / cols,
+                    col: across(i, tiles.len()),
                     pick: Some(tile.on_select.clone()),
                 }));
-                line += tiles.len().div_ceil(COLUMNS);
+                line += tiles.len().div_ceil(cols);
             }
             // Its rows are the pointer's; the keys pass over it.
             MenuItem::Submenu { .. } => {
@@ -211,16 +237,35 @@ fn spots(items: &[MenuItem]) -> Vec<Spot> {
                 });
                 line += 1;
             }
-            MenuItem::Separator | MenuItem::Custom(_) => {}
+            MenuItem::Separator | MenuItem::Custom(_) | MenuItem::Foot(_) => {}
         }
     }
     spots
 }
 
+/// UI-341: the tile choice `hot` is, counting as [`spots`] does.
+fn lit_tile(items: &[MenuItem], hot: Option<usize>) -> Option<&Tile> {
+    let hot = hot?;
+    let mut choice = 0;
+    for item in items {
+        match item {
+            MenuItem::Tiles(tiles) => {
+                if let Some(tile) = hot.checked_sub(choice).and_then(|i| tiles.get(i)) {
+                    return Some(tile);
+                }
+                choice += tiles.len();
+            }
+            MenuItem::Item { .. } | MenuItem::Submenu { .. } => choice += 1,
+            MenuItem::Separator | MenuItem::Custom(_) | MenuItem::Foot(_) => {}
+        }
+    }
+    None
+}
+
 /// UI-342: where an arrow key moves the lit choice from `from`. ← and →
-/// move along its line, ↑ and ↓ to the nearest column of the line before or
-/// after; with none lit, ↑ lights the last and the others the first. It
-/// stays put at an edge.
+/// move along its line, ↑ and ↓ to the one drawn nearest across on the line
+/// before or after (the left one of two as near); with none lit, ↑ lights
+/// the last and the others the first. It stays put at an edge.
 fn step(spots: &[Spot], from: Option<usize>, key: &str) -> Option<usize> {
     let open = |i: &usize| spots[*i].pick.is_some();
     let Some(at) = from.filter(|&i| i < spots.len()) else {
@@ -457,6 +502,8 @@ impl MenuLayer {
         let mut rows: Vec<AnyElement> = Vec::new();
         // The open submenu's rows.
         let mut sub = None;
+        // UI-341: what the foot line tells of.
+        let lit = lit_tile(&menu.items, hot);
         for (i, item) in menu.items.iter().enumerate() {
             rows.push(match item {
                 MenuItem::Separator => div().h(px(1.)).mx(px(8.)).my(px(4.)).bg(t.separator).into_any_element(),
@@ -466,6 +513,7 @@ impl MenuLayer {
                     choice += tiles.len();
                     tile_grid(tiles, first, hot, serial, &this, &t)
                 }
+                MenuItem::Foot(rest) => foot(rest, lit, foot_width(&menu.items, rest, window), &t),
                 MenuItem::Item {
                     label,
                     icon: item_icon,
@@ -654,7 +702,7 @@ impl MenuLayer {
                             .into_any_element(),
                     );
                 }
-                MenuItem::Custom(_) | MenuItem::Tiles(_) | MenuItem::Submenu { .. } => {}
+                MenuItem::Custom(_) | MenuItem::Tiles(_) | MenuItem::Foot(_) | MenuItem::Submenu { .. } => {}
             }
         }
         let measured = self.sub_panel.clone();
@@ -750,8 +798,9 @@ fn row(id: ElementId, look: RowLook, t: &Tokens) -> Stateful<Div> {
         })
 }
 
-/// UI-341: tiles two to a line, the first of them choice `first`. Each is
-/// its icon, then its label (and hint) over its line, lit as a row is.
+/// UI-341: a palette's tiles in [`columns`], a short last row centred,
+/// the first of them choice `first`. Each is its icon over its name; the
+/// lit one has the hover fill, its icon in the accent.
 fn tile_grid(
     tiles: &[Tile],
     first: usize,
@@ -760,84 +809,139 @@ fn tile_grid(
     layer: &Entity<MenuLayer>,
     t: &Tokens,
 ) -> AnyElement {
-    let lines = tiles.chunks(COLUMNS).enumerate().map(|(line, row)| {
+    let cols = columns(tiles.len());
+    let lines = tiles.chunks(cols).enumerate().map(|(line, row)| {
         div()
             .flex()
-            .gap(px(2.))
+            .gap(px(TILE_GAP))
             .children(row.iter().enumerate().map(|(col, tile)| {
-                let me = first + line * COLUMNS + col;
+                let me = first + line * cols + col;
                 let on = hot == Some(me);
-                let color = if on { t.text_on_accent } else { t.text_primary };
-                let faint = if on {
-                    Rgba8::with_alpha(color, 0.8)
-                } else {
-                    t.text_tertiary
-                };
                 let (hover, pick, on_select) = (layer.clone(), layer.clone(), tile.on_select.clone());
                 div()
                     .id(("ctx-tile", me))
                     .flex()
-                    .gap(px(8.))
-                    .w(px(206.))
-                    .pl(px(6.))
-                    .pr(px(10.))
-                    .py(px(6.))
+                    .flex_col()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .w(px(TILE_W))
+                    .h(px(TILE_H))
                     .rounded(px(6.))
-                    .when(on, |d| d.bg(t.accent))
+                    .text_size(TEXT_SM)
+                    .text_color(t.text_primary)
+                    .when(on, |d| d.bg(t.bg_hover))
                     .on_hover(move |h, _, cx| hover.update(cx, |l, cx| l.hover(serial, me, *h, cx)))
                     // UI-162: closes, then runs the tile.
                     .on_click(move |_, window, cx| {
                         pick.update(cx, |l, cx| l.close(window, cx));
                         on_select(window, cx);
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(16.))
-                            .h(px(18.))
-                            .flex_none()
-                            .opacity(0.85)
-                            .child(icon(tile.icon, 14., 2., color)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .h(px(18.))
-                                    .text_color(color)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(div().flex_1().min_w_0().truncate().child(tile.label.clone()))
-                                    .when_some(tile.hint.clone(), |d, hint| {
-                                        d.child(
-                                            div()
-                                                .text_size(TEXT_SM)
-                                                .font_weight(FontWeight::NORMAL)
-                                                .text_color(faint)
-                                                .child(hint),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(TEXT_XS)
-                                    .line_height(px(15.))
-                                    .text_color(faint)
-                                    .truncate()
-                                    .child(tile.line.clone()),
-                            ),
-                    )
+                    .child(icon(tile.icon, 20., 2., if on { t.accent } else { t.text_secondary }))
+                    .child(div().whitespace_nowrap().child(tile.label.clone()))
             }))
     });
-    div().flex().flex_col().gap(px(2.)).children(lines).into_any_element()
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(TILE_GAP))
+        .children(lines)
+        .into_any_element()
+}
+
+/// UI-341: the line under a palette, a hairline above it. While a tile is
+/// lit it's the tile's name, then what it makes, and its hint at the right;
+/// else `rest`. It's at least `width` wide whatever it says, so the menu
+/// keeps its size.
+fn foot(rest: &SharedString, lit: Option<&Tile>, width: Pixels, t: &Tokens) -> AnyElement {
+    let line = div()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .min_w(width)
+        .h(px(FOOT_H))
+        .px(px(FOOT_X))
+        .text_size(TEXT_SM)
+        .whitespace_nowrap();
+    let line = match lit {
+        None => line.child(div().text_color(t.text_tertiary).child(rest.clone())),
+        Some(tile) => line
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text_primary)
+                    .child(tile.label.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(t.text_tertiary)
+                    .child(format!("· {}", tile.line)),
+            )
+            .when_some(tile.hint.clone(), |d, hint| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .pl(px(8.))
+                        .text_size(TEXT_XS)
+                        .text_color(t.text_tertiary)
+                        .child(hint),
+                )
+            }),
+    };
+    div()
+        .flex()
+        .flex_col()
+        .mt(px(4.))
+        .child(div().h(px(1.)).mx(px(FOOT_X)).bg(t.separator))
+        .child(line)
+        .into_any_element()
+}
+
+/// UI-341: how wide the foot line is: room for the widest thing it says,
+/// over every tile in `items` and `rest`, so nothing on it is cut.
+fn foot_width(items: &[MenuItem], rest: &str, window: &Window) -> Pixels {
+    let measure = |text: &str, size: Pixels, weight: FontWeight| {
+        let run = TextRun {
+            len: text.len(),
+            font: Font {
+                weight,
+                ..gpui::font(fonts::UI)
+            },
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let line = window
+            .text_system()
+            .shape_line(SharedString::from(text.to_owned()), size, &[run], None);
+        f32::from(line.width)
+    };
+    let widest = items
+        .iter()
+        .filter_map(|item| match item {
+            MenuItem::Tiles(tiles) => Some(tiles),
+            _ => None,
+        })
+        .flatten()
+        .map(|tile| {
+            measure(&tile.label, TEXT_SM, FontWeight::MEDIUM)
+                + 5.
+                + measure(&format!("· {}", tile.line), TEXT_SM, FontWeight::NORMAL)
+                + tile
+                    .hint
+                    .as_ref()
+                    .map_or(0., |hint| 8. + measure(hint, TEXT_XS, FontWeight::NORMAL))
+        })
+        .fold(measure(rest, TEXT_SM, FontWeight::NORMAL), f32::max);
+    px((widest + 2. * FOOT_X).ceil() + 1.)
 }
 
 /// Colour helpers for rows.
@@ -849,15 +953,21 @@ impl Rgba8 {
     }
 }
 
-/// How tall a menu of rows and separators is drawn: its 5 px padding, 26
-/// a row and 9 a separator (tiles aren't counted).
+/// How tall a menu is drawn: its 5 px padding, 26 a row, 9 a separator,
+/// a palette's rows of tiles 2 apart, and 33 its foot line with its
+/// hairline (rows drawn as given aren't counted).
 pub fn menu_height(items: &[MenuItem]) -> f32 {
     10.0 + items
         .iter()
         .map(|item| match item {
             MenuItem::Item { .. } | MenuItem::Submenu { .. } => 26.0,
             MenuItem::Separator => 9.0,
-            _ => 0.0,
+            MenuItem::Tiles(tiles) => {
+                let lines = tiles.len().div_ceil(columns(tiles.len())) as f32;
+                lines * TILE_H + (lines - 1.0).max(0.0) * TILE_GAP
+            }
+            MenuItem::Foot(_) => 4.0 + 1.0 + FOOT_H,
+            MenuItem::Custom(_) => 0.0,
         })
         .sum::<f32>()
 }
@@ -879,62 +989,104 @@ mod tests {
         MenuItem::item(label.to_owned(), Icon::Plus, |_, _| {})
     }
 
-    /// The board's New grid on a server's board: Terminal; Goal…; View…,
-    /// Button…; then a row.
-    fn grid() -> Vec<Spot> {
-        spots(&[
-            MenuItem::Tiles(vec![tile("Terminal")]),
-            MenuItem::Separator,
-            MenuItem::Tiles(vec![tile("Goal…")]),
-            MenuItem::Separator,
-            MenuItem::Tiles(vec![tile("View…"), tile("Button…")]),
+    /// A palette of `n` tiles, then Add from GitHub under a separator, and
+    /// the foot line.
+    fn palette(n: usize) -> Vec<MenuItem> {
+        vec![
+            MenuItem::Tiles((0..n).map(|i| tile(&i.to_string())).collect()),
             MenuItem::Separator,
             row("Add from GitHub"),
-        ])
+            MenuItem::Foot("Add to the board".into()),
+        ]
     }
 
-    // UI-342
+    fn places(items: &[MenuItem]) -> Vec<(usize, usize)> {
+        spots(items).iter().map(|s| (s.line, s.col)).collect()
+    }
+
+    // UI-341
     #[test]
-    fn spots_count_rows_and_tiles_by_line() {
-        let places: Vec<(usize, usize)> = grid().iter().map(|s| (s.line, s.col)).collect();
-        assert_eq!(places, [(0, 0), (1, 0), (2, 0), (2, 1), (3, 0)]);
-        let three = spots(&[MenuItem::Tiles(vec![tile("a"), tile("b"), tile("c")]), row("d")]);
-        let places: Vec<(usize, usize)> = three.iter().map(|s| (s.line, s.col)).collect();
-        assert_eq!(places, [(0, 0), (0, 1), (1, 0), (2, 0)]);
+    fn columns_keep_the_rows_full() {
+        let counts: Vec<usize> = [8, 7, 6, 5, 4, 3, 2, 1].map(columns).to_vec();
+        assert_eq!(counts, [4, 4, 3, 3, 4, 3, 2, 1]);
+    }
+
+    // UI-341, UI-342
+    #[test]
+    fn spots_say_where_tiles_are_drawn() {
+        // 4 × 2, then the row.
+        assert_eq!(
+            places(&palette(8)),
+            [(0, 0), (0, 2), (0, 4), (0, 6), (1, 0), (1, 2), (1, 4), (1, 6), (2, 0)]
+        );
+        // 3 + 2: the short row centred, its tiles between the full row's.
+        assert_eq!(places(&palette(5)), [(0, 0), (0, 2), (0, 4), (1, 1), (1, 3), (2, 0)]);
+        // 4 + 3.
+        assert_eq!(
+            places(&palette(7)),
+            [(0, 0), (0, 2), (0, 4), (0, 6), (1, 1), (1, 3), (1, 5), (2, 0)]
+        );
+        // One row of four.
+        assert_eq!(places(&palette(4)), [(0, 0), (0, 2), (0, 4), (0, 6), (1, 0)]);
     }
 
     // UI-342
     #[test]
     fn arrows_start_at_an_end() {
-        let g = grid();
-        assert_eq!(step(&g, None, "down"), Some(0));
-        assert_eq!(step(&g, None, "right"), Some(0));
-        assert_eq!(step(&g, None, "up"), Some(4));
+        let s = spots(&palette(8));
+        assert_eq!(step(&s, None, "down"), Some(0));
+        assert_eq!(step(&s, None, "right"), Some(0));
+        assert_eq!(step(&s, None, "up"), Some(8));
         assert_eq!(step(&[], None, "down"), None);
     }
 
     // UI-342
     #[test]
-    fn arrows_move_along_lines_and_between_them() {
-        let g = grid();
-        assert_eq!(step(&g, Some(2), "right"), Some(3));
-        assert_eq!(step(&g, Some(3), "left"), Some(2));
-        // Down from Goal… keeps its column; up from Button… finds the
-        // nearest one on a line of one.
-        assert_eq!(step(&g, Some(1), "down"), Some(2));
-        assert_eq!(step(&g, Some(3), "up"), Some(1));
-        assert_eq!(step(&g, Some(3), "down"), Some(4));
-        assert_eq!(step(&g, Some(4), "up"), Some(2));
+    fn arrows_move_over_four_columns() {
+        let s = spots(&palette(8));
+        assert_eq!(step(&s, Some(0), "right"), Some(1));
+        assert_eq!(step(&s, Some(3), "left"), Some(2));
+        // Down keeps the column, then reaches the row under the tiles.
+        assert_eq!(step(&s, Some(2), "down"), Some(6));
+        assert_eq!(step(&s, Some(6), "down"), Some(8));
+        assert_eq!(step(&s, Some(8), "up"), Some(4));
+        assert_eq!(step(&s, Some(7), "up"), Some(3));
+    }
+
+    // UI-342
+    #[test]
+    fn arrows_move_over_a_centred_short_row() {
+        // 0 1 2
+        //  3 4
+        // Add from GitHub (5)
+        let s = spots(&palette(5));
+        assert_eq!(step(&s, Some(3), "right"), Some(4));
+        assert_eq!(step(&s, Some(4), "left"), Some(3));
+        // Down to the nearest drawn, the left one of two as near.
+        assert_eq!(step(&s, Some(0), "down"), Some(3));
+        assert_eq!(step(&s, Some(1), "down"), Some(3));
+        assert_eq!(step(&s, Some(2), "down"), Some(4));
+        assert_eq!(step(&s, Some(3), "up"), Some(0));
+        assert_eq!(step(&s, Some(4), "up"), Some(1));
+        // The short row is the last: down reaches the row, and up from it
+        // comes back to the short row.
+        assert_eq!(step(&s, Some(4), "down"), Some(5));
+        assert_eq!(step(&s, Some(5), "up"), Some(3));
+        // 3 × 2 keeps its columns.
+        let s = spots(&palette(6));
+        assert_eq!(step(&s, Some(1), "down"), Some(4));
+        assert_eq!(step(&s, Some(5), "up"), Some(2));
     }
 
     // UI-342
     #[test]
     fn arrows_stay_put_at_an_edge() {
-        let g = grid();
-        assert_eq!(step(&g, Some(0), "up"), Some(0));
-        assert_eq!(step(&g, Some(0), "left"), Some(0));
-        assert_eq!(step(&g, Some(3), "right"), Some(3));
-        assert_eq!(step(&g, Some(4), "down"), Some(4));
+        let s = spots(&palette(5));
+        assert_eq!(step(&s, Some(0), "up"), Some(0));
+        assert_eq!(step(&s, Some(0), "left"), Some(0));
+        assert_eq!(step(&s, Some(2), "right"), Some(2));
+        assert_eq!(step(&s, Some(4), "right"), Some(4));
+        assert_eq!(step(&s, Some(5), "down"), Some(5));
     }
 
     // UI-342
@@ -948,5 +1100,25 @@ mod tests {
         assert!(s[2].pick.is_none());
         assert_eq!(step(&s, Some(1), "down"), Some(3));
         assert_eq!(step(&s, Some(3), "up"), Some(0));
+    }
+
+    // UI-341
+    #[test]
+    fn the_foot_line_tells_of_the_lit_tile_only() {
+        let items = palette(5);
+        let lit = |hot| lit_tile(&items, hot).map(|t| t.label.to_string());
+        assert_eq!(lit(None), None);
+        assert_eq!(lit(Some(0)), Some("0".to_owned()));
+        assert_eq!(lit(Some(4)), Some("4".to_owned()));
+        // Add from GitHub: the foot line rests.
+        assert_eq!(lit(Some(5)), None);
+    }
+
+    // UI-341
+    #[test]
+    fn a_palettes_height_counts_its_rows_and_foot() {
+        // Padding, two rows of tiles, the separator, the row, the foot.
+        assert_eq!(menu_height(&palette(8)), 10.0 + 122.0 + 9.0 + 26.0 + 33.0);
+        assert_eq!(menu_height(&palette(4)), 10.0 + 60.0 + 9.0 + 26.0 + 33.0);
     }
 }

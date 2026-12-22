@@ -931,7 +931,7 @@ async fn run(command: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
                             _ => None,
                         })
                         .collect(),
-                    MenuItem::Separator | MenuItem::Custom(_) => Vec::new(),
+                    MenuItem::Separator | MenuItem::Custom(_) | MenuItem::Foot(_) => Vec::new(),
                 });
                 let mut labels = Vec::new();
                 for (label, on_select) in choices {

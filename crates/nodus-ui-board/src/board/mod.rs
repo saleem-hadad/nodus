@@ -119,10 +119,12 @@ pub fn loading(spinning: bool, cx: &App) -> AnyElement {
 }
 
 /// BOARD-147: the title bar's `New session` (spec 09 § Title-bar actions),
-/// a split button whose chevron drops the rest as tiles in three groups:
-/// a terminal and the coordinator (COORD-010); a doc (DOC-060), a rail
-/// (RAIL-146) and a goal (GOAL-014); a view and a button (BTN-030).
-/// Under them, Add from GitHub on a server's board (SRV-120).
+/// a split button whose chevron drops the rest as a palette of tiles (08
+/// UI-341): first what starts work, a terminal, the coordinator (COORD-010),
+/// a consultant (CONS-051) and a goal (GOAL-014); then what goes on the
+/// board, a doc (DOC-060), a rail (RAIL-146), a view and a button
+/// (BTN-030). Under them, Add from GitHub on a server's board (SRV-120),
+/// then the foot line.
 pub fn new_button(
     board: &Entity<canvas::BoardCanvas>,
     menus: &Entity<MenuLayer>,
@@ -139,16 +141,13 @@ pub fn new_button(
         !canvas.coordinators_off,
         canvas.read_only(),
     );
-    let mut items = Vec::new();
-    for group in new_grid(on_server, rails, coordinator) {
-        if !items.is_empty() {
-            items.push(MenuItem::Separator);
-        }
-        items.push(MenuItem::Tiles(
-            group.into_iter().map(|make| make.tile(board)).collect(),
-        ));
-    }
+    let tiles = new_grid(on_server, rails, coordinator)
+        .into_iter()
+        .map(|make| make.tile(board))
+        .collect();
+    let mut items = vec![MenuItem::Tiles(tiles)];
     items.extend(add_from_github(board, cx).into_iter().flatten());
+    items.push(MenuItem::Foot("Add to the board".into()));
     SplitButton {
         id: "new-session".into(),
         label: "New session".into(),
@@ -186,8 +185,8 @@ enum Make {
 
 /// COORD-010, COORD-061, SRV-241: the coordinator's tile, while the board
 /// `offers` coordinators (a local board, or a server's that says it has
-/// them): `Open coordinator` once it has one, else `Coordinator…`, which a
-/// read-only board has none of.
+/// them): the one that opens it once it has one, else the one that makes
+/// one, which a read-only board has none of.
 fn coordinator_tile(has_coordinator: bool, offers: bool, read_only: bool) -> Option<Make> {
     match (offers, has_coordinator) {
         (false, _) => None,
@@ -196,45 +195,40 @@ fn coordinator_tile(has_coordinator: bool, offers: bool, read_only: bool) -> Opt
     }
 }
 
-/// BOARD-147: the New grid's groups, Sessions, Work and Watch, with the
-/// `coordinator`'s tile. A server's or read-only board has no doc
-/// (DOC-006) or consultant (CONS-017). A rail (RAIL-010) is there while
-/// `rails`: on a board that can change, a local one or a server's that says
-/// it has rails (RAIL-161).
-fn new_grid(on_server: bool, rails: bool, coordinator: Option<Make>) -> [Vec<Make>; 3] {
+/// BOARD-147: the New grid's tiles in order, with the `coordinator`'s:
+/// what starts work, then what goes on the board. A server's or read-only
+/// board has no consultant (CONS-017) or doc (DOC-006). A rail (RAIL-010)
+/// is there while `rails`: on a board that can change, a local one or a
+/// server's that says it has rails (RAIL-161).
+fn new_grid(on_server: bool, rails: bool, coordinator: Option<Make>) -> Vec<Make> {
     [
-        [
-            Some(Make::Terminal),
-            coordinator,
-            (!on_server).then_some(Make::Consultant),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
-        [
-            (!on_server).then_some(Make::Doc),
-            rails.then_some(Make::Rail),
-            Some(Make::Goal),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
-        vec![Make::View, Make::Button],
+        Some(Make::Terminal),
+        coordinator,
+        (!on_server).then_some(Make::Consultant),
+        Some(Make::Goal),
+        (!on_server).then_some(Make::Doc),
+        rails.then_some(Make::Rail),
+        Some(Make::View),
+        Some(Make::Button),
     ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 impl Make {
     fn tile(self, board: &Entity<canvas::BoardCanvas>) -> Tile {
+        // UI-341: no `…` on a tile, though some open a dialog.
         let (label, icon, line) = match self {
             Make::Terminal => ("Terminal", Icon::SquareTerminal, "A shell in the project folder"),
-            Make::Coordinator => ("Coordinator…", Icon::Network, "Runs other sessions for you"),
-            Make::OpenCoordinator => ("Open coordinator", Icon::Network, "Runs other sessions for you"),
-            Make::Consultant => ("Consultant…", Icon::GraduationCap, "An expert sessions consult"),
-            Make::Doc => ("Doc…", Icon::FileText, "An intent or a blank page"),
+            Make::Coordinator => ("Coordinator", Icon::Network, "Runs other sessions for you"),
+            Make::OpenCoordinator => ("Coordinator", Icon::Network, "Opens the board’s coordinator"),
+            Make::Consultant => ("Consultant", Icon::GraduationCap, "An expert sessions consult"),
+            Make::Doc => ("Doc", Icon::FileText, "An intent or a blank page"),
             Make::Rail => ("Rail", Icon::TrainTrack, "A work queue that runs tickets"),
-            Make::Goal => ("Goal…", Icon::Target, "Works until a number is met"),
-            Make::View => ("View…", Icon::LayoutDashboard, "A live dashboard Claude builds"),
-            Make::Button => ("Button…", Icon::Zap, "Runs a prompt when you press it"),
+            Make::Goal => ("Goal", Icon::Target, "Works until a number is met"),
+            Make::View => ("View", Icon::LayoutDashboard, "A live dashboard Claude builds"),
+            Make::Button => ("Button", Icon::Zap, "Runs a prompt when you press it"),
         };
         let board = board.downgrade();
         let tile = Tile::new(label, icon, line, move |_, cx| {
@@ -281,31 +275,40 @@ mod tests {
     use super::Make::*;
     use super::*;
 
-    // BOARD-147, DOC-060, RAIL-010, RAIL-161, COORD-010, CONS-051
+    // BOARD-147, DOC-060, RAIL-010, RAIL-161, COORD-010, CONS-051, GOAL-014
     #[test]
     fn the_new_grid_hides_what_a_server_board_cannot_make() {
         assert_eq!(
             new_grid(false, true, Some(Coordinator)),
-            [
-                vec![Terminal, Coordinator, Consultant],
-                vec![Doc, Rail, Goal],
-                vec![View, Button]
-            ]
+            [Terminal, Coordinator, Consultant, Goal, Doc, Rail, View, Button]
         );
         assert_eq!(
-            new_grid(false, true, Some(OpenCoordinator))[0],
-            [Terminal, OpenCoordinator, Consultant]
+            new_grid(false, true, Some(OpenCoordinator)),
+            [Terminal, OpenCoordinator, Consultant, Goal, Doc, Rail, View, Button]
         );
         // A server that says it has rails and coordinators.
         assert_eq!(
             new_grid(true, true, Some(Coordinator)),
-            [vec![Terminal, Coordinator], vec![Rail, Goal], vec![View, Button]]
+            [Terminal, Coordinator, Goal, Rail, View, Button]
         );
         // One from before, or a read-only board.
-        assert_eq!(
-            new_grid(true, false, None),
-            [vec![Terminal], vec![Goal], vec![View, Button]]
-        );
+        assert_eq!(new_grid(true, false, None), [Terminal, Goal, View, Button]);
+    }
+
+    // BOARD-147, 08 UI-341: rows that stay full. This Mac's board starts
+    // work in a row of four and puts things on the board in a second; a
+    // server's is 3 × 2; an older server's is one row of four.
+    #[test]
+    fn the_new_grid_takes_as_many_columns_as_keep_its_rows_full() {
+        use crate::components::context_menu::columns;
+        let cols = |grid: Vec<Make>| (grid.len(), columns(grid.len()));
+        assert_eq!(cols(new_grid(false, true, Some(Coordinator))), (8, 4));
+        assert_eq!(cols(new_grid(true, true, Some(Coordinator))), (6, 3));
+        assert_eq!(cols(new_grid(true, false, None)), (4, 4));
+        // A server with rails but no coordinators: 3 + 2.
+        assert_eq!(cols(new_grid(true, true, None)), (5, 3));
+        // A local board with coordinators off: 4 + 3.
+        assert_eq!(cols(new_grid(false, true, None)), (7, 4));
     }
 
     // COORD-010, COORD-061, SRV-241, SRV-245

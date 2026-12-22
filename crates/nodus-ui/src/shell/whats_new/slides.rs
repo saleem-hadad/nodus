@@ -47,6 +47,13 @@ pub const PAIR_A_PHONE: Slide = Slide {
 pub const SLIDES: &[Slide] = &[
     Slide {
         version: "1.0.68",
+        title: "A calmer New menu",
+        text: "The arrow beside New session opens icons in two rows. Point at one to see what it makes.",
+        light: shot!("1.0.68-new-menu-light"),
+        dark: shot!("1.0.68-new-menu-dark"),
+    },
+    Slide {
+        version: "1.0.68",
         title: "Buttons on the board",
         text: "Your buttons are pills on the board now. Press one and its run comes out beside it.",
         light: shot!("1.0.68-buttons-light"),

@@ -26,6 +26,8 @@ pub struct SplitButton {
     pub items: Vec<MenuItem>,
     /// The chevron's tooltip and name; `More` by default.
     pub menu_label: SharedString,
+    /// The chevron part's width; 22px when `None` (UI-176).
+    pub chevron_width: Option<Pixels>,
 }
 
 impl SplitButton {
@@ -69,7 +71,7 @@ impl SplitButton {
                 button((self.id.clone(), "more"))
                     .no_shadow()
                     .no_left_border()
-                    .width(px(22.))
+                    .width(self.chevron_width.unwrap_or(px(22.)))
                     .corners(Corners {
                         top_left: px(0.),
                         bottom_left: px(0.),

@@ -66,7 +66,7 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Entity, IntoElement, ParentElement, Styled, Transformation, Window,
-    div, percentage,
+    div, percentage, px,
 };
 use nodus_domain::SessionKind;
 
@@ -160,6 +160,8 @@ pub fn new_button(
         }),
         items,
         menu_label: "More to add".into(),
+        // UI-176: wider than New Project's, so it's harder to miss.
+        chevron_width: Some(px(28.)),
     }
     .render(menus, window, cx)
 }

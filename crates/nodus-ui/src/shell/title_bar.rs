@@ -448,6 +448,7 @@ pub fn new_project_button(
         }),
         items,
         menu_label: "More ways to add".into(),
+        chevron_width: None,
     }
     .render(menus, window, cx)
 }

@@ -163,7 +163,7 @@ Each of these is read from the file's text, again whenever it changes. Code fenc
 
 ### New doc
 
-- **DOC-060** The board's New grid (09 BOARD-147) has a `Doc…` tile (`FileText`, lucide `file-text`; `An intent or a blank page`) first in its Work group, before `Rail` (23 RAIL-010). It opens the New doc dialog (DOC-062) for a card in the middle of the view (DOC-064). The Work group is now `Doc…`, `Rail`, `Goal…` (RAIL-146). A server's or read-only board has none (DOC-006).
+- **DOC-060** The board's New grid (09 BOARD-147) has a `Doc` tile (`FileText`, lucide `file-text`; `An intent or a blank page`) first in its second row, the one that puts things on the board, before `Rail` (23 RAIL-010). It opens the New doc dialog (DOC-062) for a card in the middle of the view (DOC-064). A server's or read-only board has none (DOC-006). Changed after 1.0.67: it was `Doc…`, first in the Work group, which was `Doc…`, `Rail`, `Goal…` (RAIL-146).
 - **DOC-061** The board's menu has `New doc here…` after `New rail here`, off over the dock and on a read-only board.
 - **DOC-062** The New doc dialog, a modal 340 wide:
   - Its title is `New doc`.

@@ -88,7 +88,7 @@ Each change marks the old entries `Changed after 1.0.67: see BTN-…` in the sam
 - **BTN-030** There are three ways in, and each opens the field (BTN-031). None of them works over the dock.
   - The board's menu has `New button here…` (`Zap`) after `New note here`. It takes the place of `New automation here…` (SCHED-048).
   - The long-press ring has a `Button` wedge after `Note`.
-  - The New grid's `Automation…` tile becomes `Button…` (`Zap`, `Runs a prompt when you press it`). It opens the field in the middle of the view.
+  - The New grid's `Automation…` tile becomes `Button` (`Zap`, `Runs a prompt when you press it`), last in its second row (09 BOARD-147). It opens the field in the middle of the view. Changed after 1.0.67: the tile was `Button…`, after `View…` in the Watch group.
 - **BTN-031** The field is a one-line field on the spot, shaped like a pill: 32 units tall, 240 wide and growing with what's typed up to 420, with an accent outline. It takes the keyboard, and its placeholder is `What should it do?`. Esc closes it. A press elsewhere closes it while it's empty, and leaves it open once something is typed.
 - **BTN-032** Enter with words in the field drafts the button with `actions:draft` (ACT-019…ACT-027):
   - While it drafts, the field shows Claude's look in its place (spec 15): the sparkle and `Writing the button…`.

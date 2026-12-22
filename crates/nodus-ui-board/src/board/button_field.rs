@@ -1,5 +1,5 @@
 //! Making a button on the spot (spec 31 BTN-030…BTN-034). The board menu's
-//! `New button here…`, the ring's Button wedge and the New grid's `Button…`
+//! `New button here…`, the ring's Button wedge and the New grid's `Button`
 //! open a one-line field shaped like a pill at a spot on the board, which
 //! follows pan and zoom. Enter hands its line to Claude (`actions:draft`)
 //! and the field turns into Claude's look while it drafts; the button is
@@ -160,7 +160,7 @@ impl BoardCanvas {
         self.put_button_field(field_spot(p), via, String::new(), None, cx);
     }
 
-    /// BTN-030: the New grid's `Button…`: the field in the middle of the view.
+    /// BTN-030: the New grid's `Button`: the field in the middle of the view.
     pub fn open_button_field_in_view(&mut self, cx: &mut Context<'_, Self>) {
         if self.read_only() {
             return;

@@ -35,7 +35,7 @@ Sources:
 
 ## Starting one
 
-- **COORD-010** The board's New grid (09 BOARD-147) has a `Coordinator…` tile (the `Network` icon, `Runs other sessions for you`) in its Sessions group, after `Terminal`, which opens the New coordinator dialog. On a board that has a coordinator it's `Open coordinator` instead, which moves the board to its card (⌘K's jump). A read-only board has no `Coordinator…`, and a server's board has either only while its server says `coordinators` (COORD-061). Changed after 1.0.45: a server's board had neither. Changed after 1.0.39: it was `New coordinator…` at the end of the `New` menu, after `New rail`. Changed after 1.0.44: the tile no longer has a `Beta` hint.
+- **COORD-010** The board's New grid (09 BOARD-147) has a `Coordinator` tile (the `Network` icon, `Runs other sessions for you`) in its first row, after `Terminal`, which opens the New coordinator dialog. On a board that has a coordinator, the tile is still `Coordinator`, its foot line `Opens the board’s coordinator`, and it moves the board to its card (⌘K's jump). A read-only board has the tile only while it has a coordinator, and a server's board has the tile only while its server says `coordinators` (COORD-061). Changed after 1.0.45: a server's board had neither. Changed after 1.0.39: it was `New coordinator…` at the end of the `New` menu, after `New rail`. Changed after 1.0.44: the tile no longer has a `Beta` hint. Changed after 1.0.67: it was `Coordinator…` in the Sessions group, and `Open coordinator` on a board that had one.
 - **COORD-011** The dialog:
   - Its title is `New coordinator` (changed after 1.0.44: it had a `Beta` tag), then `It looks after this board’s sessions: they report to it when they finish, and it can start sessions of its own. Tell it what to look after.`
   - A field, placeholder `For example: when a good batch of work has landed on main, cut a release.`
@@ -122,7 +122,7 @@ Sources:
 Designed after 1.0.44 (T-63) and built after 1.0.45 (T-65): part (b) of 18 §14, with the server's side in SRV-240…SRV-247, on top of rails on server boards (part (a), 23 RAIL-160…RAIL-170). Everything above holds on a server's board, except what these items change.
 
 - **COORD-060** **On the server.** A server board's coordinator runs on its server: its record, its events and its reports (SRV-240). Members' apps send the `coordinator:*` commands to the server (SRV-241), and draw the card, its dots and its members menu from the board the server gives.
-- **COORD-061** **Starting one.** On a server's board whose server says `coordinators` in its hello (SRV-222), the New grid has the `Coordinator…` tile, or `Open coordinator` (COORD-010), and the dialog is the one COORD-011 describes.
+- **COORD-061** **Starting one.** On a server's board whose server says `coordinators` in its hello (SRV-222), the New grid has the `Coordinator` tile (COORD-010; changed after 1.0.67: it was `Coordinator…`, or `Open coordinator`), and the dialog is the one COORD-011 describes.
   - Its session starts on the server, in a worktree of its own (SRV-243).
   - For a server that doesn't say `coordinators`, the app refuses with `Coordinators aren’t on a Nodus server yet. Update the server in Settings → Servers.`
   - A read-only board has neither the tile nor the dialog.

@@ -319,11 +319,23 @@ impl Events {
             .await
             .unwrap_or_else(|_| panic!("no event in time; seen {:#?}", self.seen))
             .unwrap();
-        if let Event::PtyData { session_id, data } = &event {
+        self.record(&event);
+        event
+    }
+
+    fn record(&mut self, event: &Event) {
+        if let Event::PtyData { session_id, data } = event {
             self.output.entry(session_id.clone()).or_default().push_str(data);
         }
         self.seen.push(event.clone());
-        event
+    }
+
+    /// Takes in what has already come, without waiting. Output is flushed
+    /// every 16 ms, so a quick turn's hooks can come before what it printed.
+    fn drain(&mut self) {
+        while let Ok(event) = self.rx.try_recv() {
+            self.record(&event);
+        }
     }
 
     /// The first event, from now, that `wanted` picks.
@@ -2129,7 +2141,8 @@ fn waited(events: &Events, session_id: &str) -> bool {
 }
 
 /// How many times the API stand-in read `Continue.` for a session.
-fn continued(events: &Events, session_id: &str) -> usize {
+fn continued(events: &mut Events, session_id: &str) -> usize {
+    events.drain();
     events
         .output
         .get(session_id)
@@ -2180,7 +2193,7 @@ async fn a_dropped_connection_continues_by_itself_three_times_at_most() {
     // The fourth failure in a row is left to the user.
     tokio::time::sleep(Duration::from_millis(1600)).await;
     assert_eq!(api.asked(), 4);
-    assert_eq!(continued(&events, &id), 3);
+    assert_eq!(continued(&mut events, &id), 3);
     let since_last_end = events.seen.iter().rev().take_while(|e| {
         !matches!(
             e,
@@ -2241,7 +2254,7 @@ async fn cancel_or_a_message_stops_the_wait() {
     assert_eq!(continuing(&mut events, &id).await, None);
     tokio::time::sleep(wait * 3).await;
     assert_eq!(api.asked(), 1);
-    assert_eq!(continued(&events, &id), 0);
+    assert_eq!(continued(&mut events, &id), 0);
     // Nothing waits: cancelling again does nothing.
     sessions.cancel_continue(&id).await.unwrap();
 
@@ -2258,11 +2271,12 @@ async fn cancel_or_a_message_stops_the_wait() {
     assert_eq!(continuing(&mut events, &id).await, Some(500));
     sessions.send(&project.id, &id, "Try the other way").await.unwrap();
     assert_eq!(continuing(&mut events, &id).await, None);
-    events.printed(&id, "got: Try the other way").await;
+    events.status(&id, SessionStatus::Working, true).await;
     events.status(&id, SessionStatus::Done, true).await;
+    events.printed(&id, "got: Try the other way").await;
     tokio::time::sleep(wait * 3).await;
     assert_eq!(api.asked(), 4);
-    assert_eq!(continued(&events, &id), 1);
+    assert_eq!(continued(&mut events, &id), 1);
 
     // A session that stops isn't sent anything.
     api.plan(&[DROP]);
@@ -2292,12 +2306,14 @@ async fn a_queued_prompt_goes_first_and_a_usage_limit_never_continues() {
     sessions.send(&project.id, &id, "Fix the build").await.unwrap();
     events.status(&id, SessionStatus::Working, true).await;
     sessions.enqueue(&id, "and add a test").await.unwrap();
-    events.printed(&id, "got: and add a test").await;
     events.status(&id, SessionStatus::Done, true).await;
+    events.status(&id, SessionStatus::Working, true).await;
+    events.status(&id, SessionStatus::Done, true).await;
+    events.printed(&id, "got: and add a test").await;
     tokio::time::sleep(wait * 3).await;
     assert_eq!(api.asked(), 2);
     assert!(!waited(&events, &id), "{:#?}", events.seen);
-    assert_eq!(continued(&events, &id), 0);
+    assert_eq!(continued(&mut events, &id), 0);
 
     // The usage limit: the user has to wait for it, so nothing is sent.
     api.plan(&[Reply::Limit]);
@@ -4612,7 +4628,7 @@ async fn rails_let_a_ticket_go_on_after_a_dropped_connection() {
     assert_eq!(done.sessions, vec![first.clone()]);
     events.printed(&first, "got: Continue.").await;
     assert_eq!(retried(&events, &first), None);
-    assert_eq!(continued(&events, &first), 1);
+    assert_eq!(continued(&mut events, &first), 1);
 
     // RAIL-080, RAIL-081: three `Continue.`s that fail in a row give up,
     // and only then is the try a failed one, told the last error.
@@ -4627,7 +4643,7 @@ async fn rails_let_a_ticket_go_on_after_a_dropped_connection() {
             "got: [Nodus] T-2 isn’t finished: your turn ended on an error: API Error: Connection lost mid-response. Have one more go",
         )
         .await;
-    assert_eq!(continued(&events, &second), 3);
+    assert_eq!(continued(&mut events, &second), 3);
     let output = &events.output[&second];
     assert!(output.rfind("got: Continue.") < retried(&events, &second), "{output}");
     let again = ticket_until(&nodus, &project.id, &two, |t| t.tries == 2).await;
@@ -4647,7 +4663,7 @@ async fn rails_let_a_ticket_go_on_after_a_dropped_connection() {
         )
         .await;
     ticket_until(&nodus, &project.id, &three, |t| t.tries == 2).await;
-    assert_eq!(continued(&events, &third), 0);
+    assert_eq!(continued(&mut events, &third), 0);
 
     world.stop(nodus).await;
 }

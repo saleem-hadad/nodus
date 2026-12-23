@@ -15,7 +15,7 @@ This domain is the app's frame and its shared visual language:
 
 - **Design tokens and global rules** (the authoritative colour/typography/shadow/motion table every other UI spec references), the shared `.btn`, `.switch` and `.status-dot` primitives, scrollbars, focus rings, cursors, text selection and reduced motion.
 - **App shell**: the root layout (title bar over a main area), routing between the projects grid and a board, the app-level layer stack (terminal modal, transcript preview, agent viewer, diff modal, Settings) and its ⌘W close order, event subscriptions from the core, and the zustand store (`store.ts`) that holds all UI state and the board's optimistic mutations.
-- **Title bar**: breadcrumbs, the running-sessions readout, the Focus switch, the update button slot, each view's own action buttons, the macOS traffic-light inset and the Windows ☰ menu + caption-button inset.
+- **Title bar**: breadcrumbs, the Focus switch, the update button slot, each view's own action buttons, the macOS traffic-light inset and the Windows ☰ menu + caption-button inset.
 - **Settings dialog**: Appearance (theme tiles + pin sidebar), Focus, Floating capture (with the macOS Accessibility permission row), Notifications, Voice prompts (xAI key field) and Updates.
 - **Shared widgets**: Modal, ContextMenu, ColorSwatches, SplitButton, FolderIcon (the macOS-style folder drawing), UsageStats.
 - **Projects grid** (Finder-like): sections for ungrouped projects, one per group (collapsible, drag-to-move), Archived, focus-mode filtering, selection and Finder keyboard semantics, inline rename, context menus, remove confirmation, group picker, folder drops from the OS, toasts, empty state.
@@ -59,13 +59,13 @@ Letter-spacing used in this domain: `-0.01em` (title bar project name 15px → �
 | `--bg-toolbar` | `rgba(246, 246, 245, 0.82)` | `rgba(38, 38, 41, 0.82)` | title bar background (over `--bg-window`, see Derived colours) |
 | `--bg-canvas` | `#f3f3f1` | `#19191b` | board canvas (09); BoardView.tsx, board.css |
 | `--canvas-dot` | `rgba(0, 0, 0, 0.13)` | `rgba(255, 255, 255, 0.11)` | board dot grid (09, BoardView.tsx) |
-| `--bg-elevated` | `#ffffff` | `#2a2a2d` | `.btn`, modal panel, context menu (88%), rail (82%), rail key badge, rail hint, running-count card, folder badges, focus mark, rename inputs, toast, settings key input, swatch gap ring, theme-tile checked gap ring, rail status-dot border; also actions, board, capture, git, ink, sidekick, terminal, views, voice |
+| `--bg-elevated` | `#ffffff` | `#2a2a2d` | `.btn`, modal panel, context menu (88%), rail (82%), rail key badge, rail hint, folder badges, focus mark, rename inputs, toast, settings key input, swatch gap ring, theme-tile checked gap ring, rail status-dot border; also actions, board, capture, git, ink, sidekick, terminal, views, voice |
 | `--bg-sunken` | `rgba(0, 0, 0, 0.035)` | `rgba(255, 255, 255, 0.04)` | group picker "New group name" input; board, capture, git, terminal, views |
 | `--bg-hover` | `rgba(0, 0, 0, 0.05)` | `rgba(255, 255, 255, 0.07)` | `.btn:hover`, crumb link hover, group toggle hover, group picker row hover, rail item hover; actions, board, capture, git, ink, search, sidekick, terminal, voice |
 | `--bg-pressed` | `rgba(0, 0, 0, 0.09)` | `rgba(255, 255, 255, 0.12)` | `.btn:active`, crumb link active, group toggle active, picker row active, rail item active, switch track (off), selected folder icon box, open split-button chevron; board, git, ink, sidekick, terminal |
 | `--bg-selected` | `rgba(0, 122, 255, 0.14)` | `rgba(10, 132, 255, 0.24)` | active rail item, current group-picker row; capture, ink, search, sidekick, terminal |
 | `--text-primary` | `rgba(0, 0, 0, 0.88)` | `rgba(255, 255, 255, 0.9)` | body text and every control that inherits it; hover colour of secondary controls |
-| `--text-secondary` | `rgba(0, 0, 0, 0.56)` | `rgba(255, 255, 255, 0.58)` | crumb link, back/menu buttons, Focus label, running count, settings hints, theme names, archived heading, empty-state paragraph, dimmed folder labels, rail add button, rail hint detail, usage model, split-button chevron, picker row icons, remove-dialog text |
+| `--text-secondary` | `rgba(0, 0, 0, 0.56)` | `rgba(255, 255, 255, 0.58)` | crumb link, back/menu buttons, Focus label, settings hints, theme names, archived heading, empty-state paragraph, dimmed folder labels, rail add button, rail hint detail, usage model, split-button chevron, picker row icons, remove-dialog text |
 | `--text-tertiary` | `rgba(0, 0, 0, 0.36)` | `rgba(255, 255, 255, 0.36)` | crumb chevron, counts next to headings, folder subtitles, group chevron, empty placeholders, focus notes, context-menu hints, input placeholders (settings), usage stats, remove-dialog path, "or drop a folder…" hint |
 | `--text-on-accent` | `#ffffff` | `#ffffff` (not redefined) | `.btn-primary` text, hovered context-menu item, selected folder label, danger button text |
 | `--border` | `rgba(0, 0, 0, 0.1)` | `rgba(255, 255, 255, 0.1)` | title bar bottom hairline, switch track ring (off), usage meter track; board, capture, git, terminal |
@@ -116,7 +116,7 @@ Shadow syntax is CSS `x y blur spread colour`; blur is the CSS blur radius (Gaus
 
 | Token | Value | Used by |
 | --- | --- | --- |
-| `--radius-sm` | 6px | `.btn`, crumb link, group toggle, picker rows/input, settings input, running card, rail hint, split button, group rename |
+| `--radius-sm` | 6px | `.btn`, crumb link, group toggle, picker rows/input, settings input, rail hint, split button, group rename |
 | `--radius-md` | 10px | context menu, folder item + icon box, group placeholder, toast, rail items |
 | `--radius-lg` | 14px | projects sections, rail (floating) |
 | `--radius-xl` | 18px | modal panel, folder drop overlay |
@@ -220,7 +220,7 @@ CSS keyword easings used in this domain: `ease` = `cubic-bezier(0.25, 0.1, 0.25,
 | Projects grid toast | 30 |
 | Project rail (floating or pinned) | 40 |
 | Rail reveal edge strip | 41 |
-| Title bar (incl. running-count card) | 50 |
+| Title bar | 50 |
 | Rail hover hint | 60 |
 | Modal backdrop + panel (every Modal) | 500 |
 | Project rail while ⌘ numbers show | 600 |
@@ -333,7 +333,7 @@ CSS keyword easings used in this domain: `ease` = `cubic-bezier(0.25, 0.1, 0.25,
 - **UI-092 Project name source.** The board crumb shows the loaded board's project, falling back to the project list entry for the route's id while the board loads, and an empty name (blue folder) when neither is known.
 - **UI-093 Project crumb tooltip.** Hovering the board's project crumb shows `<repo path>` and, on a second line, `Double-click to reveal in Finder` (macOS) / `Double-click to show in File Explorer` (elsewhere).
 - **UI-094 Reveal from the crumb.** Double-clicking the board's project crumb reveals the repository folder in Finder/File Explorer and does not zoom the window.
-- **UI-095 Right cluster order.** The right end shows, left to right with 8px gaps: the running count, the Focus switch, the update button, then the open view's own buttons (grid: New Project; board: 09's buttons).
+- **UI-095 Right cluster order.** The right end shows, left to right with 8px gaps: the Focus switch, the update button, then the open view's own buttons (grid: New Project; board: 09's buttons). Before 1.0.68 the running count (UI-102) came first.
 - **UI-096 Focus switch visibility.** The Focus switch always shows (UI-299).
 - **UI-097 Focus switch toggles.** Toggling the Focus switch, or clicking its `Focus` label, sets `settings.focusMode` to the switch's new state.
 - **UI-098 View action slot.** Each route contributes its own buttons to the end of the right cluster; they appear and disappear with the route.
@@ -343,10 +343,12 @@ CSS keyword easings used in this domain: `ease` = `cubic-bezier(0.25, 0.1, 0.25,
 
 ### Running count
 
-- **UI-102 Hidden at zero.** The running count is absent when no Claude session runs in any project.
-- **UI-103 What counts.** The count is the sum over all projects of Claude sessions drawn as cards plus background Claude sessions (view brains, action runs); terminal shells are never counted; hidden and focus-filtered projects are included.
-- **UI-104 Label.** The readout is a terminal icon and `N running`.
-- **UI-105 Breakdown on hover.** While the pointer is over the readout a card hangs below it, right-aligned to it, listing one row per project with Claude sessions running: folder icon (project colour), project name, count, in project list order. The 6px gap above the card belongs to it, so the card stays while the pointer is over the readout or the card, and disappears when it leaves both. Rows highlight on hover (`--bg-hover`, pressed `--bg-pressed`); clicking one hides the card and opens that project's board (nothing else when it's already open). Added after 1.0.0: in 0.9.4 the rows read `<project name> (<count>)` and couldn't be clicked.
+Removed after 1.0.67: the title bar no longer shows how many Claude sessions run, or the per-project list under it. UI-102…UI-105 are retired.
+
+- **UI-102 Hidden at zero.** Removed after 1.0.67. The count was absent when no Claude session ran in any project.
+- **UI-103 What counts.** Removed after 1.0.67. It summed every project's Claude sessions, cards and background ones; shells never counted.
+- **UI-104 Label.** Removed after 1.0.67. A terminal icon and `N running`.
+- **UI-105 Breakdown on hover.** Removed after 1.0.67. Pointing at the count hung a card listing each project with sessions running; clicking a row opened that project's board.
 
 ### Update button (placement; logic in 06)
 
@@ -680,17 +682,10 @@ Conventions: sizes in logical px; "L / D" = light / dark resolved value; padding
 | Current name | `--font-display` 15px weight 600, letter-spacing −0.15px, `--text-primary`, single line, ellipsis when truncated; line height 21px |
 | Board crumb tooltip | native, two lines: `<repo path>` / `Double-click to reveal in Finder` (macOS) or `Double-click to show in File Explorer` |
 | Git controls | 05, directly after the current crumb inside the crumbs row (gap 4px) |
-| Right cluster | row, centred, gap 8px, never shrinks; children in order: running count, Focus switch, update button, view-actions slot (itself a row with gap 8px) |
+| Right cluster | row, centred, gap 8px, never shrinks; children in order: Focus switch, update button, view-actions slot (itself a row with gap 8px) |
 | Focus switch label | row, centred, gap 7px, padding `0 4`; text `Focus` 13px weight 500 `--text-secondary`, then a `.switch`; native tooltip `Show only the projects in focus (⇧⌘F)` / `(Ctrl+Shift+F)`; clicking the text toggles too |
 | Grid's view action | `.btn`: icon `plus` 15px stroke 2.2, gap 6, text `New Project`; native tooltip `New Project (⇧⌘N)` / `New Project (Ctrl+Shift+N)` |
 | Update button | `.btn .btn-primary`: icon `rotate-cw` 14px stroke 2.2, gap 6, text `Restart to Update`; native tooltip per UI-107 |
-
-### Running count
-
-| Part | Value |
-| --- | --- |
-| Readout | inline row, centred, gap 5px, height 24px, padding `0 6`; 12px tabular numerals, `--text-secondary`; no wrap; arrow cursor; no background or hover change. Content: icon `square-terminal` 13px stroke 2, then `N running` |
-| Breakdown card | appears on pointer enter, disappears on pointer leave (no animation, no delay); positioned 6px below the readout's bottom, right edges aligned; column, gap 2px; max width 280px; padding `5 9`; radius 6; `--bg-elevated`; `--shadow-md`; text 12px `--text-primary`, line height 16.8px; ignores the pointer; drawn above the main area (title bar layer). Rows: `<name> (<count>)`, single line, ellipsis |
 
 ### Settings dialog
 
@@ -994,7 +989,6 @@ Remove confirmation:
 | Title bar | double-click empty area | OS zoom/maximize | UI-014 |
 | Title bar (board) | click ‹ or `Projects` | go to grid | UI-091 |
 | Title bar (board) | double-click project crumb | reveal folder | UI-094 |
-| Title bar | point at `N running` | per-project breakdown | UI-105 |
 | Title bar (off Mac) | click ☰ | app menu popup | UI-099 |
 | Title bar | click Focus label or switch | toggle focus mode | UI-097 |
 | Settings | Esc | close | UI-121 |
@@ -1078,7 +1072,6 @@ Remove confirmation:
 - **Rail while dragging on the board**: never reveals while a mouse button is held (UI-263).
 - **Notification click while Settings is open**: Settings closes (UI-045).
 - **Archived session's terminal open when the board reloads**: the terminal modal closes (UI-052).
-- **Running count with only shells**: hidden (UI-102, UI-103).
 - **Selected folder not in reading order** (its group is collapsed, or focus hides it): arrows restart at the first folder (UI-212) and Enter, ⌘O, ⌘↓ and ⌘⌫ do nothing.
 - **Settings links and the Tab trap**: links are not counted as tab stops by the trap (UI-123). `console.x.ai` sits between counted stops so Tab reaches it; the error-state `download the latest version` link follows the last counted stop (the auto-update switch), so Tab wraps before reaching it and it is reachable only with the pointer. Reproduce.
 - **Enter on a focused title-bar button while a folder is selected**: the grid's Enter handler (window level, UI-210) takes the key and starts a rename instead of activating the button (unclear: `ProjectsView.tsx:186-211` only skips text fields). Reproduce.
@@ -1258,10 +1251,10 @@ Risks:
 - [ ] UI-099 Menu button off a Mac
 - [x] UI-100 Crumbs hug the menu button
 - [x] UI-101 Long names
-- [x] UI-102 Hidden at zero
-- [x] UI-103 What counts
-- [x] UI-104 Label
-- [x] UI-105 Breakdown on hover
+- [x] UI-102 Hidden at zero (removed after 1.0.67)
+- [x] UI-103 What counts (removed after 1.0.67)
+- [x] UI-104 Label (removed after 1.0.67)
+- [x] UI-105 Breakdown on hover (removed after 1.0.67)
 - [x] UI-106 Shown when ready
 - [x] UI-107 Update tooltip
 - [x] UI-108 Update click

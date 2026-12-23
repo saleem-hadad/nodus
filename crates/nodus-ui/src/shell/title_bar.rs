@@ -1,10 +1,10 @@
-//! The title bar (`TitleBar.tsx`, `TitleBar.css`, `RunningCount.tsx`,
-//! `UpdateButton.tsx`; UI-088…UI-108).
+//! The title bar (`TitleBar.tsx`, `TitleBar.css`, `UpdateButton.tsx`;
+//! UI-088…UI-108).
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window, deferred, div, px,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nodus_domain::{SettingsPatch, UpdateState};
 
@@ -13,7 +13,6 @@ use crate::platform::{Platform, keys};
 use crate::state::{AppState, Route};
 use crate::theme::tokens::*;
 use crate::theme::{self, fonts};
-use nodus_sessions::running::{running_by_project, running_total};
 
 /// The windows caption buttons' width, which the bar leaves free off a Mac.
 pub const CAPTION_W: f32 = 138.0;
@@ -26,15 +25,6 @@ pub fn title_bar(state: &Entity<AppState>, actions: Vec<AnyElement>, window: &mu
     let route = s.route.clone();
     let project = s.route_project().cloned();
     let focus_mode = s.settings.as_ref().is_some_and(|s| s.focus_mode);
-    let total = running_total(s.stats.values());
-    let breakdown: Vec<_> = running_by_project(&s.projects, &s.stats)
-        .into_iter()
-        .map(|row| {
-            let color = s.projects.iter().find(|p| p.id == row.id).map(|p| p.color);
-            (row, color)
-        })
-        .collect();
-    let open_project = s.route.project_id().map(str::to_owned);
     let ready = match &s.update_status {
         Some(status) => match &status.state {
             UpdateState::Ready { version, edge } => Some((version.clone(), edge.clone())),
@@ -147,110 +137,6 @@ pub fn title_bar(state: &Entity<AppState>, actions: Vec<AnyElement>, window: &mu
             }
         });
 
-    let running = (total > 0).then(|| {
-        // Over the count, and over its list: the list stays while the
-        // pointer is on either, so its projects can be clicked.
-        let hover = window.use_keyed_state("titlebar-running", cx, |_, _| (false, false));
-        let (on_count, on_list) = *hover.read(cx);
-        let list_hover = hover.clone();
-        let rows = breakdown
-            .into_iter()
-            .enumerate()
-            .map(|(i, (row, color))| {
-                let state = state.clone();
-                let hover = hover.clone();
-                let open = open_project.as_deref() != Some(row.id.as_str());
-                div()
-                    .id(("titlebar-running-row", i))
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .h(px(24.))
-                    .px(px(6.))
-                    .rounded(px(4.))
-                    .hover(|s| s.bg(t.bg_hover))
-                    .active(|s| s.bg(t.bg_pressed))
-                    .on_click(move |_, _, cx| {
-                        hover.update(cx, |s, cx| {
-                            *s = (false, false);
-                            cx.notify();
-                        });
-                        if open {
-                            let id = row.id.clone();
-                            state.update(cx, |s, cx| s.navigate(Route::Board(id), cx));
-                        }
-                    })
-                    .child(folder_icon(14., color))
-                    .child(div().flex_1().min_w_0().truncate().child(row.name))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(t.text_tertiary)
-                            .child(row.count.to_string()),
-                    )
-            })
-            .collect::<Vec<_>>();
-        div()
-            .id("titlebar-running")
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(5.))
-            .h(px(24.))
-            .px(px(6.))
-            .text_size(TEXT_SM)
-            .font_features(fonts::tabular())
-            .text_color(t.text_secondary)
-            .whitespace_nowrap()
-            .on_hover(move |h, _, cx| {
-                hover.update(cx, |s, cx| {
-                    s.0 = *h;
-                    cx.notify();
-                });
-            })
-            .child(icon(Icon::SquareTerminal, 13., 2., t.text_secondary))
-            .child(format!("{total} running"))
-            .when(on_count || on_list, |d| {
-                // UI-105: hangs 6px below, right edges lined up, over the main
-                // area. The 6px gap is part of the list, so the pointer keeps
-                // it open on the way down; occluding keeps its clicks from
-                // moving the window.
-                d.child(
-                    deferred(
-                        div()
-                            .id("titlebar-running-list")
-                            .occlude()
-                            .absolute()
-                            .top(px(24.))
-                            .right(px(0.))
-                            .pt(px(6.))
-                            .on_hover(move |h, _, cx| {
-                                list_hover.update(cx, |s, cx| {
-                                    s.1 = *h;
-                                    cx.notify();
-                                });
-                            })
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(1.))
-                                    .min_w(px(160.))
-                                    .max_w(px(280.))
-                                    .p(px(4.))
-                                    .rounded(RADIUS_SM)
-                                    .bg(t.bg_elevated)
-                                    .shadow(t.md())
-                                    .text_size(TEXT_SM)
-                                    .text_color(t.text_primary)
-                                    .children(rows),
-                            ),
-                    )
-                    .with_priority(50),
-                )
-            })
-    });
-
     let focus_switch = {
         let toggle = {
             let state = state.clone();
@@ -324,7 +210,6 @@ pub fn title_bar(state: &Entity<AppState>, actions: Vec<AnyElement>, window: &mu
             .gap(px(8.))
             .flex_none()
             .children(people)
-            .children(running)
             .child(focus_switch)
             .children(update_button)
             .child(div().flex().items_center().gap(px(8.)).children(actions)),

@@ -6,7 +6,7 @@ Sources: `src/main/host.ts`, `src/main/hostProtocol.ts`, `src/main/hostProtocol.
 
 Nodus never runs sessions in the app process. A **session host** — a detached background process started from the app's own binary — owns every session's pseudo-terminal, so sessions survive the app quitting or crashing. The app talks to it over a Unix socket (macOS) or a named pipe (Windows) with newline-delimited JSON (`PROTOCOL = 1`). The host also runs a token-protected HTTP server on `127.0.0.1` that receives Claude Code's hook POSTs and status-line reports, and relays the board tools' MCP requests to whichever app is connected. It keeps each session's last ~2 M UTF-16 units of output and a history of hooks and status-driving keystrokes, so a relaunched app adopts every live session with its output and an up-to-date status.
 
-On the app side, `pty.ts` connects to (or starts, or asks to replace) the host, tracks live sessions, buffers and coalesces their output, and builds the `claude` command line; `hooks.ts` is the **status machine** (`working` / `waiting` / `done`, per session and per subagent) driven by hooks plus keystroke heuristics (Esc, Ctrl+C, Enter, 1–9), and turns status-line reports into usage; `agents.ts` reads subagent transcripts and meta files; `notify.ts` shows background notifications and the Dock badge; `runningSessions.ts` computes the title bar's running count.
+On the app side, `pty.ts` connects to (or starts, or asks to replace) the host, tracks live sessions, buffers and coalesces their output, and builds the `claude` command line; `hooks.ts` is the **status machine** (`working` / `waiting` / `done`, per session and per subagent) driven by hooks plus keystroke heuristics (Esc, Ctrl+C, Enter, 1–9), and turns status-line reports into usage; `agents.ts` reads subagent transcripts and meta files; `notify.ts` shows background notifications and the Dock badge. `runningSessions.ts` computed the title bar's running count until it was removed after 1.0.67.
 
 Rule 4 of the plan applies throughout: the Rust host and client must be **wire-compatible with 0.9.4**: a Rust app must adopt a running 0.9.4 Node host, and a 0.9.4 app must adopt a Rust host. Everything in "Data & formats" is normative.
 
@@ -281,8 +281,8 @@ Rule 4 of the plan applies throughout: the Rust host and client must be **wire-c
 
 - HOST-216 **Running counts.** Each node on a project's board with a live process counts once: a view's brain or an action run as `background`, a terminal as `terminals`, any other as `sessions`.
 - HOST-217 **Working and waiting counts.** A project's `working` and `waiting` count its live, non-archived nodes that aren't views' brains, by combined status.
-- HOST-218 **Running total.** The title bar's total is the sum over projects of `sessions + background`; shells never count.
-- HOST-219 **By project.** The per-project list holds, in project order, each project whose `sessions + background` is above 0, with that count.
+- HOST-218 **Running total.** Removed after 1.0.67, with the title bar's running count (08, UI-102). It summed `sessions + background` over projects; shells never counted.
+- HOST-219 **By project.** Removed after 1.0.67, with the count's per-project list (UI-105).
 
 ### Wiring (ipc.ts, index.ts)
 
@@ -608,7 +608,7 @@ Ordering guarantees the UI relies on: every `ev:pty-data` emitted before `sessio
 | 0, letters, pastes, ⇧Return, escape sequences | anything else | no status effect |
 | Prompt bar / capture send into a session | `\x1b[200~<text>\x1b[201~`, then `\r` 200 ms later | the `\r` counts as Return |
 
-Only whole writes count (one keystroke per write, as xterm sends them). The host records exactly these four kinds of write (`STATUS_KEY`) so a relaunched app can replay them. Mouse: clicking a notification opens its card (HOST-211); pointing at the title bar's running count shows the per-project list (UI in 08, data HOST-219).
+Only whole writes count (one keystroke per write, as xterm sends them). The host records exactly these four kinds of write (`STATUS_KEY`) so a relaunched app can replay them. Mouse: clicking a notification opens its card (HOST-211). Pointing at the title bar's running count showed the per-project list until 1.0.67 (HOST-219).
 
 ## Platform differences
 
@@ -1000,8 +1000,8 @@ Risks:
 - [x] HOST-215 Dock badge
 - [x] HOST-216 Running counts
 - [x] HOST-217 Working and waiting counts
-- [x] HOST-218 Running total
-- [x] HOST-219 By project
+- [x] HOST-218 Running total (removed after 1.0.67)
+- [x] HOST-219 By project (removed after 1.0.67)
 - [x] HOST-220 Status side effects
 - [x] HOST-221 Launch order
 - [x] HOST-222 Open
